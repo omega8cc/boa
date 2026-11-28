@@ -27,6 +27,30 @@
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
 
+@=> Important Fixes
+
+    * Ægir Provision: Delete Platform works on a Composer build cut off in
+      its install, whose docroot has autoload.php and core but not yet the
+      autoloader that file requires. The Delete's search for sites
+      bootstrapped such a root and ended on the missing file, so the task
+      failed and the record and the folder stayed. Such a root now holds no
+      codebase: only the record goes, and the disk stays as it is.
+
+    * A moved account's own off-site backups stop on its old server once
+      xtrim has shrunk the account there: the backup schedule leaves its
+      entries out with a comment line saying so, and multiback backup
+      refuses them. Until then they ran into the old buckets every cycle,
+      on the emptied copy too. The backups made so far stay there, and the
+      completion notice of a move tells the client so.
+
+    * xtrim finalize: the PHP-FPM masters it stands down on an old server
+      kept as a relay stay down. A panel-only account keeps a pool in every
+      PHP version, so BOA's PHP watchdog started each of them again and,
+      finding no www socket, restarted it every minute or two. Finalize now
+      names those versions in /root/.proxy.cnf, the watchdog never starts
+      them on a relay, a master kept for a local panel keeps its www pool,
+      and running finalize again heals a server finalized earlier.
+
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
 ### Date: Sat 28 Nov 2026 01:22:48 CET in Warsaw
