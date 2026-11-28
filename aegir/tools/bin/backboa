@@ -26,6 +26,18 @@ if [ -e "/root/.standby.cnf" ]; then
   exit 0
 fi
 
+# A finalized proxy (xtrim's /root/.proxy.cnf) takes no backup, as it takes
+# no database backup: the sites it relays are served and backed up by the
+# servers they moved to, and xtrim removed their data here. Only the backup
+# verb stands down, one line, rc 0; every other verb runs, so a restore can
+# still read the buckets this server wrote. Backups resume once the marker
+# is removed, which a box must lose before it serves sites again: the task
+# queue and the nightly run stand down on it too.
+if [ -e "/root/.proxy.cnf" ] && [ "${1:-}" = "backup" ]; then
+  echo "Finalized proxy: no backup runs here (/root/.proxy.cnf); restores and the other verbs still run"
+  exit 0
+fi
+
 # Duplicity runs in flight, counted from root's processes alone: root's own
 # duplicity, and root's mybackup pass, which runs an account's queued restore
 # as the account through su. An account's own process is never counted: the
