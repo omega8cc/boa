@@ -43,6 +43,14 @@
       on the emptied copy too. The backups made so far stay there, and the
       completion notice of a move tells the client so.
 
+    * xtrim finalize: the PHP-FPM masters it stands down on an old server
+      kept as a relay stay down. A panel-only account keeps a pool in every
+      PHP version, so BOA's PHP watchdog started each of them again and,
+      finding no www socket, restarted it every minute or two. Finalize now
+      names those versions in /root/.proxy.cnf, the watchdog never starts
+      them on a relay, a master kept for a local panel keeps its www pool,
+      and running finalize again heals a server finalized earlier.
+
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
 ### Date: Sat 28 Nov 2026 01:22:48 CET in Warsaw
