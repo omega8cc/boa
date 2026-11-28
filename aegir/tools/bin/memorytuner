@@ -134,13 +134,24 @@ _num() { local _x="${1//[^0-9]/}"; printf '%s' "${_x:-0}"; }
 # formula runs on RESERVED-ADJUSTED RAM, never raw MemTotal — raw would
 # inflate each ceiling by ~33% (2026-07-28 review finding). _RESERVED_RAM
 # comes from the sourced barracuda.cnf; unset/zero means the same RAM/4
-# reservation the tune pass applies. A frozen reservation from before a
-# box shrink could exceed MemTotal — the tune pass goes negative there
-# (known trap), an advisory must not: fall back to the RAM/4 default.
+# reservation the tune pass applies. The tune pass uses a set value only
+# while it is a plain number of MB and leaves a quarter of the RAM or 4096
+# MB, whichever is less (a reservation frozen from before a box shrink
+# otherwise leaves none); past that it reserves RAM/4, and so does this
+# advisory.
 _RAM_TOTAL=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null)
 _RAM_TOTAL=$(_num "${_RAM_TOTAL}")
-_RESERVED_RAM=$(_num "${_RESERVED_RAM:-}")
-if [ "${_RESERVED_RAM}" -gt 0 ] && [ "${_RESERVED_RAM}" -lt "${_RAM_TOTAL}" ]; then
+_RESERVED_RAM="${_RESERVED_RAM:-}"
+_RESERVED_RAM="${_RESERVED_RAM//[[:space:]]/}"
+if [[ "${_RESERVED_RAM}" =~ ^0*([0-9]{1,9})$ ]]; then
+  _RESERVED_RAM=$(( 10#${BASH_REMATCH[1]} ))
+else
+  _RESERVED_RAM=0
+fi
+_RAM_MIN=$(( _RAM_TOTAL / 4 ))
+[ "${_RAM_MIN}" -gt 4096 ] && _RAM_MIN=4096
+if [ "${_RESERVED_RAM}" -gt 0 ] \
+  && [ $(( _RAM_TOTAL - _RESERVED_RAM )) -ge "${_RAM_MIN}" ]; then
   _RAM=$(( _RAM_TOTAL - _RESERVED_RAM ))
 else
   _RAM=$(( _RAM_TOTAL - _RAM_TOTAL / 4 ))
