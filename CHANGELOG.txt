@@ -61,6 +61,13 @@
       the same way. The smallest tier's PHP budgets are at least 256 MB, and
       memorytuner sizes on the same basis.
 
+    * A finalized proxy (a box xtrim finalized) keeps its relay through a
+      high-load pause: the pause stops PHP-FPM only and keeps nginx, all
+      such a box serves, and the nginx watchdog's heals run there while the
+      pause holds. On a one-CPU proxy the pause had stopped nginx twice in
+      the minutes after a boot, so every name still pointing at the old
+      server answered nothing until the load fell.
+
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
 ### Date: Sat 28 Nov 2026 01:22:48 CET in Warsaw
