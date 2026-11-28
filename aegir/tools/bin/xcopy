@@ -4361,6 +4361,15 @@ _mig_fix_target_php() {
     dev|lts|pro) : ;;
     *) echo "ALRT: invalid tree token '${_tree}' -- refusing the remote barracuda run"; return 1 ;;
   esac
+  ### A finalized proxy keeps its panels' PHP alone on every pass (the
+  ### _XTRIM_FPM_ lines of its /root/.proxy.cnf): those lines go aside first,
+  ### in /root/.proxy.cnf.xmass-php, or the pass would park what it builds.
+  _rc=$(ssh root@"${_t}" "[ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] && grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf || { echo NONE; exit 0; }; ( umask 077; grep '^_XTRIM_FPM_' /root/.proxy.cnf > /root/.proxy.cnf.xmass-php.new ) && mv -f /root/.proxy.cnf.xmass-php.new /root/.proxy.cnf.xmass-php && sed -i '/^_XTRIM_FPM_/d' /root/.proxy.cnf && ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf && echo ASIDE || echo FAILED" 2>/dev/null)
+  case "${_rc}" in
+    NONE) : ;;
+    ASIDE) echo "INFO: ${_t} is a finalized proxy: its PHP lines are set aside in /root/.proxy.cnf.xmass-php, so this pass builds the PHP the move needs" ;;
+    *) echo "ERROR: could not set aside the PHP lines of /root/.proxy.cnf on ${_t}"; return 1 ;;
+  esac
   echo "INFO: driving 'barracuda up-${_tree} system noscreen' on ${_t} to build the missing PHP set;"
   echo "INFO: this is a full system pass and typically takes a few minutes"
   ssh root@"${_t}" "barracuda up-${_tree} system noscreen"

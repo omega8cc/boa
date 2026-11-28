@@ -2515,6 +2515,7 @@ _finalize_mark() {
       echo "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\""
       echo "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\""
     } > "${_pc}"
+    rm -f "${_pc}.xmass-php"
     _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_HELD:-none}"
     return 0
   fi
@@ -2527,6 +2528,7 @@ _finalize_mark() {
   } > "${_t}"
   if grep -qx "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\"" "${_t}" \
     && grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
+    rm -f "${_pc}.xmass-php"
     _alrt "finalize: /root/.proxy.cnf already existed -- kept, its PHP lines set; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_HELD:-none}"
   else
     rm -f "${_t}"
@@ -2565,11 +2567,14 @@ _finalize_fpm_stop() {
 ### starts, reloads or writes pools for an installed version sees it, and
 ### "barracuda php-idle enable" brings it back once the box is no proxy.
 ### The marker names both lists: the watchdog never starts a stood-down
-### version, and every barracuda pass installs the kept ones alone. A www
-### pool of a version that is not installed is quarantined. A kept master
-### with no www pool (an older finalize moved it away) is named, never given
-### one back here: the pool's group line follows the master's web group,
-### which only barracuda's own writer applies.
+### version, and every barracuda pass installs the kept ones alone. A
+### parked version keeps its www pool in its parked tree, so php-idle brings
+### it back whole; a www pool of a version that is not installed is
+### quarantined. /opt/phpNN moves before the init script: a move that fails
+### leaves the version installed and held, for the next run to park. A kept
+### master with no www pool (an older finalize moved it away) is named,
+### never given one back here: the pool's group line follows the master's
+### web group, which only barracuda's own writer applies.
 _finalize_fpm() {
   local _q="${_XTRIM_BASE}/finalize/pools" _p _v _o _b="/var/backups"
   mkdir -p "${_q}"
@@ -2583,7 +2588,7 @@ _finalize_fpm() {
   for _p in /opt/php*/etc/pool.d/www*.conf; do
     [ -e "${_p}" ] || continue
     _v=$(echo "${_p}" | sed "s|/opt/php\([0-9]*\)/.*|\1|")
-    case " ${_FPM_KEEP} " in
+    case " ${_FPM_KEEP} ${_FPM_DOWN} " in
       *" ${_v} "*) continue ;;
     esac
     mv -f "${_p}" "${_q}/"
@@ -2599,14 +2604,15 @@ _finalize_fpm() {
       continue
     fi
     update-rc.d -f "php${_v}-fpm" remove &> /dev/null
+    rm -rf "${_b}/off-php${_v}-arch"
+    if ! mv -f "/opt/php${_v}" "${_b}/off-php${_v}-arch"; then
+      update-rc.d "php${_v}-fpm" disable &> /dev/null
+      _alrt "finalize: php${_v}-fpm stood down, but /opt/php${_v} could not be moved to ${_b}/off-php${_v}-arch, so it is not parked -- the watchdog will not start it; run xtrim finalize again"
+      continue
+    fi
     rm -f "${_b}/initd-php${_v}-fpm"
     mv -f "/etc/init.d/php${_v}-fpm" "${_b}/initd-php${_v}-fpm"
-    rm -rf "${_b}/off-php${_v}-arch"
-    if mv -f "/opt/php${_v}" "${_b}/off-php${_v}-arch"; then
-      _info "finalize: php${_v} stood down and parked (/opt/php${_v} in ${_b}/off-php${_v}-arch, its init script ${_b}/initd-php${_v}-fpm)${_o:+; its pool.d went with it: ${_o}}"
-    else
-      _alrt "finalize: php${_v}-fpm stood down, but /opt/php${_v} could not be moved to ${_b}/off-php${_v}-arch -- the watchdog will not start it; run xtrim finalize again"
-    fi
+    _info "finalize: php${_v} stood down and parked (/opt/php${_v} in ${_b}/off-php${_v}-arch, its init script ${_b}/initd-php${_v}-fpm)${_o:+; its pool.d went with it: ${_o}}"
   done
   # autoupboa writes its barracuda lines into /etc/crontab once a release, a
   # php key in them on a box finalized since: its own marks go, as it lets
@@ -2626,6 +2632,10 @@ _finalize_fpm_status() {
     _k="$(grep -m1 '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
     _l="$(grep -m1 '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
     echo "box: PHP kept: ${_k:-none}; PHP-FPM held down: ${_l:-none}"
+  elif [ -s "/root/.proxy.cnf.xmass-php" ]; then
+    echo "box: the marker's PHP lines are set aside in /root/.proxy.cnf.xmass-php while a move makes this box serve again: xmass restore-target puts them back (or xtrim finalize --live writes them again), a promotion leaves them aside"
+  elif [ -e "/root/.standby.cnf" ] || [ -e "/root/.standby.prep.cnf" ]; then
+    echo "box: a move's standby (or a box a move prepares as one): every PHP version its sites need is installed here"
   else
     echo "box: the marker names no kept PHP, so every barracuda pass installs and starts every version again: run xtrim finalize, then xtrim finalize --live"
   fi
@@ -2637,6 +2647,11 @@ _finalize() {
   ### that pass may be building or restarting.
   for _p in boa_run.pid boa_wait.pid octopus_install_run.pid; do
     [ -e "/run/${_p}" ] && _die "finalize: /run/${_p} present -- a BOA install or upgrade is running; run finalize again once it has ended"
+  done
+  ### Nor on a move's standby, or a box a move prepares as one: it is to
+  ### serve, and finalize would park the PHP its sites need.
+  for _p in /root/.standby.cnf /root/.standby.prep.cnf; do
+    [ -e "${_p}" ] && _die "finalize: ${_p} present -- this box is a move's standby, or a move prepares it as one: finalize would park the PHP it is to serve with"
   done
   ### Only when every real account is shrunk. A panel-only account (its
   ### control panel local, no proxied domain) has nothing to shrink and is

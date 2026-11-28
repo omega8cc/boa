@@ -17227,6 +17227,15 @@ _xmass_restore_target_swap() {
   # above and the rm would have recreated the chain and re-touched the key
   # the rm then took. After the rm nothing can assert, so this one is final.
   bash -c "${_XMASS_FW_WEB_RELEASE}"
+  # A finalized proxy this move was to make serve: the PHP lines the move set
+  # aside go back, so its passes keep its panels' PHP alone again.
+  if [ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] && [ -s /root/.proxy.cnf.xmass-php ] \
+    && ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf; then
+    if cat /root/.proxy.cnf.xmass-php >> /root/.proxy.cnf; then
+      rm -f /root/.proxy.cnf.xmass-php
+      _info "the PHP lines of /root/.proxy.cnf are back: this finalized proxy keeps its panels' PHP alone again from its next barracuda pass"
+    fi
+  fi
   _xmass_restore_target_finish "${_stamp}" "${_pre}" "${6:-}" "${7:-}" "${8:-}"
 }
 
@@ -19556,19 +19565,38 @@ OWNSH
 ### with /root/.standby.cnf (cutover step 15, post-mig, restore-target, and a
 ### promoted box's second.sh); a refused init leaves it, the box still being
 ### prepared. Written on the target $1, verified, or the run stops here.
-### A finalized proxy prepared as a standby is to serve again: the PHP lines
-### xtrim finalize wrote into its /root/.proxy.cnf (the panels' PHP alone,
-### every other version parked by each barracuda pass) go with the same
-### call, so a promoted box that keeps the marker installs its sites' PHP.
 _XMASS_PREP_MARK=/root/.standby.prep.cnf
 _xmass_prep_mark_put() {
   ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${1}" \
-    "[ -e ${_XMASS_PREP_MARK} ] || ( umask 077; echo 'xmass standby preparation for ${_XMASS_SRC_IP:-unknown} since $(date '+%Y-%m-%d')' > ${_XMASS_PREP_MARK} ); [ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] && sed -i '/^_XTRIM_FPM_/d' /root/.proxy.cnf; true" &> /dev/null
+    "[ -e ${_XMASS_PREP_MARK} ] || ( umask 077; echo 'xmass standby preparation for ${_XMASS_SRC_IP:-unknown} since $(date '+%Y-%m-%d')' > ${_XMASS_PREP_MARK} )" &> /dev/null
   if ! ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${1}" "test -e ${_XMASS_PREP_MARK}" 2> /dev/null; then
     _die "could NOT write ${_XMASS_PREP_MARK} on ${1} -- without it an armed target converts" \
          " the accounts this migration prepares there; fix target access and re-run"
   fi
   _info "Standby preparation mark on ${1}: no web-group conversion there until the promotion"
+}
+
+### A finalized proxy a move is to make serve again (an ha-switch failback
+### target): xtrim finalize kept it on its panels' PHP alone (the
+### _XTRIM_FPM_ lines of its /root/.proxy.cnf), which every barracuda pass,
+### php-idle and the PHP watchdog follow there, while its sites need their
+### own. So those lines are set aside on the target $1, in
+### /root/.proxy.cnf.xmass-php, before the gates that check and install its
+### PHP; restore-target puts them back, a promotion leaves them aside. A
+### marker with no kept set (an older finalize's) is left as it is.
+_xmass_proxy_php_aside() {
+  local _r
+  _r=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${1}" \
+    "[ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] && grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf || { echo NONE; exit 0; }; ( umask 077; grep '^_XTRIM_FPM_' /root/.proxy.cnf > /root/.proxy.cnf.xmass-php.new ) && mv -f /root/.proxy.cnf.xmass-php.new /root/.proxy.cnf.xmass-php && sed -i '/^_XTRIM_FPM_/d' /root/.proxy.cnf && ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf && echo ASIDE || echo FAILED" 2> /dev/null)
+  case "${_r}" in
+    NONE) ;;
+    ASIDE)
+      _info "${1} is a finalized proxy: its PHP lines are set aside in /root/.proxy.cnf.xmass-php, so its passes install the PHP this move needs (restore-target puts them back)"
+      ;;
+    *)
+      _die "could not set aside the PHP lines of /root/.proxy.cnf on ${1} -- its passes would keep the panels' PHP alone there; fix target access and re-run"
+      ;;
+  esac
 }
 ### Once init has made the target $1 a running replica, the mark says so:
 ### a "committed" line. second.sh then removes the mark by itself once the
@@ -21861,6 +21889,7 @@ _xmass_cmd_init() {
   fi
   _info "Percona version match (${_XMASS_PERCONA_V}) on both servers: OK"
   _xmass_verify_target_accounts "${_tgt}" die
+  _xmass_proxy_php_aside "${_tgt}"
   _xmass_php_coverage_gate "${_tgt}" die
   _xmass_webgroup_gate "${_tgt}" die
   _xmass_rdb_gate die
@@ -25262,6 +25291,10 @@ _xmass_cmd_prep_target() {
          " must be trusted by hand: migration_proxy_trust.sh trust <ip> --csf-only -- xmass" \
          " wires the guest only). Override with _XMASS_SKIP_REVERSE_CHECK=YES."
   fi
+
+  # A finalized proxy as the target holds its panels' PHP alone: the lines
+  # that keep it so go aside before the gates below check and install PHP.
+  _xmass_proxy_php_aside "${_tgt}"
 
   # The target's Solr set mirrors the source's USED set, and it must be
   # settled BEFORE any pass runs on the target: --fix-php below drives a full

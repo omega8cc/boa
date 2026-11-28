@@ -3186,11 +3186,12 @@ _php_legacy_versions_cleanup_cnf() {
 # (_XTRIM_FPM_KEEP) and parks every other one. True, with the set in
 # _PROXY_PHP_KEEP (dotted, as _PHP_MULTI_INSTALL holds it), when the marker
 # names it and the box is no standby and no box a move prepares as one,
-# which serve again. False when the box's own FPM or CLI version is outside
-# the set (the master panel and its cron need both): then nothing here
-# changes what the pass does.
+# which serve again. The box's own FPM and CLI versions are in the set
+# whatever the marker says (the master panel and its cron need both, and a
+# php key or a single-PHP switch may have moved them since the finalize),
+# and in single-PHP mode the set is that version alone.
 _php_proxy_relay_keep() {
-  local _l _v _out=""
+  local _l _v _out="" _add=""
   _PROXY_PHP_KEEP=""
   [ -f "/root/.proxy.cnf" ] && [ ! -L "/root/.proxy.cnf" ] || return 1
   [ ! -e "/root/.standby.cnf" ] && [ ! -e "/root/.standby.prep.cnf" ] || return 1
@@ -3200,12 +3201,20 @@ _php_proxy_relay_keep() {
     _out="${_out} ${_v:0:1}.${_v:1:1}"
   done
   [ -n "${_out}" ] || return 1
-  if [[ " ${_out} " != *" ${_PHP_FPM_VERSION} "* ]] \
-    || [[ " ${_out} " != *" ${_PHP_CLI_VERSION} "* ]]; then
-    _msg "NOTE: /root/.proxy.cnf keeps PHP${_out}, but _PHP_FPM_VERSION=${_PHP_FPM_VERSION} and _PHP_CLI_VERSION=${_PHP_CLI_VERSION}: run xtrim finalize again to keep the versions they name"
-    return 1
+  case "${_PHP_SINGLE_INSTALL}" in
+    8.3|8.4|8.5|8.6)
+      _PROXY_PHP_KEEP="${_PHP_SINGLE_INSTALL}"
+      return 0
+      ;;
+  esac
+  for _v in "${_PHP_FPM_VERSION}" "${_PHP_CLI_VERSION}"; do
+    [[ "${_v}" =~ ^[5-8]\.[0-9]$ ]] || continue
+    [[ " ${_out} ${_add} " == *" ${_v} "* ]] || _add="${_add} ${_v}"
+  done
+  if [ -n "${_add}" ]; then
+    _msg "NOTE: /root/.proxy.cnf keeps PHP${_out}; _PHP_FPM_VERSION=${_PHP_FPM_VERSION} and _PHP_CLI_VERSION=${_PHP_CLI_VERSION} add${_add}: run xtrim finalize again to keep one version"
   fi
-  _PROXY_PHP_KEEP="${_out# }"
+  _PROXY_PHP_KEEP="${_out# }${_add}"
   return 0
 }
 
@@ -3215,10 +3224,11 @@ _php_if_versions_cleanup_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _php_if_versions_cleanup_cnf"
   fi
-  # A finalized relay: the list is the PHP its local panels answer through,
-  # whatever the accounts' control files, a php-min, php-all or php-max key
-  # or the hosted defaults would name, and every other version is parked on
-  # every pass, the cleanup mark or none.
+  # A finalized relay: the list is the PHP its local panels answer through
+  # and the box's own FPM and CLI versions, whatever the accounts' control
+  # files, a php-min, php-all or php-max list or the hosted defaults would
+  # name, and every other version is parked on every pass, the cleanup mark
+  # or none.
   if [ "${_STATUS}" = "UPGRADE" ] && _php_proxy_relay_keep; then
     _msg "INFO: finalized proxy: PHP ${_PROXY_PHP_KEEP} alone, every other version parked"
     _PHP_MULTI_INSTALL="${_PROXY_PHP_KEEP}"
