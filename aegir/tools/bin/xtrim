@@ -2633,6 +2633,11 @@ _finalize_fpm_status() {
 
 _finalize() {
   local _mode="$1" _drop_datadir="$2" _n _nn _panel _p
+  ### Never beside a BOA pass: finalize stops MySQL and parks PHP versions
+  ### that pass may be building or restarting.
+  for _p in boa_run.pid boa_wait.pid octopus_install_run.pid; do
+    [ -e "/run/${_p}" ] && _die "finalize: /run/${_p} present -- a BOA install or upgrade is running; run finalize again once it has ended"
+  done
   ### Only when every real account is shrunk. A panel-only account (its
   ### control panel local, no proxied domain) has nothing to shrink and is
   ### not waited for -- its panel keeps serving through the kept MySQL.
@@ -2695,7 +2700,13 @@ _finalize() {
       _info "[DRY-PLAN] would create /root/.proxy.cnf, naming the PHP kept and the PHP stood down, before the FPM step"
     fi
     _info "[DRY-PLAN] would keep php ${_FPM_KEEP:-none} running with its www pool (the panel front's, the box's command line$( [ -n "${_keep_masters// /}" ] && echo " and the master(s) the local panels answer through")); every later barracuda pass installs that alone"
-    _info "[DRY-PLAN] would stand down and park php ${_FPM_DOWN:-none} (/opt/phpNN to /var/backups/off-phpNN-arch, its init script to /var/backups/initd-phpNN-fpm, as barracuda's php-idle parks it)"
+    if [ -n "${_FPM_DOWN}" ]; then
+      _info "[DRY-PLAN] would stand down and park php ${_FPM_DOWN} (/opt/phpNN to /var/backups/off-phpNN-arch, its init script to /var/backups/initd-phpNN-fpm, as barracuda's php-idle parks it)"
+    else
+      _info "[DRY-PLAN] no other PHP version installed to stand down"
+    fi
+    [ "${_FPM_HELD}" != "${_FPM_DOWN}" ] \
+      && _info "[DRY-PLAN] would name php ${_FPM_HELD} held down in the marker (with those an earlier run parked)"
     for _nn in ${_FPM_DOWN}; do
       _p="$(_finalize_fpm_left "${_nn}")"
       [ -n "${_p}" ] && _info "[DRY-PLAN]   php${_nn} pool.d holds ${_p} (parked with it)"
