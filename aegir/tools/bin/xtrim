@@ -2448,13 +2448,22 @@ _proxy_sql_pool_status() {
 ### binary, the test the PHP watchdog uses) goes in one of the two lists.
 ### $1 the panel front's version, $2 the masters the local panels answer
 ### through and the box's command line. A version holding a panel pool
-### (oN.hm) is kept too: a panel answers through it. Sets _FPM_KEEP and
-### _FPM_DOWN.
+### (oN.hm) is kept too: a panel answers through it. Sets _FPM_KEEP,
+### _FPM_DOWN (installed, to stand down and park now) and _FPM_HELD (those
+### and the versions an earlier run parked, as the marker names them).
 _finalize_fpm_sets() {
   local _v _h _p
   _FPM_KEEP=""
   _FPM_DOWN=""
+  _FPM_HELD=""
   for _v in 86 85 84 83 82 81 80 74 73 72 71 70 56; do
+    if [ -x "/var/backups/off-php${_v}-arch/bin/php" ] && [ ! -x "/opt/php${_v}/bin/php" ]; then
+      case " $1 $2 " in
+        *" ${_v} "*) ;;
+        *) _FPM_HELD="${_FPM_HELD} ${_v}" ;;
+      esac
+      continue
+    fi
     [ -e "/etc/init.d/php${_v}-fpm" ] && [ -x "/opt/php${_v}/bin/php" ] || continue
     _h=""
     for _p in "/opt/php${_v}/etc/pool.d/"*.hm.conf; do
@@ -2467,12 +2476,14 @@ _finalize_fpm_sets() {
           _FPM_KEEP="${_FPM_KEEP} ${_v}"
         else
           _FPM_DOWN="${_FPM_DOWN} ${_v}"
+          _FPM_HELD="${_FPM_HELD} ${_v}"
         fi
         ;;
     esac
   done
   _FPM_KEEP="${_FPM_KEEP# }"
   _FPM_DOWN="${_FPM_DOWN# }"
+  _FPM_HELD="${_FPM_HELD# }"
 }
 
 ### The pool files a stood-down version still holds, by name: what a
@@ -2502,9 +2513,9 @@ _finalize_mark() {
     {
       echo "# PX0 proxy node -- created by xtrim finalize $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
       echo "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\""
-      echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
+      echo "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\""
     } > "${_pc}"
-    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_DOWN:-none}"
+    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_HELD:-none}"
     return 0
   fi
   _t="${_pc}.xtrim.$$"
@@ -2512,15 +2523,34 @@ _finalize_mark() {
   {
     grep -v -e '^_XTRIM_FPM_KEEP=' -e '^_XTRIM_FPM_DOWN=' "${_pc}"
     echo "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\""
-    echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
+    echo "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\""
   } > "${_t}"
   if grep -qx "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\"" "${_t}" \
-    && grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
-    _alrt "finalize: /root/.proxy.cnf already existed -- kept, its PHP lines set; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_DOWN:-none}"
+    && grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
+    _alrt "finalize: /root/.proxy.cnf already existed -- kept, its PHP lines set; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_HELD:-none}"
   else
     rm -f "${_t}"
     _alrt "finalize: /root/.proxy.cnf already existed and its PHP lines could not be set -- the PHP watchdog may start the stood-down masters again, and a barracuda pass may install every version"
   fi
+}
+
+### Stop the PHP-FPM master of version $1 and wait for it to be gone: by
+### the pids found before the stop (an exiting process has no command line
+### left for a name search): force-quit after 10 s, as barracuda's own
+### retirement does, and give up after 15 s.
+_finalize_fpm_stop() {
+  local _pids _p _i _left
+  _pids=$(pgrep -u root -U root -f "^php-fpm: master process.*/opt/php$1/etc/php$1-fpm.conf" 2> /dev/null | tr '\n' ' ')
+  service "php$1-fpm" stop &> /dev/null
+  for _i in $(seq 1 30); do
+    _left=""
+    for _p in ${_pids}; do
+      kill -0 "${_p}" 2> /dev/null && _left=YES && break
+    done
+    [ -z "${_left}" ] && return 0
+    [ "${_i}" = "20" ] && service "php$1-fpm" force-quit &> /dev/null
+    sleep 0.5
+  done
 }
 
 ### FPM: a proxy runs only the PHP its local control panels answer through.
@@ -2561,7 +2591,7 @@ _finalize_fpm() {
   for _v in ${_FPM_DOWN}; do
     # the watchdog's cooldown first, as barracuda's own retirement stamps it
     date +%s > "/run/php${_v}-fpm.cooldown" 2> /dev/null
-    service "php${_v}-fpm" stop &> /dev/null
+    _finalize_fpm_stop "${_v}"
     _o="$(_finalize_fpm_left "${_v}")"
     if pgrep -u root -U root -f "^php-fpm: master process.*/opt/php${_v}/etc/php${_v}-fpm.conf" > /dev/null 2>&1; then
       update-rc.d "php${_v}-fpm" disable &> /dev/null
