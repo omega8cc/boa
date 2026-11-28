@@ -1144,13 +1144,13 @@ _VERSION_REPORT=YES
 ### are not controlled by BOA, so it will
 ### assume that available RAM is the value of
 ### ${_RAM} - ${_RESERVED_RAM} (in MB).
-###
 ### Example for 256MB: _RESERVED_RAM=256
 ###
 ### If not specified, BOA will auto-reserve
 ### 1/4 of RAM to make sure that the system
 ### doesn't experience frequent OOM incidents
 ### when running heavy tasks like backups.
+### So it does when a set value leaves under 1/4.
 ###
 _RESERVED_RAM=0
 
