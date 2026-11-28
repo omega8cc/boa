@@ -274,6 +274,16 @@ _box_going_down() {
   return 1
 }
 
+# The load pause (second.sh) stopped nginx, and its latch holds the heals
+# below off until the load has fallen. A finalized proxy's pause keeps nginx,
+# the relay that is all the box serves, so the latch holds nothing there: a
+# relay that stopped for any other reason is healed on the next pass, as on a
+# box with no load.
+_nginx_load_paused() {
+  [ -e "/root/.proxy.cnf" ] && return 1
+  [ -e "/run/max_load.pid" ] || [ -e "/run/critical_load.pid" ]
+}
+
 # A heal stops nginx and starts it again. With a configuration nginx -t
 # rejects (one broken line in a file root keeps under /data/conf is enough)
 # that start fails, so whatever still serves would be stopped for nothing and
@@ -1414,8 +1424,7 @@ if [ "${_NGX_GAP_UNKNOWN}" = "YES" ]; then
   exit 0
 fi
 
-if [ ! -e "/run/max_load.pid" ] && [ ! -e "/run/critical_load.pid" ] \
-  && ! _sql_mutation_in_flight && ! _box_going_down; then
+if ! _nginx_load_paused && ! _sql_mutation_in_flight && ! _box_going_down; then
   _nginx_if_up_check_fix
   _nginx_bind_check_fix
   _nginx_oom_detection
