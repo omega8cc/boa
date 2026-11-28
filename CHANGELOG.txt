@@ -36,6 +36,13 @@
       failed and the record and the folder stayed. Such a root now holds no
       codebase: only the record goes, and the disk stays as it is.
 
+    * A moved account's own off-site backups stop on its old server once
+      xtrim has shrunk the account there: the backup schedule leaves its
+      entries out with a comment line saying so, and multiback backup
+      refuses them. Until then they ran into the old buckets every cycle,
+      on the emptied copy too. The backups made so far stay there, and the
+      completion notice of a move tells the client so.
+
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
 ### Date: Sat 28 Nov 2026 01:22:48 CET in Warsaw
