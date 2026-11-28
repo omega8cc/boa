@@ -2906,6 +2906,7 @@ _mig_build_backup_block() {
   local _svcs _s _sd _new _old _was _hh _th="${_MIG_TGT_BKHOST}" _lines="" _hand="" _again="" _said="" _head _own
   local _why="because a bucket's name includes the server's name and your account's name"
   local _more="   More about bucket names: https://docs.boa.io/using/backups/mybackup-and-quota#where-your-backups-land-the-bucket-name"
+  local _old_kept="The old server goes on backing up its copy of your account into the old buckets until that copy is removed there, and then stops; every backup made in the old buckets stays there."
   _MIG_BACKUP_BLOCK=""
   ### in the schedule's order: no credentials folder, no entry to judge
   [ -d "${_USR}/static/control/remote_backups/credentials" ] || return 0
@@ -2924,7 +2925,7 @@ _mig_build_backup_block() {
       _head="After the migration your account's own off-site backups (${_svcs// /, }) will run from the new server into buckets named for it, ${_why}. You will be told the new names once the migration is complete."
       echo "INFO: ${_oct}: the start notice names no backup bucket on ${_ip} (its name for a bucket was not read, or the account there is not confirmed); it says the client will be told"
     else
-      _head="Your account's own off-site backups (${_svcs// /, }) now run from the new server into buckets named for it, ${_why}. The new names could not be read when this message was sent: please ask your host's support for them. A provider that does not create buckets automatically (every S3-compatible one) needs its bucket created by hand before a backup can run."
+      _head="Your account's own off-site backups (${_svcs// /, }) now run from the new server into buckets named for it, ${_why}. The new names could not be read when this message was sent: please ask your host's support for them. A provider that does not create buckets automatically (every S3-compatible one) needs its bucket created by hand before a backup can run. ${_old_kept}"
       echo "ALRT: ${_oct}: the completion notice names NO backup bucket on ${_ip} for ${_svcs} (its name for a bucket was not read, or the account there is not confirmed):"
       echo "ALRT: it tells the client to ask support for the names"
     fi
@@ -2984,7 +2985,7 @@ _mig_build_backup_block() {
   if [ "${_ctx}" = "start" ]; then
     _head="After the migration your account's own off-site backups will run from the new server into the buckets named below, ${_why}. You can prepare them now:"
   else
-    _head="Your account's own off-site backups now run from the new server into the buckets named below, ${_why}. The backups made so far stay in the old buckets, and a first run into a new bucket is a full backup."
+    _head="Your account's own off-site backups now run from the new server into the buckets named below, ${_why}. ${_old_kept} A first run into a new bucket is a full backup."
   fi
   _MIG_BACKUP_BLOCK=$'\n\n'"9. Your Own Off-site Backups"$'\n'"   ${_head}"$'\n'"${_lines}${_more}"
   echo "INFO: ${_oct}: the notice names the account's own backup buckets on ${_ip}: ${_said}"
