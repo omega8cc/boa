@@ -1147,10 +1147,10 @@ _VERSION_REPORT=YES
 ### Example for 256MB: _RESERVED_RAM=256
 ###
 ### If not specified, BOA will auto-reserve
-### 1/4 of RAM to make sure that the system
-### doesn't experience frequent OOM incidents
-### when running heavy tasks like backups.
-### So it does when a set value leaves under 1/4.
+### 1/4 of RAM to avoid OOM incidents when
+### running heavy tasks like backups. So it does
+### when a set value leaves less than 1/4 of RAM
+### or 4096 MB, whichever is less.
 ###
 _RESERVED_RAM=0
 

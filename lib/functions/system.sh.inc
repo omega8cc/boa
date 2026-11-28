@@ -1305,8 +1305,8 @@ _php_budget_for_ram() {
     _LBF_SQL=64M
   else
     # Never below 256: the opcache share holds the interned strings buffer
-    # (128 MB from PHP 8.1, see _fix_php_ini_opcache) and the scripts, and
-    # with less no PHP-FPM version starts.
+    # (128 MB from PHP 8.1, see _fix_php_ini_opcache) with room for the
+    # scripts; a negative or too small size stops PHP-FPM at its start.
     _use_low="${_USE}"
     if [ "${_use_low}" -lt 256 ]; then
       _use_low=256
@@ -1825,19 +1825,22 @@ _php_cli_floor_derive() {
 # RAM in MB, as free reports it) and _RESERVED_RAM (the cnf value); sets _RAM
 # (what BOA sizes from), _RESERVED_RAM (what it keeps back) and, when the set
 # value is not used, _RESERVED_RAM_SET and _RESERVED_RAM_WHY, so the Tier-2
-# harness can drive it directly. A set reserve may take up to three quarters
-# of the RAM. One that leaves less, or is not a number of MB, is not used and
-# the quarter rule of 0 applies: a reserve kept from a bigger plan drove every
+# harness can drive it directly. A set reserve is used while it leaves BOA a
+# quarter of the RAM or 4096 MB (BOA's smallest supported server), whichever
+# is less. One that leaves less, or is not a number of MB, is not used and the
+# quarter rule of 0 applies: a reserve kept from a bigger plan drove every
 # budget negative after a resize, the opcache size in every php.ini included,
 # and no PHP-FPM version started.
 _ram_reserve_derive() {
+  local _ram_min
   _RESERVED_RAM_SET=
   _RESERVED_RAM_WHY=
   _RAM_TOTAL="${_RAM_TOTAL//[^0-9]/}"
   [ -z "${_RAM_TOTAL}" ] && _RAM_TOTAL=0
   _RAM_TOTAL=$(( 10#${_RAM_TOTAL} ))
-  if [[ "${_RESERVED_RAM}" =~ ^[0-9]+$ ]]; then
-    _RESERVED_RAM=$(( 10#${_RESERVED_RAM} ))
+  _RESERVED_RAM="${_RESERVED_RAM//[[:space:]]/}"
+  if [[ "${_RESERVED_RAM}" =~ ^0*([0-9]{1,9})$ ]]; then
+    _RESERVED_RAM=$(( 10#${BASH_REMATCH[1]} ))
   else
     if [ -n "${_RESERVED_RAM}" ]; then
       _RESERVED_RAM_SET="${_RESERVED_RAM}"
@@ -1845,11 +1848,15 @@ _ram_reserve_derive() {
     fi
     _RESERVED_RAM=0
   fi
+  _ram_min=$(( _RAM_TOTAL / 4 ))
+  if [ "${_ram_min}" -gt 4096 ]; then
+    _ram_min=4096
+  fi
   if [ "${_RESERVED_RAM}" -gt 0 ] \
     && [ "${_RAM_TOTAL}" -gt 0 ] \
-    && [ $(( _RAM_TOTAL - _RESERVED_RAM )) -lt $(( _RAM_TOTAL / 4 )) ]; then
+    && [ $(( _RAM_TOTAL - _RESERVED_RAM )) -lt "${_ram_min}" ]; then
     _RESERVED_RAM_SET="${_RESERVED_RAM}"
-    _RESERVED_RAM_WHY="leaves less than a quarter of this server's ${_RAM_TOTAL} MB"
+    _RESERVED_RAM_WHY="leaves less than ${_ram_min} MB of this server's ${_RAM_TOTAL} MB"
     _RESERVED_RAM=0
   fi
   if [ "${_RESERVED_RAM}" -eq 0 ]; then
