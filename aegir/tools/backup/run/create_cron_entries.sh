@@ -623,44 +623,52 @@ _generate_backup_schedule() {
     return 1
   fi
 
-  # Add global backups
-  _custom_paths_file="/root/.remote_backups/paths/custom_paths.txt"
-  _GLOBAL_CRED_DIR="/root/.remote_backups/credentials"
-  for _service in aws aws_one_zone aws_standard_ia azure b2 cloudflare do_spaces gcs ibm linode wasabi; do
-    if [ -f "${_GLOBAL_CRED_DIR}/${_service}.txt" ] && ! grep -q "your_" "${_GLOBAL_CRED_DIR}/${_service}.txt"; then
-      echo "${_service} global" >> "${_new}"
-      echo "${_service} data" >> "${_new}"
-      [ -s "${_custom_paths_file}" ] && echo "${_service} custom" >> "${_new}"
-    fi
-  done
+  # A finalized proxy (xtrim's /root/.proxy.cnf) takes no backup, and
+  # multiback, backboa and duobackboa refuse one there too: the schedule
+  # lists no entry, root's own or an account's, and says why
+  if [ -e "/root/.proxy.cnf" ]; then
+    echo "# finalized proxy (/root/.proxy.cnf): no backup runs here" >> "${_new}"
+    echo "Finalized proxy: the backup schedule lists no entry (/root/.proxy.cnf)."
+  else
+    # Add global backups
+    _custom_paths_file="/root/.remote_backups/paths/custom_paths.txt"
+    _GLOBAL_CRED_DIR="/root/.remote_backups/credentials"
+    for _service in aws aws_one_zone aws_standard_ia azure b2 cloudflare do_spaces gcs ibm linode wasabi; do
+      if [ -f "${_GLOBAL_CRED_DIR}/${_service}.txt" ] && ! grep -q "your_" "${_GLOBAL_CRED_DIR}/${_service}.txt"; then
+        echo "${_service} global" >> "${_new}"
+        echo "${_service} data" >> "${_new}"
+        [ -s "${_custom_paths_file}" ] && echo "${_service} custom" >> "${_new}"
+      fi
+    done
 
-  # Add user-specific backups: the credentials hang off static/control,
-  # which the account owns, so they are read only inside the real directory
-  for _user_dir in /data/disk/*; do
-    if [ -d "${_user_dir}" ]; then
-      _user=$(basename "${_user_dir}")
-      _USER_CRED_DIR="/data/disk/${_user}/static/control/remote_backups/credentials"
-      [ -d "${_USER_CRED_DIR}" ] || continue
-      # only from the account's own static/control (_acct_ctrl_own); multiback
-      # refuses a run on another one as well
-      if ! _why=$(_acct_ctrl_own "${_user}"); then
-        echo "Skipping ${_user}: static/control is not the account's own (${_why})."
-        continue
+    # Add user-specific backups: the credentials hang off static/control,
+    # which the account owns, so they are read only inside the real directory
+    for _user_dir in /data/disk/*; do
+      if [ -d "${_user_dir}" ]; then
+        _user=$(basename "${_user_dir}")
+        _USER_CRED_DIR="/data/disk/${_user}/static/control/remote_backups/credentials"
+        [ -d "${_USER_CRED_DIR}" ] || continue
+        # only from the account's own static/control (_acct_ctrl_own); multiback
+        # refuses a run on another one as well
+        if ! _why=$(_acct_ctrl_own "${_user}"); then
+          echo "Skipping ${_user}: static/control is not the account's own (${_why})."
+          continue
+        fi
+        _lines="$(_acct_in_real_dir "${_USER_CRED_DIR}" \
+          _acct_ready_services_here "${_user}")"
+        [ -n "${_lines}" ] || continue
+        # an account xtrim shrank here is left out, and the schedule says so
+        # in a comment line the wrapper skips
+        if _phase=$(_acct_xtrim_shrunk "${_user}"); then
+          _svcs="$(printf '%s\n' "${_lines}" | cut -d' ' -f1 | tr '\n' ' ')"
+          echo "# ${_user}: own backups (${_svcs% }) stopped here, xtrim shrank the account on this server (${_phase})" >> "${_new}"
+          echo "Skipping ${_user}: xtrim shrank the account on this server (${_phase}); its own backups (${_svcs% }) stopped here."
+          continue
+        fi
+        printf '%s\n' "${_lines}" >> "${_new}"
       fi
-      _lines="$(_acct_in_real_dir "${_USER_CRED_DIR}" \
-        _acct_ready_services_here "${_user}")"
-      [ -n "${_lines}" ] || continue
-      # an account xtrim shrank here is left out, and the schedule says so
-      # in a comment line the wrapper skips
-      if _phase=$(_acct_xtrim_shrunk "${_user}"); then
-        _svcs="$(printf '%s\n' "${_lines}" | cut -d' ' -f1 | tr '\n' ' ')"
-        echo "# ${_user}: own backups (${_svcs% }) stopped here, xtrim shrank the account on this server (${_phase})" >> "${_new}"
-        echo "Skipping ${_user}: xtrim shrank the account on this server (${_phase}); its own backups (${_svcs% }) stopped here."
-        continue
-      fi
-      printf '%s\n' "${_lines}" >> "${_new}"
-    fi
-  done
+    done
+  fi
 
   chmod 0644 "${_new}" 2> /dev/null
   if ! mv -f "${_new}" "${_SCHEDULE_FILE}"; then
