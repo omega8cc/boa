@@ -52,14 +52,14 @@
       and running finalize again heals a server finalized earlier.
 
     * Memory tuning: a _RESERVED_RAM in /root/.barracuda.cnf that leaves BOA
-      less than a quarter of the RAM, as one kept from a bigger plan does
-      once the server is resized, is no longer used. A barracuda pass wrote
-      a negative opcache size into every php.ini there, so no PHP-FPM
-      version started, and set MySQL's buffer pool to 64M. The pass now
-      reserves its own quarter, as with 0, and says so in an ALRT line; a
-      value that is not a number of MB is read the same way. Below the
-      smallest tier the PHP budgets never go under 256 MB, and memorytuner
-      sizes on the same basis.
+      less than a quarter of the RAM or 4096 MB, whichever is less, as one
+      kept from a bigger plan does once the server is resized, is no longer
+      used. A barracuda pass wrote a negative opcache size into every
+      php.ini there, so no PHP-FPM version started, and set MySQL's buffer
+      pool to 64M. The pass now reserves its own quarter, as with 0, and
+      says so in an ALRT line; a value that is not a number of MB is read
+      the same way. The smallest tier's PHP budgets are at least 256 MB, and
+      memorytuner sizes on the same basis.
 
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
