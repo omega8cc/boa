@@ -3189,7 +3189,9 @@ _php_legacy_versions_cleanup_cnf() {
 # which serve again. The box's own FPM and CLI versions are in the set
 # whatever the marker says (the master panel and its cron need both, and a
 # php key or a single-PHP switch may have moved them since the finalize),
-# and in single-PHP mode the set is that version alone.
+# and in single-PHP mode the set is that version alone once it is installed
+# (until a pass has built it, the set keeps it beside the others, so nothing
+# running is parked before its successor exists).
 _php_proxy_relay_keep() {
   local _l _v _out="" _add=""
   _PROXY_PHP_KEEP=""
@@ -3203,7 +3205,12 @@ _php_proxy_relay_keep() {
   [ -n "${_out}" ] || return 1
   case "${_PHP_SINGLE_INSTALL}" in
     8.3|8.4|8.5|8.6)
-      _PROXY_PHP_KEEP="${_PHP_SINGLE_INSTALL}"
+      if [ -x "/opt/php${_PHP_SINGLE_INSTALL//./}/bin/php" ]; then
+        _PROXY_PHP_KEEP="${_PHP_SINGLE_INSTALL}"
+      else
+        [[ " ${_out} " == *" ${_PHP_SINGLE_INSTALL} "* ]] || _out="${_out} ${_PHP_SINGLE_INSTALL}"
+        _PROXY_PHP_KEEP="${_out# }"
+      fi
       return 0
       ;;
   esac
@@ -3212,7 +3219,7 @@ _php_proxy_relay_keep() {
     [[ " ${_out} ${_add} " == *" ${_v} "* ]] || _add="${_add} ${_v}"
   done
   if [ -n "${_add}" ]; then
-    _msg "NOTE: /root/.proxy.cnf keeps PHP${_out}; _PHP_FPM_VERSION=${_PHP_FPM_VERSION} and _PHP_CLI_VERSION=${_PHP_CLI_VERSION} add${_add}: run xtrim finalize again to keep one version"
+    _msg "NOTE: /root/.proxy.cnf keeps PHP${_out}; _PHP_FPM_VERSION=${_PHP_FPM_VERSION} and _PHP_CLI_VERSION=${_PHP_CLI_VERSION} add${_add}: give both the same version, then run xtrim finalize again to keep one"
   fi
   _PROXY_PHP_KEEP="${_out# }${_add}"
   return 0

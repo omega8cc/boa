@@ -17157,6 +17157,33 @@ _xmass_restore_target_finish() {
 # $8 the active this box replicated from.
 # Each step finds what a stopped run left and takes it from there, so a run
 # again from the record repeats none of them wrongly.
+### restore-target on a finalized proxy a move was to make serve: the PHP
+### lines the move set aside go back into /root/.proxy.cnf, written whole to
+### a new file and checked before it replaces the marker, so its passes keep
+### its panels' PHP alone again. Called while the standby marks still stand,
+### so a run stopped before it does this again when run again.
+_xmass_proxy_php_back() {
+  local _m=/root/.proxy.cnf _a=/root/.proxy.cnf.xmass-php
+  [ -f "${_m}" ] && [ ! -L "${_m}" ] && [ -f "${_a}" ] && [ ! -L "${_a}" ] && [ -s "${_a}" ] || return 0
+  if ! grep -q '^_XTRIM_FPM_' "${_m}"; then
+    rm -f "${_m}.xmass-back"
+    if cat "${_m}" "${_a}" > "${_m}.xmass-back" \
+      && [ "$(grep '^_XTRIM_FPM_' "${_m}.xmass-back")" = "$(grep '^_XTRIM_FPM_' "${_a}")" ]; then
+      mv -f -T "${_m}.xmass-back" "${_m}"
+    fi
+    rm -f "${_m}.xmass-back"
+  fi
+  if [ "$(grep '^_XTRIM_FPM_' "${_m}")" = "$(grep '^_XTRIM_FPM_' "${_a}")" ]; then
+    rm -f "${_a}"
+    _info "the PHP lines of ${_m} are back: this finalized proxy keeps its panels' PHP alone again from its next barracuda pass"
+  elif grep -q '^_XTRIM_FPM_' "${_m}"; then
+    rm -f "${_a}"
+    _info "${_m} holds PHP lines a finalize wrote since; the ones the move set aside are dropped"
+  else
+    _alrt "could not put the PHP lines of ${_a} back into ${_m}: run xtrim finalize, then xtrim finalize --live"
+  fi
+}
+
 _xmass_restore_target_swap() {
   local _stamp="$1" _pre="$2" _at="$3" _keep="$4" _known="$5" _ts _cnf _d _inc_dir _p _f
   # the folder itself: /var/lib/mysql, or the one a link there names
@@ -17211,6 +17238,9 @@ _xmass_restore_target_swap() {
     fi
   done
   _xmass_restore_drop_a2b_holds
+  # a finalized proxy this move was to make serve gets its PHP lines back
+  # while the marks still stand
+  _xmass_proxy_php_back
   # The web and FTPS "was held" breadcrumbs go with the marker: this box is
   # being handed back as a normal box, and the watchdog reads them whenever
   # the marker is absent. The DROP chain goes FIRST, in the same step: the
@@ -17227,15 +17257,6 @@ _xmass_restore_target_swap() {
   # above and the rm would have recreated the chain and re-touched the key
   # the rm then took. After the rm nothing can assert, so this one is final.
   bash -c "${_XMASS_FW_WEB_RELEASE}"
-  # A finalized proxy this move was to make serve: the PHP lines the move set
-  # aside go back, so its passes keep its panels' PHP alone again.
-  if [ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] && [ -s /root/.proxy.cnf.xmass-php ] \
-    && ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf; then
-    if cat /root/.proxy.cnf.xmass-php >> /root/.proxy.cnf; then
-      rm -f /root/.proxy.cnf.xmass-php
-      _info "the PHP lines of /root/.proxy.cnf are back: this finalized proxy keeps its panels' PHP alone again from its next barracuda pass"
-    fi
-  fi
   _xmass_restore_target_finish "${_stamp}" "${_pre}" "${6:-}" "${7:-}" "${8:-}"
 }
 
@@ -19582,12 +19603,14 @@ _xmass_prep_mark_put() {
 ### php-idle and the PHP watchdog follow there, while its sites need their
 ### own. So those lines are set aside on the target $1, in
 ### /root/.proxy.cnf.xmass-php, before the gates that check and install its
-### PHP; restore-target puts them back, a promotion leaves them aside. A
-### marker with no kept set (an older finalize's) is left as it is.
+### PHP, an older finalize's held line too (its sites' masters would stay
+### held down once the box serves); restore-target puts them back, a
+### promotion leaves them aside. A set-aside file found while no move holds
+### the box (no standby or preparation mark) is an earlier move's, and goes.
 _xmass_proxy_php_aside() {
   local _r
   _r=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${1}" \
-    "[ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] && grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf || { echo NONE; exit 0; }; ( umask 077; grep '^_XTRIM_FPM_' /root/.proxy.cnf > /root/.proxy.cnf.xmass-php.new ) && mv -f /root/.proxy.cnf.xmass-php.new /root/.proxy.cnf.xmass-php && sed -i '/^_XTRIM_FPM_/d' /root/.proxy.cnf && ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf && echo ASIDE || echo FAILED" 2> /dev/null)
+    "[ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] || { echo NONE; exit 0; }; [ ! -L /root/.proxy.cnf.xmass-php ] && [ ! -L /root/.proxy.cnf.xmass-php.new ] || { echo FAILED; exit 0; }; if ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf; then [ -e /root/.standby.cnf ] || [ -e /root/.standby.prep.cnf ] || rm -f /root/.proxy.cnf.xmass-php; echo NONE; exit 0; fi; rm -f /root/.proxy.cnf.xmass-php.new; ( umask 077; grep '^_XTRIM_FPM_' /root/.proxy.cnf > /root/.proxy.cnf.xmass-php.new ) && mv -f -T /root/.proxy.cnf.xmass-php.new /root/.proxy.cnf.xmass-php && sed -i '/^_XTRIM_FPM_/d' /root/.proxy.cnf && ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf && echo ASIDE || echo FAILED" 2> /dev/null)
   case "${_r}" in
     NONE) ;;
     ASIDE)

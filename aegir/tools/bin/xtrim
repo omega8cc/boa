@@ -2633,7 +2633,7 @@ _finalize_fpm_status() {
     _l="$(grep -m1 '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
     echo "box: PHP kept: ${_k:-none}; PHP-FPM held down: ${_l:-none}"
   elif [ -s "/root/.proxy.cnf.xmass-php" ]; then
-    echo "box: the marker's PHP lines are set aside in /root/.proxy.cnf.xmass-php while a move makes this box serve again: xmass restore-target puts them back (or xtrim finalize --live writes them again), a promotion leaves them aside"
+    echo "box: the marker's PHP lines are set aside in /root/.proxy.cnf.xmass-php by a move onto this box, which keeps every version its sites need: xmass restore-target puts them back when the move is undone; once the box only relays again, xtrim finalize, then xtrim finalize --live, writes them anew"
   elif [ -e "/root/.standby.cnf" ] || [ -e "/root/.standby.prep.cnf" ]; then
     echo "box: a move's standby (or a box a move prepares as one): every PHP version its sites need is installed here"
   else
@@ -2642,7 +2642,7 @@ _finalize_fpm_status() {
 }
 
 _finalize() {
-  local _mode="$1" _drop_datadir="$2" _n _nn _panel _p
+  local _mode="$1" _drop_datadir="$2" _n _nn _panel _p _pp
   ### Never beside a BOA pass: finalize stops MySQL and parks PHP versions
   ### that pass may be building or restarting.
   for _p in boa_run.pid boa_wait.pid octopus_install_run.pid; do
@@ -2651,7 +2651,7 @@ _finalize() {
   ### Nor on a move's standby, or a box a move prepares as one: it is to
   ### serve, and finalize would park the PHP its sites need.
   for _p in /root/.standby.cnf /root/.standby.prep.cnf; do
-    [ -e "${_p}" ] && _die "finalize: ${_p} present -- this box is a move's standby, or a move prepares it as one: finalize would park the PHP it is to serve with"
+    [ -e "${_p}" ] && _die "finalize: ${_p} present -- this box is a move's standby, or a move prepares it as one: finalize would park the PHP it is to serve with (a preparation given up leaves its mark: remove it first)"
   done
   ### Only when every real account is shrunk. A panel-only account (its
   ### control panel local, no proxied domain) has nothing to shrink and is
@@ -2700,6 +2700,8 @@ _finalize() {
   _cli=$(grep -m1 '^_PHP_CLI_VERSION=' /root/.barracuda.cnf 2>/dev/null | cut -d= -f2 | tr -d -c 0-9)
   [ -n "${_cli}" ] && [ -x "/opt/php${_cli}/bin/php" ] || _cli="${_panel}"
   _finalize_fpm_sets "${_panel}" "${_keep_masters} ${_cli}"
+  [ -n "${_FPM_KEEP}" ] \
+    || _die "finalize: no installed PHP version would be kept (the panel front's _PHP_FPM_VERSION names ${_panel}, the command line's ${_cli}): install it, or name an installed version there, then run finalize again"
   if [ "${_mode}" != "LIVE" ]; then
     _info "[DRY-PLAN] would remove shared codebases /data/all"
     if [ -n "${_keep_sql}" ]; then
@@ -2786,7 +2788,15 @@ _finalize() {
     _alrt "finalize: the PHP watchdog's lock was not taken within 300s -- a round still running may start a stood-down master again: run xtrim finalize, then xtrim finalize --live, once more"
   fi
   _finalize_mark
-  _finalize_fpm
+  ### a pass started since the check above may be building or restarting
+  ### the versions this step parks: they stay held by the marker, unparked
+  _pp=""
+  for _p in boa_run.pid boa_wait.pid octopus_install_run.pid; do
+    [ -e "/run/${_p}" ] && _pp="${_p}"
+  done
+  [ -z "${_pp}" ] && _finalize_fpm
+  [ -n "${_pp}" ] \
+    && _alrt "finalize: /run/${_pp} appeared during the run -- a BOA pass started, so no PHP version was parked (the marker holds them down): run xtrim finalize, then xtrim finalize --live, once it has ended"
   _p="$(echo ${_FPM_KEEP} | wc -w | tr -d ' ')"
   [ "${_p}" -gt 1 ] \
     && _alrt "finalize: the local panels and the command line need ${_p} PHP versions here (${_FPM_KEEP}): a proxy keeps one when the panels, their pools and _PHP_CLI_VERSION all name the same version"
