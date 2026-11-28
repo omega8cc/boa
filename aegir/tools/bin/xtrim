@@ -2443,20 +2443,32 @@ _proxy_sql_pool_status() {
   fi
 }
 
-### The PHP-FPM versions a finalized proxy keeps running and those finalize
-### stands down: every installed version (its init script and its PHP
+### The PHP versions a finalized proxy keeps and those finalize stands down
+### and parks: every installed version (its init script and its PHP
 ### binary, the test the PHP watchdog uses) goes in one of the two lists.
 ### $1 the panel front's version, $2 the masters the local panels answer
-### through. Sets _FPM_KEEP and _FPM_DOWN.
+### through and the box's command line. A version holding a panel pool
+### (oN.hm) is kept too: a panel answers through it. Sets _FPM_KEEP and
+### _FPM_DOWN.
 _finalize_fpm_sets() {
-  local _v
+  local _v _h _p
   _FPM_KEEP=""
   _FPM_DOWN=""
   for _v in 86 85 84 83 82 81 80 74 73 72 71 70 56; do
     [ -e "/etc/init.d/php${_v}-fpm" ] && [ -x "/opt/php${_v}/bin/php" ] || continue
+    _h=""
+    for _p in "/opt/php${_v}/etc/pool.d/"*.hm.conf; do
+      [ -e "${_p}" ] && _h=YES && break
+    done
     case " $1 $2 " in
       *" ${_v} "*) _FPM_KEEP="${_FPM_KEEP} ${_v}" ;;
-      *) _FPM_DOWN="${_FPM_DOWN} ${_v}" ;;
+      *)
+        if [ -n "${_h}" ]; then
+          _FPM_KEEP="${_FPM_KEEP} ${_v}"
+        else
+          _FPM_DOWN="${_FPM_DOWN} ${_v}"
+        fi
+        ;;
     esac
   done
   _FPM_KEEP="${_FPM_KEEP# }"
@@ -2478,47 +2490,58 @@ _finalize_fpm_left() {
   echo "${_o# }"
 }
 
-### /root/.proxy.cnf marks the box a finalized proxy and names the PHP-FPM
-### versions finalize stood down (_XTRIM_FPM_DOWN): the PHP watchdog never
-### starts one of them on a relay. Created here, or in a marker already
-### there only that line is set, the rest left as found.
+### /root/.proxy.cnf marks the box a finalized proxy and names its PHP: the
+### versions kept (_XTRIM_FPM_KEEP), the only ones every later barracuda
+### pass installs there, and those finalize stood down and parked
+### (_XTRIM_FPM_DOWN), which the PHP watchdog never starts on a relay.
+### Created here, or in a marker already there only those two lines are
+### set, the rest left as found.
 _finalize_mark() {
   local _pc="/root/.proxy.cnf" _t
   if [ ! -e "${_pc}" ]; then
     {
       echo "# PX0 proxy node -- created by xtrim finalize $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+      echo "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\""
       echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
     } > "${_pc}"
-    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP-FPM held down: ${_FPM_DOWN:-none}"
+    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_DOWN:-none}"
     return 0
   fi
   _t="${_pc}.xtrim.$$"
   rm -f "${_t}"
   {
-    grep -v '^_XTRIM_FPM_DOWN=' "${_pc}"
+    grep -v -e '^_XTRIM_FPM_KEEP=' -e '^_XTRIM_FPM_DOWN=' "${_pc}"
+    echo "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\""
     echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
   } > "${_t}"
-  if grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
-    _alrt "finalize: /root/.proxy.cnf already existed -- kept, its stood-down PHP-FPM line set; PHP-FPM held down: ${_FPM_DOWN:-none}"
+  if grep -qx "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\"" "${_t}" \
+    && grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
+    _alrt "finalize: /root/.proxy.cnf already existed -- kept, its PHP lines set; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_DOWN:-none}"
   else
     rm -f "${_t}"
-    _alrt "finalize: /root/.proxy.cnf already existed and its PHP-FPM line could not be set -- the PHP watchdog may start the stood-down masters again"
+    _alrt "finalize: /root/.proxy.cnf already existed and its PHP lines could not be set -- the PHP watchdog may start the stood-down masters again, and a barracuda pass may install every version"
   fi
 }
 
-### FPM: the panel front's master and every master a local panel answers
-### through keep running, each with its www pool: the PHP watchdog judges a
-### master by its www socket, so a kept master without one is restarted
-### every round. Every other installed master is stopped and disabled, its
-### www pool quarantined. The marker names it, so the watchdog never starts
-### it again, whatever its pool.d still holds: a panel-only account keeps a
-### pool in every version, and a barracuda pass puts every www pool back.
-### The www pool of a version that is not installed is quarantined too.
-### A kept master with no www pool (an older finalize moved it away) is
-### named, never given one back here: the pool's group line follows the
-### master's web group, which only barracuda's own writer applies.
+### FPM: a proxy runs only the PHP its local control panels answer through.
+### The panel front's master and every master a local panel answers through
+### keep running, each with its www pool: the PHP watchdog judges a master
+### by its www socket, so a kept master without one is restarted every
+### round. Every other installed version is stopped and parked as
+### barracuda's php-idle parks it (lib/functions/php.sh.inc,
+### _php_not_used_disable: its boot links removed, the init script to
+### /var/backups/initd-phpNN-fpm, /opt/phpNN to /var/backups/off-phpNN-arch,
+### a panel-only account's pools in that version with it), so nothing that
+### starts, reloads or writes pools for an installed version sees it, and
+### "barracuda php-idle enable" brings it back once the box is no proxy.
+### The marker names both lists: the watchdog never starts a stood-down
+### version, and every barracuda pass installs the kept ones alone. A www
+### pool of a version that is not installed is quarantined. A kept master
+### with no www pool (an older finalize moved it away) is named, never given
+### one back here: the pool's group line follows the master's web group,
+### which only barracuda's own writer applies.
 _finalize_fpm() {
-  local _q="${_XTRIM_BASE}/finalize/pools" _p _v _o
+  local _q="${_XTRIM_BASE}/finalize/pools" _p _v _o _b="/var/backups"
   mkdir -p "${_q}"
   for _v in ${_FPM_KEEP}; do
     if [ -e "/opt/php${_v}/etc/pool.d/www${_v}.conf" ]; then
@@ -2536,28 +2559,45 @@ _finalize_fpm() {
     mv -f "${_p}" "${_q}/"
   done
   for _v in ${_FPM_DOWN}; do
+    # the watchdog's cooldown first, as barracuda's own retirement stamps it
+    date +%s > "/run/php${_v}-fpm.cooldown" 2> /dev/null
     service "php${_v}-fpm" stop &> /dev/null
-    update-rc.d "php${_v}-fpm" disable &> /dev/null
     _o="$(_finalize_fpm_left "${_v}")"
     if pgrep -u root -U root -f "^php-fpm: master process.*/opt/php${_v}/etc/php${_v}-fpm.conf" > /dev/null 2>&1; then
-      _alrt "finalize: php${_v}-fpm did not stop -- stop it by hand (service php${_v}-fpm stop); the watchdog will not start it again"
+      update-rc.d "php${_v}-fpm" disable &> /dev/null
+      _alrt "finalize: php${_v}-fpm did not stop, so it is not parked -- stop it by hand (service php${_v}-fpm stop), then run xtrim finalize again; the watchdog will not start it again"
+      continue
+    fi
+    update-rc.d -f "php${_v}-fpm" remove &> /dev/null
+    rm -f "${_b}/initd-php${_v}-fpm"
+    mv -f "/etc/init.d/php${_v}-fpm" "${_b}/initd-php${_v}-fpm"
+    rm -rf "${_b}/off-php${_v}-arch"
+    if mv -f "/opt/php${_v}" "${_b}/off-php${_v}-arch"; then
+      _info "finalize: php${_v} stood down and parked (/opt/php${_v} in ${_b}/off-php${_v}-arch, its init script ${_b}/initd-php${_v}-fpm)${_o:+; its pool.d went with it: ${_o}}"
     else
-      _info "finalize: php${_v}-fpm stood down (www${_v} pool quarantined)${_o:+; never started on what its pool.d still holds: ${_o}}"
+      _alrt "finalize: php${_v}-fpm stood down, but /opt/php${_v} could not be moved to ${_b}/off-php${_v}-arch -- the watchdog will not start it; run xtrim finalize again"
     fi
   done
+  # autoupboa writes its barracuda lines into /etc/crontab once a release, a
+  # php key in them on a box finalized since: its own marks go, as it lets
+  # them go itself, so its next run writes them again with none
+  rm -f /var/log/boa/.etc_crontab_update_dev_ctrl*.pid /var/log/boa/.etc_crontab_update_prod_ctrl*.pid
+  _info "finalize: autoupboa writes its barracuda lines again on its next run, with no php key on a proxy"
 }
 
-### One line for status on a finalized proxy: the PHP-FPM versions the
-### watchdog leaves down, or that the marker names none (a box finalized by
-### an older xtrim, where the watchdog starts every installed version).
+### One line for status on a finalized proxy: the PHP it keeps and the
+### versions it holds down, or that the marker names no kept PHP (a box
+### finalized by an older xtrim, where every barracuda pass installs and
+### starts every version again).
 _finalize_fpm_status() {
-  local _l
+  local _k _l
   [ -e "/root/.proxy.cnf" ] || return 0
-  if grep -q '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null; then
+  if grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null; then
+    _k="$(grep -m1 '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
     _l="$(grep -m1 '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
-    echo "box: PHP-FPM held down by the watchdog: ${_l:-none}"
+    echo "box: PHP kept: ${_k:-none}; PHP-FPM held down: ${_l:-none}"
   else
-    echo "box: the marker names no stood-down PHP-FPM version, so the PHP watchdog starts every installed one again: run xtrim finalize, then xtrim finalize --live"
+    echo "box: the marker names no kept PHP, so every barracuda pass installs and starts every version again: run xtrim finalize, then xtrim finalize --live"
   fi
 }
 
@@ -2604,7 +2644,12 @@ _finalize() {
   if [ -n "${_keep_sql}" ] && [ "${_drop_datadir}" = "YES" ]; then
     _die "finalize: --drop-datadir refused -- local control panel(s) keep their databases here:${_keep_sql}"
   fi
-  _finalize_fpm_sets "${_panel}" "${_keep_masters}"
+  ### The box's PHP command line stays too: the master panel's cron
+  ### dispatches through it every minute.
+  local _cli
+  _cli=$(grep -m1 '^_PHP_CLI_VERSION=' /root/.barracuda.cnf 2>/dev/null | cut -d= -f2 | tr -d -c 0-9)
+  [ -n "${_cli}" ] && [ -x "/opt/php${_cli}/bin/php" ] || _cli="${_panel}"
+  _finalize_fpm_sets "${_panel}" "${_keep_masters} ${_cli}"
   if [ "${_mode}" != "LIVE" ]; then
     _info "[DRY-PLAN] would remove shared codebases /data/all"
     if [ -n "${_keep_sql}" ]; then
@@ -2615,16 +2660,19 @@ _finalize() {
     fi
     _info "[DRY-PLAN] would stop + disable solr9/solr7/jetty9"
     if [ -e "/root/.proxy.cnf" ]; then
-      _info "[DRY-PLAN] would keep /root/.proxy.cnf as found and set its stood-down PHP-FPM line, before the FPM step"
+      _info "[DRY-PLAN] would keep /root/.proxy.cnf as found and set its PHP lines, before the FPM step"
     else
-      _info "[DRY-PLAN] would create /root/.proxy.cnf, naming the stood-down PHP-FPM versions, before the FPM step"
+      _info "[DRY-PLAN] would create /root/.proxy.cnf, naming the PHP kept and the PHP stood down, before the FPM step"
     fi
-    _info "[DRY-PLAN] would keep php-fpm ${_FPM_KEEP:-none} running with its www pool (the panel front's$( [ -n "${_keep_masters// /}" ] && echo " and the master(s) the local panels answer through"))"
-    _info "[DRY-PLAN] would stand down php-fpm ${_FPM_DOWN:-none}: www pool quarantined, master stopped + disabled, never started again by the PHP watchdog"
+    _info "[DRY-PLAN] would keep php ${_FPM_KEEP:-none} running with its www pool (the panel front's, the box's command line$( [ -n "${_keep_masters// /}" ] && echo " and the master(s) the local panels answer through")); every later barracuda pass installs that alone"
+    _info "[DRY-PLAN] would stand down and park php ${_FPM_DOWN:-none} (/opt/phpNN to /var/backups/off-phpNN-arch, its init script to /var/backups/initd-phpNN-fpm, as barracuda's php-idle parks it)"
     for _nn in ${_FPM_DOWN}; do
       _p="$(_finalize_fpm_left "${_nn}")"
-      [ -n "${_p}" ] && _info "[DRY-PLAN]   php${_nn} pool.d keeps ${_p} (the master is not started on it)"
+      [ -n "${_p}" ] && _info "[DRY-PLAN]   php${_nn} pool.d holds ${_p} (parked with it)"
     done
+    _p="$(echo ${_FPM_KEEP} | wc -w | tr -d ' ')"
+    [ "${_p}" -gt 1 ] \
+      && _alrt "[DRY-PLAN] the local panels and the command line need ${_p} PHP versions here (${_FPM_KEEP}): a proxy keeps one when the panels, their pools and _PHP_CLI_VERSION all name the same version"
     for _nn in ${_FPM_KEEP}; do
       [ -e "/opt/php${_nn}/etc/pool.d/www${_nn}.conf" ] \
         || _alrt "[DRY-PLAN] php${_nn}-fpm is kept with no www${_nn} pool (an older finalize moved it away): the PHP watchdog restarts it every round until a barracuda pass writes the pool again"
@@ -2683,6 +2731,9 @@ _finalize() {
   fi
   _finalize_mark
   _finalize_fpm
+  _p="$(echo ${_FPM_KEEP} | wc -w | tr -d ' ')"
+  [ "${_p}" -gt 1 ] \
+    && _alrt "finalize: the local panels and the command line need ${_p} PHP versions here (${_FPM_KEEP}): a proxy keeps one when the panels, their pools and _PHP_CLI_VERSION all name the same version"
   if [ -n "${_wfd}" ]; then
     flock -u "${_wfd}" 2> /dev/null
     exec {_wfd}>&-

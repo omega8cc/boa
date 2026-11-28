@@ -3181,10 +3181,60 @@ _php_legacy_versions_cleanup_cnf() {
 }
 
 #
+# A finalized relay runs only the PHP its local control panels answer
+# through: xtrim finalize names those versions in /root/.proxy.cnf
+# (_XTRIM_FPM_KEEP) and parks every other one. True, with the set in
+# _PROXY_PHP_KEEP (dotted, as _PHP_MULTI_INSTALL holds it), when the marker
+# names it and the box is no standby and no box a move prepares as one,
+# which serve again. False when the box's own FPM or CLI version is outside
+# the set (the master panel and its cron need both): then nothing here
+# changes what the pass does.
+_php_proxy_relay_keep() {
+  local _l _v _out=""
+  _PROXY_PHP_KEEP=""
+  [ -f "/root/.proxy.cnf" ] && [ ! -L "/root/.proxy.cnf" ] || return 1
+  [ ! -e "/root/.standby.cnf" ] && [ ! -e "/root/.standby.prep.cnf" ] || return 1
+  _l=$(grep -m1 '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -c '0-9' ' ')
+  for _v in ${_l}; do
+    [[ "${_v}" =~ ^[5-8][0-9]$ ]] || continue
+    _out="${_out} ${_v:0:1}.${_v:1:1}"
+  done
+  [ -n "${_out}" ] || return 1
+  if [[ " ${_out} " != *" ${_PHP_FPM_VERSION} "* ]] \
+    || [[ " ${_out} " != *" ${_PHP_CLI_VERSION} "* ]]; then
+    _msg "NOTE: /root/.proxy.cnf keeps PHP${_out}, but _PHP_FPM_VERSION=${_PHP_FPM_VERSION} and _PHP_CLI_VERSION=${_PHP_CLI_VERSION}: run xtrim finalize again to keep the versions they name"
+    return 1
+  fi
+  _PROXY_PHP_KEEP="${_out# }"
+  return 0
+}
+
+#
 # Cleanup for PHP versions list.
 _php_if_versions_cleanup_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _php_if_versions_cleanup_cnf"
+  fi
+  # A finalized relay: the list is the PHP its local panels answer through,
+  # whatever the accounts' control files, a php-min, php-all or php-max key
+  # or the hosted defaults would name, and every other version is parked on
+  # every pass, the cleanup mark or none.
+  if [ "${_STATUS}" = "UPGRADE" ] && _php_proxy_relay_keep; then
+    _msg "INFO: finalized proxy: PHP ${_PROXY_PHP_KEEP} alone, every other version parked"
+    _PHP_MULTI_INSTALL="${_PROXY_PHP_KEEP}"
+    _php_multi_uniq
+    export _PHP_MULTI_INSTALL="${_PHP_MULTI_INSTALL}"
+    sed -i "s/^_PHP_MULTI_INSTALL.*//g" ${_barCnf}
+    wait
+    sed -i "s/^_PHP_ORIG_MULTI.*//g" ${_barCnf}
+    wait
+    sed -i "/^$/d" ${_barCnf}
+    wait
+    echo "_PHP_MULTI_INSTALL=\"${_PHP_MULTI_INSTALL}\"" >> ${_barCnf}
+    _PHP_MULTI_OPTIM="${_PHP_MULTI_INSTALL}"
+    export _PHP_MULTI_OPTIM="${_PHP_MULTI_OPTIM}"
+    _php_not_used_disable
+    return 0
   fi
   # the PHP choices below are read only from control folders the accounts own
   _acct_ctrl_judge_all
@@ -10922,7 +10972,14 @@ _if_php_idle_on_off() {
     echo $$ > /run/boa_php_idle_quiesce.pid
     pkill -9 -f '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)'
     sleep 5
-    _php_not_used_enable_again
+    # a finalized relay keeps its panels' PHP alone: nothing parked comes
+    # back there until its marker names no kept PHP
+    if _php_proxy_relay_keep; then
+      _msg "NOTE: this finalized proxy keeps PHP ${_PROXY_PHP_KEEP} alone, so php-idle enable brings no parked version back: remove the _XTRIM_FPM_ lines of /root/.proxy.cnf first"
+      _php_if_versions_cleanup_cnf
+    else
+      _php_not_used_enable_again
+    fi
     sed -i "s/^_PHP_IDLE.*//g" ${_barCnf}
     wait
     rm -f /run/boa_php_idle_quiesce.pid
