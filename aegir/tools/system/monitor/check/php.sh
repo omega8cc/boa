@@ -592,6 +592,29 @@ _fpm_fastcgi_temp() {
   fi
 }
 
+# On a finalized relay /root/.proxy.cnf names the PHP-FPM versions xtrim
+# finalize stood down (_XTRIM_FPM_DOWN), and none of them is started here.
+# Their pool.d may still hold a pool -- a panel-only account keeps one in
+# every version, and a barracuda pass puts every www pool back -- and a
+# master started on it without its www socket was restarted every round.
+# Not on a standby, which a failback serves from, and never the version of
+# the panel front or of the panel pool.
+_fpm_held_read() {
+  local _v
+  _FPM_HELD=""
+  [ -f "/root/.proxy.cnf" ] && [ ! -e "/root/.standby.cnf" ] || return 0
+  for _v in $(grep -m1 '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null \
+    | cut -d= -f2- | tr -c '0-9' ' '); do
+    [[ "${_v}" =~ ^[0-9]{2}$ ]] || continue
+    [ "${_v}" = "${_PHP_FPM_VERSION//[^0-9]/}" ] && continue
+    [ "${_v}" = "${_HM_FPM_VERSION//[^0-9]/}" ] && continue
+    _FPM_HELD="${_FPM_HELD} ${_v}"
+  done
+}
+_fpm_held() {
+  [[ " ${_FPM_HELD} " == *" ${1} "* ]]
+}
+
 _fpm_health_ok() {
   # ${1} = version: its master, its www socket and its pid file are all there.
   # With _FPM_MASTERS_SET, the master is looked for, by the same pattern, in
@@ -1012,6 +1035,7 @@ _fpm_listen_conflict_detection() {
         mv -f /var/log/php/php*-fpm-error.log /var/backups/php-logs/${_NOW}/ &> /dev/null
         _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
         for e in ${_PHP_V}; do
+          _fpm_held "${e}" && continue
           if [ ! -S "/run/www${e}.fpm.socket" ]; then
             _thisErrLog="$(date) FPM listen conflict for php${e}, restarting"
             echo ${_thisErrLog} >> ${_pthOml}
@@ -1035,6 +1059,7 @@ _fpm_sockets_healing() {
       mv -f /var/log/php/php*-fpm-error.log /var/backups/php-logs/${_NOW}/ &> /dev/null
       _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
       for e in ${_PHP_V}; do
+        _fpm_held "${e}" && continue
         if [ ! -S "/run/www${e}.fpm.socket" ]; then
           _thisErrLog="$(date) FPM socket conflict sustained for php${e}; restarting"
           echo ${_thisErrLog} >> ${_pthOml}
@@ -1071,6 +1096,7 @@ _fpm_health_check_fix() {
   _FPM_MASTERS="$(pgrep -u root -U root -af '^php-fpm: master process' 2> /dev/null)"
   _FPM_MASTERS_SET=YES
   for e in ${_PHP_V}; do
+    _fpm_held "${e}" && continue
     if [ -e "/etc/init.d/php${e}-fpm" ] && [ -x "/opt/php${e}/bin/php" ]; then
       _fpm_health_ok "${e}" || _DOWN_V="${_DOWN_V} ${e}"
     fi
@@ -1155,6 +1181,7 @@ _fpm_health_check_fix() {
 }
 
 _fpm_tmp_enforce
+_fpm_held_read
 
 ###
 ### Stand down while the database is being deliberately restarted

@@ -2874,6 +2874,25 @@ _acct_ctrl_own() {
   echo "${_r:-static/ is not a real directory}"
   return 1
 }
+# The phase xtrim recorded for the account $1 once it began to remove the
+# account's data on this server (stage-b-started, then stage-b): the account
+# lives on the server it moved to, and its own backups stop here, while the
+# backups made so far stay in its buckets. Root's own record alone: a regular
+# file, never a link, owned by the user running this (root). Status 1, and
+# nothing, for any other phase or none. Verbatim in create_cron_entries.sh.
+_acct_xtrim_shrunk() {
+  local _a="${1}" _f _p
+  case "${_a}" in
+    ""|*[!a-zA-Z0-9_-]*) return 1 ;;
+  esac
+  _f="/var/backups/xtrim/${_a}/phase.txt"
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ -O "${_f}" ] || return 1
+  _p="$(head -c 64 -- "${_f}" 2> /dev/null | tr -d '[:space:]')"
+  case "${_p}" in
+    stage-b|stage-b-started) echo "${_p}" ;;
+    *) return 1 ;;
+  esac
+}
 
 # Function to load credentials
 _load_credentials() {
@@ -3416,6 +3435,21 @@ export _USER=$3
 export _RESTORE_TARGET="${4:-/var/backups/restored/}"
 export _RESTORE_PATH="${5:-}"
 export _RESTORE_TIME="${6:-}"
+# An account xtrim shrank on this server takes no backup here: the schedule
+# leaves it out, and a wrapper run still walking an older copy of it ends
+# here. One line, rc 0, as the standby hold. Every other verb still runs, a
+# restore from the account's buckets included.
+if [ "${_ACTION}" = "backup" ]; then
+  case "${_USER}" in
+    global|data|custom) ;;
+    *)
+      if _XTRIM_PHASE="$(_acct_xtrim_shrunk "${_USER}")"; then
+        echo "${_USER}: xtrim shrank the account on this server (${_XTRIM_PHASE}); its own backups stopped here"
+        exit 0
+      fi
+      ;;
+  esac
+fi
 export _PIDFILE="/run/duplicity_${_SERVICE}_${_USER}.pid"
 # Default values
 export _DEFAULT_KEEP_WITHIN="3M"            # Default: 3 month

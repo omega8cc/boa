@@ -586,6 +586,25 @@ _acct_ready_services_here() {
     [[ "${_body}" == *your_* ]] || echo "${_service} ${1}"
   done
 }
+# The phase xtrim recorded for the account $1 once it began to remove the
+# account's data on this server (stage-b-started, then stage-b): the account
+# lives on the server it moved to, and its own backups stop here, while the
+# backups made so far stay in its buckets. Root's own record alone: a regular
+# file, never a link, owned by the user running this (root). Status 1, and
+# nothing, for any other phase or none. Verbatim in multiback.
+_acct_xtrim_shrunk() {
+  local _a="${1}" _f _p
+  case "${_a}" in
+    ""|*[!a-zA-Z0-9_-]*) return 1 ;;
+  esac
+  _f="/var/backups/xtrim/${_a}/phase.txt"
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ -O "${_f}" ] || return 1
+  _p="$(head -c 64 -- "${_f}" 2> /dev/null | tr -d '[:space:]')"
+  case "${_p}" in
+    stage-b|stage-b-started) echo "${_p}" ;;
+    *) return 1 ;;
+  esac
+}
 
 # Function to generate the backup schedule. Written to a fresh file and
 # moved into place, as the wrapper is: a wrapper run that started hours ago
@@ -593,7 +612,7 @@ _acct_ready_services_here() {
 # end its walk early or hand it half a line. The run keeps reading the file
 # it opened to its end.
 _generate_backup_schedule() {
-  local _new="${_SCHEDULE_FILE}.fresh.$$"
+  local _new="${_SCHEDULE_FILE}.fresh.$$" _lines _phase _svcs
   # a generator killed before its move leaves its fresh file behind
   find "${_SCHEDULE_DIR}" -maxdepth 1 -name 'backup_schedule.txt.fresh.*' -mmin +60 \
     -exec rm -f {} + 2> /dev/null
@@ -628,8 +647,18 @@ _generate_backup_schedule() {
         echo "Skipping ${_user}: static/control is not the account's own (${_why})."
         continue
       fi
-      _acct_in_real_dir "${_USER_CRED_DIR}" \
-        _acct_ready_services_here "${_user}" >> "${_new}"
+      _lines="$(_acct_in_real_dir "${_USER_CRED_DIR}" \
+        _acct_ready_services_here "${_user}")"
+      [ -n "${_lines}" ] || continue
+      # an account xtrim shrank here is left out, and the schedule says so
+      # in a comment line the wrapper skips
+      if _phase=$(_acct_xtrim_shrunk "${_user}"); then
+        _svcs="$(printf '%s\n' "${_lines}" | cut -d' ' -f1 | tr '\n' ' ')"
+        echo "# ${_user}: own backups (${_svcs% }) stopped here, xtrim shrank the account on this server (${_phase})" >> "${_new}"
+        echo "Skipping ${_user}: xtrim shrank the account on this server (${_phase}); its own backups (${_svcs% }) stopped here."
+        continue
+      fi
+      printf '%s\n' "${_lines}" >> "${_new}"
     fi
   done
 
