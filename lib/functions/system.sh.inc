@@ -1265,10 +1265,12 @@ _fix_on_upgrade() {
 # limits (_USE_PHP/_USE_OPC/_USE_CLI) and the matching Percona buffer sizes
 # (_QCE_SQL/_RND_SQL/_JBF_SQL, and _LBF_SQL for innodb_log_buffer_size, 256M
 # only from the 8192 tier up: it is allocated in full at start on every box);
-# platform-specific caps are applied by the caller.
+# platform-specific caps are applied by the caller. Below the 512 tier each
+# PHP budget is _USE itself, never less than 256.
 # NB _QCE_SQL is a dead output: every tier still computes it, nothing consumes
 # it since the query-cache era ended. Kept inert on purpose.
 _php_budget_for_ram() {
+  local _use_low
   if [ "${_USE}" -ge 16384 ]; then
     _USE_PHP=8192
     _USE_OPC=8192
@@ -1302,9 +1304,16 @@ _php_budget_for_ram() {
     _JBF_SQL=4M
     _LBF_SQL=64M
   else
-    _USE_PHP="${_USE}"
-    _USE_OPC="${_USE}"
-    _USE_CLI="${_USE}"
+    # Never below 256: the opcache share holds the interned strings buffer
+    # (128 MB from PHP 8.1, see _fix_php_ini_opcache) with room for the
+    # scripts; a negative or too small size stops PHP-FPM at its start.
+    _use_low="${_USE}"
+    if [ "${_use_low}" -lt 256 ]; then
+      _use_low=256
+    fi
+    _USE_PHP="${_use_low}"
+    _USE_OPC="${_use_low}"
+    _USE_CLI="${_use_low}"
     _QCE_SQL=32M
     _RND_SQL=1M
     _JBF_SQL=1M
@@ -1811,6 +1820,54 @@ _php_cli_floor_derive() {
   fi
 }
 
+#
+# Decide the RAM the tuning sizes from. Pure function of _RAM_TOTAL (installed
+# RAM in MB, as free reports it) and _RESERVED_RAM (the cnf value); sets _RAM
+# (what BOA sizes from), _RESERVED_RAM (what it keeps back) and, when the set
+# value is not used, _RESERVED_RAM_SET and _RESERVED_RAM_WHY, so the Tier-2
+# harness can drive it directly. A set reserve is used while it leaves BOA a
+# quarter of the RAM or 4096 MB (BOA's smallest supported server), whichever
+# is less. One that leaves less, or is not a number of MB, is not used and the
+# quarter rule of 0 applies: a reserve kept from a bigger plan drove every
+# budget negative after a resize, the opcache size in every php.ini included,
+# and no PHP-FPM version started.
+_ram_reserve_derive() {
+  local _ram_min
+  _RESERVED_RAM_SET=
+  _RESERVED_RAM_WHY=
+  _RAM_TOTAL="${_RAM_TOTAL//[^0-9]/}"
+  [ -z "${_RAM_TOTAL}" ] && _RAM_TOTAL=0
+  _RAM_TOTAL=$(( 10#${_RAM_TOTAL} ))
+  _RESERVED_RAM="${_RESERVED_RAM//[[:space:]]/}"
+  if [[ "${_RESERVED_RAM}" =~ ^0*([0-9]{1,9})$ ]]; then
+    _RESERVED_RAM=$(( 10#${BASH_REMATCH[1]} ))
+  else
+    if [ -n "${_RESERVED_RAM}" ]; then
+      _RESERVED_RAM_SET="${_RESERVED_RAM}"
+      _RESERVED_RAM_WHY="is not a number of MB"
+    fi
+    _RESERVED_RAM=0
+  fi
+  _ram_min=$(( _RAM_TOTAL / 4 ))
+  if [ "${_ram_min}" -gt 4096 ]; then
+    _ram_min=4096
+  fi
+  if [ "${_RESERVED_RAM}" -gt 0 ] \
+    && [ "${_RAM_TOTAL}" -gt 0 ] \
+    && [ $(( _RAM_TOTAL - _RESERVED_RAM )) -lt "${_ram_min}" ]; then
+    _RESERVED_RAM_SET="${_RESERVED_RAM}"
+    _RESERVED_RAM_WHY="leaves less than ${_ram_min} MB of this server's ${_RAM_TOTAL} MB"
+    _RESERVED_RAM=0
+  fi
+  if [ "${_RESERVED_RAM}" -eq 0 ]; then
+    _RESERVED_RAM=$(( _RAM_TOTAL / 4 ))
+  fi
+  _RAM=$(( _RAM_TOTAL - _RESERVED_RAM ))
+  if [ "${_RAM}" -lt 0 ]; then
+    _RAM=0
+  fi
+}
+
 _tune_memory_limits() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _tune_memory_limits"
@@ -1910,12 +1967,10 @@ _tune_memory_limits() {
     _msg "TUNE: _PrTestUltra is ${_PrTestUltra}"
     _msg "TUNE: _PrTestMonster is ${_PrTestMonster}"
   fi
-  _RAM=$(free -mt | grep Mem: | awk '{ print $2 }' 2>&1)
-  if [ "${_RESERVED_RAM}" -gt 0 ]; then
-    _RAM=$(( _RAM - _RESERVED_RAM ))
-  else
-    _RESERVED_RAM=$(( _RAM / 4 ))
-    _RAM=$(( _RAM - _RESERVED_RAM ))
+  _RAM_TOTAL=$(free -mt 2>/dev/null | grep Mem: | awk '{ print $2 }')
+  _ram_reserve_derive
+  if [ -n "${_RESERVED_RAM_SET}" ]; then
+    _msg "ALRT: _RESERVED_RAM=${_RESERVED_RAM_SET} in /root/.barracuda.cnf ${_RESERVED_RAM_WHY}, so this pass reserved ${_RESERVED_RAM} MB as with 0: lower it or set it to 0"
   fi
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "TUNE: _CPU_NR is ${_CPU_NR}"
@@ -2086,19 +2141,28 @@ _tune_memory_limits() {
   cp -af ${_locCnf}/php/fpm-pool-common-legacy.conf /var/xdrago/conf/
   cp -af ${_locCnf}/php/fpm-pool-common-modern.conf /var/xdrago/conf/
   sed -i "s/127.0.0.1/127.0.0.1,${_THISHTIP}/g" /var/xdrago/conf/fpm-pool-commo*.conf
-  if [ -e "/opt/etc/fpm/fpm-pool-common.conf" ]; then
-    sed -i "s/395/${_USE_FPM}/g" /opt/etc/fpm/fpm-pool-commo*.conf &> /dev/null
-  fi
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
-  for e in ${_PHP_V}; do
-    if [ -e "/opt/php${e}/etc/php${e}.ini" ]; then
-      sed -i "s/395/${_USE_FPM}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
-      sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/etc/php${e}.ini &> /dev/null
-      sed -i "s/181/${_USE_OPC}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
-      sed -i "s/395/${_USE_CLI}/g"   /opt/php${e}/lib/php.ini &> /dev/null
-      sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/lib/php.ini &> /dev/null
+  # Only positive numbers of MB replace the seeds (395, 256M, 181), which
+  # PHP starts with: the inis are copied anew on every pass.
+  if [[ "${_USE_FPM}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${_USE_APC}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${_USE_OPC}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${_USE_CLI}" =~ ^[1-9][0-9]*$ ]]; then
+    if [ -e "/opt/etc/fpm/fpm-pool-common.conf" ]; then
+      sed -i "s/395/${_USE_FPM}/g" /opt/etc/fpm/fpm-pool-commo*.conf &> /dev/null
     fi
-  done
+    for e in ${_PHP_V}; do
+      if [ -e "/opt/php${e}/etc/php${e}.ini" ]; then
+        sed -i "s/395/${_USE_FPM}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
+        sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/etc/php${e}.ini &> /dev/null
+        sed -i "s/181/${_USE_OPC}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
+        sed -i "s/395/${_USE_CLI}/g"   /opt/php${e}/lib/php.ini &> /dev/null
+        sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/lib/php.ini &> /dev/null
+      fi
+    done
+  else
+    _msg "ALRT: PHP memory budget not written (fpm ${_USE_FPM}, apcu ${_USE_APC}, opcache ${_USE_OPC}, cli ${_USE_CLI}): the php.ini files keep their defaults"
+  fi
   if [ "${_CUSTOM_CONFIG_SQL}" = "NO" ]; then
     _sql_conf_update
     _tune_sql_memory_limits
