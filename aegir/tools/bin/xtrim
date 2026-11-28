@@ -25,7 +25,8 @@ SHELL=/bin/bash
 ###                                   quiesced) + stage B (one-way removal)
 ###   xtrim finalize [--live] [--drop-datadir]
 ###                                   box-wide stage C, only when every
-###                                   account is shrunk
+###                                   account is shrunk; run again on a
+###                                   finalized box, it brings it level
 ###   xtrim restore <oN>              undo stage A from quarantine (refused
 ###                                   once stage B has started)
 ###   xtrim names [<oN>|all]          read-only: where DNS points every name
@@ -2442,6 +2443,124 @@ _proxy_sql_pool_status() {
   fi
 }
 
+### The PHP-FPM versions a finalized proxy keeps running and those finalize
+### stands down: every installed version (its init script and its PHP
+### binary, the test the PHP watchdog uses) goes in one of the two lists.
+### $1 the panel front's version, $2 the masters the local panels answer
+### through. Sets _FPM_KEEP and _FPM_DOWN.
+_finalize_fpm_sets() {
+  local _v
+  _FPM_KEEP=""
+  _FPM_DOWN=""
+  for _v in 86 85 84 83 82 81 80 74 73 72 71 70 56; do
+    [ -e "/etc/init.d/php${_v}-fpm" ] && [ -x "/opt/php${_v}/bin/php" ] || continue
+    case " $1 $2 " in
+      *" ${_v} "*) _FPM_KEEP="${_FPM_KEEP} ${_v}" ;;
+      *) _FPM_DOWN="${_FPM_DOWN} ${_v}" ;;
+    esac
+  done
+  _FPM_KEEP="${_FPM_KEEP# }"
+  _FPM_DOWN="${_FPM_DOWN# }"
+}
+
+### The pool files a stood-down version still holds, by name: what a
+### panel-only account keeps there (it is never shrunk), or what a later
+### pass wrote. They stay; the master is never started on them.
+_finalize_fpm_left() {
+  local _p _o=""
+  for _p in "/opt/php$1/etc/pool.d/"*.conf; do
+    [ -e "${_p}" ] || continue
+    case "${_p##*/}" in
+      "www$1.conf") continue ;;
+    esac
+    _o="${_o} ${_p##*/}"
+  done
+  echo "${_o# }"
+}
+
+### /root/.proxy.cnf marks the box a finalized proxy and names the PHP-FPM
+### versions finalize stood down (_XTRIM_FPM_DOWN): the PHP watchdog never
+### starts one of them on a relay. Created here, or in a marker already
+### there only that line is set, the rest left as found.
+_finalize_mark() {
+  local _pc="/root/.proxy.cnf" _t
+  if [ ! -e "${_pc}" ]; then
+    {
+      echo "# PX0 proxy node -- created by xtrim finalize $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+      echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
+    } > "${_pc}"
+    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP-FPM held down: ${_FPM_DOWN:-none}"
+    return 0
+  fi
+  _t="${_pc}.xtrim.$$"
+  rm -f "${_t}"
+  {
+    grep -v '^_XTRIM_FPM_DOWN=' "${_pc}"
+    echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
+  } > "${_t}"
+  if grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
+    _alrt "finalize: /root/.proxy.cnf already existed -- kept, its stood-down PHP-FPM line set; PHP-FPM held down: ${_FPM_DOWN:-none}"
+  else
+    rm -f "${_t}"
+    _alrt "finalize: /root/.proxy.cnf already existed and its PHP-FPM line could not be set -- the PHP watchdog may start the stood-down masters again"
+  fi
+}
+
+### FPM: the panel front's master and every master a local panel answers
+### through keep running, each with its www pool: the PHP watchdog judges a
+### master by its www socket, so a kept master without one is restarted
+### every round. Every other installed master is stopped and disabled, its
+### www pool quarantined. The marker names it, so the watchdog never starts
+### it again, whatever its pool.d still holds: a panel-only account keeps a
+### pool in every version, and a barracuda pass puts every www pool back.
+### The www pool of a version that is not installed is quarantined too.
+### A kept master with no www pool (an older finalize moved it away) is
+### named, never given one back here: the pool's group line follows the
+### master's web group, which only barracuda's own writer applies.
+_finalize_fpm() {
+  local _q="${_XTRIM_BASE}/finalize/pools" _p _v _o
+  mkdir -p "${_q}"
+  for _v in ${_FPM_KEEP}; do
+    if [ -e "/opt/php${_v}/etc/pool.d/www${_v}.conf" ]; then
+      _info "finalize: php${_v}-fpm KEPT"
+    else
+      _alrt "finalize: php${_v}-fpm KEPT with no www${_v} pool (an older finalize moved it to ${_q}): the PHP watchdog restarts it every round until a barracuda pass writes the pool again"
+    fi
+  done
+  for _p in /opt/php*/etc/pool.d/www*.conf; do
+    [ -e "${_p}" ] || continue
+    _v=$(echo "${_p}" | sed "s|/opt/php\([0-9]*\)/.*|\1|")
+    case " ${_FPM_KEEP} " in
+      *" ${_v} "*) continue ;;
+    esac
+    mv -f "${_p}" "${_q}/"
+  done
+  for _v in ${_FPM_DOWN}; do
+    service "php${_v}-fpm" stop &> /dev/null
+    update-rc.d "php${_v}-fpm" disable &> /dev/null
+    _o="$(_finalize_fpm_left "${_v}")"
+    if pgrep -u root -U root -f "^php-fpm: master process.*/opt/php${_v}/etc/php${_v}-fpm.conf" > /dev/null 2>&1; then
+      _alrt "finalize: php${_v}-fpm did not stop -- stop it by hand (service php${_v}-fpm stop); the watchdog will not start it again"
+    else
+      _info "finalize: php${_v}-fpm stood down (www${_v} pool quarantined)${_o:+; never started on what its pool.d still holds: ${_o}}"
+    fi
+  done
+}
+
+### One line for status on a finalized proxy: the PHP-FPM versions the
+### watchdog leaves down, or that the marker names none (a box finalized by
+### an older xtrim, where the watchdog starts every installed version).
+_finalize_fpm_status() {
+  local _l
+  [ -e "/root/.proxy.cnf" ] || return 0
+  if grep -q '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null; then
+    _l="$(grep -m1 '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
+    echo "box: PHP-FPM held down by the watchdog: ${_l:-none}"
+  else
+    echo "box: the marker names no stood-down PHP-FPM version, so the PHP watchdog starts every installed one again: run xtrim finalize, then xtrim finalize --live"
+  fi
+}
+
 _finalize() {
   local _mode="$1" _drop_datadir="$2" _n _nn _panel _p
   ### Only when every real account is shrunk. A panel-only account (its
@@ -2485,6 +2604,7 @@ _finalize() {
   if [ -n "${_keep_sql}" ] && [ "${_drop_datadir}" = "YES" ]; then
     _die "finalize: --drop-datadir refused -- local control panel(s) keep their databases here:${_keep_sql}"
   fi
+  _finalize_fpm_sets "${_panel}" "${_keep_masters}"
   if [ "${_mode}" != "LIVE" ]; then
     _info "[DRY-PLAN] would remove shared codebases /data/all"
     if [ -n "${_keep_sql}" ]; then
@@ -2494,11 +2614,23 @@ _finalize() {
       _info "[DRY-PLAN] would stop + disable mysql (datadir kept$( [ "${_drop_datadir}" = "YES" ] && echo ", then DROPPED"))"
     fi
     _info "[DRY-PLAN] would stop + disable solr9/solr7/jetty9"
-    _info "[DRY-PLAN] would keep ONLY the www${_panel} pool + master$( [ -n "${_keep_masters}" ] && echo " (and the php${_keep_masters// /,php}-fpm master(s) the local panels answer through)"); quarantine the other www pools, stop+disable their masters"
-    _info "[DRY-PLAN] would touch /root/.proxy.cnf LAST"
+    if [ -e "/root/.proxy.cnf" ]; then
+      _info "[DRY-PLAN] would keep /root/.proxy.cnf as found and set its stood-down PHP-FPM line, before the FPM step"
+    else
+      _info "[DRY-PLAN] would create /root/.proxy.cnf, naming the stood-down PHP-FPM versions, before the FPM step"
+    fi
+    _info "[DRY-PLAN] would keep php-fpm ${_FPM_KEEP:-none} running with its www pool (the panel front's$( [ -n "${_keep_masters// /}" ] && echo " and the master(s) the local panels answer through"))"
+    _info "[DRY-PLAN] would stand down php-fpm ${_FPM_DOWN:-none}: www pool quarantined, master stopped + disabled, never started again by the PHP watchdog"
+    for _nn in ${_FPM_DOWN}; do
+      _p="$(_finalize_fpm_left "${_nn}")"
+      [ -n "${_p}" ] && _info "[DRY-PLAN]   php${_nn} pool.d keeps ${_p} (the master is not started on it)"
+    done
+    for _nn in ${_FPM_KEEP}; do
+      [ -e "/opt/php${_nn}/etc/pool.d/www${_nn}.conf" ] \
+        || _alrt "[DRY-PLAN] php${_nn}-fpm is kept with no www${_nn} pool (an older finalize moved it away): the PHP watchdog restarts it every round until a barracuda pass writes the pool again"
+    done
     return 0
   fi
-  mkdir -p "${_XTRIM_BASE}/finalize/pools"
   ### Shared codebases live under BOTH roots.
   [ -d "/data/all" ] && rm -rf /data/all && _info "finalize: removed /data/all"
   [ -d "/data/disk/all" ] && rm -rf /data/disk/all && _info "finalize: removed /data/disk/all"
@@ -2534,38 +2666,26 @@ _finalize() {
       _xtrim_drop_datadir
     fi
   fi
-  ### FPM: keep only the panel-front master + its www pool; a master with
-  ### zero pools refuses to start, so disabling the others is stable. A
-  ### master a local panel answers through keeps running on the account
-  ### pool stage A left in place -- its www pool is still quarantined.
-  for _p in /opt/php*/etc/pool.d/www*.conf; do
-    [ -e "${_p}" ] || continue
-    _nn=$(echo "${_p}" | sed "s|/opt/php\([0-9]*\)/.*|\1|")
-    [ "${_nn}" = "${_panel}" ] && continue
-    mv -f "${_p}" "${_XTRIM_BASE}/finalize/pools/"
-    case " ${_keep_masters} " in
-      *" ${_nn} "*)
-        [ -x "/etc/init.d/php${_nn}-fpm" ] && service "php${_nn}-fpm" reload &> /dev/null
-        _info "finalize: php${_nn}-fpm KEPT for a local control panel (www${_nn} pool quarantined)"
-        continue ;;
-    esac
-    if [ -x "/etc/init.d/php${_nn}-fpm" ]; then
-      service "php${_nn}-fpm" stop &> /dev/null
-      update-rc.d "php${_nn}-fpm" disable &> /dev/null
-    fi
-    _info "finalize: php${_nn}-fpm stood down (www${_nn} pool quarantined)"
-  done
-  ### LAST: stand the ~20 .proxy.cnf consumers down. This must come after
-  ### everything that still needed the database/backup/usage machinery.
-  ### /var/xdrago/monitor is deliberately NOT gated by this marker -- the
-  ### nginx watchdog keeps running, which is what a proxy box wants.
-  if [ ! -e "/root/.proxy.cnf" ]; then
-    {
-      echo "# PX0 proxy node -- created by xtrim finalize $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-    } > /root/.proxy.cnf
-    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down"
-  else
-    _alrt "finalize: /root/.proxy.cnf already existed -- left as found"
+  ### Now the marker: it stands the ~20 .proxy.cnf consumers down, so it
+  ### comes after everything that still needed the database/backup/usage
+  ### machinery. /var/xdrago/monitor is deliberately NOT gated by it -- the
+  ### nginx watchdog keeps running, which is what a proxy box wants -- but
+  ### the PHP watchdog reads from it the versions it must not start, so it
+  ### is written before the FPM step: a master stopped before then was
+  ### started again by the next watchdog round. The watchdog's own lock
+  ### (/run/php.lock, which php.sh takes through lock.inc; a round that finds
+  ### it held ends at once) is held across both, so a round that began
+  ### before the marker named the held versions ends first, and none starts
+  ### until both are done: a round in flight restarted a master just stopped.
+  local _wfd=""
+  if ! { exec {_wfd}> /run/php.lock && flock -w 300 "${_wfd}"; } 2> /dev/null; then
+    _alrt "finalize: the PHP watchdog's lock was not taken within 300s -- a round still running may start a stood-down master again: run xtrim finalize, then xtrim finalize --live, once more"
+  fi
+  _finalize_mark
+  _finalize_fpm
+  if [ -n "${_wfd}" ]; then
+    flock -u "${_wfd}" 2> /dev/null
+    exec {_wfd}>&-
   fi
   _info "finalize: COMPLETE. To retire the proxy itself later, use the boa cleanup sequence -- xtrim never does that."
   _info "finalize: before a smaller plan at the provider, read 'xtrim space' (what the root disk holds) and 'xtrim names all' (the names that still resolve here go dark while this box is off)"
@@ -2578,6 +2698,7 @@ _cmd_status() {
   _load_cnf_defaults
   echo "xtrim status -- $(hostname -f 2>/dev/null) $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
   [ -e "/root/.proxy.cnf" ] && echo "box: /root/.proxy.cnf PRESENT (finalized proxy node)"
+  _finalize_fpm_status
   _proxy_sql_pool_status
   for _n in $(_list_accounts); do
     _USR="/data/disk/${_n}"
