@@ -39,12 +39,29 @@
 
 @=> Important Fixes
 
+    * barracuda: a mirror's front answering 520, 521, 523, 525 to 527 or
+      530, or an empty reply, while the server behind it does not, no longer
+      stops an upgrade at its launcher's release read: that read is asked
+      again, six tries 30 seconds apart, before it refuses. A fresh
+      server's first automatic pass stopped there on one such answer and
+      waited an hour for its next try.
+
     * Ægir Provision: Delete Platform works on a Composer build cut off in
       its install, whose docroot has autoload.php and core but not yet the
       autoloader that file requires. The Delete's search for sites
       bootstrapped such a root and ended on the missing file, so the task
       failed and the record and the folder stayed. Such a root now holds no
       codebase: only the record goes, and the disk stays as it is.
+
+    * Ægir Provision: a Delete never follows a link swapped in for a
+      folder while it removes a tree. The walk checked each entry and then
+      opened it by its path from the top, so a folder the account can write
+      in a platform added by its path, replaced by a link while the Delete
+      ran, led the backend user to delete what it could reach behind the
+      link. Each folder is now entered by its name and walked only as the
+      folder read there, and every entry removed by its name inside it; the
+      walk that makes a Composer project writable before its Delete works
+      the same way.
 
     * A moved account's own off-site backups stop on its old server once
       xtrim has shrunk the account there: the backup schedule leaves its
