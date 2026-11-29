@@ -1984,6 +1984,15 @@ _crontab_update() {
     sed -i "/^$/d" /etc/crontab &> /dev/null
     wait
 
+    # A finalized proxy keeps the PHP its local panels answer through alone
+    # (the versions xtrim finalize names in /root/.proxy.cnf): a php key
+    # would rewrite barracuda's list and drop the php-idle mark, so its
+    # lines carry none. Not on a standby or a box a move prepares as one.
+    if [ -f "/root/.proxy.cnf" ] \
+      && grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null \
+      && [ ! -e "/root/.standby.cnf" ] && [ ! -e "/root/.standby.prep.cnf" ]; then
+      _AUTO_PHP=""
+    fi
     if [ "${_AUTO_PHP}" = "php-all" ]; then
       _BCDA_FULL="up-${_AUTO_VER} log php-all"
       _BCDA_SYST="up-${_AUTO_VER} system php-all"
