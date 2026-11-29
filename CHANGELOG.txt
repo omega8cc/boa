@@ -39,6 +39,13 @@
 
 @=> Important Fixes
 
+    * barracuda: a mirror's front answering 520, 521, 523, 525 to 527 or
+      530, or an empty reply, while the server behind it does not, no longer
+      stops an upgrade at its launcher's release read: that read is asked
+      again, six tries 30 seconds apart, before it refuses. A fresh
+      server's first automatic pass stopped there on one such answer and
+      waited an hour for its next try.
+
     * Ægir Provision: Delete Platform works on a Composer build cut off in
       its install, whose docroot has autoload.php and core but not yet the
       autoloader that file requires. The Delete's search for sites
