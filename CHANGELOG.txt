@@ -23,6 +23,16 @@
 
 @=> Improvements
 
+    * An old server kept as a relay runs one PHP version, the one its
+      control panels and its command line use. xtrim finalize stops and
+      parks every other version as php-idle does, every barracuda pass
+      keeps the server on that version whatever a php key or the accounts
+      name, php-idle enable brings no parked version back there, and
+      autoupboa's upgrade lines carry no php key. A move onto such a
+      server sets that aside first, so the PHP its sites need is
+      installed. Running finalize again brings a server finalized earlier
+      to one version.
+
     * A build from a platform's own composer.lock gives the fingerprint of
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
