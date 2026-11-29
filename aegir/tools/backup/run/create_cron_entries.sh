@@ -404,6 +404,15 @@ EOF
   echo "Wrapper script created at ${_WRAPPER_SCRIPT}"
 }
 
+# Function to validate the cron file
+_validate_cron_file() {
+  if ! grep -q -E "^[^#]*${_WRAPPER_SCRIPT}" "${_CRON_FILE}"; then
+    echo "Error: Cron file validation failed. Please check the file at ${_CRON_FILE}."
+    exit 1
+  fi
+  echo "Cron file validated successfully."
+}
+
 # Function to create cron entries. The minute and hours are this box's own
 # (heavyslots: a lane from its IPv4 address, clear of its nightly database
 # backup, the night maintenance and the weekly upgrade), so the boxes sharing
@@ -446,15 +455,6 @@ _create_cron_entries() {
 
   # Validate the cron file
   _validate_cron_file
-}
-
-# Function to validate the cron file
-_validate_cron_file() {
-  if ! grep -q -E "^[^#]*${_WRAPPER_SCRIPT}" "${_CRON_FILE}"; then
-    echo "Error: Cron file validation failed. Please check the file at ${_CRON_FILE}."
-    exit 1
-  fi
-  echo "Cron file validated successfully."
 }
 
 # An account owns static/control through its .ftp login, so any name below
@@ -586,6 +586,25 @@ _acct_ready_services_here() {
     [[ "${_body}" == *your_* ]] || echo "${_service} ${1}"
   done
 }
+# The phase xtrim recorded for the account $1 once it began to remove the
+# account's data on this server (stage-b-started, then stage-b): the account
+# lives on the server it moved to, and its own backups stop here, while the
+# backups made so far stay in its buckets. Root's own record alone: a regular
+# file, never a link, owned by the user running this (root). Status 1, and
+# nothing, for any other phase or none. Verbatim in multiback.
+_acct_xtrim_shrunk() {
+  local _a="${1}" _f _p
+  case "${_a}" in
+    ""|*[!a-zA-Z0-9_-]*) return 1 ;;
+  esac
+  _f="/var/backups/xtrim/${_a}/phase.txt"
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ -O "${_f}" ] || return 1
+  _p="$(head -c 64 -- "${_f}" 2> /dev/null | tr -d '[:space:]')"
+  case "${_p}" in
+    stage-b|stage-b-started) echo "${_p}" ;;
+    *) return 1 ;;
+  esac
+}
 
 # Function to generate the backup schedule. Written to a fresh file and
 # moved into place, as the wrapper is: a wrapper run that started hours ago
@@ -593,7 +612,7 @@ _acct_ready_services_here() {
 # end its walk early or hand it half a line. The run keeps reading the file
 # it opened to its end.
 _generate_backup_schedule() {
-  local _new="${_SCHEDULE_FILE}.fresh.$$"
+  local _new="${_SCHEDULE_FILE}.fresh.$$" _lines _phase _svcs
   # a generator killed before its move leaves its fresh file behind
   find "${_SCHEDULE_DIR}" -maxdepth 1 -name 'backup_schedule.txt.fresh.*' -mmin +60 \
     -exec rm -f {} + 2> /dev/null
@@ -604,34 +623,52 @@ _generate_backup_schedule() {
     return 1
   fi
 
-  # Add global backups
-  _custom_paths_file="/root/.remote_backups/paths/custom_paths.txt"
-  _GLOBAL_CRED_DIR="/root/.remote_backups/credentials"
-  for _service in aws aws_one_zone aws_standard_ia azure b2 cloudflare do_spaces gcs ibm linode wasabi; do
-    if [ -f "${_GLOBAL_CRED_DIR}/${_service}.txt" ] && ! grep -q "your_" "${_GLOBAL_CRED_DIR}/${_service}.txt"; then
-      echo "${_service} global" >> "${_new}"
-      echo "${_service} data" >> "${_new}"
-      [ -s "${_custom_paths_file}" ] && echo "${_service} custom" >> "${_new}"
-    fi
-  done
-
-  # Add user-specific backups: the credentials hang off static/control,
-  # which the account owns, so they are read only inside the real directory
-  for _user_dir in /data/disk/*; do
-    if [ -d "${_user_dir}" ]; then
-      _user=$(basename "${_user_dir}")
-      _USER_CRED_DIR="/data/disk/${_user}/static/control/remote_backups/credentials"
-      [ -d "${_USER_CRED_DIR}" ] || continue
-      # only from the account's own static/control (_acct_ctrl_own); multiback
-      # refuses a run on another one as well
-      if ! _why=$(_acct_ctrl_own "${_user}"); then
-        echo "Skipping ${_user}: static/control is not the account's own (${_why})."
-        continue
+  # A finalized proxy (xtrim's /root/.proxy.cnf) takes no backup, and
+  # multiback, backboa and duobackboa refuse one there too: the schedule
+  # lists no entry, root's own or an account's, and says why
+  if [ -e "/root/.proxy.cnf" ]; then
+    echo "# finalized proxy (/root/.proxy.cnf): no backup runs here" >> "${_new}"
+    echo "Finalized proxy: the backup schedule lists no entry (/root/.proxy.cnf)."
+  else
+    # Add global backups
+    _custom_paths_file="/root/.remote_backups/paths/custom_paths.txt"
+    _GLOBAL_CRED_DIR="/root/.remote_backups/credentials"
+    for _service in aws aws_one_zone aws_standard_ia azure b2 cloudflare do_spaces gcs ibm linode wasabi; do
+      if [ -f "${_GLOBAL_CRED_DIR}/${_service}.txt" ] && ! grep -q "your_" "${_GLOBAL_CRED_DIR}/${_service}.txt"; then
+        echo "${_service} global" >> "${_new}"
+        echo "${_service} data" >> "${_new}"
+        [ -s "${_custom_paths_file}" ] && echo "${_service} custom" >> "${_new}"
       fi
-      _acct_in_real_dir "${_USER_CRED_DIR}" \
-        _acct_ready_services_here "${_user}" >> "${_new}"
-    fi
-  done
+    done
+
+    # Add user-specific backups: the credentials hang off static/control,
+    # which the account owns, so they are read only inside the real directory
+    for _user_dir in /data/disk/*; do
+      if [ -d "${_user_dir}" ]; then
+        _user=$(basename "${_user_dir}")
+        _USER_CRED_DIR="/data/disk/${_user}/static/control/remote_backups/credentials"
+        [ -d "${_USER_CRED_DIR}" ] || continue
+        # only from the account's own static/control (_acct_ctrl_own); multiback
+        # refuses a run on another one as well
+        if ! _why=$(_acct_ctrl_own "${_user}"); then
+          echo "Skipping ${_user}: static/control is not the account's own (${_why})."
+          continue
+        fi
+        _lines="$(_acct_in_real_dir "${_USER_CRED_DIR}" \
+          _acct_ready_services_here "${_user}")"
+        [ -n "${_lines}" ] || continue
+        # an account xtrim shrank here is left out, and the schedule says so
+        # in a comment line the wrapper skips
+        if _phase=$(_acct_xtrim_shrunk "${_user}"); then
+          _svcs="$(printf '%s\n' "${_lines}" | cut -d' ' -f1 | tr '\n' ' ')"
+          echo "# ${_user}: own backups (${_svcs% }) stopped here, xtrim shrank the account on this server (${_phase})" >> "${_new}"
+          echo "Skipping ${_user}: xtrim shrank the account on this server (${_phase}); its own backups (${_svcs% }) stopped here."
+          continue
+        fi
+        printf '%s\n' "${_lines}" >> "${_new}"
+      fi
+    done
+  fi
 
   chmod 0644 "${_new}" 2> /dev/null
   if ! mv -f "${_new}" "${_SCHEDULE_FILE}"; then

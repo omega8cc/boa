@@ -3,6 +3,29 @@
 # but not sql). Callsites below still use it unchanged.
 
 #
+# The binary-log switch (_DB_BINARY_LOG) takes effect only when mysqld
+# restarts. The pass's first my.cnf rewrite applies it (in a series upgrade
+# the upgrade's own _sql_conf_update, on 8.4 outside a replication standby the
+# directives sync of the root password rotation, otherwise the tuning's own
+# first _sql_conf_update), before the restart check takes its my.cnf-pre-*
+# copy, so that check never saw the change and a new setting reached the
+# running server only at some later restart. _sql_cnf_found_copy keeps my.cnf
+# as the running server read it: taken by the pass's first _sql_conf_update,
+# renewed when _move_sql starts a new mysqld. _sql_binlog_switch_pending is
+# true when the binary-log lines of my.cnf differ from that copy. A file of
+# its own: the my.cnf-pre-* copy stays the pass's copy for rollback.
+_sql_cnf_found_copy() {
+  local _fnd="${_vBs}/dragon/t/my.cnf-found-${_xSrl}-${_X_VERSION}-${_NOW}"
+  if [ -z "${_vBs}" ] || [ -z "${_NOW}" ] || [ ! -e "/etc/mysql/my.cnf" ]; then
+    return 0
+  fi
+  if [ "$1" = "renew" ] || [ ! -e "${_fnd}" ]; then
+    mkdir -p "${_vBs}/dragon/t"
+    cp -af /etc/mysql/my.cnf "${_fnd}"
+  fi
+}
+
+#
 # The move_sql.sh wrapper arrives with /var/xdrago, which a fresh install does
 # not have yet; fall back to the init script until it exists.
 _move_sql() {
@@ -27,29 +50,6 @@ _move_sql() {
     fi
   fi
   return 0
-}
-
-#
-# The binary-log switch (_DB_BINARY_LOG) takes effect only when mysqld
-# restarts. The pass's first my.cnf rewrite applies it (in a series upgrade
-# the upgrade's own _sql_conf_update, on 8.4 outside a replication standby the
-# directives sync of the root password rotation, otherwise the tuning's own
-# first _sql_conf_update), before the restart check takes its my.cnf-pre-*
-# copy, so that check never saw the change and a new setting reached the
-# running server only at some later restart. _sql_cnf_found_copy keeps my.cnf
-# as the running server read it: taken by the pass's first _sql_conf_update,
-# renewed when _move_sql starts a new mysqld. _sql_binlog_switch_pending is
-# true when the binary-log lines of my.cnf differ from that copy. A file of
-# its own: the my.cnf-pre-* copy stays the pass's copy for rollback.
-_sql_cnf_found_copy() {
-  local _fnd="${_vBs}/dragon/t/my.cnf-found-${_xSrl}-${_X_VERSION}-${_NOW}"
-  if [ -z "${_vBs}" ] || [ -z "${_NOW}" ] || [ ! -e "/etc/mysql/my.cnf" ]; then
-    return 0
-  fi
-  if [ "$1" = "renew" ] || [ ! -e "${_fnd}" ]; then
-    mkdir -p "${_vBs}/dragon/t"
-    cp -af /etc/mysql/my.cnf "${_fnd}"
-  fi
 }
 
 _sql_binlog_lines() {
@@ -2559,72 +2559,74 @@ _init_sql_root_credentials() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _init_sql_root_credentials"
   fi
-  if [ ! -e "/root/.my.pass.txt" ]; then
-    if [ "${_THIS_DB_HOST}" = "localhost" ] \
-      || [ "${_THIS_DB_HOST}" = "127.0.0.1" ] \
-      || [ "${_THIS_DB_HOST}" = "PROXYSQL" ] \
-      || [ "${_THIS_DB_HOST}" = "FQDN" ]; then
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "INFO: Generating random password for ${_DB_SERVER}"
-      fi
-    else
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "INFO: Using default dummy password for ${_DB_SERVER}"
-      fi
+  ### In remote DB mode the file is the operator's to create: it holds the
+  ### database server's root password. Nothing is written without it, not
+  ### even an empty file, which the next run would take for that password.
+  local _remoteDb=YES
+  if [ "${_THIS_DB_HOST}" = "localhost" ] \
+    || [ "${_THIS_DB_HOST}" = "127.0.0.1" ] \
+    || [ "${_THIS_DB_HOST}" = "PROXYSQL" ] \
+    || [ "${_THIS_DB_HOST}" = "FQDN" ]; then
+    _remoteDb=NO
+  fi
+  if [ ! -e "/root/.my.pass.txt" ] && [ "${_remoteDb}" = "NO" ]; then
+    if [ "${_DEBUG_MODE}" = "YES" ]; then
+      _msg "INFO: Generating random password for ${_DB_SERVER}"
     fi
     touch /root/.my.pass.txt
     chmod 0600 /root/.my.pass.txt &> /dev/null
-    if [ "${_THIS_DB_HOST}" = "localhost" ] \
-      || [ "${_THIS_DB_HOST}" = "127.0.0.1" ] \
-      || [ "${_THIS_DB_HOST}" = "PROXYSQL" ] \
-      || [ "${_THIS_DB_HOST}" = "FQDN" ]; then
-      _ESC_PASS=""
-      _LEN_PASS=0
-      if [ "${_STRONG_PASSWORDS}" = "YES" ]; then
-        _PWD_CHARS=64
-      elif [ "${_STRONG_PASSWORDS}" = "NO" ]; then
-        _PWD_CHARS=32
-      else
-        _STRONG_PASSWORDS=${_STRONG_PASSWORDS//[^0-9]/}
-        if [ ! -z "${_STRONG_PASSWORDS}" ] \
-          && [ "${_STRONG_PASSWORDS}" -gt 32 ]; then
-          _PWD_CHARS="${_STRONG_PASSWORDS}"
-        else
-          _PWD_CHARS=32
-        fi
-        if [ ! -z "${_PWD_CHARS}" ] \
-          && [ "${_PWD_CHARS}" -gt 128 ]; then
-          _PWD_CHARS=128
-        fi
-      fi
-      if [ "${_STRONG_PASSWORDS}" = "YES" ] \
-        || [ "${_PWD_CHARS}" -gt 32 ]; then
-        if [ -e "/root/.my.cluster_root_pwd.txt" ]; then
-          _ESC_PASS="$(openssl rand -base64 64 | tr -d '\n')"
-        else
-          _RANDPASS_TEST=$(randpass -V 2>&1)
-          if [[ "${_RANDPASS_TEST}" =~ "alnum" ]]; then
-            _ESC_PASS=$(randpass "${_PWD_CHARS}" alnum 2>&1)
-          else
-            _ESC_PASS=$(shuf -zer -n64 {A..Z} {a..z} {0..9} % @ | tr -d '\0' 2>&1)
-            _ESC_PASS=$(echo -n "${_ESC_PASS}" | tr -d "\n" 2>&1)
-            _ESC_PASS=$(_sanitize_string "${_ESC_PASS}" 2>&1)
-          fi
-        fi
-        _ESC_PASS=$(echo -n "${_ESC_PASS}" | tr -d "\n" 2>&1)
-        _LEN_PASS=$(echo ${#_ESC_PASS} 2>&1)
-      fi
-      if [ -z "${_ESC_PASS}" ] || [ "${_LEN_PASS}" -lt 9 ]; then
-        _ESC_PASS=$(shuf -zer -n64 {A..Z} {a..z} {0..9} % @ | tr -d '\0' 2>&1)
-        _ESC_PASS=$(echo -n "${_ESC_PASS}" | tr -d "\n" 2>&1)
-        _ESC_PASS=$(_sanitize_string "${_ESC_PASS}" 2>&1)
-      fi
+    _ESC_PASS=""
+    _LEN_PASS=0
+    if [ "${_STRONG_PASSWORDS}" = "YES" ]; then
+      _PWD_CHARS=64
+    elif [ "${_STRONG_PASSWORDS}" = "NO" ]; then
+      _PWD_CHARS=32
     else
-      _ESC_PASS=sCWL4tgEpyS5cLZITshxSTWRjhsUOeR6
+      _STRONG_PASSWORDS=${_STRONG_PASSWORDS//[^0-9]/}
+      if [ ! -z "${_STRONG_PASSWORDS}" ] \
+        && [ "${_STRONG_PASSWORDS}" -gt 32 ]; then
+        _PWD_CHARS="${_STRONG_PASSWORDS}"
+      else
+        _PWD_CHARS=32
+      fi
+      if [ ! -z "${_PWD_CHARS}" ] \
+        && [ "${_PWD_CHARS}" -gt 128 ]; then
+        _PWD_CHARS=128
+      fi
+    fi
+    if [ "${_STRONG_PASSWORDS}" = "YES" ] \
+      || [ "${_PWD_CHARS}" -gt 32 ]; then
+      if [ -e "/root/.my.cluster_root_pwd.txt" ]; then
+        _ESC_PASS="$(openssl rand -base64 64 | tr -d '\n')"
+      else
+        _RANDPASS_TEST=$(randpass -V 2>&1)
+        if [[ "${_RANDPASS_TEST}" =~ "alnum" ]]; then
+          _ESC_PASS=$(randpass "${_PWD_CHARS}" alnum 2>&1)
+        else
+          _ESC_PASS=$(shuf -zer -n64 {A..Z} {a..z} {0..9} % @ | tr -d '\0' 2>&1)
+          _ESC_PASS=$(echo -n "${_ESC_PASS}" | tr -d "\n" 2>&1)
+          _ESC_PASS=$(_sanitize_string "${_ESC_PASS}" 2>&1)
+        fi
+      fi
+      _ESC_PASS=$(echo -n "${_ESC_PASS}" | tr -d "\n" 2>&1)
+      _LEN_PASS=$(echo ${#_ESC_PASS} 2>&1)
+    fi
+    if [ -z "${_ESC_PASS}" ] || [ "${_LEN_PASS}" -lt 9 ]; then
+      _ESC_PASS=$(shuf -zer -n64 {A..Z} {a..z} {0..9} % @ | tr -d '\0' 2>&1)
+      _ESC_PASS=$(echo -n "${_ESC_PASS}" | tr -d "\n" 2>&1)
+      _ESC_PASS=$(_sanitize_string "${_ESC_PASS}" 2>&1)
     fi
     echo "${_ESC_PASS}" > /root/.my.pass.txt
   fi
-  if [ -e "/root/.my.pass.txt" ]; then
+  ### A blank file holds no password either: a new remote DB install stops
+  ### here the same way and the file is left as it is. Never an upgrade.
+  local _passBlank=NO
+  if [ -e "/root/.my.pass.txt" ] && [ "${_remoteDb}" = "YES" ] \
+    && [ "${_STATUS}" = "INIT" ] \
+    && [ -z "$(tr -d '[:space:]' 2> /dev/null < /root/.my.pass.txt)" ]; then
+    _passBlank=YES
+  fi
+  if [ -e "/root/.my.pass.txt" ] && [ "${_passBlank}" = "NO" ]; then
     if [ "${_STATUS}" = "INIT" ]; then
       if [ "${_DEBUG_MODE}" = "YES" ]; then
         _msg "INFO: New ${_DB_SERVER} root password in /root/.my.pass.txt"
@@ -2641,6 +2643,32 @@ _init_sql_root_credentials() {
     chmod 0600 /root/.my.pass.txt
 
 EOF
+    if [ "${_remoteDb}" = "YES" ]; then
+      cat <<EOF
+    In REMOTE DB SERVER MODE (_THIS_DB_HOST=${_THIS_DB_HOST}) the file must
+    hold the root password of that database server before the first run.
+
+EOF
+    fi
+    if [ "${_passBlank}" = "YES" ]; then
+      cat <<EOF
+    The file is there, but it is empty. It has been left as it is.
+
+EOF
+    fi
+    ### boa refuses the same install command once its packages are in, unless
+    ### this control file is there; the Master's install removes it.
+    if [ "${_remoteDb}" = "YES" ] && [ "${_STATUS}" = "INIT" ]; then
+      cat <<EOF
+    An install started with 'boa in-...' needs also this empty control file
+    before the same command is run again, or boa will refuse to run it:
+
+    touch /root/.force.reinstall.cnf
+
+    It is removed once the Ægir Master Instance is installed.
+
+EOF
+    fi
     _msg "EXIT on error due to not found file with your ${_DB_SERVER} root password"
     _clean_pid_exit _init_sql_root_credentials_a
   fi

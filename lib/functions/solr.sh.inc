@@ -30,6 +30,26 @@ _if_fix_solr7_permissions() {
   [ -e "/var/solr7" ] && chmod 750 /var/solr7
 }
 
+#
+# True when Solr version $1 (solr9, solr7 or jetty9) is denied on this box,
+# read as autoupboa reads it when it parks the service: the box-wide Java
+# deny or the version's own, as a setting or as a marker file. A pass still
+# installs and upgrades a version its own deny names, but starts none that
+# is denied and leaves it no boot links: autoupboa parks it again at its
+# first run after the pass, and where _SKYNET_MODE=OFF stops autoupboa
+# before its deny arms, a started one would run for good.
+_solr_svc_denied() {
+  local _dv=""
+  case "${1}" in
+    solr9) _dv="${_DENY_SOLR9}" ;;
+    solr7) _dv="${_DENY_SOLR7}" ;;
+    jetty9) _dv="${_DENY_JETTY9}" ;;
+    *) return 1 ;;
+  esac
+  [ "${_DENY_JAVA}" = "YES" ] || [ -e "/root/.deny.java.cnf" ] \
+    || [ "${_dv}" = "YES" ] || [ -e "/etc/boa/.deny.${1}.cnf" ]
+}
+
 _if_solr_nine() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_solr_nine"
@@ -228,23 +248,50 @@ _if_solr_seven() {
 }
 
 #
-# True when Solr version $1 (solr9, solr7 or jetty9) is denied on this box,
-# read as autoupboa reads it when it parks the service: the box-wide Java
-# deny or the version's own, as a setting or as a marker file. A pass still
-# installs and upgrades a version its own deny names, but starts none that
-# is denied and leaves it no boot links: autoupboa parks it again at its
-# first run after the pass, and where _SKYNET_MODE=OFF stops autoupboa
-# before its deny arms, a started one would run for good.
-_solr_svc_denied() {
-  local _dv=""
-  case "${1}" in
-    solr9) _dv="${_DENY_SOLR9}" ;;
-    solr7) _dv="${_DENY_SOLR7}" ;;
-    jetty9) _dv="${_DENY_JETTY9}" ;;
-    *) return 1 ;;
-  esac
-  [ "${_DENY_JAVA}" = "YES" ] || [ -e "/root/.deny.java.cnf" ] \
-    || [ "${_dv}" = "YES" ] || [ -e "/etc/boa/.deny.${1}.cnf" ]
+# Kill Solr 9 or Solr 7 and start it again. Solr's own start refuses while
+# the process its pid file names still exists, and a JVM killed with -9 is
+# there for a moment longer, more so on a loaded box or with a large heap.
+# A start in that moment starts nothing, and Solr stays down behind a stale
+# pid file until the Java monitor finds it once the pass is over. The wait
+# is on the killed pids themselves: an exiting process has no command line
+# left, so a search by name no longer sees it while its pid still exists.
+_solr_restart() {
+  # ${1} = solr9 or solr7
+  local _svc="${1}" _pids _pid _left _SOLR_WAIT=0
+  case "${_svc}" in solr9|solr7) ;; *) return 0 ;; esac
+  # owner-any: a stale JVM of this version, whoever started it
+  _pids="$(pgrep -f "^[^ ]*java[0-9]* .*${_svc}" 2> /dev/null | tr -dc '0-9\n')"
+  # owner-any: a stale JVM of this version, whoever started it
+  pkill -9 -f "^[^ ]*java[0-9]* .*${_svc}"
+  while [[ "${_SOLR_WAIT}" -lt 30 ]]; do
+    _left=NO
+    for _pid in ${_pids}; do
+      [ -d "/proc/${_pid}" ] && _left=YES
+    done
+    [ "${_left}" = "YES" ] || break
+    sleep 1
+    _SOLR_WAIT=$(( _SOLR_WAIT + 1 ))
+  done
+  _mrun "service ${_svc} start"
+}
+
+#
+# Kill Solr 4 (Jetty 9) and start it again. A start while the killed JVM is
+# still exiting starts nothing, and the init script then reads its stale
+# state file as STARTED, so Solr 4 stays down until the watchdog finds it.
+# The killed JVM also leaves its war work dir in /tmp, and a second one there
+# reads as a stale Jetty to the self-update run, which kills Solr 4 again.
+_jetty9_restart() {
+  local _JETTY_WAIT=0
+  pkill -9 -f '^[^ ]*java[0-9]* .*jetty9'
+  while pgrep -f '^[^ ]*java[0-9]* .*jetty9' > /dev/null 2>&1 \
+    && [[ "${_JETTY_WAIT}" -lt 30 ]]; do
+    sleep 1
+    _JETTY_WAIT=$(( _JETTY_WAIT + 1 ))
+  done
+  find /tmp -mindepth 1 -maxdepth 1 -user jetty9 -exec rm -rf -- {} + 2> /dev/null
+  rm -f /opt/jetty9/jetty9.state
+  _mrun "service jetty9 start"
 }
 
 #
@@ -266,18 +313,14 @@ _initd_solr_start() {
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: Restarting Solr 9"
     fi
-    # owner-any: a stale JVM of this version, whoever started it
-    pkill -9 -f '^[^ ]*java[0-9]* .*solr9'
-    _mrun "service solr9 start"
+    _solr_restart solr9
   fi
   if [ -x "/etc/init.d/solr7" ] && [ -e "/etc/default/solr7.in.sh" ] \
     && ! _solr_svc_denied solr7; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: Restarting Solr 7"
     fi
-    # owner-any: a stale JVM of this version, whoever started it
-    pkill -9 -f '^[^ ]*java[0-9]* .*solr7'
-    _mrun "service solr7 start"
+    _solr_restart solr7
   fi
   if [ -e "/etc/default/jetty9" ] && [ -e "/etc/init.d/jetty9" ] \
     && ! _solr_svc_denied jetty9; then
@@ -286,25 +329,6 @@ _initd_solr_start() {
     fi
     _jetty9_restart
   fi
-}
-
-#
-# Kill Solr 4 (Jetty 9) and start it again. A start while the killed JVM is
-# still exiting starts nothing, and the init script then reads its stale
-# state file as STARTED, so Solr 4 stays down until the watchdog finds it.
-# The killed JVM also leaves its war work dir in /tmp, and a second one there
-# reads as a stale Jetty to the self-update run, which kills Solr 4 again.
-_jetty9_restart() {
-  local _JETTY_WAIT=0
-  pkill -9 -f '^[^ ]*java[0-9]* .*jetty9'
-  while pgrep -f '^[^ ]*java[0-9]* .*jetty9' > /dev/null 2>&1 \
-    && [[ "${_JETTY_WAIT}" -lt 30 ]]; do
-    sleep 1
-    _JETTY_WAIT=$(( _JETTY_WAIT + 1 ))
-  done
-  find /tmp -mindepth 1 -maxdepth 1 -user jetty9 -exec rm -rf -- {} + 2> /dev/null
-  rm -f /opt/jetty9/jetty9.state
-  _mrun "service jetty9 start"
 }
 
 _if_solr_four() {

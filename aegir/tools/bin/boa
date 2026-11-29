@@ -46,6 +46,16 @@ if [ -z "${TERM+x}" ]; then
   export TERM=vt100
 fi
 
+_boa_lock_ino() { stat -c %i -- "${1}" 2> /dev/null; }
+# $1 the lock, $2 its inode when this run took it: removed only while it is
+# still that file
+_boa_lock_release() {
+  if [ -n "${2}" ] && [ "$(_boa_lock_ino "${1}")" = "${2}" ] && rm -f -- "${1}"; then
+    echo released
+  else
+    echo left
+  fi
+}
 _clean_pid_exit() {
   # A signal here must not cut the owner's cleanup short (cron left stopped)
   trap '' HUP INT TERM PIPE
@@ -1288,6 +1298,21 @@ _client_mail_hold() {
   _MAIL_HOLD_RCPT=""
   return 1
 }
+
+# The log as its mail carries it: the password in a mysql:// URL, which Drush
+# prints in debug mode, is masked and nothing else is changed.
+_mail_mask_dbpass() {
+  LC_ALL=C sed -E "s#(mysqli?:(\\\\?/){2}[^:@/[:space:]'\"]*:)[^@[:space:]'\"]*(@[^@/:,[:space:]'\"]*)*@#\1***@#g" "$@"
+}
+
+# s-nail refuses a body that is not valid UTF-8, in any locale: every byte that
+# is no part of a valid letter is dropped, and nothing else is changed. Run
+# after the mask, which reads the log's own bytes, and after the line cut,
+# which can leave half a letter.
+_mail_valid_utf8() {
+  LC_ALL=C sed -E $'/[\x80-\xff]/ s/([\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf]{2}|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf]{2}|[\xf1-\xf3][\x80-\xbf]{3}|\xf4[\x80-\x8f][\x80-\xbf]{2})|[\x80-\xff]/\\1/g'
+}
+
 _send_report() {
   if [ -e "${_IN_BARRACUDA_LOG}" ]; then
     _THIS_LOG="${_IN_BARRACUDA_LOG}"
@@ -1312,8 +1337,14 @@ _send_report() {
     _repSub="REPORT: ${_repSub} on ${_hName}"
     _repSub=$(echo -n ${_repSub} | fmt -su -w 2500 2>&1)
     _if_extended_report
-    cat ${_THIS_LOG} | s-nail -s "${_repSub} at ${_NOW}${_MAIL_HOLD_SFX}" ${_MAIL_HOLD_RCPT}
-    echo "${_repSub} sent to ${_MAIL_HOLD_RCPT}"
+    # Cron gives no locale, and s-nail then refuses a non-ASCII body.
+    if cat ${_THIS_LOG} | _mail_mask_dbpass | _mail_valid_utf8 \
+      | s-nail -S ttycharset=utf-8 -S sendcharsets=utf-8 \
+        -s "${_repSub} at ${_NOW}${_MAIL_HOLD_SFX}" ${_MAIL_HOLD_RCPT}; then
+      echo "${_repSub} sent to ${_MAIL_HOLD_RCPT}"
+    else
+      echo "${_repSub} could not be sent to ${_MAIL_HOLD_RCPT}"
+    fi
   fi
 }
 
@@ -1362,8 +1393,13 @@ _send_errors() {
     _repSub="REPORT: ${_repSub} on ${_hName}"
     _repSub=$(echo -n ${_repSub} | fmt -su -w 2500 2>&1)
     _if_extended_report
-    cat ${_THIS_LOG} | s-nail -s "${_repSub} at ${_NOW}${_MAIL_HOLD_SFX}" ${_MAIL_HOLD_RCPT}
-    echo "${_repSub} sent to ${_MAIL_HOLD_RCPT}"
+    if cat ${_THIS_LOG} | _mail_mask_dbpass | _mail_valid_utf8 \
+      | s-nail -S ttycharset=utf-8 -S sendcharsets=utf-8 \
+        -s "${_repSub} at ${_NOW}${_MAIL_HOLD_SFX}" ${_MAIL_HOLD_RCPT}; then
+      echo "${_repSub} sent to ${_MAIL_HOLD_RCPT}"
+    else
+      echo "${_repSub} could not be sent to ${_MAIL_HOLD_RCPT}"
+    fi
   fi
 }
 
@@ -1823,6 +1859,49 @@ _barracuda_install() {
   fi
 }
 
+# The reports below this folder hold what a run printed, in debug mode a
+# database password among it, in files left readable to anyone: with the
+# folder itself closed no other account reaches them, whatever their modes.
+# A link at the name, or a folder that is not root's, is left as it is
+# (status 1).
+_reports_root_only() {
+  local _d="${_vBs}/reports" _s
+  [ -L "${_d}" ] && return 1
+  [ -d "${_d}" ] || return 0
+  _s=$(stat -c '%u:%g:%a' -- "${_d}" 2> /dev/null)
+  [ "${_s%%:*}" = "0" ] || return 1
+  [ "${_s}" = "0:0:700" ] && return 0
+  chown -h root:root -- "${_d}" && chmod 00700 -- "${_d}"
+}
+
+# A run killed by a dropped ssh channel (its next write raises PIPE), a hangup,
+# Ctrl-C or kill left boa_run.pid, boa_wait.pid and octopus_install_run.pid
+# behind, and clear.sh reaps those only by age, one to three hours later: the
+# re-run a migration asks for could not start. Release what this run holds at
+# that moment and nothing else, and never /opt/tmp, whose reuse across runs is
+# intentional. A lock is this run's while it is the very file this run made
+# (its inode, read when the run took it): the installers drop the run locks at
+# their own end, and a later step of the chain or another run may then take
+# new ones by the same names. Every release goes by that rule, the signal's
+# and the run's own. The marker handed to a nohup'd octopus is that run's; one
+# run in the foreground leaves this run's claim as it is, since the handler
+# waits for it to exit, by when the marker is gone or still this run's file.
+# Logged beside _clean_pid_exit's reasons, never to the closed channel.
+_BOA_LOCK_RUN_I=""
+_BOA_LOCK_WAIT_I=""
+_BOA_LOCK_OCT_I=""
+_boa_on_signal() {
+  local _r _w _o
+  trap '' HUP INT TERM PIPE
+  _r=$(_boa_lock_release /run/boa_run.pid "${_BOA_LOCK_RUN_I}")
+  _w=$(_boa_lock_release /run/boa_wait.pid "${_BOA_LOCK_WAIT_I}")
+  _o=$(_boa_lock_release /run/octopus_install_run.pid "${_BOA_LOCK_OCT_I}")
+  mkdir -p /var/log/boa 2> /dev/null
+  echo "SIGNAL ${1} in ${_cmNd:-boa} on $(date): boa_run.pid ${_r}, boa_wait.pid ${_w}, octopus_install_run.pid ${_o}" \
+    >> /var/log/boa/.boa.exit.exceptions.log 2> /dev/null
+  exit "${2}"
+}
+
 _init_start() {
   if [ -e "/run/boa_run.pid" ]; then
     echo
@@ -1858,6 +1937,8 @@ _init_start() {
     trap '_boa_on_signal TERM 143' TERM
     mkdir -p ${_LOG_IN_DIR}
     mkdir -p ${_LOG_UP_DIR}
+    _reports_root_only \
+      || echo "ALRT: ${_vBs}/reports is a link or not root's own folder, left as it is: other accounts may reach the reports"
     cd ${_vBs}
     rm -f ${_vBs}/*.sh.cnf*
     rm -f ${_vBs}/BARRACUDA.sh*
@@ -1865,32 +1946,6 @@ _init_start() {
   fi
 }
 
-# A run killed by a dropped ssh channel (its next write raises PIPE), a hangup,
-# Ctrl-C or kill left boa_run.pid, boa_wait.pid and octopus_install_run.pid
-# behind, and clear.sh reaps those only by age, one to three hours later: the
-# re-run a migration asks for could not start. Release what this run holds at
-# that moment and nothing else, and never /opt/tmp, whose reuse across runs is
-# intentional. A lock is this run's while it is the very file this run made
-# (its inode, read when the run took it): the installers drop the run locks at
-# their own end, and a later step of the chain or another run may then take
-# new ones by the same names. Every release goes by that rule, the signal's
-# and the run's own. The marker handed to a nohup'd octopus is that run's; one
-# run in the foreground leaves this run's claim as it is, since the handler
-# waits for it to exit, by when the marker is gone or still this run's file.
-# Logged beside _clean_pid_exit's reasons, never to the closed channel.
-_BOA_LOCK_RUN_I=""
-_BOA_LOCK_WAIT_I=""
-_BOA_LOCK_OCT_I=""
-_boa_lock_ino() { stat -c %i -- "${1}" 2> /dev/null; }
-# $1 the lock, $2 its inode when this run took it: removed only while it is
-# still that file
-_boa_lock_release() {
-  if [ -n "${2}" ] && [ "$(_boa_lock_ino "${1}")" = "${2}" ] && rm -f -- "${1}"; then
-    echo released
-  else
-    echo left
-  fi
-}
 # $1 the marker, $2 this run's claim on it: prints the claim. Made new here,
 # or still the file this run claimed, it is this run's; a file another run
 # made in between is touched as before but never claimed, so no release of
@@ -1912,18 +1967,6 @@ _boa_lock_take() {
     fi
   fi
 }
-_boa_on_signal() {
-  local _r _w _o
-  trap '' HUP INT TERM PIPE
-  _r=$(_boa_lock_release /run/boa_run.pid "${_BOA_LOCK_RUN_I}")
-  _w=$(_boa_lock_release /run/boa_wait.pid "${_BOA_LOCK_WAIT_I}")
-  _o=$(_boa_lock_release /run/octopus_install_run.pid "${_BOA_LOCK_OCT_I}")
-  mkdir -p /var/log/boa 2> /dev/null
-  echo "SIGNAL ${1} in ${_cmNd:-boa} on $(date): boa_run.pid ${_r}, boa_wait.pid ${_w}, octopus_install_run.pid ${_o}" \
-    >> /var/log/boa/.boa.exit.exceptions.log 2> /dev/null
-  exit "${2}"
-}
-
 _check_etc_apt_preferences() {
   if [ -e "/etc/apt/preferences" ] \
     && [ ! -e "/var/backups/old_etc_apt_preferences" ]; then
@@ -2088,6 +2131,19 @@ _boa_php_extra_word() {
   return 1
 }
 
+### Record the install command, for root alone: autoinit launches it after the
+### OS conversion, and while the install has no Ægir Master the clean-box hint
+### and barracuda up-* system read it. "started" marks an install run here,
+### which autoinit never launches.
+_install_record_put() {
+  ( umask 077
+    rm -f "${_BOA_LOGFILE}.new"
+    echo "${_BOA_COMMAND}" > "${_BOA_LOGFILE}.new"
+    [ "${1}" = "started" ] \
+      && echo "# started by boa on $(date)" >> "${_BOA_LOGFILE}.new"
+    mv -f "${_BOA_LOGFILE}.new" "${_BOA_LOGFILE}" )
+}
+
 _init_setup() {
 
   _check_install_args
@@ -2209,7 +2265,7 @@ _init_setup() {
 
     if [ ! -e "/root/.autoinit.log" ] || [ -e "/lib/systemd/systemd" ]; then
       # Write the command to the log file
-      echo "${_BOA_COMMAND}" > ${_BOA_LOGFILE}
+      _install_record_put
       # Explain the procedure
       echo
       echo "  Since this system is not ready for BOA installation yet,"
@@ -2344,10 +2400,20 @@ _init_setup() {
   fi
 
   _init_start
+
+  # An install run here, with no autoinit on the way, keeps the same record
+  # until its Ægir Master is installed.
+  if [ "${_cmNd}" = "in-dev" ] \
+    || [ "${_cmNd}" = "in-pro" ] \
+    || [ "${_cmNd}" = "in-lts" ]; then
+    [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ] \
+      || _install_record_put started
+  fi
+
   _check_etc_apt_preferences
 
   export _tRee="${_tRee}"
-  export _rLsn="BOA-5.88.888"
+  export _rLsn="BOA-5.88.899"
   export _rlsE="${_rLsn}-${_tRee}"
   export _bRnh="5.x-${_tRee}"
   export _rgUrl="https://files.boa.io/versions/${_tRee}/boa"
@@ -3138,6 +3204,32 @@ _sanitize_pid() {
   echo "$1" | sed 's/[^0-9]//g'
 }
 
+#
+# A Solr or Jetty service this server has denied is no service that is down:
+# the deny's teardown parks its init script and kills its daemon, whose pid
+# file stays behind, so a pid file with no process says nothing about it.
+# Only a deny in force counts, as a setting or a marker file. A service whose
+# deny was lifted is wanted again and stays listed while it has no process,
+# its init script still parked or not: nothing starts it until it is put back.
+_svc_stopped_on_purpose() {
+  local _name _key
+  case "${1}" in
+    solr9) _name="solr9"; _key="_DENY_SOLR9" ;;
+    solr7) _name="solr7"; _key="_DENY_SOLR7" ;;
+    solr4) _name="jetty9"; _key="_DENY_JETTY9" ;;
+    *) return 1 ;;
+  esac
+  if [ -e "/root/.deny.java.cnf" ] || [ -e "/etc/boa/.deny.${_name}.cnf" ]; then
+    return 0
+  fi
+  [ -e "${_barCnf}" ] || return 1
+  (
+    unset _DENY_JAVA "${_key}"
+    . "${_barCnf}" > /dev/null 2>&1 < /dev/null
+    [ "${_DENY_JAVA}" = "YES" ] || [ "${!_key}" = "YES" ]
+  )
+}
+
 # Function to display time in appropriate units
 _display_time() {
   local _service=$1
@@ -3157,6 +3249,7 @@ _display_time() {
       fi
       return
     fi
+    _svc_stopped_on_purpose "${_service}" && return
     if [ "${_service}" = "jenkins" ] && [ ! -e "/var/lib/jenkins" ]; then
       return
     elif [ "${_service}" = "solr4" ] && [ ! -e "/opt/solr4/solr.xml" ]; then
@@ -3205,6 +3298,7 @@ _display_time() {
 
   # Check if the process is running
   if ! ps -p "${_pid}" > /dev/null 2>&1; then
+    _svc_stopped_on_purpose "${_service}" && return
     if [ "${_service}" = "jenkins" ] && [ ! -e "/var/lib/jenkins" ]; then
       return
     elif [ "${_service}" = "solr4" ] && [ ! -e "/opt/solr4/solr.xml" ]; then
@@ -3782,19 +3876,119 @@ _display_info() {
   fi
 }
 
+# Why the account $1, which has no log/cores.txt, is no install that never
+# finished; nothing when it is one. A finished install writes log/cores.txt
+# at its end, and an account in use has it. A stopped or killed install
+# leaves its system user with /data/disk/$1 as its own home, its root-owned
+# install record /root/.$1.octopus.cnf naming it, and no site but its own
+# control panel: a vhost or a site alias of any other name is an account in
+# use. Names are read, never a file's content, and never through a link.
+_purge_half_made() {
+  local _u="${1}" _d="/data/disk/${1}" _c="/root/.${1}.octopus.cnf"
+  local _pw _uid _home _dom _v _f _n
+  if [[ ! "${_u}" =~ ^[a-z][a-z0-9_]{0,31}$ ]]; then
+    echo "${_u} is not an account name"
+    return
+  fi
+  if [[ ! -d "${_d}" || -L "${_d}" ]]; then
+    echo "${_d} is not a directory"
+    return
+  fi
+  if [[ -e "${_d}/log/cores.txt" ]]; then
+    echo "its install finished (log/cores.txt)"
+    return
+  fi
+  _pw="$(getent passwd "${_u}" 2> /dev/null)"
+  _uid="$(cut -d: -f3 <<< "${_pw}")"
+  _home="$(cut -d: -f6 <<< "${_pw}")"
+  if [[ -z "${_pw}" || "${_home}" != "${_d}" ]] \
+    || [[ "$(stat -c %u -- "${_d}" 2> /dev/null)" != "${_uid}" ]]; then
+    echo "${_d} is not the home of a system user ${_u} that owns it"
+    return
+  fi
+  if [[ ! -f "${_c}" || -L "${_c}" ]] \
+    || [[ "$(stat -c %u -- "${_c}" 2> /dev/null)" != "0" ]] \
+    || ! grep -qx "_USER=\"${_u}\"" "${_c}" 2> /dev/null; then
+    echo "no root-owned install record ${_c} names ${_u}"
+    return
+  fi
+  _dom="$(grep -m1 '^_DOMAIN=' "${_c}" 2> /dev/null | cut -d= -f2- | tr -d "\"' ")"
+  _v="${_d}/config/server_master/nginx/vhost.d"
+  for _f in "${_d}/config" "${_d}/config/server_master" \
+    "${_d}/config/server_master/nginx" "${_v}" "${_d}/.drush"; do
+    if [[ -L "${_f}" ]]; then
+      echo "${_f} is a link, so its sites are not proven"
+      return
+    fi
+  done
+  for _f in "${_v}"/* "${_v}"/.[!.]*; do
+    [[ -e "${_f}" || -L "${_f}" ]] || continue
+    _n="${_f##*/}"
+    if [[ -z "${_dom}" || "${_n}" != "${_dom}" ]]; then
+      echo "it serves ${_n}, so it is an account in use"
+      return
+    fi
+  done
+  for _f in "${_d}/.drush"/*.alias.drushrc.php; do
+    [[ -e "${_f}" || -L "${_f}" ]] || continue
+    _n="${_f##*/}"
+    _n="${_n%.alias.drushrc.php}"
+    case "${_n}" in
+      hostmaster|hm|platform_*|server_*) continue ;;
+    esac
+    [[ -n "${_dom}" && "${_n}" = "${_dom}" ]] && continue
+    echo "it has the site alias ${_n}, so it is an account in use"
+    return
+  done
+}
+
 # Why /data/disk/$1 is no account 'boa cleanup purge' takes, by the three names
-# detect reads (tested, never opened); nothing when it is one.
+# detect reads (tested, never opened), or for an install that never finished
+# by _purge_half_made; nothing when it is one.
 _purge_not_candidate() {
-  local _d="/data/disk/${1}"
+  local _d="/data/disk/${1}" _h
   if [[ ! -d "${_d}" ]]; then
     echo "${_d} does not exist"
   elif [[ ! -e "${_d}/log/CANCELLED" ]]; then
     echo "it is not marked log/CANCELLED"
   elif [[ ! -e "${_d}/log/cores.txt" ]]; then
-    echo "it is marked log/CANCELLED but has no log/cores.txt, so it is not an Octopus instance detect lists"
+    _h="$(_purge_half_made "${1}")"
+    [[ -n "${_h}" ]] && echo "it is marked log/CANCELLED but has no log/cores.txt, and it is no install that never finished: ${_h}"
   elif [[ ! -d "${_d}/config/server_master/nginx/vhost.d" ]]; then
     echo "it is marked log/CANCELLED but has no config/server_master/nginx/vhost.d, so it is not an Octopus instance detect lists"
   fi
+}
+
+# The sudo lines the install gave the account $1 (its nginx reload in
+# /etc/sudoers, the permission scripts and the database broker in
+# /etc/sudoers.d): each line whose user field is exactly $1 goes, the file
+# kept first in $2, and a file is replaced only with a copy visudo passes,
+# by a rename in its own directory. One line says each file changed.
+_purge_sudoers_drop() {
+  local _u="${1}" _keep="${2}" _f _t _n
+  [[ "${_u}" =~ ^[a-z][a-z0-9_]{0,31}$ ]] || return 0
+  if ! command -v visudo > /dev/null 2>&1; then
+    echo "sudo lines of ${_u} left: no visudo to check a changed file"
+    return 0
+  fi
+  for _f in /etc/sudoers /etc/sudoers.d/*; do
+    [[ -f "${_f}" && ! -L "${_f}" ]] || continue
+    [[ "$(stat -c %u -- "${_f}" 2> /dev/null)" = "0" ]] || continue
+    _n="$(grep -cE "^${_u}[[:space:]]" "${_f}" 2> /dev/null)"
+    [[ "${_n}" =~ ^[1-9][0-9]*$ ]] || continue
+    _t="$(mktemp "${_f%/*}/.sudoers.boa.XXXXXX" 2> /dev/null)" || continue
+    # grep exits 1 when the account's lines were the file's only ones
+    grep -vE "^${_u}[[:space:]]" "${_f}" > "${_t}" 2> /dev/null
+    if [[ "$?" -le 1 ]] \
+      && chmod 0440 "${_t}" && visudo -cqf "${_t}" > /dev/null 2>&1 \
+      && mkdir -p "${_keep}" && cp -a -- "${_f}" "${_keep}/${_f##*/}.sudo" \
+      && mv -f -T -- "${_t}" "${_f}"; then
+      echo "removed ${_n} sudo line(s) of ${_u} from ${_f}"
+    else
+      rm -f -- "${_t}"
+      echo "sudo lines of ${_u} left in ${_f}: the changed copy did not pass visudo"
+    fi
+  done
 }
 
 # A pass in flight writes back what a purge parks: a panel proxy left in pre.d
@@ -3934,7 +4128,7 @@ _boa_purge_a2b_park() {
 # Sets _PURGE_DBU (the proven names) and _PURGE_DBU_KEPT (each name or gap
 # with why it stays) for the account $1, and the server they live on.
 _purge_db_users_find() {
-  local _u="${1}" _a="/data/disk/${1}" _m _sp _p _du _dn _dbh _dbo
+  local _u="${1}" _a="/data/disk/${1}" _m _sp _p _du _dn _dbh _dbo _dbr
   _PURGE_DBU=()
   _PURGE_DBU_KEPT=()
   _PURGE_SQL_C=localhost
@@ -3992,6 +4186,18 @@ _purge_db_users_find() {
         _PURGE_DBU_KEPT+=( "${_du} (on the database server ${_dbh}: drop it there)" )
       done
       _PURGE_DBU=()
+      # the account's own login there, made by its switch (syncpass
+      # remote), at the address its record names, or the journal of a
+      # switch that was cut off, or of an install that made one and never
+      # recorded it
+      _dbr=$(grep -s -m 1 '^row=' "/root/.${_u}.remote-db.txt" | cut -d= -f2-)
+      [ -n "${_dbr}" ] || _dbr=$(grep -s -m 1 '^row=' \
+        "/var/backups/boa/remote-db/${_u}.apply" | cut -d= -f2-)
+      [ -n "${_dbr}" ] || _dbr=$(grep -s -m 1 '^row=' \
+        "/var/backups/boa/remote-db/${_u}.born" | cut -d= -f2-)
+      if [[ "${_dbr}" =~ ^[0-9A-Fa-f.:]+$ ]]; then
+        _PURGE_DBU_KEPT+=( "'${_u}'@'${_dbr}' (its own login on the database server ${_dbh}: drop it there)" )
+      fi
       ;;
   esac
 }
@@ -4303,6 +4509,7 @@ _octopus_cleanup() {
       echo "Accounts marked for cleanup or active"
       echo
       rm -f /var/log/boa/.cleanup.detect.txt
+      local _hMade
       for _Usr in `find /data/disk/ -maxdepth 1 -mindepth 1 | sort`
       do
         if [ -d "${_Usr}/config/server_master/nginx/vhost.d" ] \
@@ -4316,8 +4523,17 @@ _octopus_cleanup() {
           if [ -d "${_Usr}/config/server_master/nginx/vhost.d" ] \
             && [ -e "${_Usr}/log/cores.txt" ]; then
             echo "ACTIVE ${_Usr}"
+          elif [ -e "${_Usr}/log/CANCELLED" ] && [ ! -e "${_Usr}/log/cores.txt" ]; then
+            _hMade="$(_purge_half_made "${_Usr##*/}")"
+            if [ -z "${_hMade}" ]; then
+              _sIze=$(du -s -h ${_Usr} | cut -d' ' -f1 | awk '{ print $1}' 2>/dev/null)
+              echo "CANCELLED ${_Usr} ${_sIze} (an install that never finished)"
+              echo "CANCELLED ${_Usr##*/}" >> /var/log/boa/.cleanup.detect.txt
+            else
+              echo "SKIPPED ${_Usr}: marked log/CANCELLED, with no log/cores.txt, but no install that never finished (${_hMade}): purge refuses it"
+            fi
           elif [ -e "${_Usr}/log/CANCELLED" ]; then
-            echo "SKIPPED ${_Usr}: marked log/CANCELLED, but not an Octopus instance (no vhost.d or no log/cores.txt): purge refuses it"
+            echo "SKIPPED ${_Usr}: marked log/CANCELLED, but not an Octopus instance (no vhost.d): purge refuses it"
           fi
         fi
       done
@@ -4381,11 +4597,19 @@ _octopus_cleanup() {
       _nginx_inc="/var/aegir/config/server_master/nginx/platform.d"
       _nginx_ssl="/var/aegir/config/server_master/nginx/pre.d"
       _sites_nr=$(ls /data/disk/${_usEr}/config/server_master/nginx/vhost.d 2>/dev/null | wc -l)
-      if [ -d "/data/disk/${_usEr}/config/server_master/nginx/vhost.d" ] \
-        && [ -e "/data/disk/${_usEr}/log/cores.txt" ] \
-        && [ -e "/data/disk/${_usEr}/log/CANCELLED" ]; then
+      # _purge_not_candidate above has judged it: an Octopus instance, or an
+      # install that never finished (no log/cores.txt), which goes the same way
+      _halfMade=""
+      if [ ! -e "/data/disk/${_usEr}/log/cores.txt" ] \
+        && [ -z "$(_purge_half_made "${_usEr}")" ]; then
+        _halfMade=" (an install that never finished)"
+      fi
+      if [ -e "/data/disk/${_usEr}/log/CANCELLED" ] \
+        && { [ -n "${_halfMade}" ] \
+          || { [ -d "/data/disk/${_usEr}/config/server_master/nginx/vhost.d" ] \
+            && [ -e "/data/disk/${_usEr}/log/cores.txt" ]; }; }; then
         echo
-        echo "Account to purge: ${_usEr}"
+        echo "Account to purge: ${_usEr}${_halfMade}"
         echo
         mkdir -p ${_zombie_dir}
         # the stamp a finished purge leaves (below): a batch run again reads it,
@@ -4434,11 +4658,23 @@ _octopus_cleanup() {
         # (/root/.<oN>.migproxy.*): a record ends when its account ends. The
         # glob cannot reach another account's files: ".o1.migproxy." is not a
         # prefix of ".o10.".
+        # Its record of a switch to a login of its own on a remote
+        # database server too, which a later account of the name would
+        # take for its own, with the journal of a switch cut off, the
+        # journal of an install's own login never recorded, and what each
+        # switch saved, named <account>-YYMMDD-HHMMSS: matched by that
+        # whole shape, since a name may hold a hyphen ("o1-" begins o1-x's).
         for _rootCnf in /root/.${_usEr}.octopus.cnf /root/.${_usEr}.rc \
           /root/.${_usEr}.migration-create.txt /root/.${_usEr}.dbctl-seed.txt \
-          /data/conf/${_usEr}_db_broker.txt /root/.${_usEr}.migproxy.*; do
+          /data/conf/${_usEr}_db_broker.txt /root/.${_usEr}.migproxy.* \
+          /root/.${_usEr}.remote-db.txt /var/backups/boa/remote-db/${_usEr}.apply \
+          /var/backups/boa/remote-db/${_usEr}.born \
+          /var/backups/boa/remote-db/${_usEr}-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
           [ -e "${_rootCnf}" ] && mv -f "${_rootCnf}" ${_zombie_dir}root/
         done
+        # And its sudo lines: a later account of the name gets its own at
+        # its install.
+        _purge_sudoers_drop "${_usEr}" "${_zombie_dir}root"
         # So does the list of its identities' uids the sites' PHP reads (the
         # ltd worker writes it again for an account made later by the name),
         # and the record of its removed identities' numbers, which stay held
@@ -5480,8 +5716,9 @@ _archived_heal() {
       _hn="$(tr -d '\n' 2> /dev/null < /etc/hostname)"
       [ -n "${_hn}" ] || _hn="$(hostname -f 2> /dev/null)"
       printf '%s\n%s\n\nThe archived site stores below (static/files/.archived, a deleted or\nrenamed site'"'"'s last copy) were removed because the filesystem holding them\nwas used above %s%%, its space or its inodes -- the automatic heal that keeps\na clone, a migrate or a backup from filling the disk. Tune the threshold in\n/data/conf/archived_heal_threshold.cnf (50..99) or disable the heal with\n/data/conf/disable_archived_heal.cnf; see /var/log/boa/archived-heal.log.\n' \
-        "${_report}" "${_line}" "${_t}" \
-        | s-nail -s "Archived site stores pruned on ${_hn}: disk above ${_t}% used (space or inodes)" "${_MY_EMAIL}" &> /dev/null
+        "${_report}" "${_line}" "${_t}" | _mail_valid_utf8 \
+        | s-nail -S ttycharset=utf-8 -S sendcharsets=utf-8 \
+          -s "Archived site stores pruned on ${_hn}: disk above ${_t}% used (space or inodes)" "${_MY_EMAIL}" &> /dev/null
     fi
   fi
   rm -f "${_lock}"
