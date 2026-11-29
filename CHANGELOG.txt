@@ -46,9 +46,11 @@
     * A finalized proxy (/root/.proxy.cnf) takes no off-site backup any
       more, as it takes no database backup: multiback, backboa and
       duobackboa refuse their backup verb there in one line, and the backup
-      schedule lists no entry. Restores, lists and the other verbs still
-      run, so the buckets the old server wrote can still be read. Until now
-      the server's own daily and interval backups went on there every day.
+      schedule lists no entry. Their restores, lists and other verbs still
+      run, so the buckets the old server wrote can still be read; mybackup
+      takes no account's restore there, as on a mirror, since every account
+      lives on the server it moved to. Until now the server's own daily and
+      interval backups went on there every day.
 
     * xtrim finalize: the PHP-FPM masters it stands down on an old server
       kept as a relay stay down. A panel-only account keeps a pool in every
