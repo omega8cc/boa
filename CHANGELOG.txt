@@ -50,6 +50,11 @@
       its platform's Delete runs. The build refuses to start where a session
       of the login runs under no Landlock rules.
 
+    * AppArmor: with the profiles in enforce mode, a backend task's stop
+      reaches a step it runs through sudo. PHP-CLI's profiles could not
+      signal sudo's, and sudo's could not pass a signal on to a command
+      running at another uid, so such a step ran on until its own end.
+
     * barracuda: a mirror's front answering 520, 521, 523, 525 to 527 or
       530, or an empty reply, while the server behind it does not, no longer
       stops an upgrade at its launcher's release read: that read is asked
