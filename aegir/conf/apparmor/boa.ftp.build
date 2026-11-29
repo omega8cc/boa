@@ -1,0 +1,78 @@
+# AppArmor profile for the shell login's build program, boa-ftp-build
+# Only boa_sudo reaches this profile: for the program run as an account's shell
+# login, and for a run at sudo's caller's uid as its password helper, which the
+# program refuses at once. The program's own steps run here: the copy, the walks
+# of a build's folders, its removal and the Landlock launcher. Composer, which
+# websh starts for it, runs under the limited shell's own profile, as in a
+# session of that login, and nothing here lets a step reach further.
+
+#include <tunables/global>
+
+profile boa_ftp_build flags=(complain) {
+
+  include <abstractions/base>
+  include <abstractions/nameservice>
+
+  # sudo passes the backend's stop on; the program stops what it started
+  signal (receive) peer=boa_sudo,
+  signal (receive) peer=unconfined,
+  signal (send, receive) peer=boa_ftp_build,
+  signal (send) peer=/usr/local/bin/lshell,
+  ptrace (read) peer=boa_ftp_build,
+  ptrace (read) peer=/usr/local/bin/lshell,
+
+  # The program and the tools its own steps use
+  /opt/local/bin/boa-ftp-build rix,
+  /{,usr/}bin/bash mrix,
+  /{,usr/}bin/cat mrix,
+  /{,usr/}bin/chmod mrix,
+  /{,usr/}bin/cut mrix,
+  /{,usr/}bin/date mrix,
+  /{,usr/}bin/grep mrix,
+  /{,usr/}bin/head mrix,
+  /{,usr/}bin/ls mrix,
+  /{,usr/}bin/md5sum mrix,
+  /{,usr/}bin/mkdir mrix,
+  /{,usr/}bin/mv mrix,
+  /{,usr/}bin/ps mrix,
+  /{,usr/}bin/pwd mrix,
+  /{,usr/}bin/readlink mrix,
+  /{,usr/}bin/rm mrix,
+  /{,usr/}bin/rmdir mrix,
+  /{,usr/}bin/sleep mrix,
+  /{,usr/}bin/stat mrix,
+  /{,usr/}bin/tar mrix,
+  /{,usr/}bin/timeout mrix,
+  /{,usr/}bin/tr mrix,
+  /{,usr/}bin/true mrix,
+  /usr/bin/find mrix,
+  /usr/bin/getent mrix,
+  /usr/bin/id mrix,
+  /usr/bin/pgrep mrix,
+  /proc/ r,
+  /proc/** r,
+  /sys/devices/system/cpu/** r,
+
+  # The Landlock launcher: lshell builds the rules of a session of this login
+  /usr/bin/python3* mrix,
+  /usr/lib/python3*/ r,
+  /usr/lib/python3*/** mr,
+  /usr/local/lib/python3*/dist-packages/ r,
+  /usr/local/lib/python3*/dist-packages/lshell/ r,
+  /usr/local/lib/python3*/dist-packages/lshell/** r,
+  /etc/lshell.conf r,
+  /var/log/lsh/ r,
+  owner /var/log/lsh/* rw,
+  # lshell's check of its noexec library preloads it into a shell that runs true
+  /usr/libexec/sudo/sudo_noexec.so mr,
+
+  # What the steps make and remove: a build in the account's static folder,
+  # and the program's record of it in the login's home
+  /data/disk/*/static/ r,
+  /data/disk/*/static/** rw,
+  owner /home/*/.boa-ftp-build/ rw,
+  owner /home/*/.boa-ftp-build/* rw,
+
+  # Composer through websh, as a session of the login runs it
+  /opt/local/bin/websh Px -> /usr/local/bin/lshell,
+}

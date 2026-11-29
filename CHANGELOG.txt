@@ -39,6 +39,17 @@
 
 @=> Important Fixes
 
+    * boa-ftp-build: the shell login's build steps run as a limited shell
+      session of that login runs, so the Composer plugins a project names
+      reach no more than in such a session: under the Landlock rules lshell
+      builds for the login from its own settings, with the login's home
+      taken out but for Composer's folders, and with Composer under the
+      limited shell's AppArmor profile, the program's own steps under one of
+      their own. A build's folders stay the login's alone until its install
+      ends, and a build cut off before then is removed by the login before
+      its platform's Delete runs. The build refuses to start where a session
+      of the login runs under no Landlock rules.
+
     * barracuda: a mirror's front answering 520, 521, 523, 525 to 527 or
       530, or an empty reply, while the server behind it does not, no longer
       stops an upgrade at its launcher's release read: that read is asked

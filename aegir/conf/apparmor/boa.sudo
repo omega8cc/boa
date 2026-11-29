@@ -61,12 +61,14 @@ profile boa_sudo flags=(complain) {
 
   # A signal sudo takes, it passes on to the command
   signal (send) peer=boa_sudo_cmd,
+  signal (send) peer=boa_ftp_build,
 
   owner /etc/init.d/nginx Px -> boa_sudo_cmd,
   owner /usr/local/bin/boa-dbctl Px -> boa_sudo_cmd,
   owner /usr/local/bin/fix-drupal-*.sh Px -> boa_sudo_cmd,
   owner /usr/local/bin/lock-local-drush-permissions.sh Px -> boa_sudo_cmd,
   # The shell login's build program runs at the login's uid, so no owner
-  # rule matches the root-owned file.
-  /opt/local/bin/boa-ftp-build Px -> boa_sudo_cmd,
+  # rule matches the root-owned file; it gets a profile of its own, no wider
+  # than a session of that login.
+  /opt/local/bin/boa-ftp-build Px -> boa_ftp_build,
 }
