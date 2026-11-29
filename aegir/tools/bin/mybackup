@@ -16,6 +16,17 @@ if [ -e "/root/.standby.cnf" ]; then
   exit 0
 fi
 
+# A finalized proxy (xtrim's /root/.proxy.cnf) holds no account of its own:
+# every account it relays lives on the server it moved to, and xtrim removed
+# its data here. An account's restore, queued or started, belongs on that
+# server, as on a mirror: neither is taken here, the queue pass included.
+# One line, rc 0. Root's own restore from the buckets this server wrote is
+# multiback's, which keeps it.
+if [ -e "/root/.proxy.cnf" ]; then
+  echo "Finalized proxy: no account's restore runs here (/root/.proxy.cnf); restore on the server the account moved to"
+  exit 0
+fi
+
 _acct_group() {
   # Group that owns an account's tree. Derived, never a literal: an account
   # converted to a private primary group named after itself gets that group,
