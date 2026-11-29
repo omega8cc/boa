@@ -2906,6 +2906,45 @@ _acct_xtrim_shrunk() {
   esac
 }
 
+# A move that kept the server's name keeps the bucket names: the server an
+# account moved to, or, for root's own backups, the one this server moved
+# to, writes the buckets this one wrote, and two writers interleave two
+# copies in one duplicity chain. The move tool's record says so: this
+# server's bucket host on its first line, the new server's address on its
+# second. It counts while root's marker says the account $1 is proxied here
+# (an account moved back is served here again) or, with no account, while
+# this server's last xmass round is complete. Prints the address. Root's own
+# regular files alone, never a link. Verbatim in create_cron_entries.sh,
+# multiback, backboa and duobackboa.
+_backup_handed_over() {
+  local _a="${1:-}" _f _m _p _h _me
+  case "${_a}" in
+    "")
+      _f="/etc/boa/control/backup-handover.txt"
+      _m="/data/conf/xmass_state.cnf"
+      _p="_XMASS_PHASE=complete"
+      ;;
+    *[!a-zA-Z0-9_-]*) return 1 ;;
+    *)
+      _f="/etc/boa/control/backup-handover.${_a}.txt"
+      _m="/root/.${_a}.migproxy.proxied"
+      _p="_MIG_PROXIED=COMPLETE"
+      ;;
+  esac
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ -O "${_f}" ] || return 1
+  [ -f "${_m}" ] && [ ! -L "${_m}" ] && [ -O "${_m}" ] || return 1
+  head -c 4096 -- "${_m}" 2> /dev/null | tr -d '\r' | grep -qx -- "${_p}" || return 1
+  _me="$(cat /etc/hostname 2> /dev/null | tr -d '[:space:]')"
+  if [ -z "${_me}" ]; then
+    _me="$(hostname -f 2> /dev/null | tr -d '[:space:]')"
+    case "${_me}" in localhost|localhost.*) _me="" ;; esac
+  fi
+  _h="$(head -n 1 -- "${_f}" 2> /dev/null | tr -d '[:space:]')"
+  [ -n "${_me}" ] && [ "${_h,,}" = "${_me,,}" ] || return 1
+  sed -n 2p -- "${_f}" 2> /dev/null | tr -cd '0-9A-Fa-f.:'
+  return 0
+}
+
 # Function to load credentials
 _load_credentials() {
   local _service="$1"
@@ -3451,12 +3490,23 @@ export _RESTORE_TIME="${6:-}"
 # leaves it out, and a wrapper run still walking an older copy of it ends
 # here. One line, rc 0, as the standby hold. Every other verb still runs, a
 # restore from the account's buckets included.
+# Nor a bucket the server it moved to under the same name writes now
+# (_backup_handed_over): root's own for global, data and custom.
 if [ "${_ACTION}" = "backup" ]; then
   case "${_USER}" in
-    global|data|custom) ;;
+    global|data|custom)
+      if _HANDED_TO="$(_backup_handed_over "")"; then
+        echo "${_USER}: ${_HANDED_TO:-the new server} writes this server's own buckets since it moved; no backup of them runs here"
+        exit 0
+      fi
+      ;;
     *)
       if _XTRIM_PHASE="$(_acct_xtrim_shrunk "${_USER}")"; then
         echo "${_USER}: xtrim shrank the account on this server (${_XTRIM_PHASE}); its own backups stopped here"
+        exit 0
+      fi
+      if _HANDED_TO="$(_backup_handed_over "${_USER}")"; then
+        echo "${_USER}: ${_HANDED_TO:-the new server} writes the account's own buckets since the move; no backup of them runs here"
         exit 0
       fi
       ;;
