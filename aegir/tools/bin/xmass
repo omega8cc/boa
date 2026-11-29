@@ -23554,6 +23554,55 @@ _xmass_cutover_start_relay() {
   return 0
 }
 
+# A move onto a server that names itself as this one does keeps root's own
+# bucket names (backboa's, duobackboa's, and multiback's global, data and
+# custom): the target writes the buckets this server wrote, and two writers
+# interleave two copies in one duplicity chain. Read right before
+# phase=complete is saved: root's record /etc/boa/control/backup-handover.txt
+# (this server's bucket host, then the target's address) stops them here
+# while that round stays complete (_backup_handed_over in the four tools). A
+# target named otherwise takes the record away; one whose name was not read
+# leaves it as it is. Never fails the cutover. $1 = the target's address.
+_xmass_root_backup_handover() {
+  local _ip="$1" _f="/etc/boa/control/backup-handover.txt" _n _hh _th="" _i
+  _hh="$(cat /etc/hostname 2> /dev/null | tr -d '[:space:]')"
+  if [ -z "${_hh}" ]; then
+    _hh="$(hostname -f 2> /dev/null | tr -d '[:space:]')"
+    case "${_hh}" in localhost|localhost.*) _hh="" ;; esac
+  fi
+  case "${_hh}" in ''|*[!a-zA-Z0-9.-]*) return 0 ;; esac
+  for _i in 1 2 3; do
+    _th="$(ssh -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
+      root@"${_ip}" '_h=$(tr -d "[:space:]" < /etc/hostname 2> /dev/null); [ -n "${_h}" ] || _h=$(hostname -f 2> /dev/null | tr -d "[:space:]"); case "${_h}" in localhost|localhost.*) _h="" ;; esac; echo "XMASS-BKHOST=${_h}"' \
+      < /dev/null 2> /dev/null | sed -n 's/^XMASS-BKHOST=//p' | head -n 1 | tr -d '\r')"
+    case "${_th}" in ''|*[!a-zA-Z0-9.-]*) _th="" ;; *) break ;; esac
+    [ "${_i}" = "3" ] || sleep 10
+  done
+  if [ -z "${_th}" ]; then
+    _alrt "  ${_ip}'s name for a bucket was not read: if it names itself as this server does (${_hh}), both servers write root's own buckets"
+    return 0
+  fi
+  if [ "${_th,,}" != "${_hh,,}" ]; then
+    if [ -e "${_f}" ] || [ -L "${_f}" ]; then
+      rm -f -- "${_f}" && _info "  root's own backups run on this server again: ${_ip} names its buckets otherwise"
+    fi
+    return 0
+  fi
+  _n="${_f}.put.$$"
+  mkdir -p /etc/boa/control 2> /dev/null
+  chmod 0755 /etc/boa /etc/boa/control 2> /dev/null
+  rm -f -- "${_n}"
+  if { printf '%s\n%s\n%s\n' "${_hh}" "${_ip}" \
+    "# ${_ip} names itself ${_th}, as this server does, and writes root's own buckets since $(date '+%F %T')" \
+    > "${_n}"; } 2> /dev/null && chmod 0644 "${_n}" && mv -f -T -- "${_n}" "${_f}"; then
+    _info "  root's own backups stop on this server: ${_ip} names itself ${_th}, as this server does, and writes the same buckets now"
+    return 0
+  fi
+  rm -f -- "${_n}" 2> /dev/null
+  _alrt "  ${_f} not written: this server goes on writing root's own buckets, which ${_ip} writes now"
+  return 0
+}
+
 _xmass_cutover_finish() {
   # Steps 12..18 — everything after the target promotion. Shared by the
   # normal cutover flow and the 'rename-failed' resume path; every step here
@@ -23858,6 +23907,10 @@ REMOTE
   # asked for runs on the promoted box's first quiet tick -- the only moment
   # it could ever have run for a target that was demoted when it was seeded.
   _xmass_rearm_deferred_upgrades_target
+
+  # Step 18.96: root's own buckets, when the target names itself as this
+  # server does (_xmass_root_backup_handover).
+  _xmass_root_backup_handover "${_tgt}"
 
   _XMASS_PHASE="complete"
   # The save's phase=complete chokepoint also disarms a still-armed autosync

@@ -2993,6 +2993,66 @@ _mig_build_backup_block() {
   [ -n "${_again}" ] && echo "INFO: ${_oct}: ${_ip} used these for the account before, said to be used again: ${_again}"
   return 0
 }
+### The handover record of an account (_xoct_backup_handover) taken away, said once. $1 = the
+### record, $2 = the account.
+_xoct_handover_drop() {
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  rm -f -- "$1" && echo "INFO: $2: its own backups run on this server again: the server it moved to names its buckets otherwise"
+}
+### A move that keeps the server's name keeps the account's bucket names: the
+### target writes the buckets this server wrote for the account, and two
+### writers interleave two copies in one duplicity chain. Once the account is
+### converted, root's record /etc/boa/control/backup-handover.<oN>.txt says
+### so (this server's bucket host, then the target's address), and the
+### backup schedule and multiback stop the account's own entries here while
+### it is proxied (_backup_handed_over there). A conversion that finds the
+### names differ, or the account under another name there, takes the record
+### away; one that cannot read the target's name leaves it as it is. The
+### entries are judged as _mig_build_backup_block judges them. $1 = the
+### target's address, $2 = the account there. Status 1 when the record is
+### not known to be right, with the reason printed; never fails the
+### conversion.
+_xoct_backup_handover() {
+  local _ip="$1" _acct="$2" _a="${_USR##*/}" _f _hh _th="" _svcs _n
+  _f="/etc/boa/control/backup-handover.${_a}.txt"
+  [ -d "${_USR}/static/control/remote_backups/credentials" ] || return 0
+  _acct_ctrl_own "${_a}" > /dev/null 2>&1 || return 0
+  _svcs="$(_xoct_in_real_dir "${_USR}/static/control/remote_backups/credentials" _xoct_backup_services_here)"
+  _svcs="${_svcs% }"
+  [ -n "${_svcs}" ] || return 0
+  _hh="$(_xoct_backup_host_here)"
+  if ! _xoct_valid_host "${_hh}" || [ "${_acct}" != "${_a}" ]; then
+    _xoct_handover_drop "${_f}" "${_a}"
+    return 0
+  fi
+  _th="${_MIG_TGT_BKHOST:-}"
+  if [ -z "${_th}" ] && _mig_valid_ip "${_ip}" && ssh-keygen -F "${_ip}" > /dev/null 2>&1 \
+    && _xoct_peer_confirms_oct "${_a}" "${_ip}" "${_acct}" < /dev/null; then
+    _th="$(_xoct_panel_facts_there "${_ip}" "${_acct}" < /dev/null | sed -n 's/^XOCT-BKHOST=//p' | head -n 1 | tr -d '\r')"
+  fi
+  _xoct_valid_host "${_th}" || _th=""
+  if [ -z "${_th}" ]; then
+    echo "ALRT: ${_a}: ${_ip}'s name for a bucket was not read: if it names itself as this server does (${_hh}), both servers write the account's own buckets (${_svcs// /, })"
+    return 1
+  fi
+  if [ "${_th,,}" != "${_hh,,}" ]; then
+    _xoct_handover_drop "${_f}" "${_a}"
+    return 0
+  fi
+  _n="${_f}.put.$$"
+  mkdir -p /etc/boa/control 2> /dev/null
+  chmod 0755 /etc/boa /etc/boa/control 2> /dev/null
+  rm -f -- "${_n}"
+  if { printf '%s\n%s\n%s\n' "${_hh}" "${_ip}" \
+    "# ${_ip} names itself ${_th}, as this server does, and writes the account's own buckets since $(date '+%F %T')" \
+    > "${_n}"; } 2> /dev/null && chmod 0644 "${_n}" && mv -f -T -- "${_n}" "${_f}"; then
+    echo "INFO: ${_a}: its own backups (${_svcs// /, }) stop on this server: ${_ip} names itself ${_th}, as this server does, and writes the same buckets now"
+    return 0
+  fi
+  rm -f -- "${_n}" 2> /dev/null
+  echo "ALRT: ${_a}: ${_f} not written: this server goes on writing the buckets ${_ip} writes now (${_svcs// /, })"
+  return 1
+}
 
 ### Every sender sets _MAIL_SENT and only reports success when s-nail actually
 ### accepted the message: the mail log is the record of what the customer was
@@ -13056,6 +13116,10 @@ _migrate_init() {
           if [ ! -e "${_USR}/log/proxied.pid" ]; then
             _xoct_in_real_dir "${_USR}/log" _xoct_put_here proxied.pid COMPLETE
           fi
+          ### A target that names itself as this server does writes the
+          ### account's own buckets from now on: they stop here.
+          _xoct_backup_handover "${_tgt}" "${_XOCT_PEER_ACCT:-${_dst:-${_oct}}}" \
+            || echo "ALRT: re-run: $(_xoct_repair_env)xoct proxy ${_oct} ${_tgt}${_dst:+ ${_dst}} --repair${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}"
           ### A cutover that could not convert this account marked it so that
           ### BOA kept its dispatcher parked and octopus skipped it; converted
           ### now, it is proxied and proxied.pid keeps both.
