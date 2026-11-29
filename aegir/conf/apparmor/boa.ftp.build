@@ -2,9 +2,9 @@
 # Only boa_sudo reaches this profile: for the program run as an account's shell
 # login, and for a run at sudo's caller's uid as its password helper, which the
 # program refuses at once. The program's own steps run here: the copy, the walks
-# of a build's folders, its removal and the Landlock launcher. Composer, which
-# websh starts for it, runs under the limited shell's own profile, as in a
-# session of that login, and nothing here lets a step reach further.
+# of a build's folders and its removal. A Composer step runs under the limited
+# shell's own profile and Landlock rules, as in a session of that login, and
+# nothing here lets a step reach further.
 
 #include <tunables/global>
 
@@ -52,19 +52,9 @@ profile boa_ftp_build flags=(complain) {
   /proc/ r,
   /proc/** r,
   /sys/devices/system/cpu/** r,
-
-  # The Landlock launcher: lshell builds the rules of a session of this login
-  /usr/bin/python3* mrix,
-  /usr/lib/python3*/ r,
-  /usr/lib/python3*/** mr,
-  /usr/local/lib/python3*/dist-packages/ r,
-  /usr/local/lib/python3*/dist-packages/lshell/ r,
-  /usr/local/lib/python3*/dist-packages/lshell/** r,
-  /etc/lshell.conf r,
-  /var/log/lsh/ r,
-  owner /var/log/lsh/* rw,
-  # lshell's check of its noexec library preloads it into a shell that runs true
-  /usr/libexec/sudo/sudo_noexec.so mr,
+  /sys/devices/system/node/ r,
+  /sys/devices/system/node/** r,
+  /dev/tty rw,
 
   # What the steps make and remove: a build in the account's static folder,
   # and the program's record of it in the login's home
@@ -73,6 +63,9 @@ profile boa_ftp_build flags=(complain) {
   owner /home/*/.boa-ftp-build/ rw,
   owner /home/*/.boa-ftp-build/* rw,
 
-  # Composer through websh, as a session of the login runs it
-  /opt/local/bin/websh Px -> /usr/local/bin/lshell,
+  # A Composer step: its launcher starts under the limited shell's own
+  # profile, as a session's process does, and sets the session's Landlock
+  # rules there; websh and Composer then stay in that profile. Started from
+  # here, websh is refused: a step runs only through the launcher.
+  /usr/bin/python3* Px -> /usr/local/bin/lshell,
 }

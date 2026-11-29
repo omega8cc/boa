@@ -35,13 +35,14 @@
 ###       this login, never through a link
 ###
 ### Composer runs through websh, which is /bin/sh on BOA and the shell the
-### account's logins get, so the PHP is the one a build by hand gets. Every
-### verb runs under the Landlock rules lshell gives a session of this login,
-### built by lshell's own code from /etc/lshell.conf, with the login's home
-### narrowed to what Composer and this program write there: the plugins a
-### project names run with no more than a session's reach, and never reach
-### the login's keys or dot files. A verb refuses to run where a session of
-### the login has no Landlock rules.
+### account's logins get, so the PHP is the one a build by hand gets. Each
+### Composer step runs as a session of this login runs: under the Landlock
+### rules lshell gives that session, built by lshell's own code from
+### /etc/lshell.conf, with the login's home narrowed to Composer's own
+### folders, and under the limited shell's AppArmor profile. The plugins a
+### project names reach no more than in such a session, and never the
+### login's keys, its dot files or this program's records. A step refuses to
+### run where a session of the login has no Landlock rules.
 ### A build stays the login's alone while its steps run: its folders are
 ### closed to the account's group, which could otherwise put a link in one
 ### that a later step follows. The install, however it ends, opens every
@@ -71,7 +72,6 @@ _STOP_GRACE=5
 _POLL=5
 _SH=/bin/sh
 _WEBSH=/opt/local/bin/websh
-_SELF=/opt/local/bin/boa-ftp-build
 _PYTHON=/usr/bin/python3
 _LSHELL_CONF=/etc/lshell.conf
 _LANDLOCK=1
@@ -82,7 +82,6 @@ if [[ "${BFB_TEST:-}" == "1" ]]; then
   if [[ -n "${BFB_PYTHON:-}" ]]; then
     _LANDLOCK=1
     _PYTHON="${BFB_PYTHON}"
-    _SELF="${BFB_SELF:-${_SELF}}"
     _LSHELL_CONF="${BFB_LSHELL_CONF:-${_LSHELL_CONF}}"
   fi
   _DISK="${BFB_DISK:-${_DISK}}"
@@ -409,9 +408,73 @@ _bounded() {
   return "${_rc}"
 }
 
+# The launcher of a Composer step: the Landlock rules lshell builds for a
+# session of this login, by lshell's own code from its own settings, the
+# login's home taken out but for Composer's own folders; then the step's
+# shell under them, for good. It runs as a session's process does: started
+# under the limited shell's AppArmor profile, it sets its rules there, so
+# the shell and Composer stay in that profile, under those rules.
+# Arguments: lshell's settings, the login's home, the command to run.
+read -r -d '' _LANDLOCK_PY << 'PYEOF'
+import io, os, stat, sys
+def refuse(why):
+    sys.stdout.write("boa-ftp-build: refused: %s\n" % why)
+    sys.stdout.flush()
+    os._exit(2)
+try:
+    conf_file, home = sys.argv[1], sys.argv[2].rstrip("/")
+    args = sys.argv[3:]
+    if not args or not args[0].startswith("/"):
+        refuse("no command to run under the rules")
+    env = dict(os.environ)
+    cwd = os.getcwd()
+    lib = "/usr/local/lib/python%d.%d/dist-packages" % sys.version_info[:2]
+    st = os.lstat(lib)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        refuse("lshell's library folder %s is not root's alone" % lib)
+    sys.path.insert(0, lib)
+    from lshell.checkconfig import CheckConfig
+    from lshell import landlock
+    sink = io.StringIO()
+    conf = CheckConfig(["--config", conf_file], stdout=sink, stderr=sink).returnconf()
+except SystemExit:
+    refuse("lshell has no session for this login here")
+except Exception as err:
+    refuse("the rules of a session of this login could not be read (%s)" % type(err).__name__)
+abi = conf.get("landlock_abi", 0)
+rules = conf.get("landlock_rules") or []
+if not landlock.enabled(conf) or not abi or not rules:
+    refuse("a session of this login runs under no Landlock rules here, so its steps would not either")
+homes = set([home, str(conf.get("home_path", "")).rstrip("/")]) - set([""])
+def in_home(p):
+    return any(p == h or p.startswith(h + "/") for h in homes)
+kept = [(p, m) for p, m in rules if not in_home(p)]
+uid = os.getuid()
+for sub in (".composer", ".config/composer", ".cache/composer", ".tmp"):
+    p = home + "/" + sub
+    try:
+        st = os.lstat(p)
+    except OSError:
+        continue
+    if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+        kept.append((p, "rw"))
+if not any(m == "rw" for p, m in kept):
+    refuse("a session of this login has no folder to write in")
+try:
+    os.chdir(cwd)
+    landlock.restrict(kept, abi)
+except OSError as err:
+    refuse("the kernel did not take the rules (%s)" % err)
+try:
+    os.execve(args[0], args, env)
+except OSError as err:
+    refuse("%s could not be started under the rules (%s)" % (args[0], err))
+PYEOF
+
 # Composer through websh as the account's logins get it, in the build this
 # shell has entered by its identity: never by its name again, which the
-# backend user could have moved by now.
+# backend user could have moved by now; under a session's rules, through the
+# launcher, wherever the program runs for real.
 _composer() {
   local _line _w
   [[ "$(readlink -f "${_SH}" 2> /dev/null)" == "$(readlink -f "${_WEBSH}" 2> /dev/null)" && -x "${_WEBSH}" ]] \
@@ -420,7 +483,14 @@ _composer() {
   for _w in "$@"; do
     _line="${_line} '${_w}'"
   done
-  _bounded "${_SH}" -c "${_line}"
+  if [[ -z "${_LANDLOCK}" ]]; then
+    _bounded "${_SH}" -c "${_line}"
+    return $?
+  fi
+  [[ -x "${_PYTHON}" ]] || _die "${_PYTHON} is not there, so no Landlock rules would hold the step"
+  [[ -f "${_LSHELL_CONF}" ]] || _die "${_LSHELL_CONF} is not there, so no Landlock rules would hold the step"
+  [[ -n "${HOME:-}" && "${HOME}" == /* ]] || _die "the login has no home"
+  _bounded "${_PYTHON}" -I -S -c "${_LANDLOCK_PY}" "${_LSHELL_CONF}" "${HOME}" "${_SH}" -c "${_line}"
 }
 
 # The copy itself, from inside the new build: two archives through pipes, as
@@ -599,86 +669,10 @@ _verb_remove() {
   return 0
 }
 
-# The launcher: the Landlock rules lshell builds for a session of this login,
-# by lshell's own code from its own settings, the login's home taken out but
-# for what Composer and this program write there; then this program again,
-# under them, for good. Arguments: lshell's settings, the login's home, this
-# program, its own arguments.
-read -r -d '' _LANDLOCK_PY << 'PYEOF'
-import io, os, stat, sys
-def refuse(why):
-    sys.stdout.write("boa-ftp-build: refused: %s\n" % why)
-    sys.stdout.flush()
-    os._exit(2)
-try:
-    conf_file, home, prog = sys.argv[1], sys.argv[2].rstrip("/"), sys.argv[3]
-    args = sys.argv[4:]
-    env = dict(os.environ)
-    cwd = os.getcwd()
-    lib = "/usr/local/lib/python%d.%d/dist-packages" % sys.version_info[:2]
-    st = os.lstat(lib)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
-        refuse("lshell's library folder %s is not root's alone" % lib)
-    sys.path.insert(0, lib)
-    from lshell.checkconfig import CheckConfig
-    from lshell import landlock
-    sink = io.StringIO()
-    conf = CheckConfig(["--config", conf_file], stdout=sink, stderr=sink).returnconf()
-except SystemExit:
-    refuse("lshell has no session for this login here")
-except Exception as err:
-    refuse("the rules of a session of this login could not be read (%s)" % type(err).__name__)
-abi = conf.get("landlock_abi", 0)
-rules = conf.get("landlock_rules") or []
-if not landlock.enabled(conf) or not abi or not rules:
-    refuse("a session of this login runs under no Landlock rules here, so its steps would not either")
-homes = set([home, str(conf.get("home_path", "")).rstrip("/")]) - set([""])
-def in_home(p):
-    return any(p == h or p.startswith(h + "/") for h in homes)
-kept = [(p, m) for p, m in rules if not in_home(p)]
-uid = os.getuid()
-for sub in (".composer", ".config/composer", ".cache/composer", ".tmp", ".boa-ftp-build"):
-    p = home + "/" + sub
-    try:
-        st = os.lstat(p)
-    except OSError:
-        continue
-    if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
-        kept.append((p, "rw"))
-if not any(m == "rw" for p, m in kept):
-    refuse("a session of this login has no folder to write in")
-try:
-    os.chdir(cwd)
-    landlock.restrict(kept, abi)
-except OSError as err:
-    refuse("the kernel did not take the rules (%s)" % err)
-env["BFB_LANDLOCK"] = "1"
-try:
-    os.execve(prog, [prog] + args, env)
-except OSError as err:
-    refuse("%s could not be started under the rules (%s)" % (prog, err))
-PYEOF
-
-# Every verb, under the rules of a session of this login, before anything is
-# touched: the records folder first, so the rules can name it. A run the
-# launcher started says so and goes on.
-_confine() {
-  [[ -n "${_LANDLOCK}" ]] || return 0
-  [[ "${BFB_LANDLOCK:-}" == "1" ]] && return 0
-  [[ -x "${_PYTHON}" ]] || _die "${_PYTHON} is not there, so no Landlock rules hold the steps"
-  [[ -f "${_LSHELL_CONF}" ]] || _die "${_LSHELL_CONF} is not there, so no Landlock rules hold the steps"
-  [[ -n "${HOME:-}" && "${HOME}" == /* ]] || _die "the login has no home"
-  _record_dir || true
-  # shellcheck disable=SC2093
-  exec "${_PYTHON}" -I -S -c "${_LANDLOCK_PY}" "${_LSHELL_CONF}" "${HOME}" "${_SELF}" "$@"
-  _die "the Landlock launcher could not be started"
-}
-
 _main() {
   local _verb="${1:-}" _rc
   shift
   _login_check
-  _confine "${_verb}" "$@"
   case "${_verb}" in
     copy) _verb_copy "$@" ;;
     resolve) _verb_resolve "$@" ;;
