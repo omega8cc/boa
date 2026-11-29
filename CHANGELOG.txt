@@ -62,6 +62,13 @@
       lives on the server it moved to. Until now the server's own daily and
       interval backups went on there every day.
 
+    * xtrim shrink: an account's data is never removed while that account's
+      own off-site backup runs. A live shrink stops before stage A, and
+      again right before its first drop, with nothing removed, and says to
+      run it again once that backup ends; a dry run says so too. A backup
+      left running over the removal kept a half-removed copy as the old
+      bucket's last set.
+
     * xtrim finalize: the PHP-FPM masters it stands down on an old server
       kept as a relay stay down. A panel-only account keeps a pool in every
       PHP version, so BOA's PHP watchdog started each of them again and,
