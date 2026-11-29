@@ -263,7 +263,13 @@ _drush_segments() {
   # a comment (a backslash before the newline continues nothing, measured);
   # an empty quoted string ('' or "") is \016, so a word that starts with one
   # still holds a part, and a # or ~ after it starts no word.
-  local _s="$1" _out="" _c _k="" _j="" _mk="" _n0 _rq="" _rp
+  # A redirection is always its own word: dash ends the word before an
+  # unquoted < or >, unless that is one unquoted digit (the descriptor), so
+  # a blank goes between them (_wl: the word so far, 0 none, 1 one digit, 2
+  # anything else, 3 a redirection's operator). With $2 = keep, a quoted or
+  # escaped < or > is a word's character and comes out as \017 or \020;
+  # without it, it stays one, as a quoted blank splits its word.
+  local _s="$1" _out="" _c _k="" _j="" _mk="" _n0 _rq="" _rp _wl=0 _t _p
   [ "$2" = "keep" ] && _k=$'\001'
   [ "$3" = "join" ] && _j=YES
   [ "$4" = "mark" ] && _mk=YES
@@ -273,13 +279,31 @@ _drush_segments() {
     else
       _c="${_s%%[${_DR_SP}\\]*}"
     fi
-    _out+="${_c}"
+    _s="${_s:${#_c}}"
+    _t="${_c}"
+    while [ -n "${_t}" ]; do
+      _p="${_t%%[<>]*}"
+      _t="${_t:${#_p}}"
+      case "${_p}" in
+        '') ;;
+        *[[:blank:]]) _wl=0 ;;
+        *[[:blank:]][0-9]) _wl=1 ;;
+        [0-9]) if [ "${_wl}" = "0" ]; then _wl=1; else _wl=2; fi ;;
+        *) _wl=2 ;;
+      esac
+      _out+="${_p}"
+      [ -n "${_t}" ] || break
+      [ "${_wl}" = "2" ] && _out+=" "
+      _p="${_t%%[!<>]*}"
+      _out+="${_p}"
+      _t="${_t:${#_p}}"
+      _wl=3
+    done
     # a < or > just written by the unquoted text (a quoted or escaped one is
     # a word's character): what makes a following & or | a redirection's
     if [ -n "${_c}" ]; then
       case "${_c}" in *[\<\>]) _rq=YES ;; *) _rq="" ;; esac
     fi
-    _s="${_s:${#_c}}"
     [ -n "${_s}" ] || break
     _c="${_s:0:1}"
     _s="${_s:1}"
@@ -292,11 +316,17 @@ _drush_segments() {
         # an empty quoted string is a word's part all the same
         [ -n "${_mk}" ] && [ -z "${_c}" ] && _out+=$'\016'
         [ -n "${_j}" ] && _c="${_c//$'\n'/ }"
-        [ -n "${_k}" ] && _c="${_c//[[:blank:]]/${_k}}"
+        if [ -n "${_k}" ]; then
+          _c="${_c//[[:blank:]]/${_k}}"
+          _c="${_c//</$'\017'}"
+          _c="${_c//>/$'\020'}"
+        fi
         _out+="${_c}"
+        _wl=2
         ;;
       '"')
         _n0=${#_out}
+        _wl=2
         while [ -n "${_s}" ]; do
           if [ -n "${_mk}" ]; then
             _c="${_s%%[\"\\\$\`]*}"
@@ -305,7 +335,11 @@ _drush_segments() {
           fi
           _s="${_s:${#_c}}"
           [ -n "${_j}" ] && _c="${_c//$'\n'/ }"
-          [ -n "${_k}" ] && _c="${_c//[[:blank:]]/${_k}}"
+          if [ -n "${_k}" ]; then
+            _c="${_c//[[:blank:]]/${_k}}"
+            _c="${_c//</$'\017'}"
+            _c="${_c//>/$'\020'}"
+          fi
           _out+="${_c}"
           [ -n "${_s}" ] || break
           _c="${_s:0:1}"
@@ -327,7 +361,11 @@ _drush_segments() {
           esac
           _c="${_s:0:1}"
           [ -n "${_j}" ] && [ "${_c}" = $'\n' ] && _c=""
-          [ -n "${_k}" ] && _c="${_c//[[:blank:]]/${_k}}"
+          if [ -n "${_k}" ]; then
+            _c="${_c//[[:blank:]]/${_k}}"
+            _c="${_c//</$'\017'}"
+            _c="${_c//>/$'\020'}"
+          fi
           _out+="${_c}"
           _s="${_s:1}"
         done
@@ -336,21 +374,31 @@ _drush_segments() {
       '\')
         _c="${_s:0:1}"
         # a line joined over a backslash-newline goes on as if it were not there
+        if [ "${_c}" != $'\n' ]; then
+          _wl=2
+        elif [ -z "${_j}" ]; then
+          _wl=0
+        fi
         [ -n "${_j}" ] && [ "${_c}" = $'\n' ] && _rq="${_rp}"
         [ -n "${_j}" ] && [ "${_c}" = $'\n' ] && _c=""
-        [ -n "${_k}" ] && _c="${_c//[[:blank:]]/${_k}}"
+        if [ -n "${_k}" ]; then
+          _c="${_c//[[:blank:]]/${_k}}"
+          _c="${_c//</$'\017'}"
+          _c="${_c//>/$'\020'}"
+        fi
         _out+="${_c}"
         _s="${_s:1}"
         ;;
       '&')
         # >& and <& are a redirection, not a list separator
-        case "${_rp}:${_out: -1}" in YES:[\<\>]) _out+='&' ;; *) _out+=$'\n' ;; esac
+        case "${_rp}:${_out: -1}" in YES:[\<\>]) _out+='&' ;; *) _out+=$'\n'; _wl=0 ;; esac
         ;;
       '|')
         # >| is the clobbering redirection, not a pipe
-        case "${_rp}:${_out: -1}" in YES:'>') _out+='|' ;; *) _out+=$'\n' ;; esac
+        case "${_rp}:${_out: -1}" in YES:'>') _out+='|' ;; *) _out+=$'\n'; _wl=0 ;; esac
         ;;
       '$')
+        _wl=2
         case "${_s:0:1}" in
           '(') _out+=$'\005' ;;
           [-A-Za-z_0-9{@*#?\$\!]) _out+=$'\002' ;;
@@ -358,15 +406,18 @@ _drush_segments() {
         esac
         ;;
       '*'|'?'|'[')
+        _wl=2
         _out+=$'\004'"${_c}"
         ;;
       '~')
+        _wl=2
         case "${_out: -1}" in
           ''|' '|$'\t'|$'\n') _out+=$'\006' ;;
           *) _out+='~' ;;
         esac
         ;;
       '#')
+        _wl=2
         case "${_out: -1}" in
           ''|' '|$'\t'|$'\n')
             _c="${_s%%$'\n'*}"
@@ -376,50 +427,17 @@ _drush_segments() {
         esac
         ;;
       '`')
+        _wl=0
         [ -n "${_mk}" ] && _out+=$'\005'
         _out+=$'\n'
         ;;
       *)
+        _wl=0
         _out+=$'\n'
         ;;
     esac
   done
-  # an empty quoted string's mark stays only on a word with nothing else
-  # but expansions in it, where it keeps the word when they come out empty;
-  # in any other word (an option, an assignment, a runner) it says nothing
-  if [ -n "${_mk}" ] && [[ "${_out}" == *$'\016'* ]]; then
-    _drush_xp_qe "${_out}"
-  else
-    printf '%s\n' "${_out}"
-  fi
-}
-# _drush_segments' mark mode: $1 its marked output, each word that holds an
-# empty quoted string's mark (\016) and a character no expansion makes
-# printed without it; the words of a segment are joined by one blank
-_drush_xp_qe() {
-  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _ln _o _w _r
-  local -a _ws
-  while IFS= read -r _ln; do
-    if [[ "${_ln}" != *$'\016'* ]]; then
-      printf '%s\n' "${_ln}"
-      continue
-    fi
-    read -r -a _ws <<< "${_ln}"
-    _o=""
-    for _w in "${_ws[@]}"; do
-      if [[ "${_w}" == *$'\016'* ]]; then
-        _r="${_w//$'\016'/}"
-        while [[ "${_r}" =~ ^(.*)[$'\002'$'\003'](\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*|[-0-9@*#?\$\!]?)(.*)$ ]]; do
-          _r="${BASH_REMATCH[1]}${BASH_REMATCH[3]}"
-        done
-        _r="${_r//[$'\004'$'\005'$'\006']/}"
-        [ -n "${_r}" ] && _w="${_w//$'\016'/}"
-      fi
-      _o+="${_w} "
-    done
-    printf '%s\n' "${_o% }"
-  done <<< "${1}"
+  printf '%s\n' "${_out}"
 }
 # A launcher line: an optionally quoted php (php, phpNN, /opt/phpNN/bin/php,
 # /usr/bin/php) followed by a drush.php under /opt/tools, /data/disk,
@@ -440,12 +458,25 @@ _drush_xp_qe() {
 # (drush_escapeshellarg keeps a safe string as it is), so the child reaches
 # the bare-php launcher here; only a quoted prefix would take the verbatim
 # fast lane above.
-_LA_PATH=""; _LA_REST=""; _LA_RM=""; _LA_PRE=""; _LA_CD=""
+_LA_PATH=""; _LA_REST=""; _LA_RM=""; _LA_PRE=""; _LA_CD=""; _LA_PX=""
 _RE_CD='^[[:space:]]*cd[[:space:]]+[^[:space:];&|]+[[:space:]]*(&&|;)[[:space:]]*'
+# the characters a launcher's path may hold: a plain path alphabet, so a
+# shell operator, a quote or an expansion is never read as part of a path
+# the exec line then carries as it is
+_RE_LAPC="[[:alnum:]._:@%+,=~/-]"
 # a token may be single-quoted as escapeshellarg spells it; the quotes must
 # balance (a lone quote is the caller's, not a launcher)
 _RE_LAPHP="('?(php|php[0-9][0-9]|/opt/php[0-9][0-9]/bin/php|/usr/bin/php|/usr/local/bin/php)'?)[[:space:]]+"
-_RE_LADRUSH="('?(/opt/tools/drush/[^[:space:]']+/drush/drush\\.php|/data/disk/[^[:space:]']+/tools/drush/drush\\.php|/mnt/[^[:space:]']+/data/disk/[^[:space:]']+/tools/drush/drush\\.php|/var/aegir/drush/drush\\.php|[^[:space:]']*vendor/drush/drush/drush\\.php)'?)[[:space:]]+(.*)\$"
+_RE_LADRUSH="('?(/opt/tools/drush/${_RE_LAPC}+/drush/drush\\.php|/data/disk/${_RE_LAPC}+/tools/drush/drush\\.php|/mnt/${_RE_LAPC}+/data/disk/${_RE_LAPC}+/tools/drush/drush\\.php|/var/aegir/drush/drush\\.php|${_RE_LAPC}*vendor/drush/drush/drush\\.php)'?)[[:space:]]+(.*)\$"
+# Composer's shell proxy for a codebase's own Drush (vendor/bin/drush) and the
+# package's shell launcher it runs (vendor/drush/drush/drush): both start with
+# #!/usr/bin/env sh, so run by their path they come back here as a script,
+# which an account user may not run (exit 1 below). Drush 13 names the proxy
+# for its own children whenever it exists (updatedb starts updatedb:status
+# with it), and Composer writes it back each time it installs drush/drush;
+# Verify and Unlock Local Drush only set it aside. Both run the drush.php of
+# the same tree, which is what such a line runs here.
+_RE_LAPROXY="('?((${_RE_LAPC}*/)?vendor/(bin/drush|drush/drush/drush))'?)[[:space:]]+(.*)\$"
 _quotes_balance() {
   case "$1" in
     \'*\') return 0 ;;
@@ -456,7 +487,7 @@ _quotes_balance() {
 _drush_launcher() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
   local _s="$1" _tok
-  _LA_PATH=""; _LA_REST=""; _LA_RM=""; _LA_PRE=""; _LA_CD=""
+  _LA_PATH=""; _LA_REST=""; _LA_RM=""; _LA_PRE=""; _LA_CD=""; _LA_PX=""
   if [[ "${_s}" =~ ${_RE_SETM} ]]; then
     _s="${_s#"${BASH_REMATCH[0]}"}"
   fi
@@ -482,6 +513,12 @@ _drush_launcher() {
     && _quotes_balance "${BASH_REMATCH[1]}"; then
     _LA_PATH="${BASH_REMATCH[2]}"
     _LA_REST="${BASH_REMATCH[3]}"
+  elif [[ "${_s}" =~ ^${_RE_LAPROXY} ]] && _quotes_balance "${BASH_REMATCH[1]}"; then
+    # _LA_PX keeps the path as written, which the dispatch swaps for
+    # _LA_PATH in its copies of the line
+    _LA_PX="${BASH_REMATCH[2]}"
+    _LA_PATH="${BASH_REMATCH[3]}vendor/drush/drush/drush.php"
+    _LA_REST="${BASH_REMATCH[5]}"
   else
     _LA_PRE=""; _LA_CD=""
     return 1
@@ -499,7 +536,7 @@ _drush_launcher() {
 # vendor/ above it, so only Composer's proxy is launched. A php named in front
 # is not read here: an interpreter by name is a [grp:ltd-shell-more] line.
 _DRL_PATH=""; _DRL_REST=""; _DRL_PRE=""; _DRL_CD=""
-_RE_LADR="('?([^[:space:]']*vendor/bin/dr)'?)([[:space:]]+(.*))?\$"
+_RE_LADR="('?(${_RE_LAPC}*vendor/bin/dr)'?)([[:space:]]+(.*))?\$"
 _dr_launcher() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
   local _s="$1"
@@ -536,108 +573,7 @@ _dr_launcher() {
 # note (_DRL_NOTE). The codebase is the app root holding vendor/bin/dr, found
 # from the working directory a "cd DIR &&" moves; the docroot is its web/,
 # docroot/ or html/, or the app root itself, whichever holds core.
-# $1 cut at its first shell operator outside quotes (;, |, & but the & of
-# a >& or <&) into _DRW; true when one was found
-_DRW=""
-_dr_word_cut() {
-  local _s="$1" _i _c _q=""
-  _DRW=""
-  for (( _i = 0; _i < ${#_s}; _i++ )); do
-    _c="${_s:_i:1}"
-    if [ -n "${_q}" ]; then
-      [ "${_c}" = "${_q}" ] && _q=""
-    else
-      case "${_c}" in
-        "'"|'"') _q="${_c}" ;;
-        '\')
-          _DRW+="${_s:_i:2}"
-          _i=$(( _i + 1 ))
-          continue
-          ;;
-        ';'|'|') return 0 ;;
-        '&') case "${_DRW}" in *[\<\>]) ;; *) return 0 ;; esac ;;
-      esac
-    fi
-    _DRW+="${_c}"
-  done
-  return 1
-}
 _DRL_SITE=""; _DRL_NOTE=""; _DRL_HINT=""
-_dr_site() {
-  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _ws _w _next=NO _u="" _h _app _base _doc="" _d _last _rn=NO
-  _DRL_SITE=""; _DRL_NOTE=""; _DRL_HINT=""
-  # the last --url before a --, as the console reads a repeated option,
-  # among dr's own words: a shell operator outside quotes ends them (a later
-  # command's --url is not dr's), a redirection is the shell's (2>&1 is no
-  # list separator), and a word's quotes come off as the shell takes them
-  read -r -a _ws <<< "${_DRL_REST}"
-  for _w in "${_ws[@]}"; do
-    _last=NO
-    if [ "${_rn}" = "YES" ]; then
-      _rn=NO
-      continue
-    fi
-    case "${_w}" in
-      '>'|'>>'|'<'|'<>'|'>&'|'<&'|'>|'|'<<'|'<<-'|[0-9]'>'|[0-9]'>>'|[0-9]'<'|[0-9]'<>'|[0-9]'>&'|[0-9]'<&'|[0-9]'>|'|[0-9]'<<'|[0-9]'<<-')
-        # a bare operator takes its target with it
-        _rn=YES
-        continue
-        ;;
-      [0-9]'>'*|[0-9]'<'*|'>'*|'<'*) continue ;;
-    esac
-    if _dr_word_cut "${_w}"; then
-      _last=YES
-    fi
-    _w="${_DRW}"
-    _w="${_w//\'/}"
-    _w="${_w//\"/}"
-    if [ "${_next}" = "YES" ]; then
-      _u="${_w}"
-      _next=NO
-    else
-      case "${_w}" in
-        --url=*) _u="${_w#--url=}" ;;
-        --url) _next=YES ;;
-        --) break ;;
-      esac
-    fi
-    [ "${_last}" = "YES" ] && break
-  done
-  [ -n "${_u}" ] || return 0
-  _h="${_u#*://}"
-  _h="${_h%%/*}"
-  _h="${_h%%:*}"
-  _h="${_h,,}"
-  if ! [[ "${_h}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || [[ "${_h}" == *..* ]]; then
-    _DRL_NOTE="--url names no site folder; dr starts with no site"
-    return 0
-  fi
-  # dr builds its links from --url as given: without a scheme they point at
-  # http://localhost/<host>/, a login link included
-  if [[ "${_u}" != *://* ]]; then
-    _DRL_HINT="dr builds its links from --url as given: name the site as --url=https://${_h}"
-  fi
-  _base=$(pwd -P 2> /dev/null)
-  if _cd_dir_of "${_DRL_CD}"; then
-    _base=$(cd -- "${_CDD/#\~/${HOME}}" 2> /dev/null && pwd -P) || _base=$(pwd -P 2> /dev/null)
-  fi
-  _app="${_DRL_PATH%vendor/bin/dr}"
-  _app="${_app%/}"
-  [ -n "${_app}" ] || _app="."
-  [[ "${_app}" == /* ]] || _app="${_base}/${_app}"
-  for _d in "${_app}/web" "${_app}/docroot" "${_app}/html" "${_app}"; do
-    if [ -f "${_d}/core/lib/Drupal.php" ]; then
-      _doc="${_d}"
-      break
-    fi
-  done
-  if [ -n "${_doc}" ] && [ -d "${_doc}/sites/${_h}" ]; then
-    _DRL_SITE="sites/${_h}"
-  else
-    _DRL_NOTE="this codebase has no site folder sites/${_h}; dr starts with no site"
-  fi
-}
 # The composer line, the same way: the leading word after an optional
 # "set -m;", a leading "cd DIR &&" and NAME=value words, the arguments as
 # typed. The branch this replaces stripped "composer " everywhere with sed
@@ -653,6 +589,92 @@ _dr_site() {
 _CO_REST=""; _CO_PRE=""; _CO_CD=""; _CO_PHP=""
 _RE_COLEAD='^[[:space:]]*composer[[:space:]]+(.*)$'
 _RE_COPHP="^${_RE_LAPHP}((-d[[:space:]]*[A-Za-z_.]+=('[^']*'|[^[:space:]']*)[[:space:]]+)*)('?(/usr/local/bin/composer|/usr/bin/composer)'?)[[:space:]]+(.*)\$"
+_is_tenant() {
+  [[ "${_LTD_UID}" == *.ftp ]] || _in_grp lshellg || _in_grp ltd-shell || _in_grp ltd-shell-more
+}
+# Running a PHP interpreter by name is for [grp:ltd-shell-more] members only,
+# the one shell group whose policy offers phpNN, and only while the box's
+# shell policy carries those aliases (/etc/lshell.conf; the PHP-CLI strip,
+# _fix_php_in_lshell_access, removes them when it is called). Every other
+# tenant gets PHP through the drush, vdrush, bee and composer launches websh
+# makes itself, on the version the account chose.
+_php_word() {
+  case "${1##*/}" in
+    php|php[0-9][0-9]|php[0-9].[0-9]|php-cgi*|php-cli*|phpdbg*) return 0 ;;
+  esac
+  return 1
+}
+_php_member() {
+  local _lc=""
+  _in_grp ltd-shell-more || return 1
+  { _lc=$(< /etc/lshell.conf); } 2> /dev/null
+  [[ "${_lc}" == *"':'/opt/php"[0-9][0-9]"/bin/php'"* ]]
+}
+# A Composer run (websh's composer route below, or Composer started by its
+# path, which runs through its "#!/usr/bin/env php" line) starts PHP itself:
+# its @php scripts and plugin tasks, CiviCRM's compile tasks among them, and
+# the php lines of the project's own scripts come back here as "<php> -r ..."
+# or "<php> <script>". Those run: Composer already runs its plugins as PHP
+# inside its own process, so refusing its children stopped real builds
+# without closing anything. True when an ancestor of this shell, owned by
+# the same user, is such a Composer: its argv[0] one of the server's
+# /opt/phpNN/bin/php builds, /usr/bin/php, or "php" (env's PATH lookup,
+# which on BOA finds /usr/bin/php), its executable that very file (compared
+# by inode through /proc, which a process cannot rename) and its first
+# argument after -n, -d and -c (the options Composer is started with: its
+# own restart passes -n -c <ini>) /usr/local/bin/composer or BOA's link
+# to it, /usr/bin/composer. Any other PHP option before it ends the test: a
+# glued -r, -f or -B runs its own code and leaves composer an unused operand.
+# The path comes from argv[0] because a tenant cannot list /opt, so a glob
+# there matches nothing. A process that is not such a Composer is passed
+# over, so PHP that a tool inside a Composer run starts runs too. The walk
+# stops at the first process of another user, at PID 1, after eight steps
+# up, or where /proc gives no status. Pure bash: some identities cannot run
+# the system binaries.
+_under_composer() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _p="${PPID}" _n _k _a _r _uid _pp _i _skip _b
+  local -a _argv
+  for _n in 1 2 3 4 5 6 7 8; do
+    [[ "${_p}" =~ ^[0-9]+$ ]] && [ "${_p}" -gt 1 ] || return 1
+    _uid=""
+    _pp=""
+    {
+      while read -r _k _a _r; do
+        case "${_k}" in
+          Uid:) _uid="${_a}" ;;
+          PPid:) _pp="${_a}" ;;
+        esac
+      done < "/proc/${_p}/status"
+    } 2> /dev/null
+    [ -n "${_uid}" ] && [ "${_uid}" = "${UID}" ] || return 1
+    _argv=()
+    { mapfile -d '' -t _argv < "/proc/${_p}/cmdline"; } 2> /dev/null
+    case "${_argv[0]:-}" in
+      /opt/php[0-9][0-9]/bin/php|/usr/bin/php) _b="${_argv[0]}" ;;
+      php) _b=/usr/bin/php ;;
+      *) _b="" ;;
+    esac
+    if [ -n "${_b}" ] && [ "${#_argv[@]}" -gt 1 ] && [ -f "${_b}" ] \
+      && [[ "/proc/${_p}/exe" -ef "${_b}" ]]; then
+      _skip=NO
+      for (( _i = 1; _i < ${#_argv[@]}; _i++ )); do
+        if [ "${_skip}" = "YES" ]; then
+          _skip=NO
+          continue
+        fi
+        case "${_argv[${_i}]}" in
+          -d|-c) _skip=YES ;;
+          -n|-d?*|-c?*) ;;
+          /usr/local/bin/composer|/usr/bin/composer) return 0 ;;
+          *) break ;;
+        esac
+      done
+    fi
+    _p="${_pp}"
+  done
+  return 1
+}
 _composer_lead() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
   local _s="$1"
@@ -736,6 +758,18 @@ _bee_lead() {
   fi
   _BE_CD=""
   return 1
+}
+# True when a Drush reads $1, in its first word's place, as the site and not
+# the command: an @alias, a #uri, a comma list (Drush 8), or a path with a
+# # or an @ (/path#uri, user@host/path, user@host#uri; Drush 9 and newer take
+# a backslash path too). A superset of both Drushes' forms: a word it takes
+# as a site is still tested as a command word too (_drush_cmd_word).
+_drush_site_word() {
+  case "$1" in
+    @*|*[,#]*) return 0 ;;
+    *@*) [[ "$1" == *[/\\]* ]] ;;
+    *) return 1 ;;
+  esac
 }
 _drush_cmd_word() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
@@ -842,22 +876,10 @@ _drush_cmd_word() {
   fi
   return 1
 }
-# True when a Drush reads $1, in its first word's place, as the site and not
-# the command: an @alias, a #uri, a comma list (Drush 8), or a path with a
-# # or an @ (/path#uri, user@host/path, user@host#uri; Drush 9 and newer take
-# a backslash path too). A superset of both Drushes' forms: a word it takes
-# as a site is still tested as a command word too (_drush_cmd_word).
-_drush_site_word() {
-  case "$1" in
-    @*|*[,#]*) return 0 ;;
-    *@*) [[ "$1" == *[/\\]* ]] ;;
-    *) return 1 ;;
-  esac
-}
 # The expansion rule (_drush_refused): a tenant's Drush or dr words are
 # judged after the expansions dash applies to them, as far as websh can know
-# the result. _drush_xp_scan reads, once a line, what in it can change a
-# name's value: every name the line assigns (NAME=, ${NAME=, ${NAME:=, kept
+# the result. _drush_xp_scan (_drush_xp_names the names) reads, once a line,
+# what in it can change a name's value: every name the line assigns (NAME=, ${NAME=, ${NAME:=, kept
 # in _DXP_SET_NAMES), IFS among them (a bare value's split), a command that
 # sets names (read, for, getopts, unset, eval, ., source, local) and a cd
 # (PWD). A command is the first word of a simple command as the mark read
@@ -867,22 +889,96 @@ _drush_site_word() {
 # to the next word), as any of them when websh cannot know it, and a pattern
 # as any whose name it can match. The names are matched as bytes
 # on the whole line, quotes or not: a quoted one only refuses more.
-_DXP_LINE=""; _DXP_BIND=NO; _DXP_CD=NO; _DXP_IFS=NO; _DXP_VAL=""; _DXP_SET=""
+_DXP_LINE=""; _DXP_OUT=""; _DXP_BIND=NO; _DXP_CD=NO; _DXP_IFS=NO; _DXP_VAL=""; _DXP_SET=""
 _DXP_SET_NAMES=" "
 _DR_XP=""
 _DXP_B="[:space:];&|()\`'\"{}!"
 _RE_DXP_RUNNER="(^|[${_DXP_B}/=])(drush|drush8|drush10|drush11|vdrush|drush\\.php|dr)([${_DXP_B}]|\$)"
-_RE_DXP_REDIR='^[0-9]*(<>|>>|>&|<&|>\||<<-|<<|<|>)(.*)$'
-_drush_xp_scan() {
+_RE_DXP_REDIR='^[0-9]?(<>|>>|>&|<&|>\||<<-|<<|<|>)(.*)$'
+# $1, a segment's words, without its redirections (the shell's, wherever they
+# sit; a bare operator takes the next word with it): sets _DUR
+_DUR=""
+_drush_unredir() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _l _t _p _k _e _sg _w0 _i _nw _n _r
-  local -a _ps _ws
+  local _w _sk=NO
+  local -a _ws
+  _DUR=""
+  read -r -a _ws <<< "$1"
+  for _w in "${_ws[@]}"; do
+    if [ "${_sk}" = "YES" ]; then
+      _sk=NO
+      continue
+    fi
+    if [[ "${_w}" =~ ${_RE_DXP_REDIR} ]]; then
+      [ -n "${BASH_REMATCH[2]}" ] || _sk=YES
+      continue
+    fi
+    _DUR+="${_w} "
+  done
+}
+# true when $1, a word whose expansion websh cannot know (_drush_xp marks it
+# with \007), may come out as no word at all: nothing in it but unquoted
+# expansions, or a quoted "$@" (an empty quoted string keeps its word)
+_drush_xp_gone() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _n="${1%$'\007'}" _r0="" _d _k
+  while [ -n "${_n}" ] && [ "${_n}" != "${_r0}" ]; do
+    _r0="${_n}"
+    case "${_n}" in
+      $'\003@'*) _n="${_n:2}" ;;
+      $'\003{@}'*) _n="${_n:4}" ;;
+      $'\002{'*)
+        # to the brace that closes it, one inside it counted
+        _d=0
+        for (( _k = 1; _k < ${#_n}; _k++ )); do
+          case "${_n:_k:1}" in
+            '{') _d=$(( _d + 1 )) ;;
+            '}') _d=$(( _d - 1 )) ;;
+          esac
+          [ "${_d}" = "0" ] && break
+        done
+        if [ "${_d}" != "0" ]; then
+          # a blank inside the braces cut the word: what follows the operator
+          # is a word's text
+          [[ "${_n:2}" =~ ^[A-Za-z0-9_@*#?!-]+(:?[-+=?]|[%#]+)?$ ]] || return 1
+        fi
+        _n="${_n:_k + 1}"
+        ;;
+      $'\002'[A-Za-z_]*)
+        _n="${_n#$'\002'}"
+        _n="${_n#"${_n%%[!A-Za-z0-9_]*}"}"
+        ;;
+      # $* and $? carry the glob's mark too
+      $'\002\004'?*) _n="${_n:3}" ;;
+      $'\002'?*) _n="${_n:2}" ;;
+    esac
+  done
+  [ -z "${_n}" ]
+}
+# true when $1, such a word, still names its program: the last part of its
+# path is a Drush runner, composer, a .php script, a PHP or a wrapper, or it
+# is the test bracket
+_drush_xp_known() {
+  local _n="${1//[$'\007\016']/}"
+  [ "${_n}" = $'\004[' ] && return 0
+  _n="${_n##*/}"
+  case "${_n}" in
+    drush|drush8|drush10|drush11|vdrush|drush.php|dr|composer|*.php) return 0 ;;
+    nohup|nice|time|env|timeout|setsid|stdbuf|ionice) return 0 ;;
+  esac
+  _php_word "${_n}"
+}
+_drush_xp_names() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _l _t _p _k _e
+  local -a _ps
   _DXP_LINE="$1"
   _DXP_BIND=NO; _DXP_CD=NO; _DXP_IFS=NO
   _DXP_SET_NAMES=" "
   # the names before each = (a : before it dropped), once: the line holds
-  # only name characters, = and : here, so the words split on blanks alone
-  _l="${1//[^A-Za-z0-9_=:]/ }"
+  # only name characters, =, : and - here, so the words split on blanks
+  # alone; one after a - is an option's (--uri=), never assigned
+  _l="${1//[^A-Za-z0-9_=:-]/ }"
   for _t in ${_l}; do
     [[ "${_t}" == *=* ]] || continue
     _e="${_t//[^=]/}"
@@ -894,7 +990,196 @@ _drush_xp_scan() {
     done
   done
   [[ "${_DXP_SET_NAMES}" == *" IFS "* ]] && _DXP_IFS=YES
-  # each simple command's first word
+  return 0
+}
+# True when the reader cannot follow dash's quoting through the line: a
+# here-document (its body is no command, and a quote in it is none) or a
+# command substitution (a backtick, $( and arithmetic: quoting nests inside),
+# in a line that names a Drush runner as a word. lshell refuses backticks
+# and $( itself; the caller tests this only for a line holding a character
+# dash expands.
+_drush_xp_blunt() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  [[ "$1" == *'<<'* || "$1" == *'`'* || "$1" == *'$('* ]] || return 1
+  [[ "$1" =~ ${_RE_DXP_RUNNER} ]]
+}
+# The value dash would give a plain name $1, in _DXP_VAL (_DXP_SET non-empty
+# when it is set): websh's environment is the one dash inherits, so an
+# exported name has its value and any other is unset. Return 1 when websh
+# cannot know it: the line can change it (_drush_xp_scan), bash and dash do
+# not keep it alike (bash's own variables; dash takes OLDPWD and LINENO from
+# the environment where bash does not, measured), or the name is websh's own
+# (one starting with _, and LC_ALL: a reader's local shadows the exported
+# value dash gets). PWD is bash's own value, which dash computes the same
+# way, unless the line has a cd.
+_drush_xp_name() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _a
+  _DXP_VAL=""
+  _DXP_SET=""
+  case "$1" in
+    IFS|PPID|OPTIND|OPTARG|OPTERR|LINENO|PS1|PS2|PS3|PS4|OLDPWD|SHLVL|RANDOM|SRANDOM|SECONDS|EPOCHSECONDS|EPOCHREALTIME|UID|EUID|GROUPS|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|HISTCMD|HISTFILE|HISTSIZE|HISTFILESIZE|COLUMNS|LINES|FUNCNAME|PIPESTATUS|DIRSTACK|SHELLOPTS|BASHOPTS|BASH*|COMP_*|READLINE_*|_*|LC_ALL)
+      return 1
+      ;;
+  esac
+  [ "${_DXP_BIND}" = "YES" ] && return 1
+  [[ "${_DXP_SET_NAMES}" == *" ${1} "* ]] && return 1
+  if [ "$1" = "PWD" ]; then
+    [ "${_DXP_CD}" = "YES" ] && return 1
+    _DXP_VAL="${PWD}"
+    _DXP_SET=YES
+  else
+    _a="${!1@a}"
+    if [[ "${_a}" == *x* ]]; then
+      _DXP_VAL="${!1}"
+      _DXP_SET=YES
+    fi
+  fi
+  # a value's < or > is no redirection
+  _DXP_VAL="${_DXP_VAL//</$'\017'}"
+  _DXP_VAL="${_DXP_VAL//>/$'\020'}"
+  return 0
+}
+# ends the word _drush_xp builds: kept when it holds anything, or a quoted part
+_drush_xp_end() {
+  if [ -n "${_cur}" ] || [ "${_has}" = "YES" ]; then
+    _fl+=("${_cur:-$'\001'}")
+  fi
+  _cur=""
+  _has=NO
+}
+# $1, the runner's words as _drush_segments' mark mode gives them, after
+# the expansions dash applies: a plain name ($NAME, ${NAME}) takes its value
+# (_drush_xp_name); bare, the value is split on blanks (dash takes no IFS
+# from the environment, measured), an empty one leaves no word and a glob
+# character in it poisons the word; in double quotes it stays one word. A
+# tilde that starts a word takes HOME (an empty result removes the word,
+# nothing is split, measured); ~name stays as written, a path. Any other
+# expansion, a glob outside quotes and a substitution poison their word:
+# \007 goes after it, and _drush_cmd_word hands such a word back as the
+# command word, which E refuses (in front of the runner _drush_refused_loop
+# decides). A redirection's target is the shell's and
+# stays as it is. The result is in _DXP_OUT (no subshell: one a segment made
+# a long line slow). A quoted space character (a value's blank or newline
+# too) is \001, and so is a quoted empty word (an empty quoted part, \016,
+# keeps its word as dash does).
+_drush_xp() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _ws _w _o="" _red=NO _s _lit _m _n _cur _has _bad _p _v _lead="${2:-}" _asg
+  local -a _fl _pt
+  read -r -a _ws <<< "$1"
+  for _w in "${_ws[@]}"; do
+    if [ "${_red}" = "YES" ]; then
+      _red=NO
+      _o+="${_w} "
+      continue
+    fi
+    case "${_w}" in
+      '>'|'>>'|'<'|'<>'|'>&'|'<&'|'>|'|'<<'|'<<-'|[0-9]'>'|[0-9]'>>'|[0-9]'<'|[0-9]'<>'|[0-9]'>&'|[0-9]'<&'|[0-9]'>|'|[0-9]'<<'|[0-9]'<<-')
+        _red=YES
+        _o+="${_w} "
+        continue
+        ;;
+      '>'*|'<'*|[0-9]'>'*|[0-9]'<'*)
+        _o+="${_w} "
+        continue
+        ;;
+    esac
+    # with $2 = lead, $1 is a whole segment: the value of a NAME=value word
+    # in front of its command is not split
+    _asg=NO
+    if [ "${_lead}" = "lead" ]; then
+      case "${_w}" in
+        '!'|'{'|'}'|if|then|else|elif|while|until|do) ;;
+        *)
+          if [[ "${_w}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            _asg=YES
+          else
+            _lead=""
+          fi
+          ;;
+      esac
+    fi
+    if [[ "${_w}" != *[$'\002'-$'\006'$'\016']* ]]; then
+      _o+="${_w} "
+      continue
+    fi
+    _fl=()
+    _cur=""
+    _has=NO
+    _bad=NO
+    _s="${_w}"
+    while [ -n "${_s}" ] && [ "${_bad}" = "NO" ]; do
+      _lit="${_s%%[$'\002'-$'\006'$'\016']*}"
+      _cur+="${_lit}"
+      _s="${_s:${#_lit}}"
+      [ -n "${_s}" ] || break
+      _m="${_s:0:1}"
+      _s="${_s:1}"
+      case "${_m}" in
+        $'\016')
+          # an empty quoted part: the word stays, empty or not
+          _has=YES
+          ;;
+        $'\006')
+          if [ -n "${_s}" ] && [ "${_s:0:1}" != "/" ]; then
+            _cur+='~'
+          elif ! _drush_xp_name HOME; then
+            _bad=YES
+          elif [ -n "${_DXP_SET}" ]; then
+            _cur+="${_DXP_VAL//[[:space:]]/$'\001'}"
+          else
+            _cur+='~'
+          fi
+          ;;
+        $'\002'|$'\003')
+          _n=""
+          if [[ "${_s}" =~ ^\{([A-Za-z_][A-Za-z0-9_]*)\} ]] || [[ "${_s}" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
+            _n="${BASH_REMATCH[1]}"
+            _s="${_s:${#BASH_REMATCH[0]}}"
+          fi
+          if [ -z "${_n}" ] || ! _drush_xp_name "${_n}"; then
+            _bad=YES
+          elif [ "${_m}" = $'\003' ] || [ "${_asg}" = "YES" ]; then
+            _cur+="${_DXP_VAL//[[:space:]]/$'\001'}"
+            _has=YES
+          elif [[ "${_DXP_VAL}" == *[*?[]* ]] || [ "${_DXP_IFS}" = "YES" ]; then
+            _bad=YES
+          else
+            _v="${_DXP_VAL//[$'\t\n']/ }"
+            if [ -n "${_v}" ]; then
+              read -r -a _pt <<< "${_v}"
+              [[ "${_v}" == ' '* ]] && _drush_xp_end
+              for (( _p = 0; _p < ${#_pt[@]}; _p++ )); do
+                [ "${_p}" -gt 0 ] && _drush_xp_end
+                _cur+="${_pt[_p]}"
+              done
+              [ "${#_pt[@]}" -gt 0 ] && [[ "${_v}" == *' ' ]] && _drush_xp_end
+            fi
+          fi
+          ;;
+        *)
+          _bad=YES
+          ;;
+      esac
+    done
+    if [ "${_bad}" = "YES" ]; then
+      _o+="${_w}"$'\007 '
+      continue
+    fi
+    _drush_xp_end
+    for _p in "${_fl[@]}"; do
+      _o+="${_p} "
+    done
+  done
+  _DXP_OUT="${_o% }"
+}
+_drush_xp_scan() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _p _sg _w0 _i _nw _n _r
+  local -a _ws
+  _drush_xp_names "$1"
+  # each simple command's first word ($2: the mark read's segments)
   while IFS= read -r _sg; do
     read -r -a _ws <<< "${_sg//$'\016'/}"
     _nw=${#_ws[@]}
@@ -942,7 +1227,8 @@ _drush_xp_scan() {
             esac
           done
         else
-          _r=$(_drush_xp "${_w0}")
+          _drush_xp "${_w0}"
+          _r="${_DXP_OUT}"
           if [[ "${_r}" == *$'\007'* ]]; then
             _w0=read
             _DXP_CD=YES
@@ -963,170 +1249,30 @@ _drush_xp_scan() {
       # what an expansion gave (a literal command is read past above)
       command) _DXP_BIND=YES; _DXP_CD=YES ;;
     esac
-  done < <(_drush_segments "$1" keep join mark)
+  done < <(printf '%s\n' "$2")
   return 0
 }
-# True when the reader cannot follow dash's quoting through the line: a
-# here-document (its body is no command, and a quote in it is none) or a
-# command substitution (a backtick, $( and arithmetic: quoting nests inside),
-# in a line that names a Drush runner as a word. lshell refuses backticks
-# and $( itself; the caller tests this only for a line holding a character
-# dash expands.
-_drush_xp_blunt() {
-  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  [[ "$1" == *'<<'* || "$1" == *'`'* || "$1" == *'$('* ]] || return 1
-  [[ "$1" =~ ${_RE_DXP_RUNNER} ]]
-}
-# The value dash would give a plain name $1, in _DXP_VAL (_DXP_SET non-empty
-# when it is set): websh's environment is the one dash inherits, so an
-# exported name has its value and any other is unset. Return 1 when websh
-# cannot know it: the line can change it (_drush_xp_scan), bash and dash do
-# not keep it alike (bash's own variables; dash takes OLDPWD and LINENO from
-# the environment where bash does not, measured), or the name is websh's own
-# (one starting with _, and LC_ALL: a reader's local shadows the exported
-# value dash gets). PWD is bash's own value, which dash computes the same
-# way, unless the line has a cd.
-_drush_xp_name() {
-  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _a
-  _DXP_VAL=""
-  _DXP_SET=""
-  case "$1" in
-    IFS|PPID|OPTIND|OPTARG|OPTERR|LINENO|PS1|PS2|PS3|PS4|OLDPWD|SHLVL|RANDOM|SRANDOM|SECONDS|EPOCHSECONDS|EPOCHREALTIME|UID|EUID|GROUPS|HOSTNAME|HOSTTYPE|MACHTYPE|OSTYPE|HISTCMD|HISTFILE|HISTSIZE|HISTFILESIZE|COLUMNS|LINES|FUNCNAME|PIPESTATUS|DIRSTACK|SHELLOPTS|BASHOPTS|BASH*|COMP_*|READLINE_*|_*|LC_ALL)
-      return 1
-      ;;
+_d8_shebang_file() {
+  local _f="${1//$'\001'/ }" _l=""
+  _f="${_f//$'\017'/<}"
+  _f="${_f//$'\020'/>}"
+  # a name that holds one of these bytes itself is read as typed too
+  if [ "${_f}" != "$1" ]; then
+    if [ -n "${2:-}" ]; then
+      _f="$1"
+    elif _d8_shebang_file "$1" typed; then
+      return 0
+    fi
+  fi
+  case "${_f}" in
+    '~') _f="${HOME}" ;;
+    '~/'*) _f="${HOME}/${_f#\~/}" ;;
   esac
-  [ "${_DXP_BIND}" = "YES" ] && return 1
-  [[ "${_DXP_SET_NAMES}" == *" ${1} "* ]] && return 1
-  if [ "$1" = "PWD" ]; then
-    [ "${_DXP_CD}" = "YES" ] && return 1
-    _DXP_VAL="${PWD}"
-    _DXP_SET=YES
-    return 0
-  fi
-  _a="${!1@a}"
-  if [[ "${_a}" == *x* ]]; then
-    _DXP_VAL="${!1}"
-    _DXP_SET=YES
-  fi
-  return 0
-}
-# $1, the runner's words as _drush_segments' mark mode gives them, after
-# the expansions dash applies: a plain name ($NAME, ${NAME}) takes its value
-# (_drush_xp_name); bare, the value is split on blanks (dash takes no IFS
-# from the environment, measured), an empty one leaves no word and a glob
-# character in it poisons the word; in double quotes it stays one word. A
-# tilde that starts a word takes HOME (an empty result removes the word,
-# nothing is split, measured); ~name stays as written, a path. Any other
-# expansion, a glob outside quotes and a substitution poison their word:
-# \007 goes after it, and _drush_cmd_word hands such a word back as the
-# command word, which E refuses. A redirection's target is the shell's and
-# stays as it is. A quoted space character (a value's blank or newline
-# too) is \001, and so is a quoted empty word (an empty quoted part, \016,
-# keeps its word as dash does).
-_drush_xp() {
-  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _ws _w _o="" _red=NO _s _lit _m _n _cur _has _bad _p _v
-  local -a _fl _pt
-  read -r -a _ws <<< "$1"
-  for _w in "${_ws[@]}"; do
-    if [ "${_red}" = "YES" ]; then
-      _red=NO
-      _o+="${_w} "
-      continue
-    fi
-    case "${_w}" in
-      '>'|'>>'|'<'|'<>'|'>&'|'<&'|'>|'|'<<'|'<<-'|[0-9]'>'|[0-9]'>>'|[0-9]'<'|[0-9]'<>'|[0-9]'>&'|[0-9]'<&'|[0-9]'>|'|[0-9]'<<'|[0-9]'<<-')
-        _red=YES
-        _o+="${_w} "
-        continue
-        ;;
-      '>'*|'<'*|[0-9]'>'*|[0-9]'<'*)
-        _o+="${_w} "
-        continue
-        ;;
-    esac
-    if [[ "${_w}" != *[$'\002'-$'\006'$'\016']* ]]; then
-      _o+="${_w} "
-      continue
-    fi
-    _fl=()
-    _cur=""
-    _has=NO
-    _bad=NO
-    _s="${_w}"
-    while [ -n "${_s}" ] && [ "${_bad}" = "NO" ]; do
-      _lit="${_s%%[$'\002'-$'\006'$'\016']*}"
-      _cur+="${_lit}"
-      _s="${_s:${#_lit}}"
-      [ -n "${_s}" ] || break
-      _m="${_s:0:1}"
-      _s="${_s:1}"
-      case "${_m}" in
-        $'\016')
-          # an empty quoted part: the word stays, empty or not
-          _has=YES
-          ;;
-        $'\006')
-          if [ -n "${_s}" ] && [ "${_s:0:1}" != "/" ]; then
-            _cur+='~'
-          elif ! _drush_xp_name HOME; then
-            _bad=YES
-          elif [ -n "${_DXP_SET}" ]; then
-            _cur+="${_DXP_VAL//[[:space:]]/$'\001'}"
-          else
-            _cur+='~'
-          fi
-          ;;
-        $'\002'|$'\003')
-          _n=""
-          if [[ "${_s}" =~ ^\{([A-Za-z_][A-Za-z0-9_]*)\} ]] || [[ "${_s}" =~ ^([A-Za-z_][A-Za-z0-9_]*) ]]; then
-            _n="${BASH_REMATCH[1]}"
-            _s="${_s:${#BASH_REMATCH[0]}}"
-          fi
-          if [ -z "${_n}" ] || ! _drush_xp_name "${_n}"; then
-            _bad=YES
-          elif [ "${_m}" = $'\003' ]; then
-            _cur+="${_DXP_VAL//[[:space:]]/$'\001'}"
-            _has=YES
-          elif [[ "${_DXP_VAL}" == *[*?[]* ]] || [ "${_DXP_IFS}" = "YES" ]; then
-            _bad=YES
-          else
-            _v="${_DXP_VAL//[$'\t\n']/ }"
-            if [ -n "${_v}" ]; then
-              read -r -a _pt <<< "${_v}"
-              [[ "${_v}" == ' '* ]] && _drush_xp_end
-              for (( _p = 0; _p < ${#_pt[@]}; _p++ )); do
-                [ "${_p}" -gt 0 ] && _drush_xp_end
-                _cur+="${_pt[_p]}"
-              done
-              [ "${#_pt[@]}" -gt 0 ] && [[ "${_v}" == *' ' ]] && _drush_xp_end
-            fi
-          fi
-          ;;
-        *)
-          _bad=YES
-          ;;
-      esac
-    done
-    if [ "${_bad}" = "YES" ]; then
-      _o+="${_w}"$'\007 '
-      continue
-    fi
-    _drush_xp_end
-    for _p in "${_fl[@]}"; do
-      _o+="${_p} "
-    done
-  done
-  printf '%s' "${_o% }"
-}
-# ends the word _drush_xp builds: kept when it holds anything, or a quoted part
-_drush_xp_end() {
-  if [ -n "${_cur}" ] || [ "${_has}" = "YES" ]; then
-    _fl+=("${_cur:-$'\001'}")
-  fi
-  _cur=""
-  _has=NO
+  [[ "${_f}" == /* ]] || _f="${_GD_CWD:-.}/${_f}"
+  [ -f "${_f}" ] && [ -r "${_f}" ] || return 1
+  IFS= read -r -n 65536 _l 2> /dev/null < "${_f}"
+  [[ "${_l}" == '#!'* ]] || return 1
+  [[ "${_l}" == *drush* ]] || [ "${#_l}" -ge 65536 ]
 }
 # BOA's Drush 8 runs a file named as its first argument (after the --php
 # words its launcher puts in front) as php-script when the file's first line
@@ -1149,18 +1295,6 @@ _d8_shebang() {
     [ -n "${_b}" ] && _d8_shebang_file "${_b}" && return 0
   fi
   return 1
-}
-_d8_shebang_file() {
-  local _f="${1//$'\001'/ }" _l=""
-  case "${_f}" in
-    '~') _f="${HOME}" ;;
-    '~/'*) _f="${HOME}/${_f#\~/}" ;;
-  esac
-  [[ "${_f}" == /* ]] || _f="${_GD_CWD:-.}/${_f}"
-  [ -f "${_f}" ] && [ -r "${_f}" ] || return 1
-  IFS= read -r -n 65536 _l 2> /dev/null < "${_f}"
-  [[ "${_l}" == '#!'* ]] || return 1
-  [[ "${_l}" == *drush* ]] || [ "${#_l}" -ge 65536 ]
 }
 # True when Symfony console would resolve the typed command word $1 to the
 # command name $2 (Application::find's abbreviation rule): each colon part
@@ -1308,54 +1442,66 @@ _in_composer_run() {
   fi
   [ "${_IN_COMPOSER}" = "YES" ]
 }
-_drush_refused() {
-  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  # every read of the line (_drush_segments): split at each newline and
-  # joined as dash joins lines, each with a quoted blank splitting its word
-  # and kept in it as dash keeps it (a quote the reader takes where dash
-  # sees none, in a comment, must not glue the words after it into one);
-  # refused when any read refuses
-  _DR_XP=""
-  _drush_refused_read "$1" && return 0
-  _drush_refused_read "$1" "" keep && return 0
-  if [[ "$1" == *$'\n'* ]]; then
-    _drush_refused_read "$1" join && return 0
-    _drush_refused_read "$1" join keep && return 0
-  fi
-  # The expansion rule: dash expands a word before the runner sees it, so
-  # the words a runner reads up to its command word are judged as dash
-  # expands them (_drush_xp), read once more with the marks of what it
-  # expands (kept blanks, joined lines: the read that quotes as dash does).
-  # Only a line holding a character dash expands, or an empty quoted string
-  # (a word dash keeps and the other reads drop); one whose quoting the
-  # reader cannot follow (_drush_xp_blunt) is refused whole.
-  case "$1" in
-    *[\$\`*?[~]*)
-      if _drush_xp_blunt "$1"; then
-        _DR_WHY=E
-        _DR_XP=YES
-        return 0
-      fi
-      ;;
-    *"''"*|*'""'*) ;;
-    *) return 1 ;;
+# websh's parent is a PHP process: a Drush starting its own child (Drush 8's
+# backend calls, Drush 9 and newer through Symfony Process) or any PHP code
+# handing /bin/sh a line. A tenant's own process, so its /proc entry is
+# readable from inside lshell's sandbox; lshell's own one is not.
+_php_parent() {
+  local _e
+  _e=$(readlink "/proc/${PPID}/exe" 2> /dev/null) || return 1
+  # a PHP build replaced under a running Drush (a PHP upgrade) reads so
+  _e="${_e% (deleted)}"
+  case "${_e}" in
+    /opt/php[0-9][0-9]/bin/php|/usr/bin/php|/usr/bin/php[0-9]*) return 0 ;;
   esac
-  _drush_xp_scan "$1"
-  _drush_refused_read "$1" join keep mark
+  return 1
 }
-_drush_refused_read() {
+# how a tenant's refused line ends, after _drush_refused_say: exit 1 where a
+# program reads the status, inside a Composer run or under a PHP parent,
+# which would otherwise take the refusal for the child's output and 0 for
+# its success; exit 0 for a line the limited shell runs, as a refused typed
+# line always has
+_refused_exit() {
+  _in_composer_run && exit 1
+  _php_parent && exit 1
+  exit 0
+}
+_drush_refused_loop() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _seg _w1 _w2 _rest _cw _cws _cwa _f _n _env _again _pini _d8 _cd _wn _wp _dur _o _ov _orest _isdr _fl
+  local _seg _w1 _w2 _rest _cw _cws _cwa _f _n _env _again _pini _d8 _cd _wn _wp _dur _o _ov _orest _isdr _fl _po
   _DR_WHY=""
   _GD_DOC=""
   _GD_CWD=$(pwd -P 2> /dev/null)
   while IFS= read -r _seg; do
+    # a plain word none of the rules looks at ends its segment here
+    read -r _w1 _rest <<< "${_seg}"
+    case "${_w1}" in
+      *[$'\001'-$'\037'=\<\>]*|'!'|'{'|'}'|if|then|else|elif|while|until|do|command|exec|cd|chdir) ;;
+      *)
+        case "${_w1##*/}" in
+          nohup|nice|time|env|timeout|setsid|stdbuf|ionice|composer|*.php) ;;
+          drush|drush8|drush10|drush11|vdrush|dr|php|php[0-9][0-9]) ;;
+          *) continue ;;
+        esac
+        ;;
+    esac
     # leading NAME=value words and leading shell words, until neither
     # applies; an environment word other than lshell's own noexec prefix
     # is remembered for the php-running segments
     _again=YES
     _env=NO
     _wp=NO
+    _po=NO
+    # the expansion read (_drush_refused): the words as dash expands them,
+    # those in front of the runner included; then the redirections go
+    if [ "${1:-}" = "mark" ] && [[ "${_seg}" == *[$'\002'-$'\006'$'\016']* ]]; then
+      _drush_xp "${_seg}" lead
+      _seg="${_DXP_OUT}"
+    fi
+    if [[ "${_seg}" == *[\<\>]* ]] && [ -z "${2:-}" ]; then
+      _drush_unredir "${_seg}"
+      _seg="${_DUR}"
+    fi
     while [ "${_again}" = "YES" ]; do
       _again=NO
       while [[ "${_seg}" =~ ${_RE_ASSIGN} ]]; do
@@ -1375,6 +1521,21 @@ _drush_refused_read() {
         _again=YES
       done
       read -r _w1 _w2 _rest <<< "${_seg}"
+      # raw: a redirection in the command's place is the other read's
+      [ -n "${2:-}" ] && [[ "${_w1}" =~ ${_RE_DXP_REDIR} ]] && continue 2
+      # a word whose expansion websh cannot know, and that may be no word at
+      # all: the one after it is read in its place
+      if [ "${1:-}" = "mark" ] && [[ "${_w1}" == *$'\007' ]]; then
+        if _drush_xp_known "${_w1}"; then
+          _w1="${_w1//[$'\007\016']/}"
+          _seg="${_w1} ${_w2} ${_rest}"
+        elif _drush_xp_gone "${_w1}"; then
+          _po=YES
+          _seg="${_w2} ${_rest}"
+          _again=YES
+          continue
+        fi
+      fi
       # a wrapper program named by its path (/usr/bin/env) is the same
       # wrapper; a reserved word, a brace or a builtin (command, exec) is
       # one only as written
@@ -1396,6 +1557,17 @@ _drush_refused_read() {
           _dur=NO
           [ "${_wn}" = "timeout" ] && _dur=YES
           while read -r _o _ov _orest <<< "${_seg}" && [ -n "${_o}" ]; do
+            # one behind a wrapper program may be an option of it as well; a
+            # reserved word or a brace takes none
+            if [ "${1:-}" = "mark" ] && [[ "${_o}" == *$'\007' ]] && ! _drush_xp_known "${_o}"; then
+              case "${_wn}" in
+                '!'|'{'|'}'|if|then|else|elif|while|until|do) _drush_xp_gone "${_o}" || break ;;
+              esac
+              _po=YES
+              _dur=NO
+              _seg="${_ov} ${_orest}"
+              continue
+            fi
             case "${_wn}:${_o}" in
               env:-S?*) _seg="${_o#-S} ${_ov} ${_orest}" ;;
               env:--split-string=*) _seg="${_o#--split-string=} ${_ov} ${_orest}" ;;
@@ -1421,12 +1593,6 @@ _drush_refused_read() {
     # a cd earlier in the line moves the codebase a later Drush 8 boots
     if { [ "${_w1}" = "cd" ] || [ "${_w1}" = "chdir" ]; } && [ "${_wp}" = "NO" ]; then
       _cd="${_w2}"
-      # the mark read: the word back as typed, as the other reads see it
-      if [ "${4:-}" = "mark" ]; then
-        _cd="${_cd//$'\006'/\~}"
-        _cd="${_cd//[$'\002\003\005']/\$}"
-        _cd="${_cd//[$'\004\016']/}"
-      fi
       _cd="${_cd/#\~/${HOME}}"
       [ -n "${_cd}" ] || _cd="${HOME}"
       [[ "${_cd}" == /* ]] || _cd="${_GD_CWD}/${_cd}"
@@ -1450,14 +1616,22 @@ _drush_refused_read() {
         # launcher is the PHPRC class: refused
         _rest="${_w2} ${_rest}"
         _pini=NO
-        while [[ "${_rest}" =~ ^[[:space:]]*(-c|-d|-f|-r|-z)[[:space:]]+([^[:space:]]+)[[:space:]]* ]] \
-          || [[ "${_rest}" =~ ^[[:space:]]*-[^[:space:]]*[[:space:]]* ]]; do
-          case "${BASH_REMATCH[1]}" in
-            -c|-d) _pini=YES ;;
-          esac
-          _rest="${_rest#"${BASH_REMATCH[0]}"}"
+        while :; do
+          while [[ "${_rest}" =~ ^[[:space:]]*(-c|-d|-f|-r|-z)[[:space:]]+([^[:space:]]+)[[:space:]]* ]] \
+            || [[ "${_rest}" =~ ^[[:space:]]*-[^[:space:]]*[[:space:]]* ]]; do
+            case "${BASH_REMATCH[1]}" in
+              -c|-d) _pini=YES ;;
+            esac
+            _rest="${_rest#"${BASH_REMATCH[0]}"}"
+          done
+          read -r _w2 _rest <<< "${_rest}"
+          [ "${1:-}" = "mark" ] && [[ "${_w2}" == *$'\007' ]] || break
+          if _drush_xp_known "${_w2}"; then
+            _w2="${_w2//[$'\007\016']/}"
+            break
+          fi
+          _drush_xp_gone "${_w2}" || break
         done
-        read -r _w2 _rest <<< "${_rest}"
         # php opens its script operand against the cwd, never through PATH
         if [[ "${_w2}" == */* ]]; then
           _d8_launcher "${_w2}" && _d8=YES
@@ -1470,20 +1644,19 @@ _drush_refused_read() {
             if [ "${_pini}" = "YES" ] && ! _in_composer_run; then _DR_WHY=F; return 0; fi
             ;;
           *)
-            if [ "${_env}" = "YES" ] && ! _in_composer_run; then _DR_WHY=F; return 0; fi
+            # behind a word that was passed over it may be that word's argument
+            if [ "${_env}" = "YES" ] && [ "${_po}" = "NO" ] && ! _in_composer_run; then _DR_WHY=F; return 0; fi
             continue
             ;;
         esac
         ;;
       composer|*.php)
-        if [ "${_env}" = "YES" ] && ! _in_composer_run; then _DR_WHY=F; return 0; fi
+        if [ "${_env}" = "YES" ] && [ "${_po}" = "NO" ] && ! _in_composer_run; then _DR_WHY=F; return 0; fi
         continue
         ;;
       *) continue ;;
     esac
     if [ "${_env}" = "YES" ] && ! _in_composer_run; then _DR_WHY=F; return 0; fi
-    # the expansion read (_drush_refused): the arguments as dash expands them
-    [ "${4:-}" = "mark" ] && _rest=$(_drush_xp "${_rest}")
     # the option words are drush's: tested on the arguments after the
     # launcher, so websh's own -c on the interpreter line is not one
     if [[ "${_rest}" =~ (^|[[:space:]])--(config|early|include)(=|[[:space:]]|$) ]] \
@@ -1497,17 +1670,17 @@ _drush_refused_read() {
     fi
     # every word the runner could take as its command (_drush_cmd_word)
     if [ "${_isdr}" = "YES" ]; then
-      _cws=$(_drush_cmd_word "${_rest}" dr "${4:-}")
+      _cws=$(_drush_cmd_word "${_rest}" dr "${1:-}")
     elif [ "${_d8}" = "NO" ]; then
-      _cws=$(_drush_cmd_word "${_rest}" sym "${4:-}")
+      _cws=$(_drush_cmd_word "${_rest}" sym "${1:-}")
     else
-      _cws=$(_drush_cmd_word "${_rest}" d8 "${4:-}")
+      _cws=$(_drush_cmd_word "${_rest}" d8 "${1:-}")
     fi
     [ -n "${_cws}" ] || continue
     read -r -a _cwa <<< "${_cws}"
     for _cw in "${_cwa[@]}"; do
       # a word whose expansion websh cannot know (_drush_xp)
-      if [ "${4:-}" = "mark" ] && [[ "${_cw}" == *$'\007'* ]]; then
+      if [ "${1:-}" = "mark" ] && [[ "${_cw}" == *$'\007'* ]]; then
         _DR_WHY=E
         _DR_XP=YES
         return 0
@@ -1544,8 +1717,64 @@ _drush_refused_read() {
       _DR_WHY=G
       return 0
     fi
-  done < <(_drush_segments "$1" "${3:-}" "${2:-}" "${4:-}")
+  done
   return 1
+}
+# $1 = the line's segments (_drush_segments); $2 = mark: those of its mark
+# mode; $3 = raw: the redirections left in place. A here-string holds them
+# while they fit in a pipe, so a short line starts no process for it.
+_drush_refused_read() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  if [ "${#1}" -lt 4000 ]; then
+    _drush_refused_loop "${2:-}" "${3:-}" <<< "$1"
+  else
+    _drush_refused_loop "${2:-}" "${3:-}" < <(printf '%s\n' "$1")
+  fi
+}
+_drush_refused() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  # every read of the line (_drush_segments): split at each newline and
+  # joined as dash joins lines, each with a quoted blank splitting its word
+  # and kept in it as dash keeps it (a quote the reader takes where dash
+  # sees none, in a comment, must not glue the words after it into one);
+  # refused when any read refuses
+  # Where a quoted word is split, a < or > in it looks like a redirection:
+  # those reads are done with the redirections gone and, where the line holds
+  # a < or >, once more with every word left in place (raw).
+  local _sg _raw=""
+  _DR_XP=""
+  [[ "$1" == *[\<\>]* ]] && _raw=raw
+  _sg=$(_drush_segments "$1")
+  _drush_refused_read "${_sg}" && return 0
+  [ -n "${_raw}" ] && _drush_refused_read "${_sg}" "" raw && return 0
+  _drush_refused_read "$(_drush_segments "$1" keep)" && return 0
+  if [[ "$1" == *$'\n'* ]]; then
+    _sg=$(_drush_segments "$1" "" join)
+    _drush_refused_read "${_sg}" && return 0
+    [ -n "${_raw}" ] && _drush_refused_read "${_sg}" "" raw && return 0
+    _drush_refused_read "$(_drush_segments "$1" keep join)" && return 0
+  fi
+  # The expansion rule: dash expands a word before the runner sees it, so
+  # the words a runner reads up to its command word are judged as dash
+  # expands them (_drush_xp), read once more with the marks of what it
+  # expands (kept blanks, joined lines: the read that quotes as dash does).
+  # Only a line holding a character dash expands, or an empty quoted string
+  # (a word dash keeps and the other reads drop); one whose quoting the
+  # reader cannot follow (_drush_xp_blunt) is refused whole.
+  case "$1" in
+    *[\$\`*?[~]*)
+      if _drush_xp_blunt "$1"; then
+        _DR_WHY=E
+        _DR_XP=YES
+        return 0
+      fi
+      ;;
+    *"''"*|*'""'*) ;;
+    *) return 1 ;;
+  esac
+  _sg=$(_drush_segments "$1" keep join mark)
+  _drush_xp_scan "$1" "${_sg}"
+  _drush_refused_read "${_sg}" mark
 }
 # what a refusal tells the tenant: G has its own way forward
 _drush_refused_say() {
@@ -1641,21 +1870,6 @@ _drush_refused_say() {
   fi
   echo
 }
-_is_tenant() {
-  [[ "${_LTD_UID}" == *.ftp ]] || _in_grp lshellg || _in_grp ltd-shell || _in_grp ltd-shell-more
-}
-# Running a PHP interpreter by name is for [grp:ltd-shell-more] members only,
-# the one shell group whose policy offers phpNN, and only while the box's
-# shell policy carries those aliases (/etc/lshell.conf; the PHP-CLI strip,
-# _fix_php_in_lshell_access, removes them when it is called). Every other
-# tenant gets PHP through the drush, vdrush, bee and composer launches websh
-# makes itself, on the version the account chose.
-_php_word() {
-  case "${1##*/}" in
-    php|php[0-9][0-9]|php[0-9].[0-9]|php-cgi*|php-cli*|phpdbg*) return 0 ;;
-  esac
-  return 1
-}
 # true when a simple command of the line runs Drush: its program is a drush
 # word or a drush.php, or a PHP interpreter whose script is a drush.php
 _runs_drush() {
@@ -1671,77 +1885,6 @@ _runs_drush() {
     esac
     _php_word "${_w1}" && [[ "${_w2##*/}" == "drush.php" || "${_w2##*/}" == "dr" ]] && return 0
   done < <(_drush_segments "$1"; [[ "$1" == *$'\n'* ]] && _drush_segments "$1" "" join)
-  return 1
-}
-_php_member() {
-  local _lc=""
-  _in_grp ltd-shell-more || return 1
-  { _lc=$(< /etc/lshell.conf); } 2> /dev/null
-  [[ "${_lc}" == *"':'/opt/php"[0-9][0-9]"/bin/php'"* ]]
-}
-# A Composer run (websh's composer route below, or Composer started by its
-# path, which runs through its "#!/usr/bin/env php" line) starts PHP itself:
-# its @php scripts and plugin tasks, CiviCRM's compile tasks among them, and
-# the php lines of the project's own scripts come back here as "<php> -r ..."
-# or "<php> <script>". Those run: Composer already runs its plugins as PHP
-# inside its own process, so refusing its children stopped real builds
-# without closing anything. True when an ancestor of this shell, owned by
-# the same user, is such a Composer: its argv[0] one of the server's
-# /opt/phpNN/bin/php builds, /usr/bin/php, or "php" (env's PATH lookup,
-# which on BOA finds /usr/bin/php), its executable that very file (compared
-# by inode through /proc, which a process cannot rename) and its first
-# argument after -n, -d and -c (the options Composer is started with: its
-# own restart passes -n -c <ini>) /usr/local/bin/composer or BOA's link
-# to it, /usr/bin/composer. Any other PHP option before it ends the test: a
-# glued -r, -f or -B runs its own code and leaves composer an unused operand.
-# The path comes from argv[0] because a tenant cannot list /opt, so a glob
-# there matches nothing. A process that is not such a Composer is passed
-# over, so PHP that a tool inside a Composer run starts runs too. The walk
-# stops at the first process of another user, at PID 1, after eight steps
-# up, or where /proc gives no status. Pure bash: some identities cannot run
-# the system binaries.
-_under_composer() {
-  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _p="${PPID}" _n _k _a _r _uid _pp _i _skip _b
-  local -a _argv
-  for _n in 1 2 3 4 5 6 7 8; do
-    [[ "${_p}" =~ ^[0-9]+$ ]] && [ "${_p}" -gt 1 ] || return 1
-    _uid=""
-    _pp=""
-    {
-      while read -r _k _a _r; do
-        case "${_k}" in
-          Uid:) _uid="${_a}" ;;
-          PPid:) _pp="${_a}" ;;
-        esac
-      done < "/proc/${_p}/status"
-    } 2> /dev/null
-    [ -n "${_uid}" ] && [ "${_uid}" = "${UID}" ] || return 1
-    _argv=()
-    { mapfile -d '' -t _argv < "/proc/${_p}/cmdline"; } 2> /dev/null
-    case "${_argv[0]:-}" in
-      /opt/php[0-9][0-9]/bin/php|/usr/bin/php) _b="${_argv[0]}" ;;
-      php) _b=/usr/bin/php ;;
-      *) _b="" ;;
-    esac
-    if [ -n "${_b}" ] && [ "${#_argv[@]}" -gt 1 ] && [ -f "${_b}" ] \
-      && [[ "/proc/${_p}/exe" -ef "${_b}" ]]; then
-      _skip=NO
-      for (( _i = 1; _i < ${#_argv[@]}; _i++ )); do
-        if [ "${_skip}" = "YES" ]; then
-          _skip=NO
-          continue
-        fi
-        case "${_argv[${_i}]}" in
-          -d|-c) _skip=YES ;;
-          -n|-d?*|-c?*) ;;
-          /usr/local/bin/composer|/usr/bin/composer) return 0 ;;
-          *) break ;;
-        esac
-      done
-    fi
-    _p="${_pp}"
-  done
   return 1
 }
 _php_direct_refused() {
@@ -1837,8 +1980,7 @@ _php_direct_refused() {
 _exec_dash_c() {
   if _is_tenant && _drush_refused "$1"; then
     _drush_refused_say
-    _in_composer_run && exit 1
-    exit 0
+    _refused_exit
   fi
   exec /bin/dash "${_SH_OPTS[@]}" -c "$1"
 }
@@ -1872,6 +2014,149 @@ _cd_dir_of() {
   _CDD=""
   [[ "$1" =~ ^[[:space:]]*cd[[:space:]]+([^[:space:]\;\&\|]+) ]] || return 1
   _CDD="${BASH_REMATCH[1]}"
+}
+# vendor/drush/drush/drush.php and ../vendor/drush/drush/drush.php mean the
+# codebase the line runs in ($1): the parent's Drush from a web/html/docroot
+# folder whose parent has one, else the folder's own (a docroot can carry
+# its own vendor/); relative, as the exec line keeps any cd in front
+_la_here() {
+  if [[ "${1%/}" =~ /(web|html|docroot)$ ]] && [ -d "$1/../vendor/drush" ]; then
+    _DEST_DRUSH="../vendor/drush/drush/drush.php"
+  else
+    _DEST_DRUSH="vendor/drush/drush/drush.php"
+  fi
+}
+# Sets _DEST_DRUSH for a drush.php launcher at the head of the line
+# (_LA_PATH), read where the line runs: the cd's folder, else websh's own,
+# a leading ~/ as HOME. The two spellings above take the docroot rule on
+# that folder. Any identity but a tenant runs any other launcher as typed.
+# A tenant's launcher that names a folder runs, by that name, only when the
+# folder it really is in (links followed; ~/static is the account's
+# /data/disk/oN/static) lies outside /tmp and /home, the boundary the fast
+# lane keeps, and only in the launcher path alphabet, as the exec line
+# carries it unquoted; inside the boundary it takes the docroot rule. One
+# whose folder resolves nowhere, or whose name the exec line cannot carry,
+# names a Drush that cannot run there: status 2 with _LA_WHY set (nowhere,
+# name), never the Drush of the folder the line runs in, which would take
+# the arguments meant for the named one (_la_refuse).
+_la_dest() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _l="${_LA_PATH}" _run="${PWD}" _c _f="" _d=""
+  _LA_WHY=""
+  if _cd_dir_of "${_LA_CD}"; then
+    _c="${_CDD#\'}"; _c="${_c%\'}"; _c="${_c#\"}"; _c="${_c%\"}"
+    _c="${_c/#\~/${HOME}}"
+    if [[ "${_c}" == /* ]]; then _run="${_c}"; else _run="${PWD}/${_c}"; fi
+  fi
+  if ! _is_tenant; then
+    if [[ "${_l}" == /* ]] || [ -n "${_LA_CD}" ]; then
+      _DEST_DRUSH="${_l}"
+      return 0
+    fi
+    case "${_l}" in
+      vendor/drush/drush/drush.php|./vendor/drush/drush/drush.php|../vendor/drush/drush/drush.php)
+        _la_here "${_run}" ;;
+      *) _DEST_DRUSH="${_l}" ;;
+    esac
+    return 0
+  fi
+  case "${_l}" in
+    vendor/drush/drush/drush.php|./vendor/drush/drush/drush.php|../vendor/drush/drush/drush.php)
+      _la_here "${_run}"
+      return 0
+      ;;
+    /*) _f="${_l}" ;;
+    \~/*) _f="${HOME}/${_l#\~/}" ;;
+    \~*) ;;
+    *) _f="${_run}/${_l}" ;;
+  esac
+  [ -n "${_f}" ] && _d=$(CDPATH='' cd -P -- "${_f%/*}" 2> /dev/null && pwd -P)
+  if [ -z "${_d}" ]; then
+    _LA_WHY=nowhere
+    return 2
+  fi
+  case "${_d}" in
+    /tmp|/tmp/*|/home|/home/*) ;;
+    *)
+      if [[ "${_f}" =~ ^${_RE_LAPC}+$ ]]; then
+        _DEST_DRUSH="${_f}"
+        return 0
+      fi
+      _LA_WHY=name
+      return 2
+      ;;
+  esac
+  _la_here "${_run}"
+}
+_dr_site() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _ws _w _next=NO _u="" _h _app _base _doc="" _d
+  _DRL_SITE=""; _DRL_NOTE=""; _DRL_HINT=""
+  # the last --url before a --, as the console reads a repeated option,
+  # among dr's own words as the expansion rule reads them (_drush_segments'
+  # mark mode, _drush_xp): the line's first simple command (a later one's
+  # --url is not dr's, and no command of the line but a cd runs before dr),
+  # the redirections gone, quotes off, an exported name by its value. A value
+  # websh cannot know names no site folder.
+  _w=$(_drush_segments "${_DRL_REST}" keep join mark)
+  _w="${_w%%$'\n'*}"
+  _drush_xp_names "${_w}"
+  [ -n "${_DRL_CD}" ] && _DXP_CD=YES
+  _drush_xp "${_w}"
+  _drush_unredir "${_DXP_OUT//$'\016'/}"
+  read -r -a _ws <<< "${_DUR}"
+  for _w in "${_ws[@]}"; do
+    if [ "${_next}" = "YES" ]; then
+      _u="${_w}"
+      _next=NO
+    else
+      case "${_w}" in
+        --url=*) _u="${_w#--url=}" ;;
+        --url) _next=YES ;;
+        --) break ;;
+      esac
+    fi
+  done
+  # a quoted blank ends the address
+  _u="${_u%%$'\001'*}"
+  [ -n "${_u}" ] || return 0
+  _h="${_u#*://}"
+  _h="${_h%%/*}"
+  _h="${_h%%:*}"
+  _h="${_h,,}"
+  if ! [[ "${_h}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || [[ "${_h}" == *..* ]]; then
+    _DRL_NOTE="--url names no site folder; dr starts with no site"
+    return 0
+  fi
+  # dr builds its links from --url as given: without a scheme they point at
+  # http://localhost/<host>/, a login link included
+  if [[ "${_u}" != *://* ]]; then
+    _DRL_HINT="dr builds its links from --url as given: name the site as --url=https://${_h}"
+  fi
+  _base=$(pwd -P 2> /dev/null)
+  if _cd_dir_of "${_DRL_CD}"; then
+    # the folder read like --url's value above; none is HOME
+    _DXP_CD=NO
+    _drush_xp "$(_drush_segments "${_CDD}" keep join mark)"
+    _drush_unredir "${_DXP_OUT}"
+    read -r _w <<< "${_DUR}"
+    _base=$(cd -- "${_w:-${HOME}}" 2> /dev/null && pwd -P) || _base=$(pwd -P 2> /dev/null)
+  fi
+  _app="${_DRL_PATH%vendor/bin/dr}"
+  _app="${_app%/}"
+  [ -n "${_app}" ] || _app="."
+  [[ "${_app}" == /* ]] || _app="${_base}/${_app}"
+  for _d in "${_app}/web" "${_app}/docroot" "${_app}/html" "${_app}"; do
+    if [ -f "${_d}/core/lib/Drupal.php" ]; then
+      _doc="${_d}"
+      break
+    fi
+  done
+  if [ -n "${_doc}" ] && [ -d "${_doc}/sites/${_h}" ]; then
+    _DRL_SITE="sites/${_h}"
+  else
+    _DRL_NOTE="this codebase has no site folder sites/${_h}; dr starts with no site"
+  fi
 }
 _drush_lead() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
@@ -1925,8 +2210,7 @@ _forward_to_dash() {
         if [[ -n "$2" ]]; then
           if _is_tenant && _drush_refused "$2"; then
             _drush_refused_say
-            _in_composer_run && exit 1
-            exit 0
+            _refused_exit
           fi
           _options+=("-c" "$2")
           shift 2
@@ -2203,6 +2487,9 @@ if [ "${1}" = "-c" ] \
   # which is the server default: the dispatch below launches it
   case "${_SF_LEAD}" in
     */vendor/drush/drush/drush.php) _SF_SKIP=YES ;;
+    # Composer's shell proxy for it, and the launcher the proxy runs: run
+    # verbatim they come back as a script and end in exit 1 (_RE_LAPROXY)
+    */vendor/bin/drush|*/vendor/drush/drush/drush) _SF_SKIP=YES ;;
     # core's dr by its path: the dr launch below, with the site folder
     */vendor/bin/dr) _is_tenant && _SF_SKIP=YES ;;
   esac
@@ -2267,6 +2554,13 @@ if _drush_launcher "${_ARGS}"; then
   _R_M="${_LA_RM}"
   _DL_PRE="${_LA_CD}${_LA_PRE}"
   _ARR=("${_LA_REST}")
+  # Composer's proxy (_RE_LAPROXY): the line reads as its drush.php spelling
+  # for every test below, whose substring tests for "drush " would otherwise
+  # match the proxy's name and none of drush.php's
+  if [ -n "${_LA_PX}" ]; then
+    _ARGS="${_ARGS/"${_LA_PX}"/"${_LA_PATH}"}"
+    _ALL="${_ALL/"${_LA_PX}"/"${_LA_PATH}"}"
+  fi
 # A line whose leading word (after a cd DIR &&) is a drush verb is a drush
 # line whatever its arguments name: the substring exclusions the old router
 # needed (composer, git, cd, mysql anywhere in the line) sent such lines --
@@ -2707,6 +3001,17 @@ _cpp_safe() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
   _CPP_S="${1//[^A-Za-z0-9._\/~@+ -]/?}"
   [ "${#_CPP_S}" -le 120 ] || _CPP_S="${_CPP_S:0:117}..."
+}
+# A launcher _la_dest refused: named on stderr (in a plain alphabet, a
+# subshell so a closed stderr keeps the status) and status 1, as a launcher
+# path that runs nothing ends
+_la_refuse() {
+  _cpp_safe "${_LA_PATH}"
+  case "${_LA_WHY}" in
+    name) ( echo "sh: ${_CPP_S}: refused: the folder this line runs in has a name a Drush command line cannot carry" >&2 ) ;;
+    *) ( echo "sh: ${_CPP_S}: refused: the folder of this Drush launcher does not exist" >&2 ) ;;
+  esac
+  exit 1
 }
 _cpp_norm() {
   # $1 = a folder as written in the file; sets _CPP_NK (its path) or
@@ -3751,13 +4056,10 @@ if _grp_set_is "users www-data" \
           _DEST_DRUSH="${_R_M}/vendor/drush/drush/drush.php"
         fi
         if [[ "${_LA_PATH}" == *vendor/drush/drush/drush.php ]] || [[ "${_ARGS}" =~ "vendor/drush/drush/drush.php " ]]; then
-          if [ -n "${_LA_PATH}" ] && { { ! _is_tenant && { [[ "${_LA_PATH}" == /* ]] || [ -n "${_LA_CD}" ]; }; } \
-            || { [[ "${_LA_PATH}" == /* ]] && [[ "${_LA_PATH}" != /tmp/* ]] && [[ "${_LA_PATH}" != /home/* ]]; }; }; then
-            _DEST_DRUSH="${_LA_PATH}"
-          elif [[ "$PWD" =~ /(web|html|docroot)$ ]] && [ -d ../vendor/drush ]; then
-            _DEST_DRUSH="../vendor/drush/drush/drush.php"
+          if [ -n "${_LA_PATH}" ]; then
+            _la_dest || _la_refuse
           else
-            _DEST_DRUSH="vendor/drush/drush/drush.php"
+            _la_here "${PWD}"
           fi
           ### echo INF 0 _DEST_DRUSH is ${_DEST_DRUSH}
         fi
@@ -3865,20 +4167,13 @@ if _grp_set_is "users www-data" \
             _DEST_DRUSH="${_R_M}/vendor/drush/drush/drush.php"
           fi
           if [[ "${_LA_PATH}" == *vendor/drush/drush/drush.php ]] || [[ "${_ARGS}" =~ "vendor/drush/drush/drush.php " ]]; then
-            if [ -n "${_LA_PATH}" ] && { { ! _is_tenant && { [[ "${_LA_PATH}" == /* ]] || [ -n "${_LA_CD}" ]; }; } \
-              || { [[ "${_LA_PATH}" == /* ]] && [[ "${_LA_PATH}" != /tmp/* ]] && [[ "${_LA_PATH}" != /home/* ]]; }; }; then
-              # an absolute launcher, or one relative to a cd DIR && in front
-              # of it: run the launcher as typed (the cwd-derived form below
-              # only fits a launcher relative to where websh runs). A tenant's
-              # absolute launcher only outside /tmp and /home, the paths the
-              # fast lane above keeps out on purpose
-              _DEST_DRUSH="${_LA_PATH}"
-            # the parent's Drush only where the parent has one: a docroot
-            # named web/html/docroot can carry its own vendor/ instead
-            elif [[ "$PWD" =~ /(web|html|docroot)$ ]] && [ -d ../vendor/drush ]; then
-              _DEST_DRUSH="../vendor/drush/drush/drush.php"
+            # the launcher where the line runs (_la_dest); a line that names
+            # one past its head takes the docroot rule on websh's folder; one
+            # it cannot run is refused (_la_refuse)
+            if [ -n "${_LA_PATH}" ]; then
+              _la_dest || _la_refuse
             else
-              _DEST_DRUSH="vendor/drush/drush/drush.php"
+              _la_here "${PWD}"
             fi
             ### echo INF 1 _DEST_DRUSH is ${_DEST_DRUSH}
           fi
@@ -4357,6 +4652,21 @@ if _grp_set_is "users www-data" \
       exit 1
     fi
   else
+    # Only a command line (-c) runs for these users: a script run by sh, a
+    # #!/bin/sh or #!/usr/bin/env sh one included, ends here. An account's
+    # own login is told so on stderr, since a tool whose child ended here
+    # silently had nothing to show for it; the instance user and the master,
+    # whose web and cron runs pass here too, stay silent as before. The name
+    # is the script's (never an option), in a plain alphabet; a subshell
+    # keeps a closed stderr from changing the status.
+    if _is_tenant; then
+      _cpp_safe "${1:-}"
+      if [ -n "${1:-}" ] && [[ "${1}" != -* ]]; then
+        ( echo "sh: ${_CPP_S}: refused: scripts do not run through sh for this account" >&2 )
+      else
+        ( echo "sh: refused: scripts do not run through sh for this account" >&2 )
+      fi
+    fi
     exit 1
   fi
 else

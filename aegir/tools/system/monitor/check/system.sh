@@ -126,6 +126,20 @@ _normalize_incident_report
 # wait for the grace
 _INCIDENT_REPORT_CNF="${_INCIDENT_REPORT}"
 
+# Standard input with every valid UTF-8 letter, tab and line end as it is and
+# each other byte written as \xNN: s-nail takes no mail with a byte that is
+# not UTF-8, whatever the locale, and one such byte in the log would keep every
+# mail of its last lines from going out. A process's name and arguments are its
+# owner's own text.
+_MAIL_SHOWN_PL='binmode(STDIN); binmode(STDOUT); while (defined(my $l = <STDIN>)) { $l =~ s/((?:[\t\n\x20-\x7e]++|\xc2[\xa0-\xbf]|[\xc3-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf]{2}|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf]{2}|[\xf1-\xf3][\x80-\xbf]{3}|\xf4[\x80-\x8f][\x80-\xbf]{2})++)|(.)/defined($1) ? $1 : sprintf("\\x%02x", ord($2))/ges; print $l or exit 1 } close(STDOUT) or exit 1; exit 0'
+_mail_shown() {
+  if command -v perl > /dev/null 2>&1; then
+    perl -e "${_MAIL_SHOWN_PL}"
+  else
+    cat
+  fi
+}
+
 ###
 ### Function to send incident email report
 ###
@@ -181,7 +195,7 @@ _incident_email_report() {
   fi
   _hName="$(cat /etc/hostname 2>/dev/null | tr -d '\n' || hostname -f 2>/dev/null)"
   echo "Sending Incident Report Email on $(date)" >> ${_pthOml}
-  s-nail -s "Incident Report on ${_hName}: ${_subject}${_sfx}" "${_MY_EMAIL}" < <(tail -n 200 "${_pthOml}")
+  s-nail -s "Incident Report on ${_hName}: ${_subject}${_sfx}" "${_MY_EMAIL}" < <(tail -n 200 "${_pthOml}" | _mail_shown)
 }
 
 _wkhtmltopdf_php_cli_oom_kill() {
@@ -339,32 +353,6 @@ _oom_kill_top_offender() {
   exit 0
 }
 
-_system_oom_detection() {
-  # Pressure is judged from MemAvailable, which already counts reclaimable
-  # cache, and it must be SUSTAINED: one low sample is how a brief allocation
-  # burst that the kernel absorbs on its own used to trigger a whole-stack
-  # teardown. Stand down the moment any sample recovers.
-  local _pct_free _try
-  _check_system_ram
-  case "${_ram_usage_percent}" in ''|*[!0-9]*) return 0 ;; esac
-  _pct_free=$(( 100 - _ram_usage_percent ))
-  if [ "${_pct_free}" -le 5 ]; then
-    for _try in 1 2; do
-      sleep 5
-      _check_system_ram
-      case "${_ram_usage_percent}" in ''|*[!0-9]*) return 0 ;; esac
-      _pct_free=$(( 100 - _ram_usage_percent ))
-      [ "${_pct_free}" -gt 5 ] && return 0
-    done
-    _oom_kill_top_offender "RAM ${_pct_free}pct-free sustained"
-  elif [ "${_pct_free}" -le 10 ]; then
-    _CNT=$(pgrep -xc wkhtmltopdf)
-    if (( _CNT > 2 )); then
-      _wkhtmltopdf_php_cli_oom_kill "RAM ${_pct_free}pct-free"
-    fi
-  fi
-}
-
 # Function to calculate RAM usage percentage as an integer
 _calculate_ram_usage_percent() {
   _total_ram_kb=$1
@@ -391,6 +379,32 @@ _check_system_ram() {
 
   # Calculate RAM usage percentage
   _ram_usage_percent=$(_calculate_ram_usage_percent ${_total_ram_kb} ${_available_ram_kb})
+}
+
+_system_oom_detection() {
+  # Pressure is judged from MemAvailable, which already counts reclaimable
+  # cache, and it must be SUSTAINED: one low sample is how a brief allocation
+  # burst that the kernel absorbs on its own used to trigger a whole-stack
+  # teardown. Stand down the moment any sample recovers.
+  local _pct_free _try
+  _check_system_ram
+  case "${_ram_usage_percent}" in ''|*[!0-9]*) return 0 ;; esac
+  _pct_free=$(( 100 - _ram_usage_percent ))
+  if [ "${_pct_free}" -le 5 ]; then
+    for _try in 1 2; do
+      sleep 5
+      _check_system_ram
+      case "${_ram_usage_percent}" in ''|*[!0-9]*) return 0 ;; esac
+      _pct_free=$(( 100 - _ram_usage_percent ))
+      [ "${_pct_free}" -gt 5 ] && return 0
+    done
+    _oom_kill_top_offender "RAM ${_pct_free}pct-free sustained"
+  elif [ "${_pct_free}" -le 10 ]; then
+    _CNT=$(pgrep -xc wkhtmltopdf)
+    if (( _CNT > 2 )); then
+      _wkhtmltopdf_php_cli_oom_kill "RAM ${_pct_free}pct-free"
+    fi
+  fi
 }
 
 # (The per-minute drop_caches that lived here is gone. Evicting the box-wide
@@ -630,7 +644,7 @@ _session_cgroup_pile_detection() {
     printf "%s%s %d MB", (n++ ? ", " : ""), $1, $2 / 1024 }' /proc/meminfo 2>/dev/null)"
   _cpu="$(cat /sys/devices/system/cpu/possible 2>/dev/null)"
   dpkg-query -W -f='${Status}' libpam-elogind 2>/dev/null | grep -qx 'install ok installed' && _pam="yes"
-  _thisErrLog="$(date) Login-session cgroups piling up (${_cnt} cgroups; ${_mem}; possible CPUs ${_cpu}; libpam-elogind installed: ${_pam}): each holds kernel memory until the OOM killer takes mysqld; barracuda removes elogind's PAM module and the empty cgroups, or says in an ALRT line what kept it; see /sys/fs/cgroup/cgroup.stat"
+  _thisErrLog="$(date) Login-session cgroups piling up (${_cnt} cgroups; ${_mem}; possible CPUs ${_cpu}; libpam-elogind installed: ${_pam}): each holds kernel memory until the OOM killer takes mysqld; barracuda removes elogind's PAM module and the empty cgroups, or says in a WARN or ALRT line why the module stays; see /sys/fs/cgroup/cgroup.stat"
   echo "${_thisErrLog}" >> ${_pthOml}
   if ! _incident_email_report "Login-session cgroups piling up: ${_cnt}" ALERT "system-cgroups" nograce; then
     # wanted but not sent: look again in an hour, not in a day
@@ -661,6 +675,29 @@ _dirmngr_too_many_instances_detection() {
     _incident_email_report "Too many dirmngr processes killed (count=${_CNT})"
     echo >> ${_pthOml}
   fi
+}
+
+# Every other daemon here the same way: alive when the pid its pidfile names
+# is running AND carries the daemon's process name (the kernel's comm). The
+# former process-name test read any command line mentioning the path -- an
+# editor, a grep, an ssh -c -- as the live daemon and skipped the start for
+# as long as the mention lived; a stale pidfile after a kill made that
+# permanent. The pidfile and the name are what each init script maintains.
+# The daemon runs as root or as its own service user: a recycled pid held by
+# an account's process named like the daemon is not the daemon.
+#   $1 = pidfile, $2 = process name, $3 = its service user (optional)
+_daemon_alive() {
+  local _p _u _s
+  [ -s "${1}" ] || return 1
+  _p=$(tr -dc '0-9' < "${1}")
+  [ -n "${_p}" ] || return 1
+  kill -0 "${_p}" 2>/dev/null || return 1
+  [ "$(cat "/proc/${_p}/comm" 2>/dev/null)" = "${2}" ] || return 1
+  _u=$(awk '/^Uid:/ { print $2 " " $3; exit }' "/proc/${_p}/status" 2> /dev/null)
+  [ "${_u}" = "0 0" ] && return 0
+  [ -n "${3}" ] || return 1
+  _s=$(id -u "${3}" 2> /dev/null) || return 1
+  [ "${_u}" = "${_s} ${_s}" ]
 }
 
 _ftpd_health_check_fix() {
@@ -767,29 +804,6 @@ _lfd_alive() {
   # root's: a recycled pid held by an account's process titled "lfd" is not it
   [ "$(awk '/^Uid:/ { print $2 " " $3; exit }' "/proc/${_p}/status" 2> /dev/null)" = "0 0" ] || return 1
   grep -aq "lfd" "/proc/${_p}/cmdline" 2>/dev/null
-}
-
-# Every other daemon here the same way: alive when the pid its pidfile names
-# is running AND carries the daemon's process name (the kernel's comm). The
-# former process-name test read any command line mentioning the path -- an
-# editor, a grep, an ssh -c -- as the live daemon and skipped the start for
-# as long as the mention lived; a stale pidfile after a kill made that
-# permanent. The pidfile and the name are what each init script maintains.
-# The daemon runs as root or as its own service user: a recycled pid held by
-# an account's process named like the daemon is not the daemon.
-#   $1 = pidfile, $2 = process name, $3 = its service user (optional)
-_daemon_alive() {
-  local _p _u _s
-  [ -s "${1}" ] || return 1
-  _p=$(tr -dc '0-9' < "${1}")
-  [ -n "${_p}" ] || return 1
-  kill -0 "${_p}" 2>/dev/null || return 1
-  [ "$(cat "/proc/${_p}/comm" 2>/dev/null)" = "${2}" ] || return 1
-  _u=$(awk '/^Uid:/ { print $2 " " $3; exit }' "/proc/${_p}/status" 2> /dev/null)
-  [ "${_u}" = "0 0" ] && return 0
-  [ -n "${3}" ] || return 1
-  _s=$(id -u "${3}" 2> /dev/null) || return 1
-  [ "${_u}" = "${_s} ${_s}" ]
 }
 
 _lfd_health_check_fix() {

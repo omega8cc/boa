@@ -496,92 +496,6 @@ _purge_postfix_bounces() {
   fi
 }
 
-# Once a week, remove the copies that BOA leaves on every run and every day
-# and nothing else removes: the PHP-FPM logs moved aside on each FPM restart
-# and each barracuda or octopus run (php-logs/<stamp>/), kept 30 days so the
-# logs of a forced security pass can still be read a month later, when the
-# reports saying what to look for usually arrive; the csf.allow copies
-# guest-water takes before each provider refresh (csf/water/), kept 7 days;
-# then the dragon vault and the other families below. Age is when a copy was
-# made (ctime): cp -a keeps the mtime of the file it copies. A stamp sets the
-# pace, not a weekday, so a night this pass skips only moves the prune to the
-# next night it runs.
-_purge_weekly_backups() {
-  local _wkStamp="/var/backups/.graceful.weekly.prune.stamp"
-  if [ -e "${_wkStamp}" ] \
-    && [ -z "$(find "${_wkStamp}" -mmin +9000 2> /dev/null)" ]; then
-    return 0
-  fi
-  echo "Removing old backup copies, markers and leftovers..."
-  if [ -d "/var/backups/php-logs" ] && [ ! -L "/var/backups/php-logs" ]; then
-    find /var/backups/php-logs -mindepth 1 -maxdepth 1 -ctime +30 \
-      -exec rm -rf {} + &> /dev/null
-  fi
-  if [ -d "/var/backups/csf/water" ] && [ ! -L "/var/backups/csf/water" ]; then
-    find /var/backups/csf/water -mindepth 1 -maxdepth 1 -type f -ctime +6 \
-      -delete &> /dev/null
-  fi
-  _prune_dragon_vault
-  _purge_run_copies
-  _purge_markers
-  _purge_dated_files
-  _purge_solr_tmp
-  _purge_le_accounts
-  _purge_leftovers
-  touch "${_wkStamp}"
-}
-
-# Files dated by the day or the event that nothing reads once that day is past:
-# multiback's per-day run markers (it tests only today's), the nginx error logs
-# the monitor sets aside at a restart (with the rotated copy the distro's nginx
-# rules make of each), codebasecheck's reports (boa info greps them all, so old
-# ones kept showing), the flood detector's snapshots, and the copies synproxy
-# takes of csf's config at each run (its rollback does not read them).
-_purge_dated_files() {
-  local _dfD="[0-9][0-9][0-9][0-9][0-9][0-9]"
-  _prune_older_than /var/log/boa "back-to-*.${_dfD}.*.log" 30
-  _prune_older_than /var/log/nginx "${_dfD}-[0-9][0-9][0-9][0-9]-error.log*" 30
-  _prune_older_than /var/log/boa/core 'incompatible-*.log' 30
-  _prune_older_than /var/log/boa/core 'box-readiness-*.log' 30
-  _prune_older_than /var/xdrago/monitor/log/i18n_flood '[0-9]*-*.txt' 90
-  _prune_keep_newest /etc/csf 'csfpost.sh.bak.[0-9]*' 3
-  _prune_keep_newest /etc/csf 'csf.conf.bak.[0-9]*' 3
-}
-
-# Markers BOA writes in /var/log/boa on every run, at each release or for each
-# build. A run reads only its own or the current one, so the newest three are
-# kept (by ctime) and none goes by age: a release or a PHP build stays current
-# for months. The PHP extension markers are kept per extension and PHP branch,
-# since every installed branch has its own current one, and the shared module
-# markers per module; a name that does not parse is left alone.
-_purge_markers() {
-  local _mkL="/var/log/boa" _mkP _mkE _mkB _mkM
-  for _mkP in 'sysctl.conf-*.log' 'sec-valkey-pass-*.log' '.curl_libs_fix_*.pid' \
-    '._php_libs_fix_*.pid' 'pure-ftpd-build-*.log' 'valkey-*.log' \
-    'mss-build-ok-*.log' 'nginx-config-params-fixed-*.log' \
-    'fix-drupal-site-permissions-*.log' '.force.f*.ctrl' \
-    '.csf_legacy_cleanup.*.pid' '.csf_dhcp_udp_cleanup.*.pid' \
-    '.disabled_modules_fix.*.pid' '.curl_ctrl.*.pid' \
-    '.etc_crontab_lock_state.*.txt' 'apt-deb-src-updates-*.txt' \
-    'lshell-fix-build-*.log' 'csf_BOA-*.log' 'libmagickwand-dev-*-rebuild.log'; do
-    _prune_keep_newest "${_mkL}" "${_mkP}" 3
-  done
-  for _mkE in apcu imagick igbinary f_yaml phpredis-update f_uploadprogress \
-    mcrypt php-pecl-jsmin php-geos; do
-    for _mkB in $(find "${_mkL}" -mindepth 1 -maxdepth 1 -type f -name "${_mkE}-*.log" \
-      -printf '%f\n' 2> /dev/null \
-      | sed -n "s/^${_mkE}-.*-\([0-9]\{1,2\}\.[0-9]\{1,2\}\)\.[0-9]\{1,3\}[A-Za-z0-9]*\.log\$/\1/p" \
-      | sort -u); do
-      _prune_keep_newest "${_mkL}" "${_mkE}-*-${_mkB}.[0-9]*.log" 3
-    done
-  done
-  for _mkM in $(find "${_mkL}" -mindepth 1 -maxdepth 1 -type f -name '*.ctrl.*.log' \
-    -printf '%f\n' 2> /dev/null | sed -n 's/^\([a-z_]*\)\.ctrl\.[0-9a-zA-Z]*\.log$/\1/p' \
-    | sort -u); do
-    _prune_keep_newest "${_mkL}" "${_mkM}.ctrl.*.log" 3
-  done
-}
-
 # The dragon vault's copies other than config/ go once they are a week old, by
 # when each was made (ctime), the rule owl.sh's nightly pass also applies. That
 # pass does not run on a standby or a proxy, where barracuda still runs and
@@ -616,6 +530,23 @@ _prune_older_than() {
   [ -d "${_oDir}" ] && [ ! -L "${_oDir}" ] || return 0
   find "${_oDir}" -mindepth 1 -maxdepth 1 -name "${_oPat}" -ctime +"${_oDays}" \
     -exec rm -rf {} + &> /dev/null
+}
+
+# Files dated by the day or the event that nothing reads once that day is past:
+# multiback's per-day run markers (it tests only today's), the nginx error logs
+# the monitor sets aside at a restart (with the rotated copy the distro's nginx
+# rules make of each), codebasecheck's reports (boa info greps them all, so old
+# ones kept showing), the flood detector's snapshots, and the copies synproxy
+# takes of csf's config at each run (its rollback does not read them).
+_purge_dated_files() {
+  local _dfD="[0-9][0-9][0-9][0-9][0-9][0-9]"
+  _prune_older_than /var/log/boa "back-to-*.${_dfD}.*.log" 30
+  _prune_older_than /var/log/nginx "${_dfD}-[0-9][0-9][0-9][0-9]-error.log*" 30
+  _prune_older_than /var/log/boa/core 'incompatible-*.log' 30
+  _prune_older_than /var/log/boa/core 'box-readiness-*.log' 30
+  _prune_older_than /var/xdrago/monitor/log/i18n_flood '[0-9]*-*.txt' 90
+  _prune_keep_newest /etc/csf 'csfpost.sh.bak.[0-9]*' 3
+  _prune_keep_newest /etc/csf 'csf.conf.bak.[0-9]*' 3
 }
 
 # Copies BOA makes on every run or on a change and never reads again: the
@@ -725,6 +656,75 @@ _purge_leftovers() {
   fi
 }
 
+# Markers BOA writes in /var/log/boa on every run, at each release or for each
+# build. A run reads only its own or the current one, so the newest three are
+# kept (by ctime) and none goes by age: a release or a PHP build stays current
+# for months. The PHP extension markers are kept per extension and PHP branch,
+# since every installed branch has its own current one, and the shared module
+# markers per module; a name that does not parse is left alone.
+_purge_markers() {
+  local _mkL="/var/log/boa" _mkP _mkE _mkB _mkM
+  for _mkP in 'sysctl.conf-*.log' 'sec-valkey-pass-*.log' '.curl_libs_fix_*.pid' \
+    '._php_libs_fix_*.pid' 'pure-ftpd-build-*.log' 'valkey-*.log' \
+    'mss-build-ok-*.log' 'nginx-config-params-fixed-*.log' \
+    'fix-drupal-site-permissions-*.log' '.force.f*.ctrl' \
+    '.csf_legacy_cleanup.*.pid' '.csf_dhcp_udp_cleanup.*.pid' \
+    '.disabled_modules_fix.*.pid' '.curl_ctrl.*.pid' \
+    '.etc_crontab_lock_state.*.txt' 'apt-deb-src-updates-*.txt' \
+    'lshell-fix-build-*.log' 'csf_BOA-*.log' 'libmagickwand-dev-*-rebuild.log'; do
+    _prune_keep_newest "${_mkL}" "${_mkP}" 3
+  done
+  for _mkE in apcu imagick igbinary f_yaml phpredis-update f_uploadprogress \
+    mcrypt php-pecl-jsmin php-geos; do
+    for _mkB in $(find "${_mkL}" -mindepth 1 -maxdepth 1 -type f -name "${_mkE}-*.log" \
+      -printf '%f\n' 2> /dev/null \
+      | sed -n "s/^${_mkE}-.*-\([0-9]\{1,2\}\.[0-9]\{1,2\}\)\.[0-9]\{1,3\}[A-Za-z0-9]*\.log\$/\1/p" \
+      | sort -u); do
+      _prune_keep_newest "${_mkL}" "${_mkE}-*-${_mkB}.[0-9]*.log" 3
+    done
+  done
+  for _mkM in $(find "${_mkL}" -mindepth 1 -maxdepth 1 -type f -name '*.ctrl.*.log' \
+    -printf '%f\n' 2> /dev/null | sed -n 's/^\([a-z_]*\)\.ctrl\.[0-9a-zA-Z]*\.log$/\1/p' \
+    | sort -u); do
+    _prune_keep_newest "${_mkL}" "${_mkM}.ctrl.*.log" 3
+  done
+}
+
+# Once a week, remove the copies that BOA leaves on every run and every day
+# and nothing else removes: the PHP-FPM logs moved aside on each FPM restart
+# and each barracuda or octopus run (php-logs/<stamp>/), kept 30 days so the
+# logs of a forced security pass can still be read a month later, when the
+# reports saying what to look for usually arrive; the csf.allow copies
+# guest-water takes before each provider refresh (csf/water/), kept 7 days;
+# then the dragon vault and the other families below. Age is when a copy was
+# made (ctime): cp -a keeps the mtime of the file it copies. A stamp sets the
+# pace, not a weekday, so a night this pass skips only moves the prune to the
+# next night it runs.
+_purge_weekly_backups() {
+  local _wkStamp="/var/backups/.graceful.weekly.prune.stamp"
+  if [ -e "${_wkStamp}" ] \
+    && [ -z "$(find "${_wkStamp}" -mmin +9000 2> /dev/null)" ]; then
+    return 0
+  fi
+  echo "Removing old backup copies, markers and leftovers..."
+  if [ -d "/var/backups/php-logs" ] && [ ! -L "/var/backups/php-logs" ]; then
+    find /var/backups/php-logs -mindepth 1 -maxdepth 1 -ctime +30 \
+      -exec rm -rf {} + &> /dev/null
+  fi
+  if [ -d "/var/backups/csf/water" ] && [ ! -L "/var/backups/csf/water" ]; then
+    find /var/backups/csf/water -mindepth 1 -maxdepth 1 -type f -ctime +6 \
+      -delete &> /dev/null
+  fi
+  _prune_dragon_vault
+  _purge_run_copies
+  _purge_markers
+  _purge_dated_files
+  _purge_solr_tmp
+  _purge_le_accounts
+  _purge_leftovers
+  touch "${_wkStamp}"
+}
+
 # A session cgroup is idle when no process is in it or below it and it has no
 # child cgroup.
 _session_cgroup_idle() {
@@ -797,6 +797,29 @@ _fpm_shared_resident_mb() {
   echo "$(( _tot / 1048576 ))"
 }
 
+# Seconds a process has run, from the kernel's start ticks: the process's
+# against those of a subshell made now (field 22 of each stat line, read
+# after the name, which may hold spaces or parentheses). Never ps's figure:
+# procps 4.0.0 to 4.0.4 give a process that starts while ps reads the table
+# an age of 4123168608 seconds, and in a container that shows its own
+# uptime (lxcfs) every ps age is short by the time the host ran first, or
+# wraps the same way. Prints nothing when the process is gone.
+_proc_age() {
+  local _s="" _p="" _n="" _hz="" _f=()
+  [[ "${1}" =~ ^[0-9]+$ ]] || return 1
+  read -r _s 2> /dev/null < "/proc/${1}/stat" || return 1
+  read -r -a _f 2> /dev/null <<< "${_s##*) }"
+  _p="${_f[19]}"
+  _n=$(read -r _s 2> /dev/null < /proc/self/stat || exit 1
+    read -r -a _f 2> /dev/null <<< "${_s##*) }"
+    echo "${_f[19]}")
+  [[ "${_p}" =~ ^[0-9]+$ ]] && [[ "${_n}" =~ ^[0-9]+$ ]] || return 1
+  _hz=$(getconf CLK_TCK 2> /dev/null)
+  [[ "${_hz}" =~ ^[1-9][0-9]*$ ]] || _hz=100
+  [ "${_n}" -ge "${_p}" ] || _n="${_p}"
+  echo $(( (_n - _p) / _hz ))
+}
+
 # Every PHP-FPM version keeps its opcache and APCu filled to their high-water
 # mark until its master restarts, and BOA sizes each version's segments for the
 # whole PHP budget of the box. When sites move to another version, the one they
@@ -819,7 +842,7 @@ _reload_idle_fpm_versions() {
       | grep -o '/opt/php[0-9]\+/' | head -n1)
     _mVer="${_mVer//[^0-9]/}"
     [ -n "${_mVer}" ] && [ -e "/etc/init.d/php${_mVer}-fpm" ] || continue
-    _mUp=$(ps -o etimes= -p "${_mPid}" 2> /dev/null)
+    _mUp=$(_proc_age "${_mPid}")
     _mUp="${_mUp//[^0-9]/}"
     [ -n "${_mUp}" ] || continue
     _since=$(( _now - _mUp ))

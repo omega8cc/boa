@@ -685,6 +685,37 @@ _check_system_manufacturer() {
 }
 
 #
+# Put back /var/xdrago that _if_major_os_upgrade parked as /var/xdrago_wait.
+# When /var/xdrago was rebuilt meanwhile (a tools refresh run by hand, an
+# install), it keeps every name it holds, the parked tree fills in only what
+# it lacks (cron/custom.txt and the other per-box files) and goes to the
+# dragon store with the list of what it filled in: a mv onto the existing
+# name would move it inside instead.
+_xdrago_wait_restore() {
+  local _xdrArc _xdrAdd _xdrF
+  if [ ! -e "/var/xdrago_wait" ] && [ ! -L "/var/xdrago_wait" ]; then
+    return 0
+  fi
+  if [ ! -e "/var/xdrago" ] && [ ! -L "/var/xdrago" ]; then
+    mv -f /var/xdrago_wait /var/xdrago &> /dev/null
+  elif [ -d "/var/xdrago" ] && [ -d "/var/xdrago_wait" ]; then
+    _xdrArc="${_vBs}/dragon/x/xdrago_wait-$(date +%y%m%d-%H%M%S)"
+    # the names only the parked tree holds, read before the copy: cp -v
+    # lists skipped names too on some systems
+    _xdrAdd="$(cd /var/xdrago_wait 2> /dev/null && find . ! -type d 2> /dev/null \
+      | while IFS= read -r _xdrF; do
+          [ -e "/var/xdrago/${_xdrF}" ] || [ -L "/var/xdrago/${_xdrF}" ] || echo "${_xdrF#./}"
+        done)"
+    cp -an /var/xdrago_wait/. /var/xdrago/ &> /dev/null
+    mkdir -p "${_vBs}/dragon/x"
+    mv -f /var/xdrago_wait "${_xdrArc}" &> /dev/null
+    [ -d "${_xdrArc}" ] && printf '%s\n' "${_xdrAdd}" > "${_xdrArc}.added.txt"
+    _msg "INFO: /var/xdrago_wait merged into /var/xdrago ($(printf '%s' "${_xdrAdd}" | grep -c .) names it alone held added), kept as ${_xdrArc}"
+  fi
+  return 0
+}
+
+#
 # Make sure that we are root.
 _if_running_as_root_barracuda() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -1026,6 +1057,12 @@ _sys_conf_touch_here() {
   rm -f -- "${_t}"
   return 1
 }
+# The old include copies of the current (pinned) global/ moved into the
+# arch/ beside it (the glob expands here).
+_sys_conf_pre_here() {
+  mv -f ./*inc-pre* ../arch/ &> /dev/null
+  return 0
+}
 # /data/conf (the current, pinned directory): arch/log made where missing
 # and set 0755, and the old global include copies moved into arch/, each
 # directory used only as the real one (a link at arch, log or global is
@@ -1039,12 +1076,6 @@ _sys_conf_arch_here() {
     && _acct_in_real_dir ./global _sys_conf_pre_here
   mv -f ./global.inc-before* ./arch/ &> /dev/null
   mv -f ./global.inc-missing* ./arch/ &> /dev/null
-  return 0
-}
-# The old include copies of the current (pinned) global/ moved into the
-# arch/ beside it (the glob expands here).
-_sys_conf_pre_here() {
-  mv -f ./*inc-pre* ../arch/ &> /dev/null
   return 0
 }
 # Every name directly in the current (pinned) directory removed, as rm -f
@@ -1234,10 +1265,12 @@ _fix_on_upgrade() {
 # limits (_USE_PHP/_USE_OPC/_USE_CLI) and the matching Percona buffer sizes
 # (_QCE_SQL/_RND_SQL/_JBF_SQL, and _LBF_SQL for innodb_log_buffer_size, 256M
 # only from the 8192 tier up: it is allocated in full at start on every box);
-# platform-specific caps are applied by the caller.
+# platform-specific caps are applied by the caller. Below the 512 tier each
+# PHP budget is _USE itself, never less than 256.
 # NB _QCE_SQL is a dead output: every tier still computes it, nothing consumes
 # it since the query-cache era ended. Kept inert on purpose.
 _php_budget_for_ram() {
+  local _use_low
   if [ "${_USE}" -ge 16384 ]; then
     _USE_PHP=8192
     _USE_OPC=8192
@@ -1271,9 +1304,16 @@ _php_budget_for_ram() {
     _JBF_SQL=4M
     _LBF_SQL=64M
   else
-    _USE_PHP="${_USE}"
-    _USE_OPC="${_USE}"
-    _USE_CLI="${_USE}"
+    # Never below 256: the opcache share holds the interned strings buffer
+    # (128 MB from PHP 8.1, see _fix_php_ini_opcache) with room for the
+    # scripts; a negative or too small size stops PHP-FPM at its start.
+    _use_low="${_USE}"
+    if [ "${_use_low}" -lt 256 ]; then
+      _use_low=256
+    fi
+    _USE_PHP="${_use_low}"
+    _USE_OPC="${_use_low}"
+    _USE_CLI="${_use_low}"
     _QCE_SQL=32M
     _RND_SQL=1M
     _JBF_SQL=1M
@@ -1780,6 +1820,54 @@ _php_cli_floor_derive() {
   fi
 }
 
+#
+# Decide the RAM the tuning sizes from. Pure function of _RAM_TOTAL (installed
+# RAM in MB, as free reports it) and _RESERVED_RAM (the cnf value); sets _RAM
+# (what BOA sizes from), _RESERVED_RAM (what it keeps back) and, when the set
+# value is not used, _RESERVED_RAM_SET and _RESERVED_RAM_WHY, so the Tier-2
+# harness can drive it directly. A set reserve is used while it leaves BOA a
+# quarter of the RAM or 4096 MB (BOA's smallest supported server), whichever
+# is less. One that leaves less, or is not a number of MB, is not used and the
+# quarter rule of 0 applies: a reserve kept from a bigger plan drove every
+# budget negative after a resize, the opcache size in every php.ini included,
+# and no PHP-FPM version started.
+_ram_reserve_derive() {
+  local _ram_min
+  _RESERVED_RAM_SET=
+  _RESERVED_RAM_WHY=
+  _RAM_TOTAL="${_RAM_TOTAL//[^0-9]/}"
+  [ -z "${_RAM_TOTAL}" ] && _RAM_TOTAL=0
+  _RAM_TOTAL=$(( 10#${_RAM_TOTAL} ))
+  _RESERVED_RAM="${_RESERVED_RAM//[[:space:]]/}"
+  if [[ "${_RESERVED_RAM}" =~ ^0*([0-9]{1,9})$ ]]; then
+    _RESERVED_RAM=$(( 10#${BASH_REMATCH[1]} ))
+  else
+    if [ -n "${_RESERVED_RAM}" ]; then
+      _RESERVED_RAM_SET="${_RESERVED_RAM}"
+      _RESERVED_RAM_WHY="is not a number of MB"
+    fi
+    _RESERVED_RAM=0
+  fi
+  _ram_min=$(( _RAM_TOTAL / 4 ))
+  if [ "${_ram_min}" -gt 4096 ]; then
+    _ram_min=4096
+  fi
+  if [ "${_RESERVED_RAM}" -gt 0 ] \
+    && [ "${_RAM_TOTAL}" -gt 0 ] \
+    && [ $(( _RAM_TOTAL - _RESERVED_RAM )) -lt "${_ram_min}" ]; then
+    _RESERVED_RAM_SET="${_RESERVED_RAM}"
+    _RESERVED_RAM_WHY="leaves less than ${_ram_min} MB of this server's ${_RAM_TOTAL} MB"
+    _RESERVED_RAM=0
+  fi
+  if [ "${_RESERVED_RAM}" -eq 0 ]; then
+    _RESERVED_RAM=$(( _RAM_TOTAL / 4 ))
+  fi
+  _RAM=$(( _RAM_TOTAL - _RESERVED_RAM ))
+  if [ "${_RAM}" -lt 0 ]; then
+    _RAM=0
+  fi
+}
+
 _tune_memory_limits() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _tune_memory_limits"
@@ -1879,12 +1967,10 @@ _tune_memory_limits() {
     _msg "TUNE: _PrTestUltra is ${_PrTestUltra}"
     _msg "TUNE: _PrTestMonster is ${_PrTestMonster}"
   fi
-  _RAM=$(free -mt | grep Mem: | awk '{ print $2 }' 2>&1)
-  if [ "${_RESERVED_RAM}" -gt 0 ]; then
-    _RAM=$(( _RAM - _RESERVED_RAM ))
-  else
-    _RESERVED_RAM=$(( _RAM / 4 ))
-    _RAM=$(( _RAM - _RESERVED_RAM ))
+  _RAM_TOTAL=$(free -mt 2>/dev/null | grep Mem: | awk '{ print $2 }')
+  _ram_reserve_derive
+  if [ -n "${_RESERVED_RAM_SET}" ]; then
+    _msg "ALRT: _RESERVED_RAM=${_RESERVED_RAM_SET} in /root/.barracuda.cnf ${_RESERVED_RAM_WHY}, so this pass reserved ${_RESERVED_RAM} MB as with 0: lower it or set it to 0"
   fi
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "TUNE: _CPU_NR is ${_CPU_NR}"
@@ -2055,19 +2141,28 @@ _tune_memory_limits() {
   cp -af ${_locCnf}/php/fpm-pool-common-legacy.conf /var/xdrago/conf/
   cp -af ${_locCnf}/php/fpm-pool-common-modern.conf /var/xdrago/conf/
   sed -i "s/127.0.0.1/127.0.0.1,${_THISHTIP}/g" /var/xdrago/conf/fpm-pool-commo*.conf
-  if [ -e "/opt/etc/fpm/fpm-pool-common.conf" ]; then
-    sed -i "s/395/${_USE_FPM}/g" /opt/etc/fpm/fpm-pool-commo*.conf &> /dev/null
-  fi
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
-  for e in ${_PHP_V}; do
-    if [ -e "/opt/php${e}/etc/php${e}.ini" ]; then
-      sed -i "s/395/${_USE_FPM}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
-      sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/etc/php${e}.ini &> /dev/null
-      sed -i "s/181/${_USE_OPC}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
-      sed -i "s/395/${_USE_CLI}/g"   /opt/php${e}/lib/php.ini &> /dev/null
-      sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/lib/php.ini &> /dev/null
+  # Only positive numbers of MB replace the seeds (395, 256M, 181), which
+  # PHP starts with: the inis are copied anew on every pass.
+  if [[ "${_USE_FPM}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${_USE_APC}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${_USE_OPC}" =~ ^[1-9][0-9]*$ ]] \
+    && [[ "${_USE_CLI}" =~ ^[1-9][0-9]*$ ]]; then
+    if [ -e "/opt/etc/fpm/fpm-pool-common.conf" ]; then
+      sed -i "s/395/${_USE_FPM}/g" /opt/etc/fpm/fpm-pool-commo*.conf &> /dev/null
     fi
-  done
+    for e in ${_PHP_V}; do
+      if [ -e "/opt/php${e}/etc/php${e}.ini" ]; then
+        sed -i "s/395/${_USE_FPM}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
+        sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/etc/php${e}.ini &> /dev/null
+        sed -i "s/181/${_USE_OPC}/g"   /opt/php${e}/etc/php${e}.ini &> /dev/null
+        sed -i "s/395/${_USE_CLI}/g"   /opt/php${e}/lib/php.ini &> /dev/null
+        sed -i "s/256M/${_USE_APC}M/g" /opt/php${e}/lib/php.ini &> /dev/null
+      fi
+    done
+  else
+    _msg "ALRT: PHP memory budget not written (fpm ${_USE_FPM}, apcu ${_USE_APC}, opcache ${_USE_OPC}, cli ${_USE_CLI}): the php.ini files keep their defaults"
+  fi
   if [ "${_CUSTOM_CONFIG_SQL}" = "NO" ]; then
     _sql_conf_update
     _tune_sql_memory_limits
@@ -3391,65 +3486,6 @@ _php_if_versions_cleanup_cnf() {
 }
 
 #
-# Cleanup for PHP versions list.
-_if_php_idle_on_off() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _if_php_idle_on_off"
-  fi
-  # The transient stand-down uses its own /run marker holding this run's
-  # PID -- never /root/.proxy.cnf, which is the permanent finalized-proxy
-  # ROLE marker and must not be borrowed as a mute switch (borrowing it
-  # stood down the IDS and the update channel box-wide, and a crash could
-  # strand the synthetic marker forever). Consumers clear a marker whose
-  # owner PID is dead, and /run clears itself on reboot, so a crash can
-  # strand nothing.
-  if [ "${_PHP_IDLE}" = "ON" ]; then
-    [ -e "/root/.allow-php-multi-install-cleanup.cnf" ] && rm -f /root/.allow-php-multi-install-cleanup.cnf
-    rm -f /var/log/boa/._php_libs_fix_*.pid
-    echo $$ > /run/boa_php_idle_quiesce.pid
-    pkill -9 -f '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)'
-    sleep 5
-    _php_not_used_enable_again
-    sed -i "s/^_PHP_IDLE.*//g" ${_barCnf}
-    wait
-    rm -f /run/boa_php_idle_quiesce.pid
-    _php_install_deps
-    _php_libs_fix
-    if [ "${_STATUS}" = "UPGRADE" ]; then
-      _php_ioncube_check_if_update
-      _php_check_if_rebuild
-    fi
-    _php_install_upgrade
-    _php_config_check_update
-    _php_upgrade_all
-    _if_install_php_newrelic
-    _newrelic_check_fix
-    _complete
-    exit 0
-  elif [ "${_PHP_IDLE}" = "OFF" ]; then
-    echo $$ > /run/boa_php_idle_quiesce.pid
-    pkill -9 -f '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)'
-    sleep 5
-    touch /root/.allow-php-multi-install-cleanup.cnf
-    _php_if_versions_cleanup_cnf
-    sed -i "s/^_PHP_IDLE.*//g" ${_barCnf}
-    wait
-    rm -f /run/boa_php_idle_quiesce.pid
-    if [ -e "/root/.run-to-excalibur.cnf" ] \
-      || [ -e "/root/.run-to-daedalus.cnf" ] \
-      || [ -e "/root/.run-to-chimaera.cnf" ] \
-      || [ -e "/root/.run-to-beowulf.cnf" ]; then
-      echo " "
-      _msg "Bye"
-      _clean_pid_exit
-    else
-      _complete
-      exit 0
-    fi
-  fi
-}
-
-#
 # One-shot converter for control-file markers: a marker present sets
 # the matching /root/.barracuda.cnf variable to YES. The table field is
 # a full path -- some markers live in /etc/boa (the marker copy relocated them
@@ -3665,6 +3701,110 @@ _hm_cli_floor_publish() {
   printf '%s\n' "${_f}" > /data/conf/.hm-cli-floor.txt.new 2> /dev/null || return 0
   chmod 0644 /data/conf/.hm-cli-floor.txt.new
   mv -f /data/conf/.hm-cli-floor.txt.new /data/conf/hm-cli-floor.txt
+}
+
+#
+# A cnf made before the install: at INIT every setting the install writes into
+# a cnf of its own making, and the append pass of _barracuda_cnf does not add,
+# is added with the install's own value. What the file itself sets, in any
+# form the shell reads, stays as it is; a commented line sets nothing. Must
+# run before the append pass, where a commented line counts as held.
+_barracuda_cnf_init_complete() {
+  local _k _set
+  local _quoted="_LOCAL_NETWORK_HN _LOCAL_NETWORK_IP _MY_FRONT _MY_HOSTN _MY_OWNIP \
+    _SMTP_RELAY_HOST _XTRAS_LIST _MY_EMAIL _FORCE_GIT_MIRROR _NGINX_DOS_STOP \
+    _NGINX_EXTRA_CONF _PHP_MULTI_INSTALL"
+  local _plain="_SMTP_RELAY_TEST _THIS_DB_HOST _AUTOPILOT _DEBUG_MODE _DB_SERIES \
+    _DB_SERVER _DNS_SETUP_TEST _LOCAL_DEBIAN_MIRROR _NEWRELIC_KEY _NGINX_DOS_LINES \
+    _NGINX_DOS_LOG _NGINX_DOS_MODE _PHP_CLI_VERSION _PHP_FPM_VERSION \
+    _PHP_SINGLE_INSTALL _SSH_PORT"
+  # shellcheck disable=SC2086,SC1090
+  _set=" $( unset ${_quoted} ${_plain}
+    . "${_barCnf}" > /dev/null 2>&1
+    for _k in ${_quoted} ${_plain}; do
+      [ -n "${!_k+x}" ] && echo "${_k}"
+    done | tr '\n' ' ' ) "
+  # A run refused below for its reserved address leaves no settings behind.
+  if [[ "${_MY_EMAIL}" =~ "omega8.cc" ]] && [[ ! "${_set}" =~ " _MY_EMAIL " ]]; then
+    _if_hosted_sys
+    [ "${_hostedSys}" = "YES" ] || return 0
+  fi
+  [[ "${_set}" =~ " _PHP_MULTI_INSTALL " ]] || _php_multi_uniq
+  # The first line added must not join an unterminated last line.
+  [ -n "$(tail -c1 "${_barCnf}" 2> /dev/null)" ] && echo >> "${_barCnf}"
+  for _k in ${_quoted}; do
+    [[ "${_set}" =~ " ${_k} " ]] || echo "${_k}=\"${!_k}\"" >> "${_barCnf}"
+  done
+  for _k in ${_plain}; do
+    [[ "${_set}" =~ " ${_k} " ]] || echo "${_k}=${!_k}" >> "${_barCnf}"
+  done
+}
+
+# $1 the setting, $2 its stage: YES is appended to the cnf when the stage
+# reaches this box (HOSTED: the hostname ends in .aegir.cc, the key the
+# nightly symlink seed uses; ALL: every box) and the cnf assigns the setting
+# nowhere. Returns 0 only when it wrote the line; a cnf that cannot be read
+# is left alone.
+_instgrp_web_seed_line() {
+  local _key="$1"
+  local _stage="$2"
+  local _rc
+  case "${_stage}" in
+    ALL) ;;
+    HOSTED) [[ "${_hName}" =~ ".aegir.cc"($) ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  [ -f "${_barCnf}" ] || return 1
+  grep -q -E "^[[:space:]]*(export[[:space:]]+)?${_key}=" "${_barCnf}" 2> /dev/null
+  _rc=$?
+  [ "${_rc}" = "1" ] || return 1
+  [ -n "$(tail -c1 "${_barCnf}" 2> /dev/null)" ] && echo >> "${_barCnf}"
+  echo "${_key}=YES" >> "${_barCnf}"
+}
+
+# The web group's defaults. A pass writes _WEB_GROUP_ARM=YES into a cnf that
+# carries no _WEB_GROUP_ARM line, and _WEB_GROUP_PHASE_B=YES likewise on a
+# box that is armed. Only a missing line is written and only as YES, so an
+# operator's own line, NO included, always stays, and a box no stage has
+# reached yet gets no line at all. Staged by release: NO writes nothing,
+# HOSTED writes on the omega8.cc-hosted fleet, ALL on every box. Nothing is
+# written in this release. Kept local so no cnf line can set them; the arm's
+# stage stays NO wherever _instgrp_web_arm_stamp's _tiReleased is NO, and
+# phase B's never runs ahead of the arm's.
+_instgrp_web_arm_seed() {
+  local _tiSeedArm=NO
+  local _tiSeedPhaseB=NO
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _instgrp_web_arm_seed"
+  fi
+  if _instgrp_web_seed_line _WEB_GROUP_ARM "${_tiSeedArm}"; then
+    _WEB_GROUP_ARM=YES
+    _msg "INFO: The account web group is armed by default: _WEB_GROUP_ARM=YES written to ${_barCnf} (NO there opts this box out)"
+  fi
+  if [ "${_WEB_GROUP_ARM}" = "YES" ] \
+    && _instgrp_web_seed_line _WEB_GROUP_PHASE_B "${_tiSeedPhaseB}"; then
+    _WEB_GROUP_PHASE_B=YES
+    _msg "INFO: The account web group goes on to phase B by default: _WEB_GROUP_PHASE_B=YES written to ${_barCnf} (NO there stops at phase A)"
+  fi
+}
+
+# The database broker's default, written the way the account web group's is
+# (_instgrp_web_seed_line): a pass writes _DB_BROKER_ARM=YES into a cnf that
+# carries no such line, so an operator's own line, NO included, always stays,
+# and a box no stage has reached yet gets no line at all. Staged by release:
+# NO writes nothing, HOSTED writes on the omega8.cc-hosted fleet, ALL on
+# every box. Nothing is written in this release. Kept local so no cnf line
+# can set it; it stays NO wherever the broker's own release switch
+# (_TI_RELEASED in boa-dbctl) is NO.
+_db_broker_arm_seed() {
+  local _dbSeedArm=NO
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _db_broker_arm_seed"
+  fi
+  if _instgrp_web_seed_line _DB_BROKER_ARM "${_dbSeedArm}"; then
+    _DB_BROKER_ARM=YES
+    _msg "INFO: The database broker is armed by default: _DB_BROKER_ARM=YES written to ${_barCnf} (NO there opts this box out)"
+  fi
 }
 
 _barracuda_cnf() {
@@ -3940,6 +4080,8 @@ _barracuda_cnf() {
     echo "_CLEAR_BOOST=${_CLEAR_BOOST}"                           >> ${_barCnf}
     echo "_LE_CLIENT_NOTIFY=${_LE_CLIENT_NOTIFY}"                 >> ${_barCnf}
     echo "_GHOST_CLIENT_NOTIFY=${_GHOST_CLIENT_NOTIFY}"           >> ${_barCnf}
+    echo "_UPGRADE_DIGEST=${_UPGRADE_DIGEST}"                     >> ${_barCnf}
+    echo "_UPGRADE_CLIENT_NOTIFY=${_UPGRADE_CLIENT_NOTIFY}"       >> ${_barCnf}
     echo "_SHARED_CODEBASES_CLEANUP=${_SHARED_CODEBASES_CLEANUP}" >> ${_barCnf}
     echo "_GHOST_CODEBASES_CLEANUP=${_GHOST_CODEBASES_CLEANUP}"   >> ${_barCnf}
     echo "_GHOST_PLATFORMS_CLEANUP=${_GHOST_PLATFORMS_CLEANUP}"   >> ${_barCnf}
@@ -4089,6 +4231,10 @@ _barracuda_cnf() {
     fi
     sed -i "s/_SPEED_VALID_MAX=300/_SPEED_VALID_MAX=3600/g" ${_barCnf}
     wait
+
+    if [ "${_STATUS}" = "INIT" ]; then
+      _barracuda_cnf_init_complete
+    fi
 
     _CUSTOM_COLLATION_SQL_TEST=$(grep _CUSTOM_COLLATION_SQL ${_barCnf} 2>&1)
     if [[ "${_CUSTOM_COLLATION_SQL_TEST}" =~ "_CUSTOM_COLLATION_SQL" ]]; then
@@ -4725,6 +4871,16 @@ _barracuda_cnf() {
       echo "_GHOST_CLIENT_NOTIFY=${_GHOST_CLIENT_NOTIFY}" >> ${_barCnf}
     fi
 
+    _UPGRADE_DIGEST_TEST=$(grep _UPGRADE_DIGEST ${_barCnf} 2>&1)
+    if [[ ! "${_UPGRADE_DIGEST_TEST}" =~ "_UPGRADE_DIGEST" ]]; then
+      echo "_UPGRADE_DIGEST=${_UPGRADE_DIGEST}" >> ${_barCnf}
+    fi
+
+    _UPGRADE_CLIENT_NOTIFY_TEST=$(grep _UPGRADE_CLIENT_NOTIFY ${_barCnf} 2>&1)
+    if [[ ! "${_UPGRADE_CLIENT_NOTIFY_TEST}" =~ "_UPGRADE_CLIENT_NOTIFY" ]]; then
+      echo "_UPGRADE_CLIENT_NOTIFY=${_UPGRADE_CLIENT_NOTIFY}" >> ${_barCnf}
+    fi
+
     _SHARED_CODEBASES_CLEANUP_TEST=$(grep _SHARED_CODEBASES_CLEANUP ${_barCnf} 2>&1)
     if [[ ! "${_SHARED_CODEBASES_CLEANUP_TEST}" =~ "_SHARED_CODEBASES_CLEANUP" ]]; then
       echo "_SHARED_CODEBASES_CLEANUP=${_SHARED_CODEBASES_CLEANUP}" >> ${_barCnf}
@@ -4878,8 +5034,13 @@ _barracuda_cnf() {
     wait
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       echo " "
+      # this listing goes into the pass report, which is mailed
       while read line; do
-        echo "$line"
+        case "${line}" in
+          _SMTP_RELAY_PASS=|_SMTP_RELAY_PASS=\"\"|_SMTP_RELAY_PASS=\'\') echo "$line" ;;
+          *_SMTP_RELAY_PASS*) echo "_SMTP_RELAY_PASS=***" ;;
+          *) echo "$line" ;;
+        esac
       done < ${_barCnf}
       echo " "
     fi
@@ -5127,46 +5288,6 @@ _spawn_detached() {
   fi
   # If interactive shell, drop it from the job table to mimic cron behavior
   if [[ "$-" == *i* ]]; then disown; fi
-}
-
-#
-# Running apt-get full-dist-upgrade.
-_run_apt_get_dist_upgrade() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _run_apt_get_dist_upgrade"
-  fi
-  _msg "INFO: Running apt-get upgrade..."
-  _apt_clean_update_no_releaseinfo_change
-  _mrun "apt-get upgrade ${_dstUpArg}"
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "INFO: Running apt-get dist-upgrade..."
-  fi
-  _mrun "apt-get dist-upgrade ${_dstUpArg}"
-  _mrun "apt-get dist-upgrade ${_dstUpArg}"
-  [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
-  _mrun "apt-get dist-upgrade ${_aptYesUnth}"
-  _mrun "apt-get dist-upgrade ${_aptYesUnth}"
-  [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
-  _mrun "apt-get install lsb-release ${_dstUpArg}"
-  ### Update rsyslog configuration early
-  _rsyslog_config_update
-  ### Reload key services if needed early (Valkey has no reload: it is left
-  ### running, as a reload never changed it)
-  _mrun "service nginx reload"
-  _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
-  for e in ${_PHP_V}; do
-    if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
-      _mrun "service php${e}-fpm reload"
-    fi
-  done
-  nohup /var/xdrago/minute.sh > /dev/null 2>&1 &
-  # Service watchdogs + guards split out of the legacy proc_num_ctrl.pl.
-  for _pncw in sendmail_guard convert_guard hostname_sync \
-               bind9 proxysql droplet newrelic_daemon newrelic_sysmond \
-               collectd xinetd lsyncd; do
-    [ -e "/var/xdrago/monitor/check/${_pncw}.sh" ] \
-      && _spawn_detached "bash /var/xdrago/monitor/check/${_pncw}.sh"
-  done
 }
 
 #
@@ -7945,6 +8066,13 @@ _sbp_find_item() {
     fi
   done
 }
+_sbp_regroup() {
+  if [ -n "${3}" ]; then
+    chown "${3}:${2}" "${1}" &> /dev/null
+  else
+    chgrp "${2}" "${1}" &> /dev/null
+  fi
+}
 #
 # One file to its final group, owner (when $4 names one) and mode. Of the two
 # moves, the one after which a member of only one of the two groups still has
@@ -7990,13 +8118,6 @@ _sbp_settle() {
     chmod "$(printf '%o' $(( (8#${_sbpCm} | 8#${_sbpM}) & 8#777 )))" "${_sbpF}" &> /dev/null
     _sbp_regroup "${_sbpF}" "${_sbpG}" "${_sbpO}"
     chmod "${_sbpM}" "${_sbpF}" &> /dev/null
-  fi
-}
-_sbp_regroup() {
-  if [ -n "${3}" ]; then
-    chown "${3}:${2}" "${1}" &> /dev/null
-  else
-    chgrp "${2}" "${1}" &> /dev/null
   fi
 }
 #
@@ -8857,9 +8978,9 @@ _finale() {
     fi
   fi
   if [[ "${_hName}" =~ ".aegir.cc"($) ]]; then
-    _MTD_VR="BOA-5.88.888-omm"
+    _MTD_VR="BOA-5.88.899-omm"
   elif [ -e "/root/.host8.cnf" ]; then
-    _MTD_VR="BOA-5.88.888-aln"
+    _MTD_VR="BOA-5.88.899-aln"
   else
     _MTD_VR="${_X_VERSION}"
   fi
@@ -9093,10 +9214,11 @@ _trim_session_cgroups() {
 # (slab, and per-CPU memory counted for every possible CPU) grows until the
 # OOM killer takes mysqld. Remove the PAM module, the polkit stack that needs
 # it and the services that came with them and need polkit (modemmanager,
-# packagekit), but only when apt would remove nothing else. The elogind
-# daemon is never removed here (inert without the module, and apt may drop
-# it later as unused where only the module needed it). Then remove the empty
-# session cgroups.
+# packagekit), but only when apt would remove nothing else; a module kept by
+# another package is a warning, a removal apt cannot plan or carry out an
+# alert. The elogind daemon is never removed here (inert without the module,
+# and apt may drop it later as unused where only the module needed it). Then
+# remove the empty session cgroups.
 _if_heal_logind_leak() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_heal_logind_leak"
@@ -9121,7 +9243,10 @@ _if_heal_logind_leak() {
     if [ -z "${_lgnSim}" ]; then
       _msg "ALRT: libpam-elogind is installed but apt cannot plan its removal; every login session still leaves a cgroup behind"
     elif [ -n "${_lgnExtra}" ]; then
-      _msg "ALRT: libpam-elogind left in place: removing it would also remove ${_lgnExtra}; every login session still leaves a cgroup behind, which graceful.sh removes nightly"
+      # A package the operator installed holds the module: nothing of this
+      # pass failed and the nightly cleanup still runs, so it is said on
+      # every pass at a level that leaves the pass's verdict alone.
+      _msg "WARN: libpam-elogind left in place: removing it would also remove ${_lgnExtra}; every login session still leaves a cgroup behind, which graceful.sh removes nightly"
     else
       _mrun "apt-get purge libpam-elogind -y -qq"
       if _pkg_installed "libpam-elogind"; then
@@ -9880,244 +10005,6 @@ _ensure_devuan_base_files() {
   fi
 }
 
-_if_post_major_os_upgrade() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _if_post_major_os_upgrade"
-  fi
-  if [ -e "/root/.run_post_major_os_upgrade.info" ] \
-    && [ ! -e "/root/.completed_post_major_os_upgrade.info" ]; then
-
-    _apt_clean_update_no_releaseinfo_change
-    _mrun "${_APT_UPDATE} ${_aptAllow} -qq"
-
-    _msg "INFO: Cleaning up any systemd remnants..."
-    _sysvinit_install
-    _systemd_remove_apt_cmd
-    _sysvinit_install
-
-    _msg "INFO: Removing any packages orphaned by the migration process..."
-    _mrun "apt-get autoremove --purge -y --purge --auto-remove -qq"
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "INFO: Running apt-get autoclean..."
-    fi
-    _mrun "apt-get autoclean -y -qq"
-    _mrun "apt-get autoremove -y --purge --auto-remove -qq"
-
-    _msg "INFO: Running dist-upgrade to complete the system upgrade..."
-    _msg "WAIT: This may take a while, please wait..."
-    _apt_run_heal_dead_security_pool "dist-upgrade ${_dstUpArg}"
-    _mrun "apt-get dist-upgrade ${_dstUpArg}"
-    [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
-    if [ -e "/root/.allow.downgrades.on.same.os.dist.upgrade.cnf" ]; then
-      _msg "INFO: dist-upgrade with --allow-downgrades option is used"
-      _mrun "apt-get dist-upgrade ${_aptYesUnth} --allow-downgrades"
-      _mrun "apt-get dist-upgrade ${_aptYesUnth} --allow-downgrades"
-      [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
-    else
-      _mrun "apt-get dist-upgrade ${_aptYesUnth}"
-      _mrun "apt-get dist-upgrade ${_aptYesUnth}"
-      [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
-    fi
-    _mrun "apt-get install lsb-release ${_dstUpArg}"
-    _mrun "apt-get ${_dstUpArg} install"
-
-    ### Update base-files on daedalus if needed
-    if [ -e "/root/.top-daedalus.cnf" ]; then
-      # Initialize the update flag to NO
-      _needsBaseFilesUpdate=NO
-      # Check if /etc/os-release mentions 'daedalus'
-      if grep -i 'daedalus' /etc/os-release &> /dev/null; then
-        _msg "The /etc/os-release already mentions daedalus"
-      else
-        _msg "The /etc/os-release doesn't mention daedalus yet"
-        _needsBaseFilesUpdate=YES
-      fi
-      # Check if apt policy for base-files mentions 'daedalus'
-      if apt policy base-files | grep -i 'daedalus' &> /dev/null; then
-        _msg "The apt policy base-files already mentions daedalus"
-      else
-        _msg "The apt policy base-files doesn't mention daedalus yet"
-        _needsBaseFilesUpdate=YES
-      fi
-      # If any of the above checks require an update, perform the upgrade
-      if [ "${_needsBaseFilesUpdate}" = "YES" ]; then
-        _msg "Upgrading base-files from Devuan repository (dynamic candidate)"
-        _ensure_devuan_base_files
-      fi
-    fi
-    _ssl_paths_sync
-
-    ### Update base-files on excalibur if needed
-    if [ -e "/root/.top-excalibur.cnf" ]; then
-      # Initialize the update flag to NO
-      _needsBaseFilesUpdate=NO
-      # Check if /etc/os-release mentions 'excalibur'
-      if grep -i 'excalibur' /etc/os-release &> /dev/null; then
-        _msg "The /etc/os-release already mentions excalibur"
-      else
-        _msg "The /etc/os-release doesn't mention excalibur yet"
-        _needsBaseFilesUpdate=YES
-      fi
-      # Check if apt policy for base-files mentions 'excalibur'
-      if apt policy base-files | grep -i 'excalibur' &> /dev/null; then
-        _msg "The apt policy base-files already mentions excalibur"
-      else
-        _msg "The apt policy base-files doesn't mention excalibur yet"
-        _needsBaseFilesUpdate=YES
-      fi
-      # If any of the above checks require an update, perform the upgrade
-      if [ "${_needsBaseFilesUpdate}" = "YES" ]; then
-        _msg "Upgrading base-files from Devuan repository (dynamic candidate)"
-        _ensure_devuan_base_files
-      fi
-    fi
-
-    ### Update rsyslog configuration early
-    _rsyslog_config_update
-    ### Reload key services if needed early (Valkey has no reload: it is left
-    ### running, as a reload never changed it)
-    _mrun "service nginx reload"
-    _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
-    for e in ${_PHP_V}; do
-      if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
-        _mrun "service php${e}-fpm reload"
-      fi
-    done
-
-    _REBUILD_SRC_ON_AUTO_NOW=YES
-    if [ -e "/root/.run-to-excalibur.cnf" ] \
-      || [ -e "/root/.run-to-daedalus.cnf" ] \
-      || [ -e "/root/.run-to-chimaera.cnf" ] \
-      || [ -e "/root/.run-to-beowulf.cnf" ]; then
-      _REBUILD_SRC_ON_AUTO_NOW=NO
-      _php_if_versions_cleanup_cnf
-    fi
-
-    if [ "${_ALLOW_HEAVY_REBUILDS}" = "YES" ]; then
-      _REBUILD_SRC_ON_AUTO_NOW=YES
-    fi
-
-    if [ -e "/root/.big_hop_on_major_os_upgrade.info" ] \
-      && [ ! -e "/root/.rebuild_src_on_auto_before_reboot.info" ] \
-      && [ "${_REBUILD_SRC_ON_AUTO_NOW}" = "YES" ]; then
-      _msg "INFO: Time for re-installing services built from sources..."
-      rm -f /var/log/boa/._php_libs_fix_*.pid
-      _PURGE_MODE=OFF
-      _NGX_FORCE_REINSTALL=YES
-      _PHP_FORCE_REINSTALL=YES
-      _SSH_FORCE_REINSTALL=YES
-      _SSL_FORCE_REINSTALL=YES
-      _if_reinstall_curl_src
-      _if_ssl_install_src
-      _sync_system_ssl_certs
-      _ssl_paths_sync
-      _ssl_crypto_lib_fix
-      _curl_install_src
-      _sshd_install_src
-      _nginx_install_upgrade
-      _php_install_deps
-      _php_libs_fix
-      _php_if_versions_cleanup_cnf
-       if [ -x "/opt/php56/bin/php" ]; then
-        _PHP_VERSION="${_PHP56_VRN}"
-        _install_php_multi "56"
-      fi
-      if [ -x "/opt/php70/bin/php" ]; then
-        _PHP_VERSION="${_PHP70_VRN}"
-        _install_php_multi "70"
-      fi
-      if [ -x "/opt/php71/bin/php" ]; then
-        _PHP_VERSION="${_PHP71_VRN}"
-        _install_php_multi "71"
-      fi
-      if [ -x "/opt/php72/bin/php" ]; then
-        _PHP_VERSION="${_PHP72_VRN}"
-        _install_php_multi "72"
-      fi
-      if [ -x "/opt/php73/bin/php" ]; then
-        _PHP_VERSION="${_PHP73_VRN}"
-        _install_php_multi "73"
-      fi
-      if [ -x "/opt/php74/bin/php" ]; then
-        _PHP_VERSION="${_PHP74_VRN}"
-        _install_php_multi "74"
-      fi
-      if [ -x "/opt/php80/bin/php" ]; then
-        _PHP_VERSION="${_PHP80_VRN}"
-        _install_php_multi "80"
-      fi
-      if [ -x "/opt/php81/bin/php" ]; then
-        _PHP_VERSION="${_PHP81_VRN}"
-        _install_php_multi "81"
-      fi
-      if [ -x "/opt/php82/bin/php" ]; then
-        _PHP_VERSION="${_PHP82_VRN}"
-        _install_php_multi "82"
-      fi
-      if [ -x "/opt/php83/bin/php" ]; then
-        _PHP_VERSION="${_PHP83_VRN}"
-        _install_php_multi "83"
-      fi
-      if [ -x "/opt/php84/bin/php" ]; then
-        _PHP_VERSION="${_PHP84_VRN}"
-        _install_php_multi "84"
-      fi
-      if [ -x "/opt/php85/bin/php" ]; then
-        _PHP_VERSION="${_PHP85_VRN}"
-        _install_php_multi "85"
-      fi
-      if [ -x "/opt/php86/bin/php" ] && [ -n "${_PHP86_VRN}" ]; then
-        _PHP_VERSION="${_PHP86_VRN}"
-        _install_php_multi "86"
-        _php_rc_cli_restore
-      fi
-      _PHP_VERSION=""
-      _T_PHP_VRN=""
-      _T_PHP_PTH=""
-      _php_libs_fix
-      if [ "${_STATUS}" = "UPGRADE" ]; then
-        _php_ioncube_check_if_update
-        _php_check_if_rebuild
-      fi
-      _php_install_upgrade
-      _php_config_check_update
-      _php_upgrade_all
-      _if_install_php_newrelic
-      _newrelic_check_fix
-      _NGX_FORCE_REINSTALL=
-      _PHP_FORCE_REINSTALL=
-      _SSH_FORCE_REINSTALL=
-      _SSL_FORCE_REINSTALL=
-    fi
-    if [ -e "/root/.run_post_major_os_upgrade.info" ]; then
-      rm -f /root/.run_post_major_os_upgrade.info
-    fi
-    # The PHP rebuild markers mean something only while that file exists. This
-    # run's record of built versions starts again here too: the steps that
-    # follow can change the libraries a build links against.
-    rm -f ${_pthLog}/re-installed-php*-on-post_major_os_upgrade.info
-    _PHP_BUILT_IN_RUN=
-    if [ -e "/root/.force.newrelic.update.cnf" ]; then
-      rm -f /root/.force.newrelic.update.cnf
-    fi
-    if [ -e "/root/.allow.downgrades.on.same.os.dist.upgrade.cnf" ]; then
-      rm -f /root/.allow.downgrades.on.same.os.dist.upgrade.cnf
-    fi
-    rm -f /var/log/boa/.*_crontab_*
-    # The hop's package moves ignore the hold on curl and put the distro
-    # binary back over the link to the BOA-built one, which then loads BOA's
-    # libcurl with a version warning on every call. Relink.
-    if [ -x "/usr/local/bin/curl" ] \
-      && [ "$(readlink -f /usr/bin/curl 2>/dev/null)" != "/usr/local/bin/curl" ]; then
-      mv -f /usr/bin/curl /usr/bin/old-curl-$(date +%y%m%d-%H%M%S)
-      ln -sfn /usr/local/bin/curl /usr/bin/curl
-      _msg "INFO: /usr/bin/curl linked to the BOA-built curl again"
-    fi
-    touch /root/.completed_post_major_os_upgrade.info
-    _msg "INFO: The post_major_os_upgrade procedure is complete"
-  fi
-}
-
 #
 # Merged /usr on a Devuan Daedalus system upgraded in place from an older
 # release. Excalibur refuses a split system (its base-files and libc6
@@ -10435,35 +10322,644 @@ _major_os_upgrade_percona_check() {
   _clean_pid_exit _major_os_upgrade_percona_check
 }
 
+_php_libs_fix() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _php_libs_fix"
+  fi
+  _if_to_do_fix
+  _LIB_NOW=$(date +%y%m%d-%H%M)
+  _LIB_NOW=${_LIB_NOW//[^0-9-]/}
+  if [ ! -L "/usr/lib/librtmp.so" ] \
+    || [ ! -e "/usr/lib/libwebpmux.so" ] \
+    || [ ! -e "/usr/lib/libonig.so" ] \
+    || [ ! -e "/usr/lib/libicuio.so" ] \
+    || [ ! -e "/usr/lib/liblber.so" ] \
+    || [ ! -e "/var/log/boa/._php_libs_fix_${_OS_CODE}_${_LIB_NOW}.pid" ] \
+    || [ ! -e "/usr/include/gmp.h" ] \
+    || [ ! -e "/usr/include/lzf.h" ]; then
+    if [ "${_DEBUG_MODE}" = "YES" ]; then
+      _msg "INFO: Fix for PHP libs in ${_OS_DIST}/${_OS_CODE}"
+    fi
+    _X86_64_TEST=$(uname -m)
+    if [ "${_X86_64_TEST}" = "x86_64" ]; then
+      if [ -e "/usr/local/lib/icu" ]; then
+        if [ -e "/usr/lib/x86_64-linux-gnu/icu" ] \
+          && [ ! -L "/usr/lib/x86_64-linux-gnu/icu" ]; then
+          rm -rf /var/backups/.prev_icu
+          mv -f /usr/lib/x86_64-linux-gnu/icu /var/backups/.prev_icu
+          ln -sfn /usr/local/lib/icu /usr/lib/x86_64-linux-gnu/icu
+        else
+          ln -sfn /usr/local/lib/icu /usr/lib/x86_64-linux-gnu/icu
+        fi
+        ln -sfn /usr/local/lib/libicudata.so /usr/lib/x86_64-linux-gnu/libicudata.so
+        ln -sfn /usr/local/lib/libicui18n.so /usr/lib/x86_64-linux-gnu/libicui18n.so
+        ln -sfn /usr/local/lib/libicuio.so   /usr/lib/x86_64-linux-gnu/libicuio.so
+        ln -sfn /usr/local/lib/libicutest.so /usr/lib/x86_64-linux-gnu/libicutest.so
+        ln -sfn /usr/local/lib/libicutu.so   /usr/lib/x86_64-linux-gnu/libicutu.so
+        ln -sfn /usr/local/lib/libicuuc.so   /usr/lib/x86_64-linux-gnu/libicuuc.so
+        ln -sfn /usr/local/lib/libicudata.so /usr/lib/libicudata.so
+        ln -sfn /usr/local/lib/libicui18n.so /usr/lib/libicui18n.so
+        ln -sfn /usr/local/lib/libicuio.so   /usr/lib/libicuio.so
+        ln -sfn /usr/local/lib/libicutest.so /usr/lib/libicutest.so
+        ln -sfn /usr/local/lib/libicutu.so   /usr/lib/libicutu.so
+        ln -sfn /usr/local/lib/libicuuc.so   /usr/lib/libicuuc.so
+      fi
+      ln -sfn /usr/lib/x86_64-linux-gnu/libgmp.so  /usr/lib/libgmp.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libgmp.so  /usr/lib/libgmp.so.3
+      ln -sfn /usr/lib/x86_64-linux-gnu/libjpeg.so /usr/lib/libjpeg.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libkrb5.so /usr/lib/libkrb5.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libldap.so /usr/lib/libldap.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libpng.so  /usr/lib/libpng.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libXpm.so  /usr/lib/libXpm.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/librtmp.so /usr/lib/librtmp.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libwebpmux.so /usr/lib/libwebpmux.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libwebpmux.so /usr/lib/libwebpmux.so.2
+      ln -sfn /usr/lib/x86_64-linux-gnu/libonig.so /usr/lib/libonig.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libonig.so /usr/lib/libonig.so.4
+      ln -sfn /usr/lib/x86_64-linux-gnu/libsodium.so /usr/lib/libsodium.so
+      ln -sfn /usr/lib/x86_64-linux-gnu/libsodium.so /usr/lib/libsodium.so.18
+      if [ -e "/usr/lib/x86_64-linux-gnu/libwebp.so.7" ] \
+        && [ ! -e "/usr/lib/x86_64-linux-gnu/libwebp.so.6" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/x86_64-linux-gnu/libwebp.so.6
+        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/x86_64-linux-gnu/libwebp.so.6.0.2
+        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/libwebp.so.6
+        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/libwebp.so.6.0.2
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/liblber.so" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/liblber.so /usr/lib/liblber.so
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/liblber.a" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/liblber.a /usr/lib/liblber.a
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/liblber-2.5.so.0" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/liblber-2.5.so.0 /usr/lib/liblber-2.5.so.0
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/liblber-2.4.so.2" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/liblber-2.4.so.2 /usr/lib/liblber-2.4.so.2
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libHalf.so.23" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libHalf.so.23 /usr/lib/libHalf.so.12
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libHalf.so" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libHalf.so /usr/lib/libHalf.so.12
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libIlmImf-2_2.so.23" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libIlmImf-2_2.so.23 /usr/lib/libIlmImf-2_2.so.22
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libIlmImf.so" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libIlmImf.so /usr/lib/libIlmImf-2_2.so.22
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libImath-2_2.so.23" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libImath-2_2.so.23 /usr/lib/libImath-2_2.so.12
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libImath.so" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libImath.so /usr/lib/libImath-2_2.so.12
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libIex-2_2.so.23" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libIex-2_2.so.23 /usr/lib/libIex-2_2.so.12
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libIex.so" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libIex.so /usr/lib/libIex-2_2.so.12
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libIexMath.so" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libIexMath.so /usr/lib/libIexMath-2_2.so.12
+      fi
+      if [ -e "/usr/lib/x86_64-linux-gnu/libIlmThread.so" ]; then
+        ln -sfn /usr/lib/x86_64-linux-gnu/libIlmThread.so /usr/lib/libIlmThread-2_2.so.12
+      fi
+      if [ ! -e "/usr/include/curl/curl.h" ] \
+        && [ -e "/usr/include/x86_64-linux-gnu/curl/curl.h" ]; then
+        ln -sfn /usr/include/x86_64-linux-gnu/curl /usr/include/curl
+      fi
+      if [ ! -e "/usr/include/gmp.h" ] \
+        && [ -e "/usr/include/x86_64-linux-gnu/gmp.h" ]; then
+        ln -sfn /usr/include/x86_64-linux-gnu/gmp.h /usr/include/gmp.h
+      fi
+      if [ ! -e "/usr/include/lzf.h" ] \
+        && [ -e "/usr/include/liblzf/lzf.h" ]; then
+        ln -sfn /usr/include/liblzf/lzf.h /usr/include/lzf.h
+      fi
+      if [ ! -e "/usr/lib/x86_64-linux-gnu/librtmp.so.0" ] \
+        && [ -e "/usr/lib/x86_64-linux-gnu/librtmp.so.1" ]; then
+        cd /usr/lib/x86_64-linux-gnu
+        ln -sfn librtmp.so.1 librtmp.so.0
+      fi
+    fi
+    touch /var/log/boa/._php_libs_fix_${_OS_CODE}_${_LIB_NOW}.pid
+    touch /var/log/boa/._php_libs_fix_${_OS_CODE}_${_LIB_NOW}.pid
+  fi
+  ldconfig 2> /dev/null
+}
+
+_newrelic_check_fix() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _newrelic_check_fix"
+  fi
+  _NR_FORCE_REINSTALL=NO
+  _NOW_NR_V=""
+  _NRS_TEST="$(which newrelic-daemon)"
+  if [ ! -z "${_NRS_TEST}" ]; then
+    _NOW_NR_V=$(newrelic-daemon --version 2>&1 \
+      | tr -d "\n" \
+      | cut -d" " -f5 \
+      | awk '{ print $1}' \
+      | cut -d"-" -f1 \
+      | awk '{ print $1}' 2>&1)
+  fi
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    if [ ! -z "${_NOW_NR_V}" ]; then
+      _msg "INFO: New Relic installed: ${_NOW_NR_V} target: ${_NEW_RELIC_VRN}"
+    else
+      _msg "INFO: New Relic not installed, target: ${_NEW_RELIC_VRN}"
+    fi
+  fi
+  if [ ! -z "${_NOW_NR_V}" ]; then
+    if [ "${_NOW_NR_V}" != "${_NEW_RELIC_VRN}" ]; then
+      _NR_FORCE_REINSTALL=YES
+    fi
+  else
+    _NR_FORCE_REINSTALL=YES
+  fi
+  if [ "${_UP_NRC}" = "YES" ] \
+    || [ "${_NR_FORCE_REINSTALL}" = "YES" ] \
+    || [ -e /root/.force.newrelic.update.cnf ]; then
+    _newrelic_update
+  fi
+  _NEWRELIC_APP_CFG="/etc/newrelic/newrelic.cfg"
+  if [ -e "${_NEWRELIC_APP_CFG}" ]; then
+    _NEWRELIC_KEY_TEST=$(grep "REPLACE_WITH_REAL_KEY" ${_NEWRELIC_APP_CFG} 2>&1)
+    if [[ "${_NEWRELIC_KEY_TEST}" =~ "REPLACE_WITH_REAL_KEY" ]] \
+      && [ ! -z "${_NEWRELIC_KEY}" ]; then
+      sed -i "s/REPLACE_WITH_REAL_KEY/${_NEWRELIC_KEY}/g" \
+        ${_NEWRELIC_APP_CFG} &> /dev/null
+      wait
+    fi
+    sed -i "s/^loglevel=.*/loglevel=error/g" ${_NEWRELIC_APP_CFG} &> /dev/null
+    wait
+    _mrun "service newrelic-daemon restart"
+  else
+    if [ -e "/etc/init.d/newrelic-daemon" ] \
+      || [ -e "/etc/init.d/newrelic-sysmond" ]; then
+      _mrun "service newrelic-daemon stop"
+      _mrun "update-rc.d -f newrelic-daemon remove"
+      _mrun "service newrelic-sysmond stop"
+      _mrun "update-rc.d -f newrelic-sysmond remove"
+      _mrun "${_RMAPP} newrelic-php5 \
+        newrelic-php5-common \
+        newrelic-daemon \
+        newrelic-sysmond"
+      mv -f /etc/newrelic \
+        ${_vBs}/nr/etc-newrelic-pre-${_xSrl}-${_X_VERSION}-${_NOW} &> /dev/null
+      rm -f /etc/init.d/newrelic-sysmond
+      rm -f /etc/init.d/newrelic-daemon
+      killall -9 newrelic-daemon &> /dev/null
+      killall -9 nrsysmond &> /dev/null
+    fi
+  fi
+  _NEWRELIC_SYS_CFG="/etc/newrelic/nrsysmond.cfg"
+  if [ -e "${_NEWRELIC_SYS_CFG}" ]; then
+    _NEWRELIC_KEY_TEST=$(grep "REPLACE_WITH_REAL_KEY" ${_NEWRELIC_SYS_CFG} 2>&1)
+    if [[ "${_NEWRELIC_KEY_TEST}" =~ "REPLACE_WITH_REAL_KEY" ]] \
+      && [ ! -z "${_NEWRELIC_KEY}" ]; then
+      sed -i "s/REPLACE_WITH_REAL_KEY/${_NEWRELIC_KEY}/g" \
+        ${_NEWRELIC_SYS_CFG} &> /dev/null
+      wait
+    fi
+    sed -i "s/^loglevel=.*/loglevel=error/g" \
+      ${_NEWRELIC_SYS_CFG} &> /dev/null
+    wait
+    sed -i "s/.*pidfile=.*/pidfile=\/var\/run\/nrsysmond.pid/g" \
+      ${_NEWRELIC_SYS_CFG} &> /dev/null
+    wait
+    if [ "${_ENABLE_NEWRELIC_SYSMOND}" = "YES" ] \
+      || [ -e "/etc/boa/.enable.newrelic.sysmond.cnf" ]; then
+      _mrun "service newrelic-sysmond restart"
+    else
+      _mrun "service newrelic-sysmond stop"
+    fi
+  fi
+}
+
+_rsyslog_config_update() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _rsyslog_config_update"
+  fi
+  # Never move the live config away before its replacement is known to be
+  # here: a pass whose build tree lacked the template (a concurrent pass had
+  # purged /opt/tmp/boa under it) moved /etc/rsyslog.conf aside, failed the
+  # copy and left the box without a syslog -- and because this block only
+  # acted when the live file existed, every later pass skipped it, so the
+  # box stayed blind for days while the watchdog claimed a restart each
+  # minute (io001, 2026-09-07). Install only from a present template, and a
+  # MISSING live file is installed too, never skipped.
+  if [ -x "/etc/init.d/rsyslog" ] \
+    && [ -s "${_locCnf}/var/rsyslog.conf" ]; then
+    if [ -e "/etc/rsyslog.conf" ]; then
+      mv -f /etc/rsyslog.conf \
+        /var/backups/.etc.rsyslog.conf-pre-${_xSrl}-${_X_VERSION}-${_NOW} &> /dev/null
+    fi
+    cp -af ${_locCnf}/var/rsyslog.conf /etc/rsyslog.conf
+    # The rules keep a line tagged mysqld from any sender but root and the
+    # server's own user out of the logs barracuda's SQL gate reads; with no
+    # mysql user yet only root's pass, as the server writes nothing then.
+    _rsyslogMyUid="$(id -u mysql 2>/dev/null)"
+    [[ "${_rsyslogMyUid}" =~ ^[0-9]+$ ]] || _rsyslogMyUid=0
+    sed -i "s/@MYSQL_UID@/${_rsyslogMyUid}/g" /etc/rsyslog.conf
+    # postfix's package adds a second socket in its chroot with the legacy
+    # $AddUnixListenSocket, which cannot carry the sender's uid; declared as
+    # an input it carries it as /dev/log does, so the rules apply there too.
+    if [ -e "/etc/rsyslog.d/postfix.conf" ]; then
+      sed -i -E 's@^\$AddUnixListenSocket[[:space:]]+(/var/spool/postfix/dev/log)[[:space:]]*$@input(type="imuxsock" Socket="\1" Annotate="on" ParseTrusted="on")@' \
+        /etc/rsyslog.d/postfix.conf
+    fi
+    [ -s "${_locCnf}/var/mysql-notices.conf" ] \
+      && cp -af ${_locCnf}/var/mysql-notices.conf /etc/rsyslog.d/mysql-notices.conf
+    [ -s "${_locCnf}/var/logrotate.d.rsyslog.conf" ] \
+      && cp -af ${_locCnf}/var/logrotate.d.rsyslog.conf /etc/logrotate.d/rsyslog
+    touch /var/log/mysql-notices.log
+    chmod 640 /var/log/mysql-notices.log
+    chown root:adm /var/log/mysql-notices.log
+    _mrun "service rsyslog restart"
+  elif [ -x "/etc/init.d/rsyslog" ] && [ ! -e "/etc/rsyslog.conf" ]; then
+    # no template in this tree and no live config: say so, do not destroy
+    echo "rsyslog: no template at ${_locCnf}/var/rsyslog.conf and no /etc/rsyslog.conf; left for the next pass"
+  fi
+}
+
 #
-# Put back /var/xdrago that _if_major_os_upgrade parked as /var/xdrago_wait.
-# When /var/xdrago was rebuilt meanwhile (a tools refresh run by hand, an
-# install), it keeps every name it holds, the parked tree fills in only what
-# it lacks (cron/custom.txt and the other per-box files) and goes to the
-# dragon store with the list of what it filled in: a mv onto the existing
-# name would move it inside instead.
-_xdrago_wait_restore() {
-  local _xdrArc _xdrAdd _xdrF
-  if [ ! -e "/var/xdrago_wait" ] && [ ! -L "/var/xdrago_wait" ]; then
-    return 0
+# Running apt-get full-dist-upgrade.
+_run_apt_get_dist_upgrade() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _run_apt_get_dist_upgrade"
   fi
-  if [ ! -e "/var/xdrago" ] && [ ! -L "/var/xdrago" ]; then
-    mv -f /var/xdrago_wait /var/xdrago &> /dev/null
-  elif [ -d "/var/xdrago" ] && [ -d "/var/xdrago_wait" ]; then
-    _xdrArc="${_vBs}/dragon/x/xdrago_wait-$(date +%y%m%d-%H%M%S)"
-    # the names only the parked tree holds, read before the copy: cp -v
-    # lists skipped names too on some systems
-    _xdrAdd="$(cd /var/xdrago_wait 2> /dev/null && find . ! -type d 2> /dev/null \
-      | while IFS= read -r _xdrF; do
-          [ -e "/var/xdrago/${_xdrF}" ] || [ -L "/var/xdrago/${_xdrF}" ] || echo "${_xdrF#./}"
-        done)"
-    cp -an /var/xdrago_wait/. /var/xdrago/ &> /dev/null
-    mkdir -p "${_vBs}/dragon/x"
-    mv -f /var/xdrago_wait "${_xdrArc}" &> /dev/null
-    [ -d "${_xdrArc}" ] && printf '%s\n' "${_xdrAdd}" > "${_xdrArc}.added.txt"
-    _msg "INFO: /var/xdrago_wait merged into /var/xdrago ($(printf '%s' "${_xdrAdd}" | grep -c .) names it alone held added), kept as ${_xdrArc}"
+  _msg "INFO: Running apt-get upgrade..."
+  _apt_clean_update_no_releaseinfo_change
+  _mrun "apt-get upgrade ${_dstUpArg}"
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "INFO: Running apt-get dist-upgrade..."
   fi
-  return 0
+  _mrun "apt-get dist-upgrade ${_dstUpArg}"
+  _mrun "apt-get dist-upgrade ${_dstUpArg}"
+  [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
+  _mrun "apt-get dist-upgrade ${_aptYesUnth}"
+  _mrun "apt-get dist-upgrade ${_aptYesUnth}"
+  [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
+  _mrun "apt-get install lsb-release ${_dstUpArg}"
+  ### Update rsyslog configuration early
+  _rsyslog_config_update
+  ### Reload key services if needed early (Valkey has no reload: it is left
+  ### running, as a reload never changed it)
+  _mrun "service nginx reload"
+  _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
+  for e in ${_PHP_V}; do
+    if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
+      _mrun "service php${e}-fpm reload"
+    fi
+  done
+  nohup /var/xdrago/minute.sh > /dev/null 2>&1 &
+  # Service watchdogs + guards split out of the legacy proc_num_ctrl.pl.
+  for _pncw in sendmail_guard convert_guard hostname_sync \
+               bind9 proxysql droplet newrelic_daemon newrelic_sysmond \
+               collectd xinetd lsyncd; do
+    [ -e "/var/xdrago/monitor/check/${_pncw}.sh" ] \
+      && _spawn_detached "bash /var/xdrago/monitor/check/${_pncw}.sh"
+  done
+}
+
+_if_post_major_os_upgrade() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _if_post_major_os_upgrade"
+  fi
+  if [ -e "/root/.run_post_major_os_upgrade.info" ] \
+    && [ ! -e "/root/.completed_post_major_os_upgrade.info" ]; then
+
+    _apt_clean_update_no_releaseinfo_change
+    _mrun "${_APT_UPDATE} ${_aptAllow} -qq"
+
+    _msg "INFO: Cleaning up any systemd remnants..."
+    _sysvinit_install
+    _systemd_remove_apt_cmd
+    _sysvinit_install
+
+    _msg "INFO: Removing any packages orphaned by the migration process..."
+    _mrun "apt-get autoremove --purge -y --purge --auto-remove -qq"
+    if [ "${_DEBUG_MODE}" = "YES" ]; then
+      _msg "INFO: Running apt-get autoclean..."
+    fi
+    _mrun "apt-get autoclean -y -qq"
+    _mrun "apt-get autoremove -y --purge --auto-remove -qq"
+
+    _msg "INFO: Running dist-upgrade to complete the system upgrade..."
+    _msg "WAIT: This may take a while, please wait..."
+    _apt_run_heal_dead_security_pool "dist-upgrade ${_dstUpArg}"
+    _mrun "apt-get dist-upgrade ${_dstUpArg}"
+    [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
+    if [ -e "/root/.allow.downgrades.on.same.os.dist.upgrade.cnf" ]; then
+      _msg "INFO: dist-upgrade with --allow-downgrades option is used"
+      _mrun "apt-get dist-upgrade ${_aptYesUnth} --allow-downgrades"
+      _mrun "apt-get dist-upgrade ${_aptYesUnth} --allow-downgrades"
+      [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
+    else
+      _mrun "apt-get dist-upgrade ${_aptYesUnth}"
+      _mrun "apt-get dist-upgrade ${_aptYesUnth}"
+      [ -e "/var/lib/man-db/auto-update" ] && rm -f /var/lib/man-db/auto-update
+    fi
+    _mrun "apt-get install lsb-release ${_dstUpArg}"
+    _mrun "apt-get ${_dstUpArg} install"
+
+    ### Update base-files on daedalus if needed
+    if [ -e "/root/.top-daedalus.cnf" ]; then
+      # Initialize the update flag to NO
+      _needsBaseFilesUpdate=NO
+      # Check if /etc/os-release mentions 'daedalus'
+      if grep -i 'daedalus' /etc/os-release &> /dev/null; then
+        _msg "The /etc/os-release already mentions daedalus"
+      else
+        _msg "The /etc/os-release doesn't mention daedalus yet"
+        _needsBaseFilesUpdate=YES
+      fi
+      # Check if apt policy for base-files mentions 'daedalus'
+      if apt policy base-files | grep -i 'daedalus' &> /dev/null; then
+        _msg "The apt policy base-files already mentions daedalus"
+      else
+        _msg "The apt policy base-files doesn't mention daedalus yet"
+        _needsBaseFilesUpdate=YES
+      fi
+      # If any of the above checks require an update, perform the upgrade
+      if [ "${_needsBaseFilesUpdate}" = "YES" ]; then
+        _msg "Upgrading base-files from Devuan repository (dynamic candidate)"
+        _ensure_devuan_base_files
+      fi
+    fi
+    _ssl_paths_sync
+
+    ### Update base-files on excalibur if needed
+    if [ -e "/root/.top-excalibur.cnf" ]; then
+      # Initialize the update flag to NO
+      _needsBaseFilesUpdate=NO
+      # Check if /etc/os-release mentions 'excalibur'
+      if grep -i 'excalibur' /etc/os-release &> /dev/null; then
+        _msg "The /etc/os-release already mentions excalibur"
+      else
+        _msg "The /etc/os-release doesn't mention excalibur yet"
+        _needsBaseFilesUpdate=YES
+      fi
+      # Check if apt policy for base-files mentions 'excalibur'
+      if apt policy base-files | grep -i 'excalibur' &> /dev/null; then
+        _msg "The apt policy base-files already mentions excalibur"
+      else
+        _msg "The apt policy base-files doesn't mention excalibur yet"
+        _needsBaseFilesUpdate=YES
+      fi
+      # If any of the above checks require an update, perform the upgrade
+      if [ "${_needsBaseFilesUpdate}" = "YES" ]; then
+        _msg "Upgrading base-files from Devuan repository (dynamic candidate)"
+        _ensure_devuan_base_files
+      fi
+    fi
+
+    ### Update rsyslog configuration early
+    _rsyslog_config_update
+    ### Reload key services if needed early (Valkey has no reload: it is left
+    ### running, as a reload never changed it)
+    _mrun "service nginx reload"
+    _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
+    for e in ${_PHP_V}; do
+      if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
+        _mrun "service php${e}-fpm reload"
+      fi
+    done
+
+    _REBUILD_SRC_ON_AUTO_NOW=YES
+    if [ -e "/root/.run-to-excalibur.cnf" ] \
+      || [ -e "/root/.run-to-daedalus.cnf" ] \
+      || [ -e "/root/.run-to-chimaera.cnf" ] \
+      || [ -e "/root/.run-to-beowulf.cnf" ]; then
+      _REBUILD_SRC_ON_AUTO_NOW=NO
+      _php_if_versions_cleanup_cnf
+    fi
+
+    if [ "${_ALLOW_HEAVY_REBUILDS}" = "YES" ]; then
+      _REBUILD_SRC_ON_AUTO_NOW=YES
+    fi
+
+    if [ -e "/root/.big_hop_on_major_os_upgrade.info" ] \
+      && [ ! -e "/root/.rebuild_src_on_auto_before_reboot.info" ] \
+      && [ "${_REBUILD_SRC_ON_AUTO_NOW}" = "YES" ]; then
+      _msg "INFO: Time for re-installing services built from sources..."
+      rm -f /var/log/boa/._php_libs_fix_*.pid
+      _PURGE_MODE=OFF
+      _NGX_FORCE_REINSTALL=YES
+      _PHP_FORCE_REINSTALL=YES
+      _SSH_FORCE_REINSTALL=YES
+      _SSL_FORCE_REINSTALL=YES
+      _if_reinstall_curl_src
+      _if_ssl_install_src
+      _sync_system_ssl_certs
+      _ssl_paths_sync
+      _ssl_crypto_lib_fix
+      _curl_install_src
+      _sshd_install_src
+      _nginx_install_upgrade
+      _php_install_deps
+      _php_libs_fix
+      _php_if_versions_cleanup_cnf
+       if [ -x "/opt/php56/bin/php" ]; then
+        _PHP_VERSION="${_PHP56_VRN}"
+        _install_php_multi "56"
+      fi
+      if [ -x "/opt/php70/bin/php" ]; then
+        _PHP_VERSION="${_PHP70_VRN}"
+        _install_php_multi "70"
+      fi
+      if [ -x "/opt/php71/bin/php" ]; then
+        _PHP_VERSION="${_PHP71_VRN}"
+        _install_php_multi "71"
+      fi
+      if [ -x "/opt/php72/bin/php" ]; then
+        _PHP_VERSION="${_PHP72_VRN}"
+        _install_php_multi "72"
+      fi
+      if [ -x "/opt/php73/bin/php" ]; then
+        _PHP_VERSION="${_PHP73_VRN}"
+        _install_php_multi "73"
+      fi
+      if [ -x "/opt/php74/bin/php" ]; then
+        _PHP_VERSION="${_PHP74_VRN}"
+        _install_php_multi "74"
+      fi
+      if [ -x "/opt/php80/bin/php" ]; then
+        _PHP_VERSION="${_PHP80_VRN}"
+        _install_php_multi "80"
+      fi
+      if [ -x "/opt/php81/bin/php" ]; then
+        _PHP_VERSION="${_PHP81_VRN}"
+        _install_php_multi "81"
+      fi
+      if [ -x "/opt/php82/bin/php" ]; then
+        _PHP_VERSION="${_PHP82_VRN}"
+        _install_php_multi "82"
+      fi
+      if [ -x "/opt/php83/bin/php" ]; then
+        _PHP_VERSION="${_PHP83_VRN}"
+        _install_php_multi "83"
+      fi
+      if [ -x "/opt/php84/bin/php" ]; then
+        _PHP_VERSION="${_PHP84_VRN}"
+        _install_php_multi "84"
+      fi
+      if [ -x "/opt/php85/bin/php" ]; then
+        _PHP_VERSION="${_PHP85_VRN}"
+        _install_php_multi "85"
+      fi
+      if [ -x "/opt/php86/bin/php" ] && [ -n "${_PHP86_VRN}" ]; then
+        _PHP_VERSION="${_PHP86_VRN}"
+        _install_php_multi "86"
+        _php_rc_cli_restore
+      fi
+      _PHP_VERSION=""
+      _T_PHP_VRN=""
+      _T_PHP_PTH=""
+      _php_libs_fix
+      if [ "${_STATUS}" = "UPGRADE" ]; then
+        _php_ioncube_check_if_update
+        _php_check_if_rebuild
+      fi
+      _php_install_upgrade
+      _php_config_check_update
+      _php_upgrade_all
+      _if_install_php_newrelic
+      _newrelic_check_fix
+      _NGX_FORCE_REINSTALL=
+      _PHP_FORCE_REINSTALL=
+      _SSH_FORCE_REINSTALL=
+      _SSL_FORCE_REINSTALL=
+    fi
+    if [ -e "/root/.run_post_major_os_upgrade.info" ]; then
+      rm -f /root/.run_post_major_os_upgrade.info
+    fi
+    # The PHP rebuild markers mean something only while that file exists. This
+    # run's record of built versions starts again here too: the steps that
+    # follow can change the libraries a build links against.
+    rm -f ${_pthLog}/re-installed-php*-on-post_major_os_upgrade.info
+    _PHP_BUILT_IN_RUN=
+    if [ -e "/root/.force.newrelic.update.cnf" ]; then
+      rm -f /root/.force.newrelic.update.cnf
+    fi
+    if [ -e "/root/.allow.downgrades.on.same.os.dist.upgrade.cnf" ]; then
+      rm -f /root/.allow.downgrades.on.same.os.dist.upgrade.cnf
+    fi
+    rm -f /var/log/boa/.*_crontab_*
+    # The hop's package moves ignore the hold on curl and put the distro
+    # binary back over the link to the BOA-built one, which then loads BOA's
+    # libcurl with a version warning on every call. Relink.
+    if [ -x "/usr/local/bin/curl" ] \
+      && [ "$(readlink -f /usr/bin/curl 2>/dev/null)" != "/usr/local/bin/curl" ]; then
+      mv -f /usr/bin/curl /usr/bin/old-curl-$(date +%y%m%d-%H%M%S)
+      ln -sfn /usr/local/bin/curl /usr/bin/curl
+      _msg "INFO: /usr/bin/curl linked to the BOA-built curl again"
+    fi
+    touch /root/.completed_post_major_os_upgrade.info
+    _msg "INFO: The post_major_os_upgrade procedure is complete"
+  fi
+}
+
+_complete() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _complete"
+  fi
+  _fix_lfd_whitelist
+  _fix_lfd_uidignore
+  _fix_cnf_postfix
+  _re_set_default_php_cli
+  if [ -d "/data/u" ]; then
+    _composer_install_upgrade
+  fi
+  if [ "${_STATUS}" != "UPGRADE" ]; then
+    _STRICT_BIN_PERMISSIONS=NO
+  fi
+  if [ "${_STRICT_BIN_PERMISSIONS}" = "YES" ]; then
+    usermod -aG users _apt &> /dev/null
+    usermod -aG users aegir &> /dev/null
+    usermod -aG users bin &> /dev/null
+    usermod -aG users daemon &> /dev/null
+    usermod -aG users man &> /dev/null
+    usermod -aG users mysql &> /dev/null
+    usermod -aG users nobody &> /dev/null
+    usermod -aG users root &> /dev/null
+    usermod -aG users sync &> /dev/null
+    usermod -aG users sys &> /dev/null
+    if [ -x "/bin/dash" ] || [ -x "/usr/bin/dash" ]; then
+      _symlink_to_dash
+      _switch_to_dash
+    elif [ -x "/bin/bash" ] || [ -x "/usr/bin/bash" ]; then
+      _symlink_to_bash
+      _switch_to_bash
+    fi
+    _strict_bin_permissions
+    rm -f /etc/apt/apt.conf.d/00sandboxtmp
+    rm -f /etc/apt/apt.conf.d/00temp
+  fi
+  _finale
+}
+
+#
+# Cleanup for PHP versions list.
+_if_php_idle_on_off() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _if_php_idle_on_off"
+  fi
+  # The transient stand-down uses its own /run marker holding this run's
+  # PID -- never /root/.proxy.cnf, which is the permanent finalized-proxy
+  # ROLE marker and must not be borrowed as a mute switch (borrowing it
+  # stood down the IDS and the update channel box-wide, and a crash could
+  # strand the synthetic marker forever). Consumers clear a marker whose
+  # owner PID is dead, and /run clears itself on reboot, so a crash can
+  # strand nothing.
+  if [ "${_PHP_IDLE}" = "ON" ]; then
+    [ -e "/root/.allow-php-multi-install-cleanup.cnf" ] && rm -f /root/.allow-php-multi-install-cleanup.cnf
+    rm -f /var/log/boa/._php_libs_fix_*.pid
+    echo $$ > /run/boa_php_idle_quiesce.pid
+    pkill -9 -f '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)'
+    sleep 5
+    _php_not_used_enable_again
+    sed -i "s/^_PHP_IDLE.*//g" ${_barCnf}
+    wait
+    rm -f /run/boa_php_idle_quiesce.pid
+    _php_install_deps
+    _php_libs_fix
+    if [ "${_STATUS}" = "UPGRADE" ]; then
+      _php_ioncube_check_if_update
+      _php_check_if_rebuild
+    fi
+    _php_install_upgrade
+    _php_config_check_update
+    _php_upgrade_all
+    _if_install_php_newrelic
+    _newrelic_check_fix
+    _complete
+    exit 0
+  elif [ "${_PHP_IDLE}" = "OFF" ]; then
+    echo $$ > /run/boa_php_idle_quiesce.pid
+    pkill -9 -f '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)'
+    sleep 5
+    touch /root/.allow-php-multi-install-cleanup.cnf
+    _php_if_versions_cleanup_cnf
+    sed -i "s/^_PHP_IDLE.*//g" ${_barCnf}
+    wait
+    rm -f /run/boa_php_idle_quiesce.pid
+    if [ -e "/root/.run-to-excalibur.cnf" ] \
+      || [ -e "/root/.run-to-daedalus.cnf" ] \
+      || [ -e "/root/.run-to-chimaera.cnf" ] \
+      || [ -e "/root/.run-to-beowulf.cnf" ]; then
+      echo " "
+      _msg "Bye"
+      _clean_pid_exit
+    else
+      _complete
+      exit 0
+    fi
+  fi
 }
 
 _if_major_os_upgrade() {
@@ -11838,55 +12334,6 @@ _corretto_java_is_boa() {
   return 1
 }
 
-_other_sys_corretto_install() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _other_sys_corretto_install"
-  fi
-
-  _crtMaj="$1"
-  _debArch="$2"
-
-  # Map Debian arch -> Corretto arch tokens
-  case "${_debArch}" in
-    amd64)  _crtArch="x64" ;;
-    arm64)  _crtArch="aarch64" ;;
-    *)
-      _crtArch="x64"
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "WARN: Unsupported arch '${_debArch}', falling back to x64"
-      fi
-    ;;
-  esac
-
-  _corretto_paths "${_crtMaj}" "${_debArch}"
-  _base="amazon-corretto-${_crtMaj}-${_crtArch}-linux"
-
-  # BOA's own Java is a link to Corretto. A real directory there (a
-  # package's tree) would take the new link inside it, and every pass would
-  # download again: say so and leave it.
-  if [ -d "${_linkJvm}" ] && [ ! -L "${_linkJvm}" ]; then
-    _msg "WARN: ${_linkJvm} is a directory, not BOA's link to Corretto ${_crtMaj}: not replaced"
-    return 1
-  fi
-
-  _mrun "mkdir -p ${_optDir}"
-  _mrun "mkdir -p /usr/lib/jvm"
-
-  # The archive goes to a directory made for this run that only root can
-  # enter: under a fixed name in /tmp any account could hold or swap it.
-  _crtStage=""
-  _tmpDir="$(mktemp -d /tmp/.corretto${_crtMaj}.XXXXXX 2>/dev/null)"
-  if [ -z "${_tmpDir}" ] || [ ! -d "${_tmpDir}" ]; then
-    _msg "ERROR: Unable to make a private directory for the Corretto ${_crtMaj} download"
-    return 1
-  fi
-  _corretto_fetch_lay
-  _crtRet=$?
-  rm -rf -- "${_tmpDir}"
-  [ -n "${_crtStage}" ] && rm -rf -- "${_crtStage}"
-  return "${_crtRet}"
-}
-
 _corretto_fetch_lay() {
   # Prefer JRE tarball; fall back to JDK tarball if needed.
   _kind="jre"
@@ -12025,6 +12472,55 @@ _corretto_fetch_lay() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "DONE: Java ${_crtMaj} ${_crtVer} installed at ${_linkJvm}"
   fi
+}
+
+_other_sys_corretto_install() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _other_sys_corretto_install"
+  fi
+
+  _crtMaj="$1"
+  _debArch="$2"
+
+  # Map Debian arch -> Corretto arch tokens
+  case "${_debArch}" in
+    amd64)  _crtArch="x64" ;;
+    arm64)  _crtArch="aarch64" ;;
+    *)
+      _crtArch="x64"
+      if [ "${_DEBUG_MODE}" = "YES" ]; then
+        _msg "WARN: Unsupported arch '${_debArch}', falling back to x64"
+      fi
+    ;;
+  esac
+
+  _corretto_paths "${_crtMaj}" "${_debArch}"
+  _base="amazon-corretto-${_crtMaj}-${_crtArch}-linux"
+
+  # BOA's own Java is a link to Corretto. A real directory there (a
+  # package's tree) would take the new link inside it, and every pass would
+  # download again: say so and leave it.
+  if [ -d "${_linkJvm}" ] && [ ! -L "${_linkJvm}" ]; then
+    _msg "WARN: ${_linkJvm} is a directory, not BOA's link to Corretto ${_crtMaj}: not replaced"
+    return 1
+  fi
+
+  _mrun "mkdir -p ${_optDir}"
+  _mrun "mkdir -p /usr/lib/jvm"
+
+  # The archive goes to a directory made for this run that only root can
+  # enter: under a fixed name in /tmp any account could hold or swap it.
+  _crtStage=""
+  _tmpDir="$(mktemp -d /tmp/.corretto${_crtMaj}.XXXXXX 2>/dev/null)"
+  if [ -z "${_tmpDir}" ] || [ ! -d "${_tmpDir}" ]; then
+    _msg "ERROR: Unable to make a private directory for the Corretto ${_crtMaj} download"
+    return 1
+  fi
+  _corretto_fetch_lay
+  _crtRet=$?
+  rm -rf -- "${_tmpDir}"
+  [ -n "${_crtStage}" ] && rm -rf -- "${_crtStage}"
+  return "${_crtRet}"
 }
 
 _other_sys_java_install() {
@@ -12558,196 +13054,126 @@ _sys_packages_install() {
   _MAILSERV="postfix postfix-pcre s-nail"
 }
 
-_php_libs_fix() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _php_libs_fix"
+###
+### Sets one main.cf parameter when its value differs; true when it did.
+###
+_smtp_postconf_set() {
+  if [ "$(postconf -h "${1}" 2>/dev/null)" != "${2}" ]; then
+    postconf -e "${1} = ${2}" &> /dev/null
+    return 0
   fi
-  _if_to_do_fix
-  _LIB_NOW=$(date +%y%m%d-%H%M)
-  _LIB_NOW=${_LIB_NOW//[^0-9-]/}
-  if [ ! -L "/usr/lib/librtmp.so" ] \
-    || [ ! -e "/usr/lib/libwebpmux.so" ] \
-    || [ ! -e "/usr/lib/libonig.so" ] \
-    || [ ! -e "/usr/lib/libicuio.so" ] \
-    || [ ! -e "/usr/lib/liblber.so" ] \
-    || [ ! -e "/var/log/boa/._php_libs_fix_${_OS_CODE}_${_LIB_NOW}.pid" ] \
-    || [ ! -e "/usr/include/gmp.h" ] \
-    || [ ! -e "/usr/include/lzf.h" ]; then
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "INFO: Fix for PHP libs in ${_OS_DIST}/${_OS_CODE}"
-    fi
-    _X86_64_TEST=$(uname -m)
-    if [ "${_X86_64_TEST}" = "x86_64" ]; then
-      if [ -e "/usr/local/lib/icu" ]; then
-        if [ -e "/usr/lib/x86_64-linux-gnu/icu" ] \
-          && [ ! -L "/usr/lib/x86_64-linux-gnu/icu" ]; then
-          rm -rf /var/backups/.prev_icu
-          mv -f /usr/lib/x86_64-linux-gnu/icu /var/backups/.prev_icu
-          ln -sfn /usr/local/lib/icu /usr/lib/x86_64-linux-gnu/icu
-        else
-          ln -sfn /usr/local/lib/icu /usr/lib/x86_64-linux-gnu/icu
-        fi
-        ln -sfn /usr/local/lib/libicudata.so /usr/lib/x86_64-linux-gnu/libicudata.so
-        ln -sfn /usr/local/lib/libicui18n.so /usr/lib/x86_64-linux-gnu/libicui18n.so
-        ln -sfn /usr/local/lib/libicuio.so   /usr/lib/x86_64-linux-gnu/libicuio.so
-        ln -sfn /usr/local/lib/libicutest.so /usr/lib/x86_64-linux-gnu/libicutest.so
-        ln -sfn /usr/local/lib/libicutu.so   /usr/lib/x86_64-linux-gnu/libicutu.so
-        ln -sfn /usr/local/lib/libicuuc.so   /usr/lib/x86_64-linux-gnu/libicuuc.so
-        ln -sfn /usr/local/lib/libicudata.so /usr/lib/libicudata.so
-        ln -sfn /usr/local/lib/libicui18n.so /usr/lib/libicui18n.so
-        ln -sfn /usr/local/lib/libicuio.so   /usr/lib/libicuio.so
-        ln -sfn /usr/local/lib/libicutest.so /usr/lib/libicutest.so
-        ln -sfn /usr/local/lib/libicutu.so   /usr/lib/libicutu.so
-        ln -sfn /usr/local/lib/libicuuc.so   /usr/lib/libicuuc.so
-      fi
-      ln -sfn /usr/lib/x86_64-linux-gnu/libgmp.so  /usr/lib/libgmp.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libgmp.so  /usr/lib/libgmp.so.3
-      ln -sfn /usr/lib/x86_64-linux-gnu/libjpeg.so /usr/lib/libjpeg.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libkrb5.so /usr/lib/libkrb5.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libldap.so /usr/lib/libldap.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libpng.so  /usr/lib/libpng.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libXpm.so  /usr/lib/libXpm.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/librtmp.so /usr/lib/librtmp.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libwebpmux.so /usr/lib/libwebpmux.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libwebpmux.so /usr/lib/libwebpmux.so.2
-      ln -sfn /usr/lib/x86_64-linux-gnu/libonig.so /usr/lib/libonig.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libonig.so /usr/lib/libonig.so.4
-      ln -sfn /usr/lib/x86_64-linux-gnu/libsodium.so /usr/lib/libsodium.so
-      ln -sfn /usr/lib/x86_64-linux-gnu/libsodium.so /usr/lib/libsodium.so.18
-      if [ -e "/usr/lib/x86_64-linux-gnu/libwebp.so.7" ] \
-        && [ ! -e "/usr/lib/x86_64-linux-gnu/libwebp.so.6" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/x86_64-linux-gnu/libwebp.so.6
-        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/x86_64-linux-gnu/libwebp.so.6.0.2
-        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/libwebp.so.6
-        ln -sfn /usr/lib/x86_64-linux-gnu/libwebp.so.7 /usr/lib/libwebp.so.6.0.2
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/liblber.so" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/liblber.so /usr/lib/liblber.so
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/liblber.a" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/liblber.a /usr/lib/liblber.a
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/liblber-2.5.so.0" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/liblber-2.5.so.0 /usr/lib/liblber-2.5.so.0
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/liblber-2.4.so.2" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/liblber-2.4.so.2 /usr/lib/liblber-2.4.so.2
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libHalf.so.23" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libHalf.so.23 /usr/lib/libHalf.so.12
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libHalf.so" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libHalf.so /usr/lib/libHalf.so.12
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libIlmImf-2_2.so.23" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libIlmImf-2_2.so.23 /usr/lib/libIlmImf-2_2.so.22
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libIlmImf.so" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libIlmImf.so /usr/lib/libIlmImf-2_2.so.22
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libImath-2_2.so.23" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libImath-2_2.so.23 /usr/lib/libImath-2_2.so.12
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libImath.so" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libImath.so /usr/lib/libImath-2_2.so.12
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libIex-2_2.so.23" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libIex-2_2.so.23 /usr/lib/libIex-2_2.so.12
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libIex.so" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libIex.so /usr/lib/libIex-2_2.so.12
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libIexMath.so" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libIexMath.so /usr/lib/libIexMath-2_2.so.12
-      fi
-      if [ -e "/usr/lib/x86_64-linux-gnu/libIlmThread.so" ]; then
-        ln -sfn /usr/lib/x86_64-linux-gnu/libIlmThread.so /usr/lib/libIlmThread-2_2.so.12
-      fi
-      if [ ! -e "/usr/include/curl/curl.h" ] \
-        && [ -e "/usr/include/x86_64-linux-gnu/curl/curl.h" ]; then
-        ln -sfn /usr/include/x86_64-linux-gnu/curl /usr/include/curl
-      fi
-      if [ ! -e "/usr/include/gmp.h" ] \
-        && [ -e "/usr/include/x86_64-linux-gnu/gmp.h" ]; then
-        ln -sfn /usr/include/x86_64-linux-gnu/gmp.h /usr/include/gmp.h
-      fi
-      if [ ! -e "/usr/include/lzf.h" ] \
-        && [ -e "/usr/include/liblzf/lzf.h" ]; then
-        ln -sfn /usr/include/liblzf/lzf.h /usr/include/lzf.h
-      fi
-      if [ ! -e "/usr/lib/x86_64-linux-gnu/librtmp.so.0" ] \
-        && [ -e "/usr/lib/x86_64-linux-gnu/librtmp.so.1" ]; then
-        cd /usr/lib/x86_64-linux-gnu
-        ln -sfn librtmp.so.1 librtmp.so.0
-      fi
-    fi
-    touch /var/log/boa/._php_libs_fix_${_OS_CODE}_${_LIB_NOW}.pid
-    touch /var/log/boa/._php_libs_fix_${_OS_CODE}_${_LIB_NOW}.pid
-  fi
-  ldconfig 2> /dev/null
+  return 1
 }
 
-_smtp_check() {
+###
+### Turns off the relay login BOA wrote (its file, or main.cf pointing at
+### it); true when it changed anything. TLS goes back to opportunistic.
+###
+_smtp_relay_auth_off() {
+  local _smtpAuthFile="/etc/postfix/boa_relay_sasl"
+  local _done=1
+  command -v postconf > /dev/null 2>&1 || return 1
+  if [ "$(postconf -h smtp_sasl_password_maps 2>/dev/null)" = "texthash:${_smtpAuthFile}" ]; then
+    postconf -e "smtp_sasl_auth_enable = no" &> /dev/null
+    postconf -X smtp_sasl_password_maps smtp_sasl_security_options \
+      smtp_sasl_tls_security_options smtp_tls_wrappermode &> /dev/null
+    postconf -e "smtp_tls_security_level = may" &> /dev/null
+    _done=0
+  fi
+  if [ -e "${_smtpAuthFile}" ] || [ -L "${_smtpAuthFile}" ]; then
+    rm -f "${_smtpAuthFile}"
+    _done=0
+  fi
+  return "${_done}"
+}
+
+###
+### The relay from _SMTP_RELAY_HOST: host, host:port, [host] or [host]:port
+### (brackets skip the MX lookup, as a relay on port 587 or 465 needs). Set
+### with postconf, so one relay replaces another and nothing else in main.cf
+### is touched. The setting wins over a relay set by hand, and the pass
+### says so when it replaces the same host's [host] or port: BOA cannot tell
+### such a form from one it wrote itself from an earlier value. With
+### _SMTP_RELAY_USER and _SMTP_RELAY_PASS also set, the relay gets a login
+### (SASL over TLS, as Amazon SES and other authenticated relays need; port
+### 465 uses TLS from the first byte). Without them BOA turns off only a
+### login it wrote itself, never one configured by hand. Settings it cannot
+### use change nothing at all.
+###
+_smtp_relay_apply() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _smtp_check"
+    _msg "PROC: _smtp_relay_apply"
   fi
-  ###
-  ### Diagnostic only: when no relay host is configured, test whether outgoing
-  ### port 25 works and warn if it doesn't. _SMTP_RELAY_TEST=NO skips it. This
-  ### must NOT enclose the relayhost logic below -- it never runs when a relay
-  ### is set, which would leave _SMTP_RELAY_HOST unapplied.
-  ###
-  if [ -z "${_SMTP_RELAY_HOST}" ] && [ "${_SMTP_RELAY_TEST}" = "YES" ]; then
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "INFO: Checking SMTP connections..."
-    fi
-    if ! command nc -w 10 -z smtp.gmail.com 25 >/dev/null 2>&1 ; then
-      cat <<EOF
-
-      Your outgoing SMTP port 25 doesn't work
-      as expected, so your server can't send out
-      any emails directly.
-
-      Your SMTP relay host, if available, should be added as
-        _SMTP_RELAY_HOST="smtp.your.relay.server"
-      in the /root/.barracuda.cnf file.
-
-      For now we will continue the installation anyway,
-      but you will have to find the welcome email with all
-      initial access credentials in the file located in:
-
-        /data/disk/o1/log/setupmail.txt
-
-EOF
-    fi
+  # The login BOA writes: root-only, read by the Postfix SMTP client before
+  # it drops privileges; texthash needs no postmap and no database type,
+  # which differs between Postfix builds.
+  local _smtpAuthFile="/etc/postfix/boa_relay_sasl"
+  local _rlyRe='^(\[[a-z0-9.-]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?$'
+  local _reload=NO _line _wrap=no _rly _cur _login=NO
+  [ -e "/etc/postfix/main.cf" ] || return 0
+  command -v postconf > /dev/null 2>&1 || return 0
+  # Cleaned here too: an upgrade pass reads the box's cnf after the early
+  # clean-up of names ran, so the value arrives as written there.
+  _rly="${_SMTP_RELAY_HOST//[^a-zA-Z0-9.:\[\]-]/}"
+  _rly="$(echo -n "${_rly}" | tr 'A-Z' 'a-z')"
+  if [[ ! "${_rly}" =~ ${_rlyRe} ]]; then
+    _msg "WARN: _SMTP_RELAY_HOST ${_rly} is not host, host:port, [host] or [host]:port"
+    _msg "WARN: Postfix relay left as it is"
+    return 0
   fi
-  ###
-  ### Apply the configured SMTP relay to Postfix, independent of the port-25
-  ### diagnostic above and of _SMTP_RELAY_TEST. Gate: if local sendmail is
-  ### enabled for hosted sites (/etc/boa/.allow.sendmail.cnf present), stay in
-  ### no-relay/direct mode -- routing through the relay would re-stamp the
-  ### sites' own mail to the relay's single sending domain. Self-correcting
-  ### both ways: enabling the allow file reverts an already-active relayhost
-  ### back to direct.
-  ###
-  if [ ! -z "${_SMTP_RELAY_HOST}" ] \
-    && [ "${_ALLOW_SENDMAIL}" != "YES" ] \
-    && [ ! -e "/etc/boa/.allow.sendmail.cnf" ]; then
-    sed -i "s/${_SMTP_RELAY_HOST}//g" /etc/postfix/main.cf &> /dev/null
-    wait
-    sed -i "s/relayhost =/relayhost = ${_SMTP_RELAY_HOST}/g" \
-      /etc/postfix/main.cf &> /dev/null
-    wait
-    postfix reload &> /dev/null
-  elif [ "${_ALLOW_SENDMAIL}" = "YES" ] \
-    || [ -e "/etc/boa/.allow.sendmail.cnf" ]; then
-    if grep -qE "^relayhost = ." /etc/postfix/main.cf 2>/dev/null; then
-      sed -i "s/^relayhost = .*/relayhost =/g" /etc/postfix/main.cf &> /dev/null
-      wait
-      postfix reload &> /dev/null
+  # A login that cannot be written is refused before the relay is touched:
+  # a new relay with the old relay's login would send without one.
+  if [ -n "${_SMTP_RELAY_USER}" ] && [ -n "${_SMTP_RELAY_PASS}" ]; then
+    if [[ "${_SMTP_RELAY_USER}${_SMTP_RELAY_PASS}" =~ [[:space:]] ]] \
+      || [[ "${_SMTP_RELAY_USER}" =~ : ]]; then
+      _msg "WARN: _SMTP_RELAY_USER or _SMTP_RELAY_PASS holds a blank, or the user a colon"
+      _msg "WARN: Postfix relay and its login left as they are"
+      return 0
     fi
+    _login=YES
   fi
-  _smtp_spf_check
+  # A bare host over the same host's [host], [host]:port or host:port: mail
+  # then leaves for port 25, and a login set up by hand for the fuller form
+  # no longer applies. Said, since the fix is one edit of the setting.
+  _cur="$(postconf -h relayhost 2>/dev/null | tr 'A-Z' 'a-z')"
+  if [[ "${_rly}" =~ ^[a-z0-9.-]+$ ]]; then
+    case "${_cur}" in
+      "[${_rly}]"|"[${_rly}]":*|"${_rly}":*)
+        _msg "WARN: Postfix relayhost ${_cur} is replaced by ${_rly}, as _SMTP_RELAY_HOST has it"
+        _msg "WARN: to keep the brackets or the port, write them in _SMTP_RELAY_HOST"
+        ;;
+    esac
+  fi
+  _smtp_postconf_set relayhost "${_rly}" && _reload=YES
+  if [ "${_login}" = "YES" ]; then
+    # PLAIN and LOGIN for the Postfix SMTP client come from this package
+    if ! _pkg_installed "libsasl2-modules"; then
+      _mrun "${_INSTAPP} libsasl2-modules"
+    fi
+    _line="${_rly} ${_SMTP_RELAY_USER}:${_SMTP_RELAY_PASS}"
+    if [ "$(cat "${_smtpAuthFile}" 2>/dev/null)" != "${_line}" ] \
+      || [ -L "${_smtpAuthFile}" ] \
+      || [ "$(stat -c '%u:%a' "${_smtpAuthFile}" 2>/dev/null)" != "0:600" ]; then
+      # written beside and moved over: Postfix never finds no file
+      rm -f "${_smtpAuthFile}.tmp"
+      ( umask 077; printf '%s\n' "${_line}" > "${_smtpAuthFile}.tmp" )
+      chown root:root "${_smtpAuthFile}.tmp"
+      chmod 600 "${_smtpAuthFile}.tmp"
+      mv -f "${_smtpAuthFile}.tmp" "${_smtpAuthFile}"
+      _reload=YES
+    fi
+    [[ "${_rly}" =~ :465$ ]] && _wrap=yes
+    _smtp_postconf_set smtp_sasl_auth_enable yes && _reload=YES
+    _smtp_postconf_set smtp_sasl_password_maps "texthash:${_smtpAuthFile}" && _reload=YES
+    _smtp_postconf_set smtp_sasl_security_options noanonymous && _reload=YES
+    _smtp_postconf_set smtp_sasl_tls_security_options noanonymous && _reload=YES
+    _smtp_postconf_set smtp_tls_security_level encrypt && _reload=YES
+    _smtp_postconf_set smtp_tls_wrappermode "${_wrap}" && _reload=YES
+  else
+    _smtp_relay_auth_off && _reload=YES
+  fi
+  [ "${_reload}" = "YES" ] && postfix reload &> /dev/null
+  return 0
 }
 
 ###
@@ -12898,6 +13324,71 @@ _smtp_spf_check() {
     _msg "WARN: the SPF record of ${_spfName} does not name ${_spfIp}, the address this box sends from, so receivers such as Gmail may refuse its mail: ${_spfRecs}"
   fi
   return 0
+}
+
+_smtp_check() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _smtp_check"
+  fi
+  ###
+  ### Diagnostic only: when no relay host is configured, test whether outgoing
+  ### port 25 works and warn if it doesn't. _SMTP_RELAY_TEST=NO skips it. This
+  ### must NOT enclose the relayhost logic below -- it never runs when a relay
+  ### is set, which would leave _SMTP_RELAY_HOST unapplied.
+  ###
+  if [ -z "${_SMTP_RELAY_HOST}" ] && [ "${_SMTP_RELAY_TEST}" = "YES" ]; then
+    if [ "${_DEBUG_MODE}" = "YES" ]; then
+      _msg "INFO: Checking SMTP connections..."
+    fi
+    if ! command nc -w 10 -z smtp.gmail.com 25 >/dev/null 2>&1 ; then
+      cat <<EOF
+
+      Your outgoing SMTP port 25 doesn't work
+      as expected, so your server can't send out
+      any emails directly.
+
+      Your SMTP relay host, if available, should be added as
+        _SMTP_RELAY_HOST="smtp.your.relay.server"
+      in the /root/.barracuda.cnf file.
+
+      For now we will continue the installation anyway,
+      but you will have to find the welcome email with all
+      initial access credentials in the file located in:
+
+        /data/disk/o1/log/setupmail.txt
+
+EOF
+    fi
+  fi
+  ###
+  ### Apply the configured SMTP relay to Postfix, independent of the port-25
+  ### diagnostic above and of _SMTP_RELAY_TEST. Gate: if local sendmail is
+  ### enabled for hosted sites (/etc/boa/.allow.sendmail.cnf present), stay in
+  ### no-relay/direct mode -- routing through the relay would re-stamp the
+  ### sites' own mail to the relay's single sending domain. Self-correcting
+  ### both ways: enabling the allow file reverts an already-active relayhost
+  ### back to direct. _SMTP_RELAY_SITES=YES lifts the gate, for a relay that
+  ### keeps each sender's own address: the sites' mail goes through it too.
+  ###
+  if [ ! -z "${_SMTP_RELAY_HOST}" ] \
+    && [ "${_ALLOW_SENDMAIL}" != "YES" ] \
+    && [ ! -e "/etc/boa/.allow.sendmail.cnf" ]; then
+    _smtp_relay_apply
+  elif [ ! -z "${_SMTP_RELAY_HOST}" ] \
+    && [ "${_SMTP_RELAY_SITES}" = "YES" ]; then
+    _smtp_relay_apply
+  elif [ "${_ALLOW_SENDMAIL}" = "YES" ] \
+    || [ -e "/etc/boa/.allow.sendmail.cnf" ]; then
+    local _smtpReload=NO
+    if grep -qE "^relayhost = ." /etc/postfix/main.cf 2>/dev/null; then
+      sed -i "s/^relayhost = .*/relayhost =/g" /etc/postfix/main.cf &> /dev/null
+      wait
+      _smtpReload=YES
+    fi
+    _smtp_relay_auth_off && _smtpReload=YES
+    [ "${_smtpReload}" = "YES" ] && postfix reload &> /dev/null
+  fi
+  _smtp_spf_check
 }
 
 _if_install_vnstat() {
@@ -13921,73 +14412,6 @@ _instgrp_arm_stamp() {
   echo "${_st}" > /var/log/boa/instgrp-arm.ready.txt
 }
 
-# $1 the setting, $2 its stage: YES is appended to the cnf when the stage
-# reaches this box (HOSTED: the hostname ends in .aegir.cc, the key the
-# nightly symlink seed uses; ALL: every box) and the cnf assigns the setting
-# nowhere. Returns 0 only when it wrote the line; a cnf that cannot be read
-# is left alone.
-_instgrp_web_seed_line() {
-  local _key="$1"
-  local _stage="$2"
-  local _rc
-  case "${_stage}" in
-    ALL) ;;
-    HOSTED) [[ "${_hName}" =~ ".aegir.cc"($) ]] || return 1 ;;
-    *) return 1 ;;
-  esac
-  [ -f "${_barCnf}" ] || return 1
-  grep -q -E "^[[:space:]]*(export[[:space:]]+)?${_key}=" "${_barCnf}" 2> /dev/null
-  _rc=$?
-  [ "${_rc}" = "1" ] || return 1
-  [ -n "$(tail -c1 "${_barCnf}" 2> /dev/null)" ] && echo >> "${_barCnf}"
-  echo "${_key}=YES" >> "${_barCnf}"
-}
-
-# The web group's defaults. A pass writes _WEB_GROUP_ARM=YES into a cnf that
-# carries no _WEB_GROUP_ARM line, and _WEB_GROUP_PHASE_B=YES likewise on a
-# box that is armed. Only a missing line is written and only as YES, so an
-# operator's own line, NO included, always stays, and a box no stage has
-# reached yet gets no line at all. Staged by release: NO writes nothing,
-# HOSTED writes on the omega8.cc-hosted fleet, ALL on every box. Nothing is
-# written in this release. Kept local so no cnf line can set them; the arm's
-# stage stays NO wherever _instgrp_web_arm_stamp's _tiReleased is NO, and
-# phase B's never runs ahead of the arm's.
-_instgrp_web_arm_seed() {
-  local _tiSeedArm=NO
-  local _tiSeedPhaseB=NO
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _instgrp_web_arm_seed"
-  fi
-  if _instgrp_web_seed_line _WEB_GROUP_ARM "${_tiSeedArm}"; then
-    _WEB_GROUP_ARM=YES
-    _msg "INFO: The account web group is armed by default: _WEB_GROUP_ARM=YES written to ${_barCnf} (NO there opts this box out)"
-  fi
-  if [ "${_WEB_GROUP_ARM}" = "YES" ] \
-    && _instgrp_web_seed_line _WEB_GROUP_PHASE_B "${_tiSeedPhaseB}"; then
-    _WEB_GROUP_PHASE_B=YES
-    _msg "INFO: The account web group goes on to phase B by default: _WEB_GROUP_PHASE_B=YES written to ${_barCnf} (NO there stops at phase A)"
-  fi
-}
-
-# The database broker's default, written the way the account web group's is
-# (_instgrp_web_seed_line): a pass writes _DB_BROKER_ARM=YES into a cnf that
-# carries no such line, so an operator's own line, NO included, always stays,
-# and a box no stage has reached yet gets no line at all. Staged by release:
-# NO writes nothing, HOSTED writes on the omega8.cc-hosted fleet, ALL on
-# every box. Nothing is written in this release. Kept local so no cnf line
-# can set it; it stays NO wherever the broker's own release switch
-# (_TI_RELEASED in boa-dbctl) is NO.
-_db_broker_arm_seed() {
-  local _dbSeedArm=NO
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _db_broker_arm_seed"
-  fi
-  if _instgrp_web_seed_line _DB_BROKER_ARM "${_dbSeedArm}"; then
-    _DB_BROKER_ARM=YES
-    _msg "INFO: The database broker is armed by default: _DB_BROKER_ARM=YES written to ${_barCnf} (NO there opts this box out)"
-  fi
-}
-
 # The web group's arm (instgrp webconvert) takes no account's first
 # conversion without this stamp. Written at the tail of every barracuda pass
 # while _WEB_GROUP_ARM=YES, removed otherwise, so the setting alone arms and
@@ -14267,95 +14691,6 @@ _if_install_ftpd() {
       fi
       cd /var/opt
       touch ${_pthLog}/pure-ftpd-build-${_PURE_FTPD_VRN}-${_xSrl}-${_X_VERSION}.log
-    fi
-  fi
-}
-
-_newrelic_check_fix() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _newrelic_check_fix"
-  fi
-  _NR_FORCE_REINSTALL=NO
-  _NOW_NR_V=""
-  _NRS_TEST="$(which newrelic-daemon)"
-  if [ ! -z "${_NRS_TEST}" ]; then
-    _NOW_NR_V=$(newrelic-daemon --version 2>&1 \
-      | tr -d "\n" \
-      | cut -d" " -f5 \
-      | awk '{ print $1}' \
-      | cut -d"-" -f1 \
-      | awk '{ print $1}' 2>&1)
-  fi
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    if [ ! -z "${_NOW_NR_V}" ]; then
-      _msg "INFO: New Relic installed: ${_NOW_NR_V} target: ${_NEW_RELIC_VRN}"
-    else
-      _msg "INFO: New Relic not installed, target: ${_NEW_RELIC_VRN}"
-    fi
-  fi
-  if [ ! -z "${_NOW_NR_V}" ]; then
-    if [ "${_NOW_NR_V}" != "${_NEW_RELIC_VRN}" ]; then
-      _NR_FORCE_REINSTALL=YES
-    fi
-  else
-    _NR_FORCE_REINSTALL=YES
-  fi
-  if [ "${_UP_NRC}" = "YES" ] \
-    || [ "${_NR_FORCE_REINSTALL}" = "YES" ] \
-    || [ -e /root/.force.newrelic.update.cnf ]; then
-    _newrelic_update
-  fi
-  _NEWRELIC_APP_CFG="/etc/newrelic/newrelic.cfg"
-  if [ -e "${_NEWRELIC_APP_CFG}" ]; then
-    _NEWRELIC_KEY_TEST=$(grep "REPLACE_WITH_REAL_KEY" ${_NEWRELIC_APP_CFG} 2>&1)
-    if [[ "${_NEWRELIC_KEY_TEST}" =~ "REPLACE_WITH_REAL_KEY" ]] \
-      && [ ! -z "${_NEWRELIC_KEY}" ]; then
-      sed -i "s/REPLACE_WITH_REAL_KEY/${_NEWRELIC_KEY}/g" \
-        ${_NEWRELIC_APP_CFG} &> /dev/null
-      wait
-    fi
-    sed -i "s/^loglevel=.*/loglevel=error/g" ${_NEWRELIC_APP_CFG} &> /dev/null
-    wait
-    _mrun "service newrelic-daemon restart"
-  else
-    if [ -e "/etc/init.d/newrelic-daemon" ] \
-      || [ -e "/etc/init.d/newrelic-sysmond" ]; then
-      _mrun "service newrelic-daemon stop"
-      _mrun "update-rc.d -f newrelic-daemon remove"
-      _mrun "service newrelic-sysmond stop"
-      _mrun "update-rc.d -f newrelic-sysmond remove"
-      _mrun "${_RMAPP} newrelic-php5 \
-        newrelic-php5-common \
-        newrelic-daemon \
-        newrelic-sysmond"
-      mv -f /etc/newrelic \
-        ${_vBs}/nr/etc-newrelic-pre-${_xSrl}-${_X_VERSION}-${_NOW} &> /dev/null
-      rm -f /etc/init.d/newrelic-sysmond
-      rm -f /etc/init.d/newrelic-daemon
-      killall -9 newrelic-daemon &> /dev/null
-      killall -9 nrsysmond &> /dev/null
-    fi
-  fi
-  _NEWRELIC_SYS_CFG="/etc/newrelic/nrsysmond.cfg"
-  if [ -e "${_NEWRELIC_SYS_CFG}" ]; then
-    _NEWRELIC_KEY_TEST=$(grep "REPLACE_WITH_REAL_KEY" ${_NEWRELIC_SYS_CFG} 2>&1)
-    if [[ "${_NEWRELIC_KEY_TEST}" =~ "REPLACE_WITH_REAL_KEY" ]] \
-      && [ ! -z "${_NEWRELIC_KEY}" ]; then
-      sed -i "s/REPLACE_WITH_REAL_KEY/${_NEWRELIC_KEY}/g" \
-        ${_NEWRELIC_SYS_CFG} &> /dev/null
-      wait
-    fi
-    sed -i "s/^loglevel=.*/loglevel=error/g" \
-      ${_NEWRELIC_SYS_CFG} &> /dev/null
-    wait
-    sed -i "s/.*pidfile=.*/pidfile=\/var\/run\/nrsysmond.pid/g" \
-      ${_NEWRELIC_SYS_CFG} &> /dev/null
-    wait
-    if [ "${_ENABLE_NEWRELIC_SYSMOND}" = "YES" ] \
-      || [ -e "/etc/boa/.enable.newrelic.sysmond.cnf" ]; then
-      _mrun "service newrelic-sysmond restart"
-    else
-      _mrun "service newrelic-sysmond stop"
     fi
   fi
 }
@@ -15300,89 +15635,4 @@ _apticron_update() {
       wait
     sed -i "s/barracuda up-${_tRee}.*/barracuda up-${_barUpv} system/g" /usr/sbin/apticron
   fi
-}
-
-_rsyslog_config_update() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _rsyslog_config_update"
-  fi
-  # Never move the live config away before its replacement is known to be
-  # here: a pass whose build tree lacked the template (a concurrent pass had
-  # purged /opt/tmp/boa under it) moved /etc/rsyslog.conf aside, failed the
-  # copy and left the box without a syslog -- and because this block only
-  # acted when the live file existed, every later pass skipped it, so the
-  # box stayed blind for days while the watchdog claimed a restart each
-  # minute (io001, 2026-09-07). Install only from a present template, and a
-  # MISSING live file is installed too, never skipped.
-  if [ -x "/etc/init.d/rsyslog" ] \
-    && [ -s "${_locCnf}/var/rsyslog.conf" ]; then
-    if [ -e "/etc/rsyslog.conf" ]; then
-      mv -f /etc/rsyslog.conf \
-        /var/backups/.etc.rsyslog.conf-pre-${_xSrl}-${_X_VERSION}-${_NOW} &> /dev/null
-    fi
-    cp -af ${_locCnf}/var/rsyslog.conf /etc/rsyslog.conf
-    # The rules keep a line tagged mysqld from any sender but root and the
-    # server's own user out of the logs barracuda's SQL gate reads; with no
-    # mysql user yet only root's pass, as the server writes nothing then.
-    _rsyslogMyUid="$(id -u mysql 2>/dev/null)"
-    [[ "${_rsyslogMyUid}" =~ ^[0-9]+$ ]] || _rsyslogMyUid=0
-    sed -i "s/@MYSQL_UID@/${_rsyslogMyUid}/g" /etc/rsyslog.conf
-    # postfix's package adds a second socket in its chroot with the legacy
-    # $AddUnixListenSocket, which cannot carry the sender's uid; declared as
-    # an input it carries it as /dev/log does, so the rules apply there too.
-    if [ -e "/etc/rsyslog.d/postfix.conf" ]; then
-      sed -i -E 's@^\$AddUnixListenSocket[[:space:]]+(/var/spool/postfix/dev/log)[[:space:]]*$@input(type="imuxsock" Socket="\1" Annotate="on" ParseTrusted="on")@' \
-        /etc/rsyslog.d/postfix.conf
-    fi
-    [ -s "${_locCnf}/var/mysql-notices.conf" ] \
-      && cp -af ${_locCnf}/var/mysql-notices.conf /etc/rsyslog.d/mysql-notices.conf
-    [ -s "${_locCnf}/var/logrotate.d.rsyslog.conf" ] \
-      && cp -af ${_locCnf}/var/logrotate.d.rsyslog.conf /etc/logrotate.d/rsyslog
-    touch /var/log/mysql-notices.log
-    chmod 640 /var/log/mysql-notices.log
-    chown root:adm /var/log/mysql-notices.log
-    _mrun "service rsyslog restart"
-  elif [ -x "/etc/init.d/rsyslog" ] && [ ! -e "/etc/rsyslog.conf" ]; then
-    # no template in this tree and no live config: say so, do not destroy
-    echo "rsyslog: no template at ${_locCnf}/var/rsyslog.conf and no /etc/rsyslog.conf; left for the next pass"
-  fi
-}
-
-_complete() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _complete"
-  fi
-  _fix_lfd_whitelist
-  _fix_lfd_uidignore
-  _fix_cnf_postfix
-  _re_set_default_php_cli
-  if [ -d "/data/u" ]; then
-    _composer_install_upgrade
-  fi
-  if [ "${_STATUS}" != "UPGRADE" ]; then
-    _STRICT_BIN_PERMISSIONS=NO
-  fi
-  if [ "${_STRICT_BIN_PERMISSIONS}" = "YES" ]; then
-    usermod -aG users _apt &> /dev/null
-    usermod -aG users aegir &> /dev/null
-    usermod -aG users bin &> /dev/null
-    usermod -aG users daemon &> /dev/null
-    usermod -aG users man &> /dev/null
-    usermod -aG users mysql &> /dev/null
-    usermod -aG users nobody &> /dev/null
-    usermod -aG users root &> /dev/null
-    usermod -aG users sync &> /dev/null
-    usermod -aG users sys &> /dev/null
-    if [ -x "/bin/dash" ] || [ -x "/usr/bin/dash" ]; then
-      _symlink_to_dash
-      _switch_to_dash
-    elif [ -x "/bin/bash" ] || [ -x "/usr/bin/bash" ]; then
-      _symlink_to_bash
-      _switch_to_bash
-    fi
-    _strict_bin_permissions
-    rm -f /etc/apt/apt.conf.d/00sandboxtmp
-    rm -f /etc/apt/apt.conf.d/00temp
-  fi
-  _finale
 }
