@@ -98,12 +98,18 @@
       the same way. The smallest tier's PHP budgets are at least 256 MB, and
       memorytuner sizes on the same basis.
 
-    * A finalized proxy (a box xtrim finalized) keeps its relay through a
-      high-load pause: the pause stops PHP-FPM only and keeps nginx, all
-      such a box serves, and the nginx watchdog's heals run there while the
-      pause holds. On a one-CPU proxy the pause had stopped nginx twice in
-      the minutes after a boot, so every name still pointing at the old
-      server answered nothing until the load fell.
+    * A finalized proxy (a box xtrim finalized) pauses nothing under high
+      load: nginx, the relay that is all such a box serves, and the one
+      PHP-FPM its old control panels keep both stay up, the incident log
+      says "Nothing paused: finalized proxy", no alert is mailed for it,
+      and the nginx watchdog's heals run there while the load holds. On a
+      one-CPU proxy the pause had stopped nginx twice in the minutes after
+      a boot, so every name still pointing at the old server answered
+      nothing until the load fell, and then stopped PHP-FPM four times in
+      a morning, each a downtime of the panel page outside monitoring
+      watches. The load there is the box's own work, never the relayed
+      traffic. At the critical level long-running php, wget and curl jobs
+      are still ended, and hosted servers pause as before.
 
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
