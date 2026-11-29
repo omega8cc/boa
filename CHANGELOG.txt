@@ -1,34 +1,569 @@
 ###
-### In development - changes since BOA-5.88.888
+### In development - changes since BOA-5.88.899
 ###
+
+@=> New Features
+
+    * Build newer version, and the build an Upgrade or Upgrade all sites
+      makes first, can build a platform the control panel built from a
+      published package again from its own composer.lock for the account's
+      main login: its permission, build platform_successor from lock, is
+      granted to the main login roles (admin, aegir account manager), not
+      to the client, site operator or platform manager roles.
+
+    * A Composer project an account built in its shell and added to the
+      panel by its path can be built again from its own composer.lock by
+      Build newer version, or by the build an Upgrade makes first, with
+      every step run as the account's shell login and never as its backend
+      user: BOA's new /opt/local/bin/boa-ftp-build, which the backend user
+      may start as that login through one sudo line per account. Off until
+      armed: BOA writes those lines only while /root/.allow.shell.build.cnf
+      is there, and no role of an account's logins holds the permission
+      "build shell-built platform_successor".
+
+@=> Improvements
+
+    * A build from a platform's own composer.lock gives the fingerprint of
+      its two files to the control panel in its own result, never in the
+      task's log, which the steps it starts write into too.
 
 @=> Important Fixes
 
-    * A Backup or Clone of a Drupal or Backdrop site no longer fails on a file
-      or folder that a shell user of the account made closed (0600, 0700) in
-      the site's files or private store, and a renaming Migrate copies the
-      stores with one in them, private/temp included. The step that opens
-      what the web server wrote closed before every archive now reads the
-      account's shell users as well: group read for the account's own
-      groups, and nothing else.
+    * Ægir Provision: Delete Platform works on a Composer build cut off in
+      its install, whose docroot has autoload.php and core but not yet the
+      autoloader that file requires. The Delete's search for sites
+      bootstrapped such a root and ended on the missing file, so the task
+      failed and the record and the folder stayed. Such a root now holds no
+      codebase: only the record goes, and the disk stays as it is.
+
+    * A moved account's own off-site backups stop on its old server once
+      xtrim has shrunk the account there: the backup schedule leaves its
+      entries out with a comment line saying so, and multiback backup
+      refuses them. Until then they ran into the old buckets every cycle,
+      on the emptied copy too. The backups made so far stay there, and the
+      completion notice of a move tells the client so.
+
+    * A finalized proxy (/root/.proxy.cnf) takes no off-site backup any
+      more, as it takes no database backup: multiback, backboa and
+      duobackboa refuse their backup verb there in one line, and the backup
+      schedule lists no entry. Their restores, lists and other verbs still
+      run, so the buckets the old server wrote can still be read; mybackup
+      takes no account's restore there, as on a mirror, since every account
+      lives on the server it moved to. Until now the server's own daily and
+      interval backups went on there every day.
+
+    * xtrim finalize: the PHP-FPM masters it stands down on an old server
+      kept as a relay stay down. A panel-only account keeps a pool in every
+      PHP version, so BOA's PHP watchdog started each of them again and,
+      finding no www socket, restarted it every minute or two. Finalize now
+      names those versions in /root/.proxy.cnf, the watchdog never starts
+      them on a relay, a master kept for a local panel keeps its www pool,
+      and running finalize again heals a server finalized earlier.
+
+    * Memory tuning: a _RESERVED_RAM in /root/.barracuda.cnf that leaves BOA
+      less than a quarter of the RAM or 4096 MB, whichever is less, as one
+      kept from a bigger plan does once the server is resized, is no longer
+      used. A barracuda pass wrote a negative opcache size into every
+      php.ini there, so no PHP-FPM version started, and set MySQL's buffer
+      pool to 64M. The pass now reserves its own quarter, as with 0, and
+      says so in an ALRT line; a value that is not a number of MB is read
+      the same way. The smallest tier's PHP budgets are at least 256 MB, and
+      memorytuner sizes on the same basis.
+
+    * A finalized proxy (a box xtrim finalized) keeps its relay through a
+      high-load pause: the pause stops PHP-FPM only and keeps nginx, all
+      such a box serves, and the nginx watchdog's heals run there while the
+      pause holds. On a one-CPU proxy the pause had stopped nginx twice in
+      the minutes after a boot, so every name still pointing at the old
+      server answered nothing until the load fell.
+
+###
+### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
+### Date: Sat 28 Nov 2026 01:22:48 CET in Warsaw
+### Enjoy upgrades that build themselves
+### 217 commits since BOA-5.88.888
+###
+
+@=> Centaur Edition
+
+  A centaur is two natures in one body, and so is this release's headline.
+  The Dragon gave the control panel an Upgrade task that moves a Drupal 10
+  or later site onto a newer platform and keeps the way back; the newer
+  platform itself still had to be built by hand. Now the panel builds it:
+  Build newer version makes a Composer platform again at a newer release and
+  keeps the result only when it is a newer version of the same codebase, and
+  an Upgrade, or Upgrade all sites, can build first and move the sites in
+  the same task. A nightly report, off until switched on, says which sites
+  run a Drupal release past its security support and which have an Upgrade
+  ready. Around it, Drupal 7, Pressflow 6, Grav and Adminer take security
+  releases, an outgoing mail relay can take a login, an account on a remote
+  database server gets a login of its own, and PHP-FPM serves a cached page
+  with about a fifth less CPU on a test server.
+
+@=> New Features
+
+    * The Upgrade of a Drupal 10 or later site can build a newer version of
+      the site's platform first, as Build newer version does, and then move
+      the site in the same task: nothing of the site is copied or moved
+      before the build is kept and the site is judged ready for it, and a
+      kept build stays as a platform whether or not the site moved.
+
+    * Upgrade all sites can build a newer version of the platform first
+      too: once the build is kept it upgrades every ready site onto it, one
+      at a time and each as its own Upgrade, and a build that is not kept
+      queues nothing.
+
+    * A new platform task, Build newer version, builds a Composer platform
+      the control panel made again from its own recipe, at another version
+      of its package or another Git branch or tag, and one built from
+      Drupal's own project template also at the newest patch or minor
+      release of its Drupal or the next major; the new platform is kept for
+      the sites' Upgrade only when it is a newer version of the same
+      codebase, and deleted otherwise.
+
+    * Build newer version, Upgrade all sites and the Upgrade's choice to
+      build first (its own permission, build drupal_upgrade target) are
+      granted to the account's main login roles (admin, aegir account
+      manager), as Upgrade and Go back are, not to the client, site operator
+      or platform manager roles; a build also needs create platform, which
+      of those two roles admin alone holds.
+
+    * Shipped switched off: Build newer version, and the build an Upgrade or
+      Upgrade all sites makes first, can build a platform the control panel
+      built from a published package again from its own composer.json and
+      composer.lock (core only, its modules and themes only, or both, by
+      patch or minor releases, never across a major one, and if asked only
+      what fixes a security advisory), while those two files are the ones
+      the panel's build left, which it records for platforms built from this
+      release on; its permission, build platform_successor from lock, goes
+      to none of the roles BOA gives an account's logins, so only the
+      panel's own uid 1 is offered it.
+
+    * A nightly upgrade report for Drupal 10 and later sites, switched off
+      by default: _UPGRADE_DIGEST=YES in /root/.barracuda.cnf mails the
+      server admin, when it changed, which sites run a Drupal release that
+      no longer gets security fixes and which have an Upgrade ready.
+
+    * _UPGRADE_CLIENT_NOTIFY=YES mails an account's client once for each
+      site whose Drupal release stops getting security fixes; like
+      _UPGRADE_DIGEST it is set for every account in /root/.barracuda.cnf,
+      or for one in /root/.<user>.octopus.cnf.
+
+    * An outgoing mail relay that wants a login, such as Amazon SES, is a
+      setting now: _SMTP_RELAY_USER and _SMTP_RELAY_PASS beside
+      _SMTP_RELAY_HOST in /root/.barracuda.cnf, applied by every barracuda
+      upgrade, the login sent only over TLS (port 465 included) and kept in
+      a file only root reads. A relay login set up by hand in Postfix is
+      left alone.
+
+    * _SMTP_RELAY_SITES=YES in /root/.barracuda.cnf keeps the relay named in
+      _SMTP_RELAY_HOST where local sendmail is allowed for hosted sites
+      (_ALLOW_SENDMAIL=YES), so the sites' mail goes through the relay too;
+      without it such a server still delivers directly and every upgrade
+      clears the relay, as before.
+
+    * A new account in REMOTE DB SERVER MODE gets a login of its own on the
+      database server at its install, where root on the web head can manage
+      users there, so the database server's root password never enters the
+      account's files; where root cannot, it keeps the shared aegir_root
+      login and the install says so.
+
+    * syncpass remote <account> plan|apply|revert|status switches an
+      existing account in REMOTE DB SERVER MODE from the shared aegir_root
+      login to a login of its own, proven before anything takes it and put
+      back whole when a step fails; xoct, xcopy and xmass refuse a switched
+      account until syncpass remote <account> revert.
+
+@=> Security
+
+    * Drupal 7 core 7.108.2 (D7ES) for the panel and the Drupal 7 platforms:
+      its session handler is ready for PHP 8.6, and on PHP 7.0 and later,
+      under strict mode, a session cookie that names no stored session gets
+      a new ID.
+
+    * Pressflow 6 core 6.60.5 for the Drupal 6 platforms: every new session
+      ID is 32 random hexadecimal characters, where a session started by a
+      request that carried no session cookie, a login among them, took an ID
+      made from the time of the request.
+
+    * New platforms are built on Drupal 10.6.23, 11.3.23 and 11.4.14,
+      upstream's security releases of 25 November 2026.
+
+    * New Grav platforms are built on Grav 2.2.35, with Grav's security
+      fixes of 24 November; after the next Octopus upgrade the Upgrade Grav
+      task brings an existing site to it.
+
+    * Adminer 6.3.1, and a server that has an older one gets it within
+      minutes, without an upgrade: the files are replaced in place with
+      their owner and mode kept, while a newer Adminer an admin put there,
+      or an index.php that is not a plain Adminer, is left alone.
+
+    * The Drupal 7 module Adminer leaves the shared modules at the next
+      Octopus upgrade: it carried an old Adminer of its own, and its login
+      ended the Drupal session on current PHP, so it opened no database. A
+      site that has it enabled keeps working, and disabling and uninstalling
+      it before that upgrade leaves no record of it in the site.
+
+    * An account's Drush 9+ alias store (~/.drush/sites) is its backend
+      user's alone, the folder 0700 and each yml alias 0600 on every pass of
+      the limited shell worker: the account's shell login could read the yml
+      copy of a server alias, which holds the database password its drushrc
+      alias keeps from that login.
+
+    * websh reads a redirection as dash does wherever it stands (in front of
+      the command, behind a wrapper or glued to a word), so the words around
+      it are always judged by the Drush and PHP rules.
+
+    * websh reads the words in front of a Drush or dr runner after the
+      shell's expansions, as it reads those up to the command word.
+
+    * The limited shell logs a refused line that holds a byte which is no
+      part of a letter, written as \xNN, where a UTF-8 locale kept such a
+      line out of its log and out of the Shell Escape Alert; typing such a
+      byte no longer ends a session whose locale is en_US.UTF-8.
+
+    * The Shell Escape Alert and the incident mails of the system and
+      autosync monitors go out whatever bytes their lines hold, with a byte
+      that is not UTF-8, or a control character, shown as \xNN.
+
+    * The install and upgrade reports under /var/backups/reports are root's
+      alone, and a mailed report, like a new account's debug install log,
+      masks the database password Drush prints in debug mode.
+
+    * A new install in REMOTE DB SERVER MODE needs the database server's
+      root password in /root/.my.pass.txt and stops without it, since there
+      is no default any more, for a remote Valkey server neither; an
+      existing setup still on the old default is told so once in each
+      barracuda or octopus run.
+
+    * In REMOTE DB SERVER MODE an account's own password files no longer
+      keep the database server's root password: its next upgrade gives them
+      a random one and says so once, and an install holds it there only
+      while the control panel is installed.
+
+    * In REMOTE DB SERVER MODE an upgrade and syncpass no longer drop and
+      make again the logins of an account's name on the database server,
+      which nothing uses, nor change a panel record or a server alias found
+      by the account's name alone.
+
+    * An upgrade of an account in the server's own name database mode
+      (_THIS_DB_HOST=FQDN) removes old backups of its password file that
+      hold the root password, and says how many.
+
+    * The marker of an unfinished platform build is written as a new file
+      and renamed into place, never through a link standing at its name.
+
+@=> Improvements
+
+    * An account's PHP-FPM pools list the directories PHP may read in the
+      order requests use them, the same directories as before: PHP walks a
+      file's whole path once for each entry it tries, and on a test server
+      the new order took about a fifth off the CPU time of a page Drupal's
+      page cache answers and of the control panel's pages.
+
+    * An account's PHP-FPM pools follow a changed pool template on the
+      worker's next pass, as the control panel's pool does, where a template
+      change published between two releases reached them only with the next
+      release or a change of the account's PHP version.
+
+    * A platform's drupal_upgrade_modes line governs every build made from
+      it: Build newer version offers only what the line admits, a finished
+      build the line refuses is not kept, and a kept build gets the line in
+      its own boa_platform_control.ini.
+
+    * The Upgrade no longer refuses a newer platform that brings a security
+      advisory the site's platform does not have: its plan, its result line
+      and Build newer version's result name the advisory, while a
+      drupal_upgrade_modes list that asks for security fixes still refuses
+      such a move.
+
+    * A platform the control panel builds from a Git repository on an SSH
+      server the account has not used before stores that server's key at its
+      first contact and refuses the server later if its key has changed,
+      where the build stopped with "Host key verification failed" until the
+      host added the server by hand.
+
+    * A platform the control panel builds with Composer stops a build step
+      after 45 minutes, as it stops one silent for five, with everything the
+      step started, and removes what it made; the Drush a first Verify adds
+      to such a codebase has the same limit.
+
+    * A Verify or a Delete of a platform while a build of it still runs
+      changes nothing and says so.
+
+    * boa cleanup takes an Octopus account whose install never finished
+      (marked log/CANCELLED with no log/cores.txt, serving no site but its
+      own panel): detect lists it and purge removes it as any other account,
+      so a new install of the name is possible again.
+
+    * boa cleanup purge removes the account's own sudo lines from
+      /etc/sudoers and /etc/sudoers.d, each changed file checked by
+      visudo first.
+
+    * An octopus upgrade no longer waits 50 seconds in part A for a queue
+      run that cannot start while the upgrade holds the account's queue runners.
+
+@=> Changes and Upgrades
+
+    * Nginx 1.31.10.
+    * Composer 2.11.3.
+
+    * lshell 0.11.19, with the two changes named under Security and
+      Important Fixes.
+
+    * Ten of the catalogue's distributions are rebuilt on the new cores,
+      Drupal CMS 2.2.10, farmOS 4.0.13, OpenCulturas 3.1.10, OpenFed
+      13.6.11, Thunder 8.4.7 and Varbase 11.0.0 among them.
+
+    * The Drupal 12 platform, built where a platform list names DT0, is
+      12.0.0-rc1, which carries the core security fixes of 18 and 25
+      November that the beta lacked.
+
+    * The CiviCRM platforms for Drupal 11 and for Backdrop are built on
+      CiviCRM 6.20.2.
+
+    * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.7.
+
+    * The REMOTE DB SERVER MODE notes in the barracuda.cnf and octopus.cnf
+      templates say which database users to create on the remote server and
+      what root allowed from the web head is for, in place of a control file
+      no code ever read.
+
+@=> Important Fixes
+
+    * A Delete, Migrate, Restore or forced reinstall keeps a database, and
+      its login, that another site names as its own, and ends with a warning
+      that says which site: a copy whose making was cut off before it had
+      settings of its own was listed as a site by the next Verify of its
+      platform, and deleting it dropped the database of the live site it was
+      copied from.
+
+    * A step of an Upgrade, a Go back or a Build newer version is never run
+      on its own once its run's task runner is lost, and ends with "Not run:
+      this row is a step of task N": the queue ran such a row after the run
+      was marked failed, so a site could be moved onto the new platform with
+      none of the run's checks, and its way-back copy then removed.
+
+    * A task run from inside a running task (the Verify a Clone or a Migrate
+      runs, a step of an Upgrade) reads its parent's runner lock record from
+      the panel's variable table, where a cached earlier record could make
+      it miss its own parent, wait 30 seconds and be refused as busy,
+      failing the task that ran it.
+
+    * A Backup or Clone of a Drupal or Backdrop site no longer fails on a
+      file or folder that a shell user of the account made closed (0600,
+      0700) in the site's files or private store, and a renaming Migrate
+      copies the stores with one in them: the step that opens what the web
+      server wrote closed now reads the account's shell users as well, with
+      group read for the account's own groups and nothing else.
+
+    * The install of an Octopus account, and of the master's control panel,
+      fails when the panel's install (hostmaster-install) was killed or
+      stopped early on an error, where it judged the panel by a settings.php
+      that exists a few seconds into that install and went on with a
+      half-made panel.
+
+    * A /root/.barracuda.cnf made before the install, with a line or two in
+      it as the documentation asks, is completed with the install's own
+      settings and your own lines are kept: it was left without the e-mail
+      address, the hostname and others, so every later barracuda pass ended
+      with errors.
+
+    * The command of an install that stops before its Ægir Master stays in
+      /root/.boa.install.command.cnf, so boa says how to go on and barracuda
+      up-* system can, where autoinit moved it away as soon as the install
+      it had launched returned.
+
+    * The Upgrade, Upgrade all sites and the Drupal updates line of a site
+      on one of core's own install profiles (Standard, Minimal) no longer
+      take a distribution or another project's platform of the account for a
+      newer version of the site's codebase: the two codebases' locks tell
+      them apart, and with no newer platform the line no longer says up to date.
+
+    * The Upgrade no longer offers a pre-release of Drupal core (an alpha,
+      beta, rc or development version) to a site on a finished release: the
+      platform is shown as not ready with the reason, and a site already on
+      a pre-release goes on to newer ones as before.
+
+    * A control panel upgraded to BOA-5.88.888 took the two Upgrade fixes
+      above between the releases, without another upgrade: BOA.sh.txt put
+      the two files into its hosting_tasks_extra where they were exactly the
+      pair that release laid down, and
+      /var/log/boa/panel-upgrade-targets.log says so.
+
+    * The Upgrade and Upgrade all sites dialogs no longer call a site Ready
+      whose upgrade would be refused over what an earlier one left (a copy
+      from a run cut off in its move, one the next run cannot remove, or a
+      folder of the site on the new platform): the site's page and the
+      dialogs say Not ready with the reason, and Upgrade all sites leaves
+      the site out.
+
+    * A platform set to another command line PHP than its account's cli.info
+      (a line in cli-per-platform.info, or a phpNN.info marker) no longer
+      fails the Verify an octopus upgrade queues for it: during the upgrade
+      the panel leaves such tasks queued, with those of the sites on that
+      platform and those moving a site onto it, and starts them when it ends.
 
     * A platform Verify reads a module's update hooks through the files its
       install file includes, ten levels down, and only under the module's
-      own name; a distribution that keeps its hooks there (Varbase) had
+      own name: a distribution that keeps its hooks there (Varbase) had
       every such module recorded as unknown, so a downgrade went unseen.
 
     * The Drupal 7 and Backdrop platform scans follow those cores' own
       listings: a copy made for another core takes no other copy's place,
       and nothing inside Backdrop's css, js or templates folders is listed.
 
-    * The panel reads a platform's install profiles and their languages
-      from the platform's own records alone, on the site form and in
-      Install, Import, Migrate and Clone tasks.
+    * The panel reads a platform's install profiles and their languages from
+      the platform's own records alone, on the site form and in Install,
+      Import, Migrate and Clone tasks.
+
+    * The Packages page of a site or a platform, and the version the panel
+      shows for a Grav site, no longer take package rows of another record
+      that carries the same number.
+
+    * Lock and Unlock work on a Composer platform added with an empty
+      Docroot field, which the panel records at its project folder: they
+      load the code in web/ (or docroot/, html/) below it, as Verify does,
+      where they stopped with "A codebase was not found".
+
+    * A Migrate onto such a platform records the moved site's own database
+      at once, where the panel named the source site's database until a
+      later Verify.
+
+    * The Drush a Composer platform's first Verify adds is resolved on the
+      PHP the platform's tasks run on, a cli-per-platform.info line for its
+      folder included.
+
+    * A Delete of a platform whose Composer build was cut off clears that
+      build's marker, so a new build under the same name is no longer
+      refused as if the old one still ran.
+
+    * A platform's failed Composer build quotes Composer's last lines
+      unwrapped: with no terminal Composer wrapped them at 80 columns, and
+      the line naming the cause, such as a plugin the project's
+      allow-plugins does not list, fell out of the five lines the Verify shows.
+
+    * The Upgrade dialog numbers its steps and Go back's dialog bullets its
+      points, which the panel's theme had taken away.
+
+    * Go back names the copy it puts back by the time its Upgrade gave that
+      copy, where it read the Upgrade task's start, which can fall in the
+      minute before.
+
+    * vdrush @alias updb runs on a Drupal 10 or newer codebase again after a
+      Composer run that installed drush/drush put vendor/bin/drush back:
+      Drush starts its update check through that script, which the shell
+      refused, so updb stopped at "Exit Code: 1" in SiteProcess.php.
+
+    * A Drush command the shell refuses for an account ends with exit 1 when
+      Drush itself or other PHP code started it as a child, so the parent
+      stops at the refusal instead of reading it as the child's output and
+      going on; a refused line typed in the shell still ends with exit 0.
+
+    * A script an account runs through sh is still refused, and now says so
+      on one line naming it, where it ended with exit 1 and nothing shown.
+
+    * A codebase's own Drush named by a relative or ~ path runs from the
+      folder the line runs in (behind a cd DIR && it is read from DIR),
+      where it was read from the shell's own folder and could start the
+      Drush of another codebase, or none. One whose folder does not exist is
+      refused with exit 1 and a line naming it.
+
+    * dr in a shell account finds its site when the value of --url comes
+      from a variable, or the folder of a cd in front of it comes from one
+      or stands in quotes: a Composer script or a git alias that named the
+      site as --url=$URL started dr with no site.
+
+    * A Drush or dr line that gives an option from a variable of the
+      option's own name (--uri=$uri) runs, where websh took --uri= for an
+      assignment to uri and refused the line.
+
+    * The limited shell's history in a .lsh script, or in a single command
+      run over an SSH terminal, lists the login's history file again instead
+      of emptying it, and a history file the login cannot read is left as it is.
+
+    * Pressflow 6 on PHP 8.0 and later: a logout, and any page opened with
+      an expired session cookie, no longer ends in an error 500, and five
+      more core files drop the parameter forms PHP 9 removes (core 6.60.5).
+
+    * A database server added in a control panel keeps its own login when an
+      upgrade, syncpass fix or a move renews the panel's own database
+      password: only the server the panel site keeps its databases on takes
+      it, where every server record and alias whose login had the instance's
+      name took it and was pointed at the local server.
+
+    * An Octopus pass of an account in REMOTE DB SERVER MODE no longer ends
+      with two ALRT lines where root on the web head may not manage users on
+      the database server: the sync of the panel's own database user sends
+      nothing there and says so once in a NOTE.
+
+    * barracuda and octopus stop on an empty /root/.my.pass.txt and compare
+      its whole value with the password in /root/.my.cnf, where an empty
+      file, or one holding only the beginning of that password, passed as
+      in sync.
+
+    * A first install in REMOTE DB SERVER MODE that stops because MySQL is
+      not running here keeps the operator's /root/.my.pass.txt, and one that
+      finds the file empty stops at once and says how the install is run again.
+
+    * Solr 9 and Solr 7 no longer stay down after a barracuda upgrade until
+      the Java monitor finds them: the upgrade started Solr while its killed
+      JVM was still exiting, which Solr's own start refuses, and now waits
+      until the killed process is gone.
+
+    * The service report of boa info, and of every upgrade's log, no longer
+      lists a Solr or Jetty service as not running while the server denies
+      it (_DENY_SOLR9, _DENY_SOLR7, _DENY_JETTY9, _DENY_JAVA or their marker
+      files), where a stopped daemon's PID file kept "solr9 is not running
+      (stale PID file)" there for good.
+
+    * A barracuda upgrade no longer ends "completed WITH ERRORS" on a server
+      where a package of the operator's own keeps elogind's PAM module
+      installed: the line "libpam-elogind left in place" is a WARN there,
+      and a removal apt cannot plan or carry out is still an alert.
 
     * A barracuda pass whose Master panel upgrade stopped before the panel
       moved ("FATAL ERROR: hostmaster-migrate exited") no longer closes that
-      step with "Ægir Master Instance upgrade completed"; it says the panel
+      step with "Ægir Master Instance upgrade completed": it says the panel
       was not upgraded and stays where it was.
+
+    * _SMTP_RELAY_HOST takes [host]:port, as a relay on port 587 or 465
+      needs, and one relay replaces another, where an upgrade wrote such a
+      relay into Postfix again beside the one already there. A bare host
+      that replaces a relay set by hand as [host]:port is named in two WARN
+      lines, since mail then leaves for port 25.
+
+    * BOA's mails go out as UTF-8 in any locale, cron's included, by one
+      line in /etc/s-nail.rc that BOA puts back unless the file sets
+      ttycharset itself: a mail with a letter outside ASCII, the report
+      mails of octopus and boa among them, was refused where the locale is
+      not UTF-8.
+
+    * A report mail whose log holds bytes that are not UTF-8 goes out
+      without them, and a notice or a report that could not be sent is no
+      longer called sent.
+
+    * The per-minute kill of a hung apt-get update no longer finds its own
+      process (#1954): on Devuan Daedalus, whose procps sometimes gives a
+      process that starts while ps reads the process table an age of
+      4123168608 seconds, it took itself for a hung run several times a day,
+      and cron mailed root a kill that failed.
+
+    * The kill of a hung apt-get update takes only apt-get and apt
+      themselves, with update among their words, and reads a run's age from
+      the kernel's start times: a shell wrapped around a run is no longer
+      killed, and options before update no longer hide one.
+
+    * Every check that judges a process by how long it has run reads the
+      kernel's start times, not ps (the stuck SQL helper and guest-fire
+      watchdogs, the stuck backup notice, the Solr restart after an option
+      change, the nginx start guard, the idle FPM reload among them): in an
+      LXC container that shows its own uptime a nightly backup that had just
+      started read as far past its limit, and a starting nginx as stuck.
+
+    * xmass names apt-get update when it fails while setting up Percona's
+      repository for xtrabackup, and runs it a second time first.
+
 
 ###
 ### Stable BOA-5.88.888 PRO/LTS - DRAGON EDITION

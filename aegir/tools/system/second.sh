@@ -400,15 +400,24 @@ _hold_services() {
   local _load_period="$3"
   touch /run/boa_second_auto_healing.pid
   sleep 3
-  # The pause ends when the nginx watchdog starts nginx again. With a
-  # configuration nginx -t rejects that start fails and every site would stay
-  # down after the pause, so the running nginx keeps serving and only PHP-FPM
-  # is paused. Tested the way a start loads it: configtest syncs the store's
-  # copies first.
-  local _ngx_keep="" _ngx_out
-  if [ -n "$(pgrep -x nginx)" ] && ! _ngx_out=$(service nginx configtest 2>&1); then
-    _ngx_keep=$(printf '%s\n' "${_ngx_out}" | grep -m1 -E '\[(emerg|alert|crit)\]' | cut -c1-300)
-    _ngx_keep="${_ngx_keep:-no reason given}"
+  # On a finalized proxy (xtrim's /root/.proxy.cnf) nginx is the relay, all
+  # the box still serves, and the load there is the box's own work, never the
+  # relayed traffic: stopping nginx relieves nothing and takes every name
+  # still pointing at the box down. Only PHP-FPM is paused there.
+  #
+  # Elsewhere the pause ends when the nginx watchdog starts nginx again. With
+  # a configuration nginx -t rejects that start fails and every site would
+  # stay down after the pause, so the running nginx keeps serving and only
+  # PHP-FPM is paused. Tested the way a start loads it: configtest syncs the
+  # store's copies first.
+  local _ngx_keep="" _ngx_subj="" _ngx_out
+  if [ -e "/root/.proxy.cnf" ]; then
+    _ngx_keep="finalized proxy"
+    _ngx_subj="Nginx kept: finalized proxy"
+  elif [ -n "$(pgrep -x nginx)" ] && ! _ngx_out=$(service nginx configtest 2>&1); then
+    _ngx_out=$(printf '%s\n' "${_ngx_out}" | grep -m1 -E '\[(emerg|alert|crit)\]' | cut -c1-300)
+    _ngx_keep="nginx -t fails (${_ngx_out:-no reason given})"
+    _ngx_subj="Nginx kept as nginx -t fails"
   fi
   [ -z "${_ngx_keep}" ] && service nginx stop
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
@@ -421,13 +430,17 @@ _hold_services() {
   [ -z "${_ngx_keep}" ] && killall nginx
   local _log_message
   _log_message="$(date) System Load ${_current_load}% (${_load_period}) - Web Server Paused"
-  [ -n "${_ngx_keep}" ] && _log_message="$(date) System Load ${_current_load}% (${_load_period}) - PHP-FPM Paused, Nginx kept: nginx -t fails (${_ngx_keep})"
+  [ -n "${_ngx_keep}" ] && _log_message="$(date) System Load ${_current_load}% (${_load_period}) - PHP-FPM Paused, Nginx kept: ${_ngx_keep}"
   echo "${_log_message}" >> ${_pthOml}
   local _subject="Web Services Paused - ${_load_period} Load ${_current_load}% exceeded Max Load Threshold ${_threshold}%"
-  [ -n "${_ngx_keep}" ] && _subject="PHP-FPM Paused, Nginx kept as nginx -t fails - ${_load_period} Load ${_current_load}% exceeded Max Load Threshold ${_threshold}%"
+  [ -n "${_ngx_keep}" ] && _subject="PHP-FPM Paused, ${_ngx_subj} - ${_load_period} Load ${_current_load}% exceeded Max Load Threshold ${_threshold}%"
   _incident_email_report "${_subject}" "ALERT"
   echo >> ${_pthOml}
-  echo "Action Taken: Web services paused due to high load."
+  if [ -n "${_ngx_keep}" ]; then
+    echo "Action Taken: PHP-FPM paused due to high load, Nginx kept: ${_ngx_keep}."
+  else
+    echo "Action Taken: Web services paused due to high load."
+  fi
   sleep 5
   [ -e "/run/boa_second_auto_healing.pid" ] && rm -f /run/boa_second_auto_healing.pid
 }
@@ -486,6 +499,37 @@ _acct_in_real_dir() {
 _conf_rename_here() {
   [ -f "./${1}" ] && [ ! -L "./${1}" ] || return 1
   mv -f -T -- "./${1}" "./${2}"
+}
+
+_spawn_detached() {
+  _cmd="exec $1"
+  if (( _SPAWN_STEP > 0 )); then
+    _cmd="sleep $(( _SPAWN_STEP / 10 )).$(( _SPAWN_STEP % 10 )); ${_cmd}"
+  fi
+  # The child gets no copy of this run's lock: a daemon a watchdog restarts
+  # would keep it, and after a kill -9 of this run the lock would stay held
+  # until that daemon restarts, so no later run could start.
+  [[ "${_LOCK_FD:-}" =~ ^[0-9]+$ ]] && _cmd="exec ${_LOCK_FD}>&-; ${_cmd}"
+  _SPAWN_STEP=$(( _SPAWN_STEP + 1 ))
+  if command -v nohup >/dev/null 2>&1; then
+    nohup bash -c "${_cmd}" >/dev/null 2>&1 &
+  elif command -v setsid >/dev/null 2>&1; then
+    setsid bash -c "${_cmd}" >/dev/null 2>&1 &
+  else
+    ( bash -c "${_cmd}" >/dev/null 2>&1 ) &
+  fi
+  # If interactive shell, drop it from the job table to mimic cron behavior
+  if [[ "$-" == *i* ]]; then disown; fi
+}
+
+# Save MySQL and process state as an incident starts, before this script stops
+# anything: a stall that held the database leaves no record of its own, and
+# the queries waiting on it are gone once PHP is killed. Detached, so no tier
+# waits on it; sqlsnap.sh keeps one set per cooldown.
+_incident_snapshot() {
+  [ -e "${_monPath}/sqlsnap.sh" ] || return 0
+  [ "${_INCIDENT_SNAPSHOT^^}" = "NO" ] && return 0
+  _spawn_detached "bash ${_monPath}/sqlsnap.sh $1 ${_pthOml}"
 }
 
 # Function to enable nginx high load configuration
@@ -555,37 +599,6 @@ _nginx_high_load_off() {
 # which delays any web request arriving then and inflates the kernel's load
 # average whenever its 5-second count lands in that instant.
 _SPAWN_STEP=0
-_spawn_detached() {
-  _cmd="exec $1"
-  if (( _SPAWN_STEP > 0 )); then
-    _cmd="sleep $(( _SPAWN_STEP / 10 )).$(( _SPAWN_STEP % 10 )); ${_cmd}"
-  fi
-  # The child gets no copy of this run's lock: a daemon a watchdog restarts
-  # would keep it, and after a kill -9 of this run the lock would stay held
-  # until that daemon restarts, so no later run could start.
-  [[ "${_LOCK_FD:-}" =~ ^[0-9]+$ ]] && _cmd="exec ${_LOCK_FD}>&-; ${_cmd}"
-  _SPAWN_STEP=$(( _SPAWN_STEP + 1 ))
-  if command -v nohup >/dev/null 2>&1; then
-    nohup bash -c "${_cmd}" >/dev/null 2>&1 &
-  elif command -v setsid >/dev/null 2>&1; then
-    setsid bash -c "${_cmd}" >/dev/null 2>&1 &
-  else
-    ( bash -c "${_cmd}" >/dev/null 2>&1 ) &
-  fi
-  # If interactive shell, drop it from the job table to mimic cron behavior
-  if [[ "$-" == *i* ]]; then disown; fi
-}
-
-# Save MySQL and process state as an incident starts, before this script stops
-# anything: a stall that held the database leaves no record of its own, and
-# the queries waiting on it are gone once PHP is killed. Detached, so no tier
-# waits on it; sqlsnap.sh keeps one set per cooldown.
-_incident_snapshot() {
-  [ -e "${_monPath}/sqlsnap.sh" ] || return 0
-  [ "${_INCIDENT_SNAPSHOT^^}" = "NO" ] && return 0
-  _spawn_detached "bash ${_monPath}/sqlsnap.sh $1 ${_pthOml}"
-}
-
 # Function to control processes
 _proc_control() {
   echo "Running process control..."

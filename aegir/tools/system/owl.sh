@@ -4,7 +4,7 @@ export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 export _tRee=pro
-export _xSrl=588888proT01
+export _xSrl=588899proT01
 
 _check_root() {
   if [ "$(id -u)" -eq 0 ]; then
@@ -513,6 +513,11 @@ _daily_action() {
   if command -v _acct_unswept_sweep > /dev/null 2>&1; then
     _acct_unswept_sweep
   fi
+  # Skew-guarded likewise: the site Upgrade's operator digest, from the
+  # reports the account passes above kept.
+  if command -v _upgrade_due_digest > /dev/null 2>&1; then
+    _upgrade_due_digest
+  fi
   _night_link_count
 }
 
@@ -707,7 +712,8 @@ if [ -e "/opt/tmp/barracuda-release.txt" ]; then
       echo "INFO: Version test result: OK"
     else
       sT="release available, upgrade now!"
-      cat <<EOF | s-nail -s "New ${_X_VERSION} ${sT}" ${_MY_OCTO_EMAIL}
+      _MAIL_SENT=NO
+      cat <<EOF | s-nail -s "New ${_X_VERSION} ${sT}" ${_MY_OCTO_EMAIL} && _MAIL_SENT=YES
 
  There is new ${_X_VERSION} release available!
 
@@ -721,7 +727,11 @@ if [ -e "/opt/tmp/barracuda-release.txt" ]; then
  This email has been sent by your BOA system release monitor
 
 EOF
-    echo "INFO: Update notice sent: OK"
+      if [ "${_MAIL_SENT}" = "YES" ]; then
+        echo "INFO: Update notice sent: OK"
+      else
+        echo "ALRT: Update notice could not be sent to ${_MY_OCTO_EMAIL}"
+      fi
     fi
   fi
 fi

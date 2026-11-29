@@ -656,41 +656,75 @@ _THIS_DB_HOST=localhost
 ### the special REMOTE DB SERVER MODE.
 ###
 ### This mode will work only if the remote DB
-### server has been already configured with
-### the same default dummy mysql root password
-### as your Ægir system you are about to
-### install, and if the mysql port 3306 is
-### already open for incoming and outgoing
-### TCP connections on all servers expected
-### to communicate in this mode.
+### server has been already configured, as
+### explained below, and if the mysql port
+### 3306 is already open for incoming and
+### outgoing TCP connections on all servers
+### expected to communicate in this mode.
 ###
 ### HINT: you may want to add WEB head (Ægir)
 ### IP as allowed on the DB head with standard
 ### command: 'csf -a 12.34.56.789 my web head'
 ###
-### Note that if the remote DB server defined
-### as hostname with a valid DNS entry will be
-### used, BOA will never change mysql root
-### password and also on initial install will
-### use this dummy password:
+### Before you install BOA in this mode, put
+### the mysql root password of that DB server
+### in this file:
 ###
-###   sCWL4tgEpyS5cLZITshxSTWRjhsUOeR6
+###   /root/.my.pass.txt
 ###
-### The same password will be used for the
-### Ægir special DB user 'aegir_root'.
+### BOA has no default for it and will stop
+### the install without this file. It will
+### set the same password for the mysql root
+### on the local DB server, and will create
+### /root/.my.cnf from it, so don't create
+### that other file on a new system.
 ###
-### Furthermore, BOA will not create separate
-### special DB users per Octopus instance
-### and all instances will use the same
-### 'aegir_root' DB user to manage databases
-### for hosted sites.
+### BOA will never change the mysql root
+### password on the remote DB server.
+###
+### The Ægir special DB user 'aegir_root' must
+### exist on the DB head, with the same
+### password, all privileges and the right to
+### grant them, and must be allowed to connect
+### from the WEB head. The Master instance,
+### and every Octopus instance without a DB
+### user of its own there, use it to manage
+### databases for hosted sites.
+###
+### Allow also 'root' to connect from the WEB
+### head, with the right to create users and
+### to grant them. Then the install of a new
+### Octopus instance creates a DB user of its
+### own on the DB head, for the address of the
+### WEB head, and this password never goes in
+### the files of that instance. Without it,
+### a new instance uses 'aegir_root', and its
+### install says so in an ALRT line.
+###
+### Each upgrade also uses 'root' there to
+### keep the DB user of every instance's
+### control panel to its own database.
+### Without it, that DB user is left as it
+### is, and the upgrade says so in a NOTE.
+###
+### An older instance gets a DB user of its
+### own with: syncpass remote oN apply
+###
+### An instance with a DB user of its own can
+### not be moved by xoct, xcopy or xmass to
+### another server. Before the move, run:
+###
+###   syncpass remote oN revert
+###
+### More: https://docs.boa.io/operating/security/database-credentials
 ###
 ### You can later change this password for
 ### both mysql 'root' and 'aegir_root' users
 ### on the remote DB server, but you will
-### have to manually update them in every
-### Ægir instance (Master and Satellites)
-### db server node settings.
+### have to manually update them in the db
+### server node settings of the Master and of
+### every Satellite instance that uses
+### 'aegir_root'.
 ###
 ### However, BOA will always check and use
 ### the password it will find in the standard
@@ -703,20 +737,20 @@ _THIS_DB_HOST=localhost
 ###   /root/.my.pass.txt
 ###   /root/.my.cnf
 ###
-### When installing BOA on a machine expected
-### to work as a remote DB server, you should
-### create a special file containing your
-### WEB head (Ægir) hostname:
+### BOA doesn't create 'aegir_root' or 'root'
+### for the WEB head. Before you install BOA
+### on the WEB head, create both on the DB
+### head, for the IP address the WEB head
+### (Ægir) connects from, for example:
 ###
-###  /root/.remote.web.head.txt
+###  CREATE USER 'aegir_root'@'12.34.56.789'
+###  IDENTIFIED BY '<password>';
+###  GRANT ALL PRIVILEGES ON *.* TO
+###  'aegir_root'@'12.34.56.789'
+###  WITH GRANT OPTION;
 ###
-### BOA will use this file to add required
-### DB GRANT for 'aegir_root' on the DB head
-### so the WEB head (Ægir) hosted on the
-### machine with hostname specified in this
-### file will be able to manage databases
-### remotely. Make sure that this file
-### is present only on the DB head, though.
+### and the same for 'root'. The password is
+### the one put in /root/.my.pass.txt above.
 ###
 ### WARNING !!!
 ###
@@ -750,7 +784,35 @@ _SMTP_RELAY_TEST=YES
 ###
 ### _SMTP_RELAY_HOST="smtp.your.relay.net"
 ###
+### Also host:port, [host] or [host]:port - the
+### brackets skip the MX lookup, as a relay on
+### port 587 or 465 needs.
+###
+### For a relay which requires a login, like
+### Amazon SES, add its SMTP user and password
+### in the /root/.barracuda.cnf file:
+###
+### _SMTP_RELAY_HOST="[email-smtp.eu-west-1.amazonaws.com]:587"
+### _SMTP_RELAY_USER="your-smtp-user"
+### _SMTP_RELAY_PASS='your-smtp-password'
+###
+### The login is sent only over TLS. All three
+### are applied on every barracuda upgrade.
+###
+### With local sendmail allowed for hosted sites
+### (_ALLOW_SENDMAIL=YES) the relay is not used
+### and mail goes out directly, unless you add:
+###
+### _SMTP_RELAY_SITES=YES
+###
+### Use it only with a relay which keeps each
+### sender's own address, like Amazon SES - then
+### the sites' mail goes through the relay too.
+###
 _SMTP_RELAY_HOST=""
+_SMTP_RELAY_USER=""
+_SMTP_RELAY_PASS=""
+_SMTP_RELAY_SITES=NO
 
 
 ###----------------------------------------###
@@ -1082,13 +1144,13 @@ _VERSION_REPORT=YES
 ### are not controlled by BOA, so it will
 ### assume that available RAM is the value of
 ### ${_RAM} - ${_RESERVED_RAM} (in MB).
-###
 ### Example for 256MB: _RESERVED_RAM=256
 ###
 ### If not specified, BOA will auto-reserve
-### 1/4 of RAM to make sure that the system
-### doesn't experience frequent OOM incidents
-### when running heavy tasks like backups.
+### 1/4 of RAM to avoid OOM incidents when
+### running heavy tasks like backups. So it does
+### when a set value leaves less than 1/4 of RAM
+### or 4096 MB, whichever is less.
 ###
 _RESERVED_RAM=0
 
@@ -1356,7 +1418,8 @@ _INSTANT_BUSY_MYSQL_ACTION=NO
 _MYSQLADMIN_MONITOR=NO
 ###
 ### Leaves sendmail executable for tenants and points Postfix at direct
-### delivery instead of the relay. Off by default.
+### delivery instead of the relay, unless _SMTP_RELAY_SITES=YES keeps the
+### relay for the sites' mail too. Off by default.
 ### Replaces /etc/boa/.allow.sendmail.cnf
 _ALLOW_SENDMAIL=NO
 ###
@@ -1834,6 +1897,31 @@ _LE_CLIENT_NOTIFY=YES
 _GHOST_CLIENT_NOTIFY=YES
 
 ###
+### The site Upgrade's nightly report, for Drupal 10 and later sites. For
+### each account in the digest or with the notice on, the nightly asks the
+### account's control panel which of its sites run a Drupal release that no
+### longer gets security fixes, and which have an Upgrade ready, and keeps
+### the answer in /var/log/boa/upgrade-due/.
+###
+### _UPGRADE_DIGEST=YES here mails the server admin (_MY_EMAIL) a digest of
+### every account's answer (sites whose release no longer gets security
+### fixes, with and without an Upgrade ready, and sites with an Upgrade
+### ready), only when it changed since the last one sent. An account whose
+### /root/.<user>.octopus.cnf says _UPGRADE_DIGEST=NO is left out of it.
+###
+### _UPGRADE_CLIENT_NOTIFY=YES mails the account's client (_CLIENT_EMAIL)
+### once for each site whose Drupal release stops getting security fixes,
+### saying that the site's page in the control panel offers Upgrade when a
+### newer platform is ready. On a server whose name ends in .aegir.cc the
+### mail carries a visible copy to admin@omega8.cc. Set it here for every
+### account, or per account in /root/.<user>.octopus.cnf, whose line wins.
+###
+### Both default to NO.
+###
+_UPGRADE_DIGEST=NO
+_UPGRADE_CLIENT_NOTIFY=NO
+
+###
 ### Max TTL for mysql process per user (seconds)
 ###
 ### This value is authoritative: the watchdog sources this file before its
@@ -1907,7 +1995,7 @@ _BOA_REPO_NAME="boa"
 _BOA_REPO_GIT_URL="${_gitHub}"
 
 export _tRee=pro
-export _xSrl=588888proT01
+export _xSrl=588899proT01
 
 
 ###

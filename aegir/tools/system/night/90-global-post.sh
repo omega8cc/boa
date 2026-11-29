@@ -553,48 +553,133 @@ _global_root_only_here() {
     && [ "$(( 8#${_m##* } & 8#022 ))" = "0" ]
 }
 
-# A shared codebase no account platform links to is moved out of the store
-# (or only named, the default dry run). The store is used only as the rule
-# above allows, and each serial and codebase only as the real directory
-# found inside it, never through a link; a codebase is moved by its name in
-# its serial, into a directory of root's that no one else can write.
-# A codebase another tree in the store links into stays: a tree whose
-# profiles is a link (an account platform's tree copied into the store)
-# reaches another serial's codebase that way, and moving that codebase
-# leaves the tree's links leading nowhere. Such a tree whose profiles link
-# leads nowhere is dead, and goes the same way once no platform alias
-# names it and nothing links into it.
-_shared_codebases_cleanup() {
-  _provision_running && { echo "INFO: provision task active -- skipping shared-codebases cleanup"; return; }
-  local _gSt _sRc _aliasText _u
-  [ -L "/data/all" ] || [ -d "/data/all" ] || return 0
-  _global_store_pick
-  _sRc=$?
-  if [ "${_sRc}" = "2" ]; then
-    echo "ALRT: the shared codebases cleanup waits: $(_global_store_why)"
-    return 0
-  fi
-  [ "${_sRc}" = "0" ] || return 0
-  if [ -L "/data/all" ]; then
-    _CLD="/data/disk/codebases-cleanup"
-  else
-    _CLD="/var/backups/codebases-cleanup"
-  fi
-  # Every platform alias, the master's and the accounts', read once. Each
-  # registered platform root counts as use, so a night without all of them
-  # judges nothing.
-  _aliasText=$(mktemp) \
-    || { echo "INFO: no temporary file for the platform aliases -- skipping shared-codebases cleanup"; return; }
-  for _u in /var/aegir /data/disk/*; do
-    [ -d "${_u}/.drush" ] || continue
-    if ! _acct_in_real_dir "${_u}/.drush" _platform_aliases_text_here >> "${_aliasText}"; then
-      echo "INFO: the platform aliases in ${_u}/.drush could not be read -- skipping shared-codebases cleanup"
-      rm -f -- "${_aliasText}"
-      return
-    fi
+# Pairs on stdin, a link and its target as written. Each link is taken twice:
+# by its target's name (a relative one from where the link sits) and by
+# where it leads through every link on the way. A target in the store, $1
+# its real path, is noted under <serial>/<codebase>, or <serial> for a link
+# to a serial itself, or "/" for one to the store itself or above it, with
+# the first link found: in _cbIn for a link in the store's tree $2 (unless
+# it leads back into that tree), in _cbUse for any other link ($2 empty).
+_shared_codebases_note() {
+  local _p _l _x _t _r _k
+  while LC_ALL=C IFS= read -r -d '' _p && LC_ALL=C IFS= read -r -d '' _l; do
+    [[ "${_p}" == /* ]] || _p="${1}/${_p#./}"
+    [[ "${_l}" == /* ]] || _l="${_p%/*}/${_l}"
+    case "${_l}" in
+      */|*//*|*/./*|*/../*|*/.|*/..)
+        _l="$(realpath -m -s -- "${_l}" 2> /dev/null)" ;;
+    esac
+    _x="$(realpath -m -- "${_p}" 2> /dev/null)"
+    for _t in "${_l}" "${_x}"; do
+      [ -n "${_t}" ] || continue
+      _k=""
+      case "/data/all/" in "${_t%/}/"*) _k="/" ;; esac
+      case "${1}/" in "${_t%/}/"*) _k="/" ;; esac
+      if [ -z "${_k}" ]; then
+        case "${_t}" in
+          /data/all/?*) _r="${_t#/data/all/}" ;;
+          "${1}"/?*) _r="${_t#"${1}"/}" ;;
+          *) continue ;;
+        esac
+        _k="${_r%%/*}"
+        [ "${_r}" = "${_k}" ] || { _r="${_r#*/}"; _k="${_k}/${_r%%/*}"; }
+      fi
+      if [ -z "${2}" ]; then
+        [ -n "${_cbUse[${_k}]:-}" ] || _cbUse[${_k}]="${_p}"
+      elif [ "${_k}" != "${2}" ]; then
+        [ -n "${_cbIn[${_k}]:-}" ] || _cbIn[${_k}]="${_p}"
+      fi
+    done
   done
-  _acct_in_real_dir "${_gSt}" _shared_codebases_here "${_aliasText}"
-  rm -f -- "${_aliasText}"
+}
+# The codebase $2 of the current (pinned) serial $1, unused or dead ($3),
+# moved into the cleanup directory, or only named while the flag is off.
+_shared_codebase_move() {
+  local _cd="/data/all/${1}/${2}" _to _what _how
+  _what="Unused ${_cd}"
+  _how="no longer used ${_cd}"
+  if [ "${3}" = "dead" ]; then
+    _what="Dead ${_cd} (its profiles link leads nowhere)"
+    _how="dead ${_cd} (its profiles link leads nowhere)"
+  fi
+  if _cnf_flag_yes /root/.barracuda.cnf _SHARED_CODEBASES_CLEANUP; then
+    _to="${_CLD}/data/all/${1}/"
+    if ( umask 022; mkdir -p "${_CLD}" ) \
+      && _acct_in_real_dir "${_CLD}" _global_root_only_here \
+      && ( umask 022; mkdir -p "${_to}" ); then
+      echo "Moving ${_how} to ${_to}"
+      mv -f -- "./${2}" "${_to}"
+    else
+      echo "${_what} not moved: ${_CLD} is not a real directory of root's closed to others"
+    fi
+  else
+    echo "${_what} detected (dry-run; set _SHARED_CODEBASES_CLEANUP=YES in /root/.barracuda.cnf to move)"
+  fi
+}
+
+# The text of every platform alias in the current (pinned) .drush, one
+# after another, each read bounded and never through a link or a FIFO.
+_platform_aliases_text_here() {
+  local _a _rc=0
+  for _a in ./platform_*.alias.drushrc.php; do
+    [ -e "${_a}" ] || [ -L "${_a}" ] || continue
+    _acct_read_plain_here "${_a#./}" || _rc=1
+    echo
+  done
+  return "${_rc}"
+}
+
+# True when a registered platform alias names the tree $1: the master's
+# aliases as they always were, the accounts' ones in the text $2 holds, read
+# once per run inside each real .drush.
+_platform_alias_names() {
+  grep -qsF -e "'${1}'" -e "'${1}/" \
+    /var/aegir/.drush/platform_*.alias.drushrc.php && return 0
+  grep -qsF -e "'${1}'" -e "'${1}/" -- "${2}"
+}
+
+# The codebases of the current (pinned) serial $1, when it holds o_contrib.
+# A real directory holding a real profiles/ directory is unused when no
+# account platform and no other tree in the store links into it; one whose
+# profiles is a link leading nowhere is dead when, as well, no platform
+# alias names it ($2, the aliases' text: without it none is judged dead).
+# $3 is the store's real path.
+_shared_codebases_serial_here() {
+  local _p _CodebaseDir _kind
+  [ -d "./o_contrib" ] || return 0
+  for _p in ./*; do
+    _p="${_p#./}"
+    [ -d "./${_p}" ] && [ ! -L "./${_p}" ] || continue
+    # The names platforms link to: the store by its /data/all name.
+    _CodebaseDir="/data/all/${1}/${_p}"
+    if [ -d "./${_p}/profiles" ] && [ ! -L "./${_p}/profiles" ]; then
+      # Defensive: a tree with a detectable docroot is a real codebase of any
+      # version -- never reap it. This loop targets the legacy D6/D7 shared
+      # /data/all store (anchored on a root-level profiles/); D8+ codebases
+      # are self-contained under distro/ and are not managed here.
+      [ -n "$(_detect_real_docroot "./${_p}")" ] && continue
+      _kind=unused
+    elif [ -L "./${_p}/profiles" ] && [ ! -e "./${_p}/profiles" ] \
+      && [ -n "${2}" ]; then
+      # Its docroot can still answer through the shared core it links to,
+      # so a registered platform alias, not the docroot, says it is used.
+      _kind=dead
+    else
+      continue
+    fi
+    [ -n "${_cbUse[${1}/${_p}]:-}${_cbUse[${1}]:-}${_cbUse[/]:-}" ] && continue
+    if [ -n "${_cbIn[${1}/${_p}]:-}${_cbIn[${1}]:-}${_cbIn[/]:-}" ]; then
+      echo "Kept ${_CodebaseDir}: ${_cbIn[${1}/${_p}]:-${_cbIn[${1}]:-${_cbIn[/]}}} links into it"
+      continue
+    fi
+    if [ "${_kind}" = "dead" ] \
+      && { _platform_alias_names "${_CodebaseDir}" "${2}" \
+        || _platform_alias_names "${3}/${1}/${_p}" "${2}"; }; then
+      echo "Kept ${_CodebaseDir}: its profiles link leads nowhere, but a platform is registered on it"
+      continue
+    fi
+    _shared_codebase_move "${1}" "${_p}" "${_kind}"
+  done
 }
 # Each serial of the current (pinned) store that is a real directory, once
 # every link is read that may lead into its codebases: those in the store's
@@ -657,134 +742,49 @@ _shared_codebases_here() {
     _acct_in_real_dir "./${_s}" _shared_codebases_serial_here "${_s}" "${1}" "${_gReal}"
   done
 }
-# Pairs on stdin, a link and its target as written. Each link is taken twice:
-# by its target's name (a relative one from where the link sits) and by
-# where it leads through every link on the way. A target in the store, $1
-# its real path, is noted under <serial>/<codebase>, or <serial> for a link
-# to a serial itself, or "/" for one to the store itself or above it, with
-# the first link found: in _cbIn for a link in the store's tree $2 (unless
-# it leads back into that tree), in _cbUse for any other link ($2 empty).
-_shared_codebases_note() {
-  local _p _l _x _t _r _k
-  while LC_ALL=C IFS= read -r -d '' _p && LC_ALL=C IFS= read -r -d '' _l; do
-    [[ "${_p}" == /* ]] || _p="${1}/${_p#./}"
-    [[ "${_l}" == /* ]] || _l="${_p%/*}/${_l}"
-    case "${_l}" in
-      */|*//*|*/./*|*/../*|*/.|*/..)
-        _l="$(realpath -m -s -- "${_l}" 2> /dev/null)" ;;
-    esac
-    _x="$(realpath -m -- "${_p}" 2> /dev/null)"
-    for _t in "${_l}" "${_x}"; do
-      [ -n "${_t}" ] || continue
-      _k=""
-      case "/data/all/" in "${_t%/}/"*) _k="/" ;; esac
-      case "${1}/" in "${_t%/}/"*) _k="/" ;; esac
-      if [ -z "${_k}" ]; then
-        case "${_t}" in
-          /data/all/?*) _r="${_t#/data/all/}" ;;
-          "${1}"/?*) _r="${_t#"${1}"/}" ;;
-          *) continue ;;
-        esac
-        _k="${_r%%/*}"
-        [ "${_r}" = "${_k}" ] || { _r="${_r#*/}"; _k="${_k}/${_r%%/*}"; }
-      fi
-      if [ -z "${2}" ]; then
-        [ -n "${_cbUse[${_k}]:-}" ] || _cbUse[${_k}]="${_p}"
-      elif [ "${_k}" != "${2}" ]; then
-        [ -n "${_cbIn[${_k}]:-}" ] || _cbIn[${_k}]="${_p}"
-      fi
-    done
-  done
-}
-# The codebases of the current (pinned) serial $1, when it holds o_contrib.
-# A real directory holding a real profiles/ directory is unused when no
-# account platform and no other tree in the store links into it; one whose
-# profiles is a link leading nowhere is dead when, as well, no platform
-# alias names it ($2, the aliases' text: without it none is judged dead).
-# $3 is the store's real path.
-_shared_codebases_serial_here() {
-  local _p _CodebaseDir _kind
-  [ -d "./o_contrib" ] || return 0
-  for _p in ./*; do
-    _p="${_p#./}"
-    [ -d "./${_p}" ] && [ ! -L "./${_p}" ] || continue
-    # The names platforms link to: the store by its /data/all name.
-    _CodebaseDir="/data/all/${1}/${_p}"
-    if [ -d "./${_p}/profiles" ] && [ ! -L "./${_p}/profiles" ]; then
-      # Defensive: a tree with a detectable docroot is a real codebase of any
-      # version -- never reap it. This loop targets the legacy D6/D7 shared
-      # /data/all store (anchored on a root-level profiles/); D8+ codebases
-      # are self-contained under distro/ and are not managed here.
-      [ -n "$(_detect_real_docroot "./${_p}")" ] && continue
-      _kind=unused
-    elif [ -L "./${_p}/profiles" ] && [ ! -e "./${_p}/profiles" ] \
-      && [ -n "${2}" ]; then
-      # Its docroot can still answer through the shared core it links to,
-      # so a registered platform alias, not the docroot, says it is used.
-      _kind=dead
-    else
-      continue
-    fi
-    [ -n "${_cbUse[${1}/${_p}]:-}${_cbUse[${1}]:-}${_cbUse[/]:-}" ] && continue
-    if [ -n "${_cbIn[${1}/${_p}]:-}${_cbIn[${1}]:-}${_cbIn[/]:-}" ]; then
-      echo "Kept ${_CodebaseDir}: ${_cbIn[${1}/${_p}]:-${_cbIn[${1}]:-${_cbIn[/]}}} links into it"
-      continue
-    fi
-    if [ "${_kind}" = "dead" ] \
-      && { _platform_alias_names "${_CodebaseDir}" "${2}" \
-        || _platform_alias_names "${3}/${1}/${_p}" "${2}"; }; then
-      echo "Kept ${_CodebaseDir}: its profiles link leads nowhere, but a platform is registered on it"
-      continue
-    fi
-    _shared_codebase_move "${1}" "${_p}" "${_kind}"
-  done
-}
-# The codebase $2 of the current (pinned) serial $1, unused or dead ($3),
-# moved into the cleanup directory, or only named while the flag is off.
-_shared_codebase_move() {
-  local _cd="/data/all/${1}/${2}" _to _what _how
-  _what="Unused ${_cd}"
-  _how="no longer used ${_cd}"
-  if [ "${3}" = "dead" ]; then
-    _what="Dead ${_cd} (its profiles link leads nowhere)"
-    _how="dead ${_cd} (its profiles link leads nowhere)"
+# A shared codebase no account platform links to is moved out of the store
+# (or only named, the default dry run). The store is used only as the rule
+# above allows, and each serial and codebase only as the real directory
+# found inside it, never through a link; a codebase is moved by its name in
+# its serial, into a directory of root's that no one else can write.
+# A codebase another tree in the store links into stays: a tree whose
+# profiles is a link (an account platform's tree copied into the store)
+# reaches another serial's codebase that way, and moving that codebase
+# leaves the tree's links leading nowhere. Such a tree whose profiles link
+# leads nowhere is dead, and goes the same way once no platform alias
+# names it and nothing links into it.
+_shared_codebases_cleanup() {
+  _provision_running && { echo "INFO: provision task active -- skipping shared-codebases cleanup"; return; }
+  local _gSt _sRc _aliasText _u
+  [ -L "/data/all" ] || [ -d "/data/all" ] || return 0
+  _global_store_pick
+  _sRc=$?
+  if [ "${_sRc}" = "2" ]; then
+    echo "ALRT: the shared codebases cleanup waits: $(_global_store_why)"
+    return 0
   fi
-  if _cnf_flag_yes /root/.barracuda.cnf _SHARED_CODEBASES_CLEANUP; then
-    _to="${_CLD}/data/all/${1}/"
-    if ( umask 022; mkdir -p "${_CLD}" ) \
-      && _acct_in_real_dir "${_CLD}" _global_root_only_here \
-      && ( umask 022; mkdir -p "${_to}" ); then
-      echo "Moving ${_how} to ${_to}"
-      mv -f -- "./${2}" "${_to}"
-    else
-      echo "${_what} not moved: ${_CLD} is not a real directory of root's closed to others"
-    fi
+  [ "${_sRc}" = "0" ] || return 0
+  if [ -L "/data/all" ]; then
+    _CLD="/data/disk/codebases-cleanup"
   else
-    echo "${_what} detected (dry-run; set _SHARED_CODEBASES_CLEANUP=YES in /root/.barracuda.cnf to move)"
+    _CLD="/var/backups/codebases-cleanup"
   fi
-}
-
-# The text of every platform alias in the current (pinned) .drush, one
-# after another, each read bounded and never through a link or a FIFO.
-_platform_aliases_text_here() {
-  local _a _rc=0
-  for _a in ./platform_*.alias.drushrc.php; do
-    [ -e "${_a}" ] || [ -L "${_a}" ] || continue
-    _acct_read_plain_here "${_a#./}" || _rc=1
-    echo
+  # Every platform alias, the master's and the accounts', read once. Each
+  # registered platform root counts as use, so a night without all of them
+  # judges nothing.
+  _aliasText=$(mktemp) \
+    || { echo "INFO: no temporary file for the platform aliases -- skipping shared-codebases cleanup"; return; }
+  for _u in /var/aegir /data/disk/*; do
+    [ -d "${_u}/.drush" ] || continue
+    if ! _acct_in_real_dir "${_u}/.drush" _platform_aliases_text_here >> "${_aliasText}"; then
+      echo "INFO: the platform aliases in ${_u}/.drush could not be read -- skipping shared-codebases cleanup"
+      rm -f -- "${_aliasText}"
+      return
+    fi
   done
-  return "${_rc}"
+  _acct_in_real_dir "${_gSt}" _shared_codebases_here "${_aliasText}"
+  rm -f -- "${_aliasText}"
 }
-
-# True when a registered platform alias names the tree $1: the master's
-# aliases as they always were, the accounts' ones in the text $2 holds, read
-# once per run inside each real .drush.
-_platform_alias_names() {
-  grep -qsF -e "'${1}'" -e "'${1}/" \
-    /var/aegir/.drush/platform_*.alias.drushrc.php && return 0
-  grep -qsF -e "'${1}'" -e "'${1}/" -- "${2}"
-}
-
 _ghost_codebases_cleanup() {
   _provision_running && { echo "INFO: provision task active -- skipping ghost-codebases cleanup"; return; }
   local _aliasText _u
@@ -2092,5 +2092,90 @@ _acct_unswept_sweep() {
   fi
   _rel="${_rel//$'\n'/ }"
   echo "acct-unswept: done, ${_all} entries handed over, numbers swept: ${_rel% }"
+  return 0
+}
+
+# The site Upgrade's operator digest, after the account passes, with
+# _UPGRADE_DIGEST=YES in /root/.barracuda.cnf (default NO). It is built from
+# each account's newest whole report in /var/log/boa/upgrade-due (the
+# account pass writes one only when the panel's report came whole, so an
+# account skipped or cut off tonight keeps its last known lines), in three
+# groups: no longer supported with an Upgrade ready, no longer supported with
+# none, supported with an Upgrade ready. An account whose own _UPGRADE_DIGEST
+# is NO (its file says digest=NO), and one the nightly no longer processes
+# (gone, proxied away, cancelled, no vhosts: owl.sh's own test), drops out.
+# It goes to the operator (_MY_EMAIL) only when it differs from the
+# last one sent (upgrade-due/digest.sent holds its md5), and never empty: an
+# empty one writes its own md5 there, so a state that comes back is mailed
+# again.
+_upgrade_due_digest() {
+  local _d=/var/log/boa/upgrade-due _f _a _l _t _s _r _y _p _k _n _end _first
+  local _g1="" _g2="" _g3="" _a1 _a2 _a3 _c1 _c2 _c3 _body="" _sum _old="" _to _w
+  _cnf_flag_yes /root/.barracuda.cnf _UPGRADE_DIGEST || return 0
+  for _f in "${_d}"/*.txt; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    _a="${_f##*/}"
+    _a="${_a%.txt}"
+    [[ "${_a}" =~ ^[a-z][a-z0-9_]*$ ]] && [ -d "/data/disk/${_a}" ] || continue
+    [ -e "/data/disk/${_a}/config/server_master/nginx/vhost.d" ] \
+      && [ ! -e "/data/disk/${_a}/log/proxied.pid" ] \
+      && [ ! -e "/data/disk/${_a}/log/CANCELLED" ] || continue
+    _a1=""; _a2=""; _a3=""; _c1=0; _c2=0; _c3=0; _n=0; _end=""; _first=""
+    while IFS= read -r _l; do
+      [ -n "${_first}" ] || { _first="${_l}"; continue; }
+      case "${_l}" in
+        "UPGRADE-REPORT-END "*) _end="${_l#UPGRADE-REPORT-END }"; continue ;;
+        "UPGRADE-REPORT"$'\t'*) ;;
+        *) continue ;;
+      esac
+      _n=$((_n + 1))
+      IFS=$'\t' read -r _t _s _r _y _p _k <<< "${_l}"
+      _l="$(printf '%s' "${_s}: Drupal ${_r}" | LC_ALL=C tr -d '\000-\037\177')"
+      if [ "${_p}" != "-" ]; then
+        _l="${_l}; Upgrade to $(printf '%s' "${_p}: ${_k}" | LC_ALL=C tr -d '\000-\037\177')"
+      fi
+      if [ "${_y}" = "no" ] && [ "${_p}" != "-" ]; then
+        _a1="${_a1}    ${_l}"$'\n'; _c1=$((_c1 + 1))
+      elif [ "${_y}" = "no" ]; then
+        _a2="${_a2}    ${_l}"$'\n'; _c2=$((_c2 + 1))
+      elif [ "${_y}" = "yes" ] && [ "${_p}" != "-" ]; then
+        _a3="${_a3}    ${_l}"$'\n'; _c3=$((_c3 + 1))
+      fi
+    done < "${_f}"
+    # a file the account pass wrote whole, for the digest: its run line and
+    # a closing line that counts its site lines
+    [[ "${_first}" =~ ^run=[^\ ]*\ digest=YES$ && "${_end}" =~ ^[0-9]{1,9}$ ]] || continue
+    [ "$((10#${_end}))" = "${_n}" ] || continue
+    [ "${_c1}" -gt 0 ] && _g1="${_g1}  ${_a} (${_c1}):"$'\n'"${_a1}"
+    [ "${_c2}" -gt 0 ] && _g2="${_g2}  ${_a} (${_c2}):"$'\n'"${_a2}"
+    [ "${_c3}" -gt 0 ] && _g3="${_g3}  ${_a} (${_c3}):"$'\n'"${_a3}"
+  done
+  [ -n "${_g1}" ] && _body="${_body}"$'\n'"No longer gets security fixes, an Upgrade ready:"$'\n'"${_g1}"
+  [ -n "${_g2}" ] && _body="${_body}"$'\n'"No longer gets security fixes, no Upgrade ready:"$'\n'"${_g2}"
+  [ -n "${_g3}" ] && _body="${_body}"$'\n'"Gets security fixes, an Upgrade ready:"$'\n'"${_g3}"
+  _sum="$(printf '%s' "${_body}" | md5sum | cut -d' ' -f1)"
+  [ -f "${_d}/digest.sent" ] && _old="$(head -c 64 -- "${_d}/digest.sent" 2> /dev/null | tr -cd '0-9a-f')"
+  [ "${_sum}" = "${_old}" ] && return 0
+  if [ -n "${_body}" ]; then
+    _to="$(sed -n 's/^[[:space:]]*_MY_EMAIL=//p' /root/.barracuda.cnf 2> /dev/null \
+      | tail -n 1 | tr -d "\"' ")"
+    _to="${_to//\\@/@}"
+    if [[ ! "${_to}" =~ ^[^[:space:]]+$ ]]; then
+      echo "upgrade-due: no operator address (_MY_EMAIL) in /root/.barracuda.cnf; the digest is not sent"
+      return 0
+    fi
+    _w="$(hostname -f 2> /dev/null)"
+    _body="Drupal 10 and later sites on ${_w}, from each account's newest whole upgrade report (the Upgrade as the panel's first user would be offered it):"$'\n'"${_body}"
+    if ! printf '%s\n' "${_body}" | s-nail -S ttycharset=utf-8 -S sendcharsets=utf-8 \
+      -s "BOA nightly on ${_w}: Drupal upgrade report" "${_to}"; then
+      echo "upgrade-due: the digest could not be sent; it is tried again on the next night"
+      return 0
+    fi
+    echo "upgrade-due: the digest sent to ${_to}"
+  fi
+  mkdir -p "${_d}" && chmod 0700 "${_d}" || return 0
+  ( umask 077
+    printf '%s\n' "${_sum}" > "${_d}/digest.sent.new" ) 2> /dev/null \
+    && mv -f -- "${_d}/digest.sent.new" "${_d}/digest.sent"
   return 0
 }
