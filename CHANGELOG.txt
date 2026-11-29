@@ -69,6 +69,17 @@
       left running over the removal kept a half-removed copy as the old
       bucket's last set.
 
+    * A move onto a server that names itself as the old one does keeps the
+      bucket names, so both servers wrote one duplicity chain: two copies
+      interleaved in it, and each server's retention pruned the other's
+      sets. The old server now stops writing those buckets at the move:
+      xoct proxy (and an xmass cutover, through it) records it for each
+      account it converts, and the end of an xmass cutover for the
+      server's own backups. The backup schedule leaves those entries out
+      and multiback, backboa and duobackboa refuse their backup verb, while
+      the account stays proxied there or the move stays complete;
+      restores still read the buckets.
+
     * xtrim finalize: the PHP-FPM masters it stands down on an old server
       kept as a relay stay down. A panel-only account keeps a pool in every
       PHP version, so BOA's PHP watchdog started each of them again and,
