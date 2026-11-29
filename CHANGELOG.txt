@@ -53,6 +53,16 @@
       failed and the record and the folder stayed. Such a root now holds no
       codebase: only the record goes, and the disk stays as it is.
 
+    * Ægir Provision: a Delete never follows a link swapped in for a
+      folder while it removes a tree. The walk checked each entry and then
+      opened it by its path from the top, so a folder the account can write
+      in a platform added by its path, replaced by a link while the Delete
+      ran, led the backend user to delete what it could reach behind the
+      link. Each folder is now entered by its name and walked only as the
+      folder read there, and every entry removed by its name inside it; the
+      walk that makes a Composer project writable before its Delete works
+      the same way.
+
     * A moved account's own off-site backups stop on its old server once
       xtrim has shrunk the account there: the backup schedule leaves its
       entries out with a comment line saying so, and multiback backup
