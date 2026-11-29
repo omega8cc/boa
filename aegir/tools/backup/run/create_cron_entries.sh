@@ -606,13 +606,52 @@ _acct_xtrim_shrunk() {
   esac
 }
 
+# A move that kept the server's name keeps the bucket names: the server an
+# account moved to, or, for root's own backups, the one this server moved
+# to, writes the buckets this one wrote, and two writers interleave two
+# copies in one duplicity chain. The move tool's record says so: this
+# server's bucket host on its first line, the new server's address on its
+# second. It counts while root's marker says the account $1 is proxied here
+# (an account moved back is served here again) or, with no account, while
+# this server's last xmass round is complete. Prints the address. Root's own
+# regular files alone, never a link. Verbatim in create_cron_entries.sh,
+# multiback, backboa and duobackboa.
+_backup_handed_over() {
+  local _a="${1:-}" _f _m _p _h _me
+  case "${_a}" in
+    "")
+      _f="/etc/boa/control/backup-handover.txt"
+      _m="/data/conf/xmass_state.cnf"
+      _p="_XMASS_PHASE=complete"
+      ;;
+    *[!a-zA-Z0-9_-]*) return 1 ;;
+    *)
+      _f="/etc/boa/control/backup-handover.${_a}.txt"
+      _m="/root/.${_a}.migproxy.proxied"
+      _p="_MIG_PROXIED=COMPLETE"
+      ;;
+  esac
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ -O "${_f}" ] || return 1
+  [ -f "${_m}" ] && [ ! -L "${_m}" ] && [ -O "${_m}" ] || return 1
+  head -c 4096 -- "${_m}" 2> /dev/null | tr -d '\r' | grep -qx -- "${_p}" || return 1
+  _me="$(cat /etc/hostname 2> /dev/null | tr -d '[:space:]')"
+  if [ -z "${_me}" ]; then
+    _me="$(hostname -f 2> /dev/null | tr -d '[:space:]')"
+    case "${_me}" in localhost|localhost.*) _me="" ;; esac
+  fi
+  _h="$(head -n 1 -- "${_f}" 2> /dev/null | tr -d '[:space:]')"
+  [ -n "${_me}" ] && [ "${_h,,}" = "${_me,,}" ] || return 1
+  sed -n 2p -- "${_f}" 2> /dev/null | tr -cd '0-9A-Fa-f.:'
+  return 0
+}
+
 # Function to generate the backup schedule. Written to a fresh file and
 # moved into place, as the wrapper is: a wrapper run that started hours ago
 # still reads the schedule a line at a time, and a rewrite in place would
 # end its walk early or hand it half a line. The run keeps reading the file
 # it opened to its end.
 _generate_backup_schedule() {
-  local _new="${_SCHEDULE_FILE}.fresh.$$" _lines _phase _svcs
+  local _new="${_SCHEDULE_FILE}.fresh.$$" _lines _phase _svcs _to
   # a generator killed before its move leaves its fresh file behind
   find "${_SCHEDULE_DIR}" -maxdepth 1 -name 'backup_schedule.txt.fresh.*' -mmin +60 \
     -exec rm -f {} + 2> /dev/null
@@ -630,16 +669,22 @@ _generate_backup_schedule() {
     echo "# finalized proxy (/root/.proxy.cnf): no backup runs here" >> "${_new}"
     echo "Finalized proxy: the backup schedule lists no entry (/root/.proxy.cnf)."
   else
-    # Add global backups
+    # Add global backups, unless the server this one moved to under its own
+    # name writes them now (_backup_handed_over)
     _custom_paths_file="/root/.remote_backups/paths/custom_paths.txt"
     _GLOBAL_CRED_DIR="/root/.remote_backups/credentials"
-    for _service in aws aws_one_zone aws_standard_ia azure b2 cloudflare do_spaces gcs ibm linode wasabi; do
-      if [ -f "${_GLOBAL_CRED_DIR}/${_service}.txt" ] && ! grep -q "your_" "${_GLOBAL_CRED_DIR}/${_service}.txt"; then
-        echo "${_service} global" >> "${_new}"
-        echo "${_service} data" >> "${_new}"
-        [ -s "${_custom_paths_file}" ] && echo "${_service} custom" >> "${_new}"
-      fi
-    done
+    if _to=$(_backup_handed_over ""); then
+      echo "# root: own backups stopped here, ${_to:-the new server} writes the same buckets since this server moved" >> "${_new}"
+      echo "Skipping root's own backups: ${_to:-the new server} writes the same buckets since this server moved."
+    else
+      for _service in aws aws_one_zone aws_standard_ia azure b2 cloudflare do_spaces gcs ibm linode wasabi; do
+        if [ -f "${_GLOBAL_CRED_DIR}/${_service}.txt" ] && ! grep -q "your_" "${_GLOBAL_CRED_DIR}/${_service}.txt"; then
+          echo "${_service} global" >> "${_new}"
+          echo "${_service} data" >> "${_new}"
+          [ -s "${_custom_paths_file}" ] && echo "${_service} custom" >> "${_new}"
+        fi
+      done
+    fi
 
     # Add user-specific backups: the credentials hang off static/control,
     # which the account owns, so they are read only inside the real directory
@@ -663,6 +708,13 @@ _generate_backup_schedule() {
           _svcs="$(printf '%s\n' "${_lines}" | cut -d' ' -f1 | tr '\n' ' ')"
           echo "# ${_user}: own backups (${_svcs% }) stopped here, xtrim shrank the account on this server (${_phase})" >> "${_new}"
           echo "Skipping ${_user}: xtrim shrank the account on this server (${_phase}); its own backups (${_svcs% }) stopped here."
+          continue
+        fi
+        # and one whose new server writes the same buckets
+        if _to=$(_backup_handed_over "${_user}"); then
+          _svcs="$(printf '%s\n' "${_lines}" | cut -d' ' -f1 | tr '\n' ' ')"
+          echo "# ${_user}: own backups (${_svcs% }) stopped here, ${_to:-the new server} writes the same buckets since the move" >> "${_new}"
+          echo "Skipping ${_user}: ${_to:-the new server} writes its buckets since the move; its own backups (${_svcs% }) stopped here."
           continue
         fi
         printf '%s\n' "${_lines}" >> "${_new}"
