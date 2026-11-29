@@ -337,7 +337,11 @@ _action_resume_web_if_safe() {
 # DESIGN NOTE (revisit before wiring this orchestrator): killing only procs older
 # than _KILL_MIN_RUNTIME ignores fork bombs and fresh request floods. The live
 # second.sh CRIT tier uses an unconditional `killall -9`; reconcile the kill policy
-# here when loadguard is activated.
+# here when loadguard is activated. Its age read too: ps etimes, skipped above
+# /proc/uptime, never kills in an LXC guest whose uptime is its own (lxcfs):
+# there a process younger than the host's time before the guest reads near
+# 4123168352 s. Judge the age by start ticks against a fresh subshell, as
+# _proc_age does in the other tools.
 
 _action_kill_long_user_procs() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
