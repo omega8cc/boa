@@ -4313,6 +4313,27 @@ _xcopy_php_inert_report() {
 ### Extend the target's _PHP_MULTI_INSTALL with the missing versions and run
 ### one barracuda system pass there to build them. Idempotent: versions
 ### already listed are not repeated, and barracuda itself is safe to re-run.
+### A finalized proxy as the target keeps its panels' PHP alone on every
+### pass (the _XTRIM_FPM_ lines of its /root/.proxy.cnf, an older finalize's
+### held line too): those lines go aside on the target $1, in
+### /root/.proxy.cnf.xmass-php, before a move checks or builds its PHP there,
+### or a pass would park what the account needs. A set-aside file found while
+### no move holds the box (no standby or preparation mark) is an earlier
+### move's, and goes. Status 1 when the lines could not be set aside.
+_mig_proxy_php_aside() {
+  local _t="$1" _r
+  _r=$(ssh root@"${_t}" "[ -f /root/.proxy.cnf ] && [ ! -L /root/.proxy.cnf ] || { echo NONE; exit 0; }; [ ! -L /root/.proxy.cnf.xmass-php ] && [ ! -L /root/.proxy.cnf.xmass-php.new ] || { echo FAILED; exit 0; }; if ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf; then [ -e /root/.standby.cnf ] || [ -e /root/.standby.prep.cnf ] || rm -f /root/.proxy.cnf.xmass-php; echo NONE; exit 0; fi; rm -f /root/.proxy.cnf.xmass-php.new; ( umask 077; grep '^_XTRIM_FPM_' /root/.proxy.cnf > /root/.proxy.cnf.xmass-php.new ) && mv -f -T /root/.proxy.cnf.xmass-php.new /root/.proxy.cnf.xmass-php && sed -i '/^_XTRIM_FPM_/d' /root/.proxy.cnf && ! grep -q '^_XTRIM_FPM_' /root/.proxy.cnf && echo ASIDE || echo FAILED" 2>/dev/null)
+  case "${_r}" in
+    NONE) return 0 ;;
+    ASIDE)
+      echo "INFO: ${_t} is a finalized proxy: its PHP lines are set aside in /root/.proxy.cnf.xmass-php, so its passes build the PHP the move needs"
+      return 0
+      ;;
+  esac
+  echo "ERROR: could not set aside the PHP lines of /root/.proxy.cnf on ${_t}"
+  return 1
+}
+
 _mig_fix_target_php() {
   local _t="$1" _add="$2" _cur _new _v _nv _tree _rc
   # Normalise the fetched value token by token: the raw line may carry an
@@ -5210,6 +5231,7 @@ _migrate_prepare() {
       ### The PHP set in force here must exist on the target BEFORE anything
       ### is installed there; a missing version means silent fallback to a
       ### different PHP on the copied sites (as in xoct).
+      _mig_proxy_php_aside "${_tgt}" || exit 1
       _xcopy_php_coverage_gate "${_USR}" "${_tgt}" || exit 1
       ### Install from the TARGET's own tree: a cross-tree copy must not push
       ### this box's tree through the target's licence gate (as in xoct).
@@ -7404,6 +7426,7 @@ _migrate_init() {
           # The client's shell credentials converge on every LIVE transfer
           # too, never in a dry run: they change the target.
           if [ "${_MODE}" = "LIVE" ]; then
+            _mig_proxy_php_aside "${_tgt}" || exit 1
             if ! _xcopy_php_coverage_gate "${_USR}" "${_tgt}"; then
               echo "ERROR: ${_cmd} for ${_oct}: target PHP coverage failed AFTER the file sync;"
               echo "ERROR: NOT marking the transfer complete -- fix the target PHP set and re-run"
