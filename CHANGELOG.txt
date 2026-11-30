@@ -44,10 +44,10 @@
       store that the shrink removes, become real folders in the panel's own
       site folder first, holding a copy of what the store held, and the
       panel page says it is an old copy on a server that only forwards the
-      account's sites, without the new panel's address. finalize does both
-      for every local panel, and the new xtrim panel --live does them alone
-      on a server shrunk earlier, giving a panel whose store is already gone
-      empty folders to write into.
+      account's sites, naming neither the new server nor its panel.
+      finalize does both for every local panel, and the new xtrim panel
+      --live does them alone on a server shrunk earlier, giving a panel
+      whose store is already gone empty folders to write into.
 
     * boa-ftp-build: the shell login's build steps run as a limited shell
       session of that login runs, so the Composer plugins a project names
