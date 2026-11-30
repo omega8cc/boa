@@ -27,6 +27,10 @@ SHELL=/bin/bash
 ###                                   box-wide stage C, only when every
 ###                                   account is shrunk; run again on a
 ###                                   finalized box, it brings it level
+###   xtrim panel [--live]            the local panels of shrunk accounts
+###                                   alone: their files/ and private/ kept
+###                                   in the site folder, and the page that
+###                                   says the panel only forwards now
 ###   xtrim restore <oN>              undo stage A from quarantine (refused
 ###                                   once stage B has started)
 ###   xtrim names [<oN>|all]          read-only: where DNS points every name
@@ -897,6 +901,138 @@ _trim_static_here() {
       _info "${1}: removed static tree ${2}/static/${_f#./}"
     fi
   done
+}
+
+### One of the local panel's two stores (./$3, files or private), run inside
+### its real site folder ($5; $1 account, $2 its root, $4 DRY|LIVE). The
+### panel's files/ and private/ are links into static/files/<panel>/, which
+### stage B removes with the rest of the account's store: the panel then has
+### nowhere to write its aggregated styles and scripts (it answers unstyled)
+### and no temporary folder. The link is replaced by a real folder of the
+### same name holding a copy of the store, or, where the store is already
+### gone, the folders Drupal writes into. A real folder is left as it is.
+_panel_store_here() {
+  local _oN="$1" _usr="$2" _n="$3" _mode="$4" _sp="$5" _r="" _t
+  [ -d "./${_n}" ] && [ ! -L "./${_n}" ] && return 0
+  if [ -e "./${_n}" ] && [ ! -L "./${_n}" ]; then
+    _alrt "${_oN}: panel ${_sp}/${_n} is neither a folder nor a link -- left as it is"
+    return 0
+  fi
+  [ -L "./${_n}" ] && _r="$(_safe_resolved "./${_n}" "${_usr}")"
+  [ -n "${_r}" ] && { [ -d "${_r}" ] && [ ! -L "${_r}" ]; } || _r=""
+  if [ "${_mode}" != "LIVE" ]; then
+    if [ -n "${_r}" ]; then
+      _info "[DRY-PLAN] ${_oN}: would copy the panel's ${_n} store ${_r} into ${_sp}/${_n}, in place of its link"
+    else
+      _info "[DRY-PLAN] ${_oN}: would make ${_sp}/${_n} a real folder (its store is gone)"
+    fi
+    return 0
+  fi
+  _t=".${_n}.xtrim-new"
+  rm -rf -- "./${_t}"
+  if ! mkdir -m 2775 -- "./${_t}"; then
+    _alrt "${_oN}: could not make ${_sp}/${_t} -- the panel's ${_n} left as it is"
+    return 0
+  fi
+  if [ -n "${_r}" ]; then
+    if ! cp -a -- "${_r}/." "./${_t}/"; then
+      rm -rf -- "./${_t}"
+      _alrt "${_oN}: copy of ${_r} failed -- the panel's ${_n} link left as it is"
+      return 0
+    fi
+  elif [ "${_n}" = "files" ]; then
+    mkdir -p -- "./${_t}/css" "./${_t}/js" "./${_t}/ctools" "./${_t}/styles" "./${_t}/tmp"
+  else
+    mkdir -p -- "./${_t}/files" "./${_t}/temp" "./${_t}/config"
+  fi
+  chown -R -h -P "${_oN}:www-data" -- "./${_t}"
+  find "./${_t}" -type d -exec chmod 2775 {} +
+  if rm -f -- "./${_n}" && mv -T -- "./${_t}" "./${_n}"; then
+    if [ -n "${_r}" ]; then
+      _info "${_oN}: the panel's ${_n} is now a real folder in ${_sp} (copied from ${_r})"
+    else
+      _info "${_oN}: the panel's ${_n} is now a real folder in ${_sp} (its store was gone)"
+    fi
+  else
+    _alrt "${_oN}: could not put ${_sp}/${_n} in place -- ${_sp}/${_t} left for a look"
+  fi
+}
+
+### The local control panel's files/ and private/ moved out of the account's
+### store into its site folder, before stage B removes the store, and put
+### back by finalize where an older shrink removed them. $1 account, $2
+### DRY|LIVE. The site folder comes from the hostmaster alias, and must be a
+### real folder of the account's aegir/ tree.
+_panel_keep_stores() {
+  local _oN="$1" _mode="$2" _usr="/data/disk/$1" _sp _n
+  _sp="$(_alias_field "${_usr}/.drush/hostmaster.alias.drushrc.php" "site_path")"
+  _sp="${_sp%/}"
+  [ -n "${_sp}" ] || return 0
+  case "${_sp}" in
+    "${_usr}"/aegir/?*/sites/?*) ;;
+    *)
+      _alrt "${_oN}: panel site folder ${_sp} lies outside the account's aegir/ tree -- its files left as they are"
+      return 0
+    ;;
+  esac
+  if ! _in_real_dir "${_sp}" true; then
+    _alrt "${_oN}: panel site folder ${_sp} is not a real folder of the account -- its files left as they are"
+    return 0
+  fi
+  for _n in files private; do
+    _in_real_dir "${_sp}" _panel_store_here "${_oN}" "${_usr}" "${_n}" "${_mode}" "${_sp}"
+  done
+}
+
+### The words the old panel shows in place of its maintenance text: it only
+### forwards, as the moved account's SSH logins are told, without the new
+### panel's address. The new server is named only by the name the login
+### worker confirmed for its address (a forward record back to it), never a
+### guess. $1 account. Printed on one line, HTML the maintenance page keeps.
+_panel_note_text() {
+  local _oN="$1" _at _day="" _ip _new="" _old _c _s="This account's"
+  _at="$(_mig_mark_at "${_oN}")" || _at=""
+  [ -n "${_at}" ] && _day="$(date -d "@${_at}" '+%Y-%m-%d' 2> /dev/null)"
+  [[ "${_day}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || _day=""
+  _ip="$(_mig_src_peer "${_oN}")"
+  if _mig_quad "${_ip}"; then
+    _c="/var/log/boa/ltd-moved-host.${_ip}"
+    [ -f "${_c}" ] && [ ! -L "${_c}" ] && _new="$(head -n 1 "${_c}" 2> /dev/null)"
+  fi
+  [[ "${_new}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || _new=""
+  _old="$(hostname -f 2> /dev/null)"
+  _old="${_old,,}"
+  [[ "${_old}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || _old=""
+  [ -n "${_day}" ] && _s="Since ${_day}, this account's"
+  printf '%s' "<h2>This control panel has moved to another server</h2>"
+  printf '%s' "<p>${_s} sites are served by the new server${_new:+ ${_new}}. "
+  printf '%s' "This server${_old:+, ${_old},} only forwards their traffic: this control panel is an old copy, its tasks no longer run, and nothing changed here reaches the live sites.</p>"
+  printf '%s\n' "<p>Use the control panel on the new server instead. Its address is not given here: if you do not have it, please ask your host's support for it.</p>"
+}
+
+### The local panel of a moved account held in maintenance, its page saying
+### it only forwards. Set only when it differs, then the page cache cleared
+### (the panel serves anonymous pages from it). $1 account, $2 DRY|LIVE.
+_panel_note() {
+  local _oN="$1" _mode="$2" _txt _cur _m
+  _mig_is_proxied "${_oN}" || return 0
+  _txt="$(_panel_note_text "${_oN}")"
+  if [ "${_mode}" != "LIVE" ]; then
+    _info "[DRY-PLAN] ${_oN}: would hold the local panel in maintenance with the moved-account notice"
+    return 0
+  fi
+  _m="$(su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vget maintenance_mode --exact --format=string" 2> /dev/null | tail -n 1)"
+  _cur="$(su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vget maintenance_mode_message --exact --format=string" 2> /dev/null)"
+  if [ "${_m}" = "1" ] && [ "${_cur}" = "${_txt}" ]; then
+    return 0
+  fi
+  su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vset --always-set maintenance_mode 1" &> /dev/null
+  if printf '%s' "${_txt}" | su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vset --always-set maintenance_mode_message -" &> /dev/null; then
+    su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster cache-clear all" &> /dev/null
+    _info "${_oN}: the local panel shows the moved-account notice"
+  else
+    _alrt "${_oN}: the moved-account notice could not be set on the local panel (drush8 @hostmaster vset)"
+  fi
 }
 
 _map_account() {
@@ -2345,6 +2481,12 @@ _stage_b() {
   ### the symlink -- never 'rm -rf static' blind (the known cleanup leak).
   ### static/ is group-writable: its entries are listed and removed from
   ### inside the real directory, never through a link put in its place.
+  ### The local panel's own files go into its site folder first: the store
+  ### removal would leave it unstyled.
+  if [ "${_MAP_PANEL_LOCAL}" = "YES" ]; then
+    _panel_keep_stores "${_oN}" LIVE
+    _panel_note "${_oN}" LIVE
+  fi
   if _in_real_dir "${_USR}/static" true; then
     _in_real_dir "${_USR}/static" _trim_static_here "${_oN}" "${_USR}"
   elif [ -e "${_USR}/static" ] || [ -L "${_USR}/static" ]; then
@@ -2732,6 +2874,13 @@ _finalize() {
   _finalize_fpm_sets "${_panel}" "${_keep_masters} ${_cli}"
   [ -n "${_FPM_KEEP}" ] \
     || _die "finalize: no installed PHP version would be kept (the panel front's _PHP_FPM_VERSION names ${_panel}, the command line's ${_cli}): install it, or name an installed version there, then run finalize again"
+  ### Each local panel keeps its own files in its site folder and says it
+  ### only forwards; run again on a finalized box, this puts back what an
+  ### older shrink removed.
+  for _p in ${_keep_sql}; do
+    _panel_keep_stores "${_p%%:*}" "${_mode}"
+    _panel_note "${_p%%:*}" "${_mode}"
+  done
   if [ "${_mode}" != "LIVE" ]; then
     _info "[DRY-PLAN] would remove shared codebases /data/all"
     if [ -n "${_keep_sql}" ]; then
@@ -3364,6 +3513,10 @@ _run_one() {
     _info "${_oN}: PLAN (DRY): stage A would park run-${_oN}, quarantine FPM pools + post.d includes, unload+quarantine solr cores"
     _info "${_oN}: PLAN (DRY): stage B would dump+verify then DROP: ${_MAP_ALL_DBS}"
     _info "${_oN}: PLAN (DRY): stage B would remove backups/, src/, undo/, distro/, platforms, static trees (store resolved first)"
+    if [ "${_MAP_PANEL_LOCAL}" = "YES" ]; then
+      _panel_keep_stores "${_oN}" DRY
+      _panel_note "${_oN}" DRY
+    fi
     [ -n "${_MAP_ACCEPTED// /}" ] \
       && _alrt "${_oN}: PLAN (DRY): accepted as not serving on the target, by the operator's list (name:answer):${_MAP_ACCEPTED} -- their data goes with the rest"
     _state_write plan "${_oN}" DRY CLEAN
@@ -3683,6 +3836,27 @@ case "$1" in
       _info "finalize DRY CLEAN -- next: xtrim finalize --live${_XTRIM_DROP_DATADIR:+ }$([ "${_XTRIM_DROP_DATADIR}" = "YES" ] && echo '--drop-datadir')"
     fi
   ;;
+  panel)
+    ### The local panels' own steps alone (their files kept in the site
+    ### folder, the moved notice), for a shrunk account: finalize runs them
+    ### too, with everything else it brings level.
+    _manage_single_lock
+    _mig_adopt_once
+    for _n in $(_list_accounts); do
+      case "$(_phase_get "${_n}")" in
+        stage-b) ;;
+        *) _panel_only "${_n}" || continue ;;
+      esac
+      _u="$(_alias_field "/data/disk/${_n}/.drush/hostmaster.alias.drushrc.php" "uri")"
+      [ -n "${_u}" ] || continue
+      [ -e "/data/disk/${_n}/config/server_master/nginx/vhost.d/${_u}" ] || continue
+      _read_file "/data/disk/${_n}/config/server_master/nginx/vhost.d/${_u}" \
+        | grep -q "proxy_pass" && continue
+      _panel_keep_stores "${_n}" "${_XTRIM_MODE}"
+      _panel_note "${_n}" "${_XTRIM_MODE}"
+    done
+    [ "${_XTRIM_MODE}" = "LIVE" ] || _info "panel DRY -- next: xtrim panel --live"
+  ;;
   restore)
     _acct="$2"
     [ -z "${_acct}" ] && _die "Usage: xtrim restore <oN>"
@@ -3709,6 +3883,7 @@ case "$1" in
     echo "       xtrim restore  <oN>                undo a quiesce from quarantine"
     echo "       xtrim shrink   <oN|all> [--live]   stage A (if needed) + stage B -- ONE-WAY"
     echo "       xtrim finalize [--live] [--drop-datadir]   box-wide, all accounts shrunk"
+    echo "       xtrim panel    [--live]            the local panels of shrunk accounts: own files kept, moved notice"
     echo "       xtrim names    [<oN>|all]          where DNS points each relayed name -- read-only"
     echo "       xtrim space                        what the root filesystem holds -- read-only"
     exit 1
