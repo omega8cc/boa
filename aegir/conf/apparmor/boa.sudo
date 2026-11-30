@@ -17,6 +17,9 @@ profile boa_sudo flags=(complain) {
   capability dac_override,
   capability dac_read_search,
   capability fowner,
+  # To pass a signal on to a command run at another uid (the shell login's
+  # build): the signal rules below name the only peers
+  capability kill,
   capability setgid,
   capability setuid,
   capability sys_ptrace,
@@ -59,14 +62,18 @@ profile boa_sudo flags=(complain) {
   /run/sudo/** rwk,
   /run/utmp rwk,
 
-  # A signal sudo takes, it passes on to the command
+  # A signal sudo takes, from its caller's PHP-CLI stopping the step, it
+  # passes on to the command
+  signal (receive) peer=/opt/php*/bin/php,
   signal (send) peer=boa_sudo_cmd,
+  signal (send) peer=boa_ftp_build,
 
   owner /etc/init.d/nginx Px -> boa_sudo_cmd,
   owner /usr/local/bin/boa-dbctl Px -> boa_sudo_cmd,
   owner /usr/local/bin/fix-drupal-*.sh Px -> boa_sudo_cmd,
   owner /usr/local/bin/lock-local-drush-permissions.sh Px -> boa_sudo_cmd,
   # The shell login's build program runs at the login's uid, so no owner
-  # rule matches the root-owned file.
-  /opt/local/bin/boa-ftp-build Px -> boa_sudo_cmd,
+  # rule matches the root-owned file; it gets a profile of its own, no wider
+  # than a session of that login.
+  /opt/local/bin/boa-ftp-build Px -> boa_ftp_build,
 }
