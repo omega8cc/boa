@@ -23,6 +23,13 @@
 
 @=> Improvements
 
+    * Text downloads ask for a compressed copy where the server keeps one
+      and the local wget or curl can unpack it: the BOA.sh.txt fetch of
+      every self-update check (405 KB down to 112 KB), the Composer phar
+      and installer, and staticbuild's Packagist, drupal.org and GitHub
+      release lookups (about a tenth of the size). Thanks to Jordi
+      Boggiano for the Composer phar change (#1956).
+
     * An old server kept as a relay runs one PHP version, the one its
       control panels and its command line use. xtrim finalize stops and
       parks every other version as php-idle does, every barracuda pass
