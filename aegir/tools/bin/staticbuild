@@ -467,6 +467,11 @@ _ALL_DISTROS="farm cms culturas commerce localgov openfed opigno social thunder 
 
 _LOCK="/run/staticbuild.lock"
 _UA="staticbuild version-check"
+# Packagist, drupal.org and GitHub answer metadata gzip or brotli encoded, about a
+# tenth of the plain size, only when asked; a curl built without zlib refuses the
+# option, so it is asked only where curl can decode.
+_CRL_Z=""
+curl -V 2>/dev/null | grep -q '^Features:.* libz' && _CRL_Z="--compressed"
 
 # Optional command called once at the end of distribute, all and the family actions
 # with the absolute paths of every file the run put on a shelf with new bytes (a new
@@ -943,7 +948,7 @@ _discover_core_minors() {
   # Echo the drupal core minors to build: every released major.minor >= _CORE_FLOOR,
   # minus _CORE_EXCLUDE, ascending. Empty output if the metadata cannot be fetched.
   local _raw _m _out=""
-  _raw="$(curl -fsSL -A "${_UA}" "https://repo.packagist.org/p2/drupal/core.json" 2>/dev/null \
+  _raw="$(curl -fsSL ${_CRL_Z} -A "${_UA}" "https://repo.packagist.org/p2/drupal/core.json" 2>/dev/null \
     | grep -oE '"version":"[0-9]+\.[0-9]+\.[0-9]+"' \
     | sed -E 's/.*"([0-9]+)\.([0-9]+)\..*/\1.\2/' \
     | sort -u -t. -k1,1n -k2,2n)"
@@ -2604,7 +2609,7 @@ _gh_quota_note() {
 _drupal_release() {
   # Echo a drupal.org project's latest STABLE release number (the authoritative version,
   # not the Composer template alias). Skips dev/alpha/beta/rc. Empty if unavailable.
-  curl -fsSL -A "${_UA}" "https://updates.drupal.org/release-history/$1/current" 2>/dev/null \
+  curl -fsSL ${_CRL_Z} -A "${_UA}" "https://updates.drupal.org/release-history/$1/current" 2>/dev/null \
     | grep -oE '<version>[^<]+</version>' | sed -E 's/<[^>]+>//g' \
     | grep -viE 'dev|alpha|beta|rc|unstable' | head -n 1
 }
@@ -2613,7 +2618,7 @@ _drupal_supported_minors() {
   # Echo the core minors drupal.org supports, from the release history's
   # supported_branches element ("10.6.,11.3.,..."), as "10.6 11.3 ..." in
   # ascending order. Empty if the metadata cannot be fetched or carries none.
-  curl -fsSL -A "${_UA}" "https://updates.drupal.org/release-history/drupal/current" 2>/dev/null \
+  curl -fsSL ${_CRL_Z} -A "${_UA}" "https://updates.drupal.org/release-history/drupal/current" 2>/dev/null \
     | grep -oE '<supported_branches>[^<]+</supported_branches>' | head -n 1 \
     | sed -E 's/<[^>]+>//g' | tr ',' '\n' | grep -oE '^[0-9]+\.[0-9]+' \
     | sort -u -t. -k1,1n -k2,2n | tr '\n' ' ' | sed -E 's/ $//'
@@ -3456,7 +3461,7 @@ _latest_github() {
   # the box: a Composer resolve that loads a GitHub VCS repository takes a dozen of
   # them, so the API can answer nothing for the rest of the hour.
   local _repo="$1" _tag
-  _tag="$(curl -fsSL -A "${_UA}" "https://api.github.com/repos/${_repo}/releases/latest" 2>/dev/null \
+  _tag="$(curl -fsSL ${_CRL_Z} -A "${_UA}" "https://api.github.com/repos/${_repo}/releases/latest" 2>/dev/null \
     | grep -oE '"tag_name":[[:space:]]*"[^"]+"' | head -1 | sed -E 's/.*"([^"]+)"$/\1/')"
   [[ -n "${_tag}" ]] || _tag="$(_latest_git_tag "${_repo}")"
   [[ -n "${_tag}" ]] && printf '%s\n' "${_tag}"
@@ -4799,7 +4804,7 @@ do_distribute() {
 _latest_packagist() {
   # Latest stable version from Packagist p2 metadata (array is newest-first).
   local _pkg="$1"
-  curl -fsSL -A "${_UA}" "https://repo.packagist.org/p2/${_pkg}.json" 2>/dev/null \
+  curl -fsSL ${_CRL_Z} -A "${_UA}" "https://repo.packagist.org/p2/${_pkg}.json" 2>/dev/null \
     | grep -oE '"version":"[^"]+"' | head -1 | cut -d'"' -f4
 }
 
