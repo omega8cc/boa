@@ -4716,7 +4716,11 @@ _composer_install_upgrade() {
       mkdir -p /var/opt
       cd /var/opt
       rm -f /var/opt/composer.phar
-      curl -sS https://getcomposer.org/installer | php &> /dev/null
+      # The installer comes gzip or brotli encoded, under a third of its size,
+      # only when asked, and only a curl built with zlib can ask.
+      local _crlZ=""
+      curl -V 2>/dev/null | grep -q '^Features:.* libz' && _crlZ="--compressed"
+      curl -sS ${_crlZ} https://getcomposer.org/installer | php &> /dev/null
       mv -f composer.phar /usr/local/bin/composer
       ln -sfn /usr/local/bin/composer /usr/bin/composer
     fi
