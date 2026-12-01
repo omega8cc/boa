@@ -180,4 +180,6 @@ Thanks to the Ægir Project founders and developers. [**Ægir Team**](https://do
 
 Support BOA development by purchasing a commercial license or using Omega8.cc hosted services. Check out [**Omega8.cc**](https://omega8.cc/compare) for more info.
 
+Self-hosting BOA? [**Hosted plans, BOA Pro and the dates that matter**](https://docs.boa.io/self-hosting/hosted-plans-and-dates) says what exists beside the free LTS edition and which dates to plan around.
+
 Thank you for supporting BOA!
