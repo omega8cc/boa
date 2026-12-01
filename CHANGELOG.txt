@@ -21,6 +21,13 @@
       is there, and no role of an account's logins holds the permission
       "build shell-built platform_successor".
 
+@=> Security
+
+    * New Textpattern platforms are built on Textpattern 4.9.3, which
+      fixes two cross-site scripting flaws in the Sections panel and brings
+      DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the
+      Upgrade Textpattern task brings an existing site to it on a copy.
+
 @=> Improvements
 
     * Text downloads ask for a compressed copy where the server keeps one
@@ -43,6 +50,13 @@
     * A build from a platform's own composer.lock gives the fingerprint of
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
+
+@=> Changes and Upgrades
+
+    * New Grav platforms are built on Grav 2.2.36, where a form email or
+      saved entry whose body includes the Form plugin's default data
+      templates renders again with the Twig sandbox on; after the next
+      Octopus upgrade the Upgrade Grav task brings an existing site to it.
 
 @=> Important Fixes
 
