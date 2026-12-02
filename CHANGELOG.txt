@@ -28,6 +28,11 @@
       DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the
       Upgrade Textpattern task brings an existing site to it on a copy.
 
+    * Catalogue distributions on a Drupal core that carries its Twig fix
+      (10.6.18, 11.3.18, 11.4.8 and later) are built with Twig's current
+      release, which fixes nine Twig advisories; Twig stays below 3.30 only
+      for a distribution whose core lacks that fix.
+
 @=> Improvements
 
     * Text downloads ask for a compressed copy where the server keeps one
