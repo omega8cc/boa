@@ -34,7 +34,7 @@ While Drupal 7 users were largely abandoned by core developers without an upgrad
 
 ## Support for Ægir 3 and Drupal 11+
 
-Many believed Ægir 3 would never support Drupal 9 — until we made it work. Same for Drupal 10. In 2025, we did it again and added Drupal 11 support to Ægir — a “mission impossible” at first glance. We recently took over the technical stewardship of Ægir 3 project, ensuring its future is bright. Make your modern Drupal sites **Blazing Fast and Secure** with our [**Advanced Hosted Plans &raquo;**](https://omega8.cc/advanced)
+We are the lead development team for Ægir 3: we brought Drupal 9, 10 and 11 to it, and we develop it in the open on BOA, with a release every few weeks. Make your modern Drupal sites **Blazing Fast and Secure** with our [**Advanced Hosted Plans &raquo;**](https://omega8.cc/advanced)
 
 ## 90 days of backups, files every six hours
 
