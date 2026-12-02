@@ -30,7 +30,7 @@ Bottom line: BOA is **architected around technological freedom and independence*
 
 ## Support for legacy Drupal versions
 
-While Drupal 7 users were largely abandoned by core developers without an upgrade path to Drupal 8 and beyond, we still fully support Pressflow 6 and Drupal 7. We even maintain our own improved core forks, provide Drupal 7 LTS, and made Drupal 7 compatible with the latest PHP 8.5. Make your legacy Drupal sites **Fast and Secure** with our [**Hosted Plans &raquo;**](https://omega8.cc/hosted)
+While Drupal 7 users were largely abandoned by core developers without an upgrade path to Drupal 8 and beyond, we still fully support Pressflow 6 and Drupal 7. We even maintain our own improved core forks, provide Drupal 7 LTS, and made Drupal 7 compatible with the latest PHP 8.6. Make your legacy Drupal sites **Fast and Secure** with our [**Hosted Plans &raquo;**](https://omega8.cc/hosted)
 
 ## Support for Ægir 3 and Drupal 11+
 
