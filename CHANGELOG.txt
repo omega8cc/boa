@@ -180,6 +180,13 @@
       traffic. At the critical level long-running php, wget and curl jobs
       are still ended, and hosted servers pause as before.
 
+    * FFmpeg (the FMG extra) is installed from the distribution's own
+      repository, and the upgrade no longer adds the deb-multimedia source,
+      whose keyring it could not install from that same untrusted source:
+      apt then reported the source as not signed on every update, and
+      tools that stop on a failed apt-get update stopped there. A source
+      an earlier upgrade added is removed unless its keyring is installed.
+
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
 ### Date: Sat 28 Nov 2026 01:22:48 CET in Warsaw
