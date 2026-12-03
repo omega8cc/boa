@@ -15056,9 +15056,11 @@ _ssh_armour_rewrite() {
 ### server never gets a key it can use. Replace only that exact file: one
 ### this ssh-keygen cannot load, whose public half names the vendor type,
 ### while this OpenSSH lists the IANA name. No client can have been offered
-### it since the upgrade. The old pair is kept in /var/backups/sshd.
+### it since the upgrade. The old pair is kept in /var/backups/sshd. Done
+### with the armoured profile on or off: a new install gets a key it can
+### read from ssh-keygen -A, which the default sshd list offers last.
 ###
-_ssh_armour_mldsa_key() {
+_sshd_mldsa_key_heal() {
   local _KEYGEN="$1"
   local _KEY="$2"
   local _BAK="/var/backups/sshd"
@@ -15113,9 +15115,21 @@ _sshd_armour() {
     _msg "PROC: _sshd_armour"
   fi
   if [ -e "/etc/ssh/sshd_config" ]; then
+    local _SSHQ="/usr/local/bin/ssh"
+    local _KEYGEN="/usr/local/bin/ssh-keygen"
+    local _MLK="/etc/ssh/ssh_host_mldsa44_ed25519_key"
+    local _MLT
+    if [ ! -x "${_SSHQ}" ] || [ ! -x "${_KEYGEN}" ]; then
+      _SSHQ="ssh"
+      _KEYGEN="ssh-keygen"
+    fi
     if [ -e "/etc/ssh/ssh_config" ]; then
       grep -q '^[^#]*GSSAPIAuthentication' /etc/ssh/ssh_config && sed -i '/^[^#]*GSSAPIAuthentication/s/^/#/' /etc/ssh/ssh_config
       _mrun "service ssh restart"
+    fi
+    _MLT="$("${_SSHQ}" -Q key 2> /dev/null | grep -E '^ssh-mldsa44-ed25519(@openssh\.com)?$' | head -n 1)"
+    if [ "${_MLT}" = "ssh-mldsa44-ed25519" ]; then
+      _sshd_mldsa_key_heal "${_KEYGEN}" "${_MLK}"
     fi
     if [ "${_SSH_ARMOUR}" = "NO" ] \
       || [ -z "${_SSH_ARMOUR}" ]; then
@@ -15129,10 +15143,7 @@ _sshd_armour() {
       local _MARK="### BOA _SSH_ARMOUR v2: these lists subtract from OpenSSH defaults"
       local _KEX="-diffie-hellman-*,ecdh-sha2-nistp*"
       local _MACS="-hmac-sha1*,umac-64*"
-      local _SSHQ="/usr/local/bin/ssh"
-      local _KEYGEN="/usr/local/bin/ssh-keygen"
-      local _MLK="/etc/ssh/ssh_host_mldsa44_ed25519_key"
-      local _MLT _SRV _CLI
+      local _SRV _CLI
       if [ ! -e "/etc/ssh/.vanilla.sshd_config" ]; then
         cp -a /etc/ssh/sshd_config /etc/ssh/.vanilla.sshd_config
       fi
@@ -15152,19 +15163,11 @@ _sshd_armour() {
         touch /etc/ssh/.ssh_host_rsa_key4096.pid
         _msg "NOTE: You will be asked to accept the new SSH fingerprint the next time you connect"
       fi
-      if [ ! -x "${_SSHQ}" ] || [ ! -x "${_KEYGEN}" ]; then
-        _SSHQ="ssh"
-        _KEYGEN="ssh-keygen"
-      fi
       _SRV="$(printf '%s\n' "${_MARK}" \
         "KexAlgorithms ${_KEX}" \
         "MACs ${_MACS}" \
         "HostKey /etc/ssh/ssh_host_ed25519_key" \
         "HostKey /etc/ssh/ssh_host_rsa_key")"
-      _MLT="$("${_SSHQ}" -Q key 2> /dev/null | grep -E '^ssh-mldsa44-ed25519(@openssh\.com)?$' | head -n 1)"
-      if [ "${_MLT}" = "ssh-mldsa44-ed25519" ]; then
-        _ssh_armour_mldsa_key "${_KEYGEN}" "${_MLK}"
-      fi
       if [ -n "${_MLT}" ] \
         && [ -s "${_MLK}" ] \
         && "${_KEYGEN}" -y -P "" -f "${_MLK}" > /dev/null 2>&1 < /dev/null; then

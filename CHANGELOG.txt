@@ -68,12 +68,7 @@
       diffie-hellman-group-exchange-sha256 until now, can no longer
       connect: among them PuTTY before 0.68, Paramiko before 2.5.0,
       OpenSSH before 6.5 and the JCraft releases of JSch. The ML-DSA host
-      key is named only when the server's ssh-keygen can load it. An
-      ML-DSA host key that OpenSSH 10.4p1 or 10.5p1 made under the old
-      type name ssh-mldsa44-ed25519@openssh.com, which OpenSSH 10.6p1 and
-      later no longer read, is replaced by a new one, so an armoured
-      server offers a post-quantum host key; the old pair is kept
-      in /var/backups/sshd.
+      key is named only when the server's ssh-keygen can load it.
 
     * Ægir Provision: the Master's nginx config loads the server's own
       vhosts, the control panel's among them, before the hosted accounts'
@@ -147,6 +142,15 @@
       2 or later; the terms of the branches are unchanged.
 
 @=> Important Fixes
+
+    * SSH: a server upgraded while BOA built OpenSSH 10.4p1 or 10.5p1
+      offers a post-quantum host key again. Those releases made the ML-DSA
+      host key under the type name ssh-mldsa44-ed25519@openssh.com, which
+      OpenSSH 10.6p1 and later no longer read, and sshd skipped the file
+      without a word. Each barracuda upgrade now replaces exactly such a
+      key with a new one, with _SSH_ARMOUR on or off, as a new install
+      already has; the old pair is kept in /var/backups/sshd. The Ed25519
+      and RSA host keys are never touched.
 
     * xtrim: a shrink no longer leaves the account's old control panel
       unstyled. Its files/ and private/ folders, links into the account's
