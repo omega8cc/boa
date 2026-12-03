@@ -61,7 +61,9 @@
       it without an error, so a name a newer OpenSSH drops can no longer
       keep sshd from starting. A server already armoured gets the new
       lines once, at its next barracuda upgrade, and no 2048-bit moduli
-      are generated any more.
+      are generated any more. Where the system's own ssh client is older
+      than OpenSSH 7.5, which cannot read these lists, ssh_config keeps
+      its old lines and each upgrade says why.
 
 @=> Improvements
 
