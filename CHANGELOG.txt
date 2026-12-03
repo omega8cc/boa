@@ -75,6 +75,22 @@
       server offers a post-quantum host key; the old pair is kept
       in /var/backups/sshd.
 
+    * Ægir Provision: the Master's nginx config loads the server's own
+      vhosts, the control panel's among them, before the hosted accounts'
+      vhosts, so a hosted account's vhost that names one of the server's
+      own sites on the same port no longer takes that name over. A server
+      takes the new order at its next Verify.
+
+    * ngxstore, armed: an account's copies leave out any server name the
+      server's own config holds (the control panel, the server's address,
+      another account's panel proxy) or another account's copies held
+      first, on every port and whatever order nginx loads the accounts
+      in; also a wildcard that reaches such a name or covers a whole
+      public suffix such as *.co.uk, a regular expression name and a name
+      that ends in a wildcard. The daily report and the incident mail name
+      each one. BOA now installs Debian's publicsuffix package, which
+      holds the list of public suffixes.
+
 @=> Improvements
 
     * Text downloads ask for a compressed copy where the server keeps one
