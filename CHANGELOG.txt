@@ -88,10 +88,10 @@
       another account's panel proxy) or another account's copies held
       first, on every port and whatever order nginx loads the accounts
       in; also a wildcard that reaches such a name or covers a whole
-      public suffix such as *.co.uk, a regular expression name and a name
-      that ends in a wildcard. The daily report and the incident mail name
-      each one. BOA now installs Debian's publicsuffix package, which
-      holds the list of public suffixes.
+      public suffix such as *.co.uk (an international one too, in its
+      punycode form), a regular expression name and a name that ends in
+      a wildcard. The daily report and the incident mail name each one.
+      BOA now installs the list, Debian's publicsuffix package.
 
 @=> Improvements
 
