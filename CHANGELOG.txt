@@ -64,6 +64,15 @@
 
 @=> Changes and Upgrades
 
+    * Let's Encrypt certificates are renewed once a third of their own
+      lifetime is left (30 days of a 90-day certificate), no longer once
+      fewer than 69 days are left, which would have renewed the 64-day
+      certificates Let's Encrypt issues from 10 February 2027 on every
+      nightly run until its weekly limit refused them. A RENEW_DAYS set in
+      tools/le/config still applies. The certificate mirror on a migration
+      proxy counts a set as not renewed in the last quarter of its own
+      lifetime at most, no longer in its last 60 days.
+
     * New Grav platforms are built on Grav 2.2.36, where a form email or
       saved entry whose body includes the Form plugin's default data
       templates renders again with the Twig sandbox on; after the next

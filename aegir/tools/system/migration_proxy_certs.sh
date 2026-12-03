@@ -8,8 +8,8 @@
 ### and the fleet LE sweep both skip it, and the proxy forwards ACME
 ### challenges to the target), so the TARGET is the sole issuer from
 ### conversion onwards. Without this mirror a long-lived proxy presents an
-### expired certificate 69-90 days after cutover, silently, to exactly the
-### visitors whose owners took the "no hurry" advice.
+### expired certificate within one certificate lifetime of cutover, silently,
+### to exactly the visitors whose owners took the "no hurry" advice.
 ###
 ### Daily from cron (a quiet no-op on boxes with no proxied account): for
 ### every HTTPS proxy vhost, read the same domain's live certificate set over
@@ -35,11 +35,12 @@
 ### behind a retained proxy vhost is within _MIGRATION_PROXY_CERT_WARN_DAYS
 ### (default 21) and could not be refreshed; this is the only warning path
 ### that exists on a proxied box. The target renews a set well before that
-### window, so one inside it (and inside its last 60 days) that the target
-### holds nothing newer for counts as not refreshed, expired or not, unless
-### the target never renews it nightly by design: its site disabled in the
-### panel there, a custom certificate behind its dont-overwrite marker, or a
-### name of the .dev./.test. classes. Such a set is named and left out.
+### window, so one inside it (and inside the last quarter of its lifetime)
+### that the target holds nothing newer for counts as not refreshed, expired
+### or not, unless the target never renews it nightly by design: its site
+### disabled in the panel there, a custom certificate behind its
+### dont-overwrite marker, or a name of the .dev./.test. classes. Such a set
+### is named and left out.
 ###
 ### All proxied accounts are mirrored regardless of mode: a temporary proxy
 ### that overstays decays exactly the same way, and fresh TLS during any
@@ -188,11 +189,11 @@ _WARN_DAYS="${_WARN_DAYS#"${_WARN_DAYS%%[!0]*}"}"
 [ "${#_WARN_DAYS}" -le 5 ] || _WARN_DAYS=99999
 _WARN_DAYS="${_WARN_DAYS:-0}"
 ### A set the target holds nothing newer for counts as not renewed within
-### that window, and never above 60 days: the target renews a set once it
-### has fewer than 69 days left (dehydrated's RENEW_DAYS), so a wider window
-### would name every healthy set for part of each cycle.
-_NR_DAYS="${_WARN_DAYS}"
-[ "${_NR_DAYS}" -le 60 ] || _NR_DAYS=60
+### that window, and never within more than the last quarter of its own
+### lifetime (_pull_domain): the target renews a set once a third of its
+### lifetime is left (dehydrated's default), so a wider window would name
+### every healthy set for part of each cycle, and the gap between the two
+### leaves the target's nightly run and this daily one time to act.
 
 _SSH="ssh -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new"
 _LOCK_FILE="/run/boa_nginx_config.lock"
@@ -210,6 +211,15 @@ _cert_end_epoch() {
   _end=$(openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
   [ -n "${_end}" ] || return 1
   date -ud "${_end}" '+%s' 2>/dev/null
+}
+
+### notBefore of the certificate on stdin as epoch seconds; empty on any
+### failure.
+_cert_start_epoch() {
+  local _beg
+  _beg=$(openssl x509 -noout -startdate 2>/dev/null | cut -d= -f2)
+  [ -n "${_beg}" ] || return 1
+  date -ud "${_beg}" '+%s' 2>/dev/null
 }
 
 ### An account owns its log/, config/ and tools/le (the LE store is handed to
@@ -548,7 +558,7 @@ _pull_domain() {
   local _oct="$1" _dom="$2" _tip="$3" _poct="$4" _how="$5"
   local _root="/data/disk/${_oct}"
   local _dir="${_root}/tools/le/certs/${_dom}"
-  local _rdir _lend _rend _f _ok _stg _rc _src=""
+  local _rdir _lend _lbeg _life _nrw _rend _f _ok _stg _rc _src=""
 
   if [ ! -d "${_dir}" ] || [ ! -e "${_dir}/fullchain.pem" ]; then
     _msg "ALRT: ${_oct}/${_dom}: no local LE store at ${_dir}; skipping"
@@ -563,6 +573,16 @@ _pull_domain() {
     _FAIL_REFRESH="${_FAIL_REFRESH} ${_dom}"
     return 1
   fi
+  ### The not-renewed window of this set: the warning window, never above a
+  ### quarter of the set's own lifetime (above); of 90 days when its start
+  ### cannot be read.
+  _lbeg=$(_mpc_cert_in "${_dir}" fullchain.pem | _cert_start_epoch)
+  _life=$(( 90 * 86400 ))
+  if [ -n "${_lbeg}" ] && [ "${_lend}" -gt "${_lbeg}" ]; then
+    _life=$(( _lend - _lbeg ))
+  fi
+  _nrw=$(( _WARN_DAYS * 86400 ))
+  [ "${_nrw}" -le "$(( _life / 4 ))" ] || _nrw=$(( _life / 4 ))
   if [ -z "${_EARLIEST_EPOCH}" ] || [ "${_lend}" -lt "${_EARLIEST_EPOCH}" ]; then
     _EARLIEST_EPOCH="${_lend}"; _EARLIEST_DOM="${_dom}"
   fi
@@ -629,7 +649,7 @@ _pull_domain() {
 
   if [ "${_rend}" -le "${_lend}" ]; then
     [ "${_DRY}" = "YES" ] && _msg "DRY: ${_oct}/${_dom}: target is not newer ($(date -ud @"${_rend}" '+%Y-%m-%d') <= $(date -ud @"${_lend}" '+%Y-%m-%d')); nothing to do"
-    if [ "$(( _lend - _NOW_EPOCH ))" -lt "$(( _NR_DAYS * 86400 ))" ]; then
+    if [ "$(( _lend - _NOW_EPOCH ))" -lt "${_nrw}" ]; then
       _mpc_not_renewed "${_oct}" "${_dom}" "${_tip}" "${_poct}" "${_lend}"
     fi
     return 0
@@ -870,7 +890,7 @@ if [ -n "${_EARLIEST_EPOCH}" ]; then
         _RENEW_NOTE=""
         if [ -n "${_NOT_RENEWED}" ]; then
           _RENEW_NOTE=$'\n'"The target holds nothing newer for:${_NOT_RENEWED}"$'\n'
-          _RENEW_NOTE+="It renews a certificate well before its last ${_NR_DAYS} day(s), so its"$'\n'
+          _RENEW_NOTE+="It renews a certificate once a third of its lifetime is left, so its"$'\n'
           _RENEW_NOTE+="renewal is failing there, or the set expired before the move and"$'\n'
           _RENEW_NOTE+="travelled as it was. Renew it on the target, or retire that proxy"$'\n'
           _RENEW_NOTE+="(xoct proxy-retire <oN>) if it is no longer meant to serve."$'\n'
