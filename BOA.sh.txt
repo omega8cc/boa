@@ -6369,7 +6369,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/fixrepo "${_urlHmr}/${_tBn}/fixrepo" f90 --guard /local/bin/fixrepo
     _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f98 --guard /local/bin/instgrp
     _fetch_versioned ${_optBin}/linkguard "${_urlHmr}/${_tBn}/linkguard" f85 --guard /local/bin/linkguard
-    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f02 --guard /local/bin/ngxstore
+    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f03 --guard /local/bin/ngxstore
     _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f98 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
     _fetch_core_coverage
     _fetch_versioned ${_optBin}/floodreport "${_urlHmr}/${_tBn}/floodreport" f99 --symlink ${_usrBin}/floodreport --guard /local/bin/floodreport
@@ -6913,6 +6913,19 @@ _boa_setup() {
     fi
     _apt_clean_update
     apt-get install jq ${_aptYesUnth} -qq 2> /dev/null
+  fi
+
+  # publicsuffix is a base dependency: ngxstore reads its list to leave out
+  # a server name that is a wildcard over a whole public suffix (*.co.uk),
+  # but only the Cloudflare DNS hook installed it, and without the list the
+  # store can tell only a top-level domain.
+  if [ ! -e "/usr/share/publicsuffix/public_suffix_list.dat" ]; then
+    if [ ! -e "/etc/apt/apt.conf.d/00sandboxoff" ] \
+      && [ -e "/etc/apt/apt.conf.d" ]; then
+      echo "APT::Sandbox::User \"root\";" > /etc/apt/apt.conf.d/00sandboxoff
+    fi
+    _apt_clean_update
+    apt-get install publicsuffix ${_aptYesUnth} -qq 2> /dev/null
   fi
 
   ### Fix or install VM system detection
