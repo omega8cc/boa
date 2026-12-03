@@ -23,6 +23,14 @@
 
 @=> Security
 
+    * Web TLS offers every hybrid post-quantum key exchange first where
+      nginx is built with OpenSSL 3.5 or later: a client that lists
+      X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
+      over HTTPS and HTTP/3. Before, the two NIST-curve hybrids were
+      refused and a client that sent a classical key share kept it. The
+      main nginx config takes the list at the server's next Verify, and
+      an nginx rebuilt on an older OpenSSL drops it before it starts.
+
     * New Textpattern platforms are built on Textpattern 4.9.3, which
       fixes two cross-site scripting flaws in the Sections panel and brings
       DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the
@@ -32,6 +40,17 @@
       (10.6.18, 11.3.18, 11.4.8 and later) are built with Twig's current
       release, which fixes nine Twig advisories; Twig stays below 3.30 only
       for a distribution whose core lacks that fix.
+
+    * HTTPS over TLS 1.2 takes only the six ECDHE suites with AES-GCM or
+      ChaCha20-Poly1305, so every connection has forward secrecy and
+      authenticated encryption; TLS 1.3 is unchanged. The CBC, static RSA,
+      DHE and CCM suites are gone, and with them the last clients that
+      needed them: Safari on iOS 5 to 8 and on OS X 10.9 and 10.10, Chrome
+      30 and Opera 17 can no longer connect to any site, and Internet
+      Explorer 11 on Windows 7 and 8.1 can no longer reach a site on an RSA
+      certificate (the self-signed default, or one its owner brought). It
+      still reaches every site on a Let's Encrypt certificate, which BOA
+      issues as ECDSA.
 
 @=> Improvements
 
