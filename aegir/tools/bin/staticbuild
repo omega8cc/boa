@@ -419,11 +419,16 @@ _CORE_PRERELEASE="11.5.0-beta1 12.0.0-rc1"
 # Dependency releases the distribution builds hold back, as root composer.json conflicts
 # (package:constraint, space-separated) that _composer_prepare writes. Every distribution
 # build takes them but Varbase's, which installs its template's own lock with upstream's
-# config and checks its Twig instead (_twig_fits_core). twig/twig 3.30.0 breaks every page
-# of a Drupal 10 or 11 core without Drupal's own fix, first released in 10.6.18, 11.3.18
-# and 11.4.8: compiled templates call Twig's escaper with the argument list of Drupal's
-# escape filter (drupal.org issue 3625969, twigphp/Twig issue 4952). Lift the hold once
-# every catalogue core carries that fix.
+# config and checks its Twig instead (_twig_fits_core).
+#
+# Twig is held per build, by the core it locked (_TWIG_HOLD, _twig_hold_by_core, run first
+# in the fix step of every build that takes the held releases): twig/twig 3.30.0 and later
+# break every page of a Drupal 10 or 11 core without Drupal's own fix, first released in
+# 10.6.18, 11.3.18 and 11.4.8, as compiled templates call Twig's escaper with the argument
+# list of Drupal's escape filter (drupal.org issue 3625969, twigphp/Twig issue 4952). A
+# core with the fix takes Twig's current release, and with it Twig's own security fixes
+# (3.31.0 and 3.31.1 fix advisories that 3.29.0 still carries); a core without it keeps
+# Twig below 3.30, and a line Drupal no longer releases (10.1, 10.3) keeps it for good.
 #
 # consolidation/robo 5.2.1, 5.2.2 and 5.2.3 call Symfony Console's
 # Application::addCommand(), which exists only from Symfony Console 7.4, while their
@@ -437,9 +442,10 @@ _CORE_PRERELEASE="11.5.0-beta1 12.0.0-rc1"
 # a later release is out: lift it then, and in any case before a distribution moves
 # to Symfony 8.
 _ROBO_HOLD="consolidation/robo:>=5.2.1,<5.2.4"
-_COMPOSER_CONFLICTS="twig/twig:>=3.30 ${_ROBO_HOLD}"
+_COMPOSER_CONFLICTS="${_ROBO_HOLD}"
 # The first Twig release that needs that fix in core, whether held or not.
 _TWIG_NEEDS_CORE_FIX="3.30"
+_TWIG_HOLD="twig/twig:>=${_TWIG_NEEDS_CORE_FIX}"
 # Every published tarball records root as its owner: BOA unpacks some of them as root
 # into trees every instance shares, and tar run as root restores the recorded owner.
 _TAR_OWNER="--owner=0 --group=0 --numeric-owner"
@@ -527,7 +533,8 @@ _FIX_LINES=()                                    # the fix step's record for the
 _FIX_NOTE=""                                     # the fix step's word for the row
 _PENDING_NOTE=""                                 # a build warning waiting for its platform's row
 _FIX_MOVED=""                                    # what a rejected fix resolve would have moved
-_TAIL_FROM=0                                     # run log size when the current target started
+declare -gA _HELD_TREES=()                       # workdirs _composer_prepare gave the held releases
+_TAIL_FROM=0                                    # run log size when the current target started
 _ACTION=""
 _PURGE_FILES=()                                  # shelf files this run wrote, for the hook
 _PURGE_LAST=()                                   # the compat tarballs and stamps among them
@@ -858,6 +865,18 @@ _composer_conflict() {
   _run_as_o8 "cd '$1' && php -r '\$f = \"composer.json\"; \$j = json_decode(file_get_contents(\$f)); if (!is_object(\$j)) { exit(1); } if (!isset(\$j->conflict)) { \$j->conflict = new stdClass(); } \$j->conflict->{\$argv[1]} = \$argv[2]; exit(file_put_contents(\$f, json_encode(\$j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . \"\\n\") ? 0 : 1);' '${2%%:*}' '${2#*:}'"
 }
 
+_composer_unconflict() {
+  # Take one package out of a project's root conflicts; the conflict object stays, empty
+  # or not. $1 workdir, $2 package.
+  _run_as_o8 "cd '$1' && php -r '\$f = \"composer.json\"; \$j = json_decode(file_get_contents(\$f)); if (!is_object(\$j)) { exit(1); } if (!isset(\$j->conflict->{\$argv[1]})) { exit(0); } unset(\$j->conflict->{\$argv[1]}); exit(file_put_contents(\$f, json_encode(\$j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . \"\\n\") ? 0 : 1);' '$2'"
+}
+
+_composer_conflict_of() {
+  # Echo the constraint a project's root conflicts hold for one package (empty if none).
+  # $1 workdir, $2 package.
+  _run_as_o8 "cd '$1' && php -r '\$j = json_decode((string) @file_get_contents(\"composer.json\")); if (is_object(\$j) && isset(\$j->conflict->{\$argv[1]}) && is_string(\$j->conflict->{\$argv[1]})) { echo \$j->conflict->{\$argv[1]}; }' '$2'" 2>/dev/null
+}
+
 _composer_prepare() {
   # Trust all Composer plugins the distro's own tree declares. Distros pull varying
   # plugin sets (composer/installers, cweagans/composer-patches, installers-extender,
@@ -877,11 +896,13 @@ _composer_prepare() {
   # allow and audits what ships, and "staticbuild advisories" re-checks the published
   # set against newer advisories.
   _run_as_o8 "cd '${_dir}' && composer config --no-plugins --json policy.advisories.block false" || return 1
-  # Held releases (_COMPOSER_CONFLICTS) go in as root conflicts.
+  # Held releases (_COMPOSER_CONFLICTS) go in as root conflicts; the Twig hold follows
+  # in the fix step, once the build has locked its core (_twig_hold_by_core).
   local _c
   for _c in ${_COMPOSER_CONFLICTS}; do
     _composer_conflict "${_dir}" "${_c}" || return 1
   done
+  _HELD_TREES["${_dir}"]=1
 }
 
 _dr_starts() {
@@ -2269,19 +2290,99 @@ _patch_gap_guard() {
   return 0
 }
 
+_core_twig_fixed() {
+  # 0 when a built tree's core defines escapeFilterIsSafe() in its TwigExtension.php,
+  # Drupal's fix for drupal.org issue 3625969 (see _TWIG_HOLD). The installed file is read
+  # rather than the core's version, so a core patch carrying the fix counts too. A core
+  # file that is not found has no fix. $1 workdir.
+  local _rel _ext
+  for _rel in web docroot html .; do
+    _ext="$1/${_rel}/core/lib/Drupal/Core/Template/TwigExtension.php"
+    if _run_as_o8 "test -f '${_ext}'"; then
+      _run_as_o8 "grep -q 'function escapeFilterIsSafe' '${_ext}'"
+      return
+    fi
+  done
+  return 1
+}
+
+_twig_needs_fix() {
+  # 0 when a Twig version needs that fix in its core: _TWIG_NEEDS_CORE_FIX or later, a
+  # version that does not read as numbers (a branch), or none. $1 the version.
+  [[ "$1" =~ ^([0-9]+)\.([0-9]+)(\.|$) ]] || return 0
+  _minor_ge "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" "${_TWIG_NEEDS_CORE_FIX}"
+}
+
+_twig_fits_core() {
+  # 0 when a built tree's Twig works with its core: a Twig below _TWIG_NEEDS_CORE_FIX, or
+  # a core with Drupal's fix for that (_core_twig_fixed). A Twig version that does not
+  # read as numbers, and a core file that is not found, fail. A failure is recorded as
+  # the build's. $1 workdir, $2 label.
+  local _wd="$1" _label="$2" _tw
+  _tw="$(_lock_version "${_wd}" twig/twig)"
+  _twig_needs_fix "${_tw}" || return 0
+  _core_twig_fixed "${_wd}" && return 0
+  _alrt "${_label}: twig/twig ${_tw:-(not in the lock)} needs Drupal's fix for drupal.org issue 3625969, which core $(_detect_core_version "${_wd}" 2>/dev/null) lacks: every page would fail"
+  _record_fail "${_label} (Twig breaks its core)"
+  return 1
+}
+
+_twig_hold_by_core() {
+  # The Twig hold of one build (_TWIG_HOLD), decided by the core its installed tree
+  # carries. A core with Drupal's fix holds nothing, and a hold the tree already carries
+  # (a pinned tree's published composer.json) comes off, Twig resolved again to its
+  # current release. A core without the fix gets the hold as a root conflict, so no later
+  # resolve takes Twig past it, and a Twig the build resolved past it moves back. Twig
+  # moves with its own dependencies only, at the fix step's settings, and the tree then
+  # installs in its own scope. 1 when that resolve or install fails. $1 workdir, $2 label.
+  local _wd="$1" _label="$2" _pkg="${_TWIG_HOLD%%:*}" _have _tw _core
+  _have="$(_composer_conflict_of "${_wd}" "${_pkg}")"
+  _tw="$(_lock_version "${_wd}" "${_pkg}")"
+  _core="$(_detect_core_version "${_wd}" 2>/dev/null)"
+  if _core_twig_fixed "${_wd}"; then
+    if [[ -z "${_have}" ]]; then
+      _msg "${_label}: core ${_core} carries Drupal's Twig fix: ${_pkg} ${_tw:-(not in the lock)} is not held"
+      return 0
+    fi
+    _composer_unconflict "${_wd}" "${_pkg}" || return 1
+    _msg "${_label}: core ${_core} carries Drupal's Twig fix: the tree's ${_pkg} hold comes off"
+    [[ -n "${_tw}" ]] || return 0
+  else
+    if [[ "${_have}" != "${_TWIG_HOLD#*:}" ]]; then
+      _composer_conflict "${_wd}" "${_TWIG_HOLD}" || return 1
+    fi
+    if [[ -z "${_tw}" ]] || ! _twig_needs_fix "${_tw}"; then
+      _msg "${_label}: core ${_core:-(not found)} lacks Drupal's Twig fix: ${_pkg} ${_tw:-(not in the lock)} is held below ${_TWIG_NEEDS_CORE_FIX}"
+      return 0
+    fi
+    _msg "${_label}: core ${_core:-(not found)} lacks Drupal's Twig fix: ${_pkg} ${_tw} moves below ${_TWIG_NEEDS_CORE_FIX}"
+  fi
+  _run_as_o8 "cd '${_wd}' && ${_ADV_BLOCK_OFF} composer update --no-install --no-scripts --with-dependencies --minimal-changes ${_FIX_IGNORE_EXT} '${_pkg}'" \
+    || return 1
+  _run_as_o8 "cd '${_wd}' && ${_ADV_BLOCK_OFF} composer install $(_tree_nodev "${_wd}") ${_FIX_IGNORE_EXT}" || return 1
+  _msg "${_label}: ${_pkg} ${_tw} -> $(_lock_version "${_wd}" "${_pkg}")"
+}
+
 _fix_step() {
   # The advisory fix step as a build runs it: straight after its Composer work and
   # before any hand work (patches, moved directories, seds), so the hand work always
   # applies to the final tree and fails closed if it no longer fits. $1 workdir,
   # $2 label, $3 packages the step must not move (the one whose version names the
   # platform). A fixed lock that does not install fails the build, and so does a
-  # declared patch that is neither applied once nor cleanly ignored.
+  # declared patch that is neither applied once nor cleanly ignored. A build that took
+  # the held releases (_composer_prepare) gets its Twig hold first, by its core, and
+  # fails at the end on a Twig its core cannot run; Varbase checks its own.
+  if [[ -n "${_HELD_TREES[$1]+x}" ]] && ! _twig_hold_by_core "$1" "$2"; then
+    _record_fail "$2 (Twig hold did not install)"
+    return 1
+  fi
   if ! _fix_advisories "$1" "$2" "${3:-}"; then
     _record_fail "$2 (fixed lock did not install)"
     return 1
   fi
   _restore_missing_packages "$1" "$2" || return 1
-  _patch_gap_guard "$1" "$2"
+  _patch_gap_guard "$1" "$2" || return 1
+  [[ -z "${_HELD_TREES[$1]+x}" ]] || _twig_fits_core "$1" "$2"
 }
 
 _pathauto_source_module_fix() {
@@ -2982,7 +3083,7 @@ build_opigno() {
   # an opigno platform without the fix is broken by default.
   _fix_step "${_wd}" "opigno" "${_OPIGNO_DISTPKG}" || return 1
   local _twig_patch_url="https://www.drupal.org/files/issues/2026-02-12/3561556-opigno_learning_path--twig3-getoperators-fix.patch"
-  if ! { _run_as_o8 "curl -fsS --retry 3 -o '${_wd}/.twig-3561556.patch' '${_twig_patch_url}'" \
+  if ! { _run_as_o8 "curl -fsSL --retry 3 -o '${_wd}/.twig-3561556.patch' '${_twig_patch_url}'" \
          && _run_as_o8 "cd '${_wd}/web' && patch -p1 --no-backup-if-mismatch < '${_wd}/.twig-3561556.patch'" \
          && _run_as_o8 "rm -f '${_wd}/.twig-3561556.patch'"; }; then
     _alrt "opigno: learning_path issue-3561556 Twig operators patch did not apply"
@@ -3047,33 +3148,6 @@ build_thunder() {
   _dist="$(_lock_version "${_wd}" "${_THUNDER_DISTPKG}")"
   [[ -n "${_dist}" ]] && _dver="${_dist}"
   _finalize_distro "thunder" "${_wd}" "${_dver}" "thunder"
-}
-
-_twig_fits_core() {
-  # 0 when a built tree's Twig works with its core: a Twig below _TWIG_NEEDS_CORE_FIX, or
-  # a core whose TwigExtension.php defines escapeFilterIsSafe(), Drupal's fix for that. The
-  # installed file is read rather than the core's version, so a core patch carrying the
-  # fix counts too. A Twig version that does not read as numbers, and a core file that
-  # is not found, fail. A failure is recorded as the build's. $1 workdir, $2 label.
-  local _wd="$1" _label="$2" _tw _maj _min _rel _ext=""
-  _tw="$(_lock_version "${_wd}" twig/twig)"
-  if [[ "${_tw}" =~ ^([0-9]+)\.([0-9]+)(\.|$) ]]; then
-    _maj="${BASH_REMATCH[1]}"
-    _min="${BASH_REMATCH[2]}"
-    _minor_ge "${_maj}.${_min}" "${_TWIG_NEEDS_CORE_FIX}" || return 0
-  fi
-  for _rel in web docroot html .; do
-    if _run_as_o8 "test -f '${_wd}/${_rel}/core/lib/Drupal/Core/Template/TwigExtension.php'"; then
-      _ext="${_wd}/${_rel}/core/lib/Drupal/Core/Template/TwigExtension.php"
-      break
-    fi
-  done
-  if [[ -n "${_ext}" ]] && _run_as_o8 "grep -q 'function escapeFilterIsSafe' '${_ext}'"; then
-    return 0
-  fi
-  _alrt "${_label}: twig/twig ${_tw:-(not in the lock)} needs Drupal's fix for drupal.org issue 3625969, which core $(_detect_core_version "${_wd}" 2>/dev/null) lacks: every page would fail"
-  _record_fail "${_label} (Twig breaks its core)"
-  return 1
 }
 
 _varbase_take_core() {
