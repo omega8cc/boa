@@ -52,6 +52,17 @@
       still reaches every site on a Let's Encrypt certificate, which BOA
       issues as ECDSA.
 
+    * With _SSH_ARMOUR=YES, SSH keeps the hybrid post-quantum key
+      exchange OpenSSH offers by default: sshd_config and ssh_config no
+      longer pin the key exchange, cipher and MAC lists of 2016, they take
+      OpenSSH's own defaults less the Diffie-Hellman and NIST curve key
+      exchanges and the SHA-1 and 64-bit MACs. A rewritten file replaces
+      the old one only once sshd, or each ssh client on the server, reads
+      it without an error, so a name a newer OpenSSH drops can no longer
+      keep sshd from starting. A server already armoured gets the new
+      lines once, at its next barracuda upgrade, and no 2048-bit moduli
+      are generated any more.
+
 @=> Improvements
 
     * Text downloads ask for a compressed copy where the server keeps one
