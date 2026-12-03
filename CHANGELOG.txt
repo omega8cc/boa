@@ -83,6 +83,11 @@
       BOA-5.88.899 or later brings them. Its old log,
       /var/log/boa/panel-upgrade-targets.log, is left as it is.
 
+    * The repository root carries the GNU GPL version 2 text as LICENSE,
+      so GitHub and software directories can read BOA's licence, and
+      DUALLICENSE.md says the code is licensed under the GNU GPL, version
+      2 or later; the terms of the branches are unchanged.
+
 @=> Important Fixes
 
     * xtrim: a shrink no longer leaves the account's old control panel
