@@ -41,6 +41,17 @@
       release, which fixes nine Twig advisories; Twig stays below 3.30 only
       for a distribution whose core lacks that fix.
 
+    * HTTPS over TLS 1.2 takes only the six ECDHE suites with AES-GCM or
+      ChaCha20-Poly1305, so every connection has forward secrecy and
+      authenticated encryption; TLS 1.3 is unchanged. The CBC, static RSA,
+      DHE and CCM suites are gone, and with them the last clients that
+      needed them: Safari on iOS 5 to 8 and on OS X 10.9 and 10.10, Chrome
+      30 and Opera 17 can no longer connect to any site, and Internet
+      Explorer 11 on Windows 7 and 8.1 can no longer reach a site on an RSA
+      certificate (the self-signed default, or one its owner brought). It
+      still reaches every site on a Let's Encrypt certificate, which BOA
+      issues as ECDSA.
+
 @=> Improvements
 
     * Text downloads ask for a compressed copy where the server keeps one
