@@ -23,6 +23,14 @@
 
 @=> Security
 
+    * Web TLS offers every hybrid post-quantum key exchange first where
+      nginx is built with OpenSSL 3.5 or later: a client that lists
+      X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
+      over HTTPS and HTTP/3. Before, the two NIST-curve hybrids were
+      refused and a client that sent a classical key share kept it. The
+      main nginx config takes the list at the server's next Verify, and
+      an nginx rebuilt on an older OpenSSL drops it before it starts.
+
     * New Textpattern platforms are built on Textpattern 4.9.3, which
       fixes two cross-site scripting flaws in the Sections panel and brings
       DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the

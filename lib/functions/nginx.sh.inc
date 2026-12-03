@@ -463,11 +463,41 @@ _nginx_rm_files_here() {
 }
 
 #
+# Provision writes its hybrid key exchange group list (ssl_ecdh_curve with
+# "?" names and a "/" preference class) only for an nginx built with OpenSSL
+# 3.5 or a later 3.x minor, read at the server's verify. The binary can change
+# after that verify (a rebuild on the legacy OpenSSL when the modern marker
+# goes), and an older OpenSSL refuses the whole list, so nginx would not start.
+# Drop the line from the main config when the installed binary cannot read
+# it; the next server verify writes it again where it can.
+_nginx_pq_groups_fit() {
+  local _ngxV _cnf
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _nginx_pq_groups_fit"
+  fi
+  _ngxV=$(/usr/sbin/nginx -V 2>&1 | tr '\n' ' ')
+  if printf '%s' "${_ngxV}" | grep -Eq "built with OpenSSL 3\.([5-9]|[1-9][0-9])\."; then
+    if ! printf '%s' "${_ngxV}" | grep -q "running with OpenSSL" \
+      || printf '%s' "${_ngxV}" | grep -Eq "running with OpenSSL 3\.([5-9]|[1-9][0-9])\."; then
+      return 0
+    fi
+  fi
+  for _cnf in /var/aegir/config/server_*/nginx.conf; do
+    [ -e "${_cnf}" ] || continue
+    if grep -Eq "^[[:space:]]*ssl_ecdh_curve[[:space:]].*MLKEM" "${_cnf}"; then
+      sed -i -E "/^[[:space:]]*ssl_ecdh_curve[[:space:]].*MLKEM/d" "${_cnf}"
+      _msg "INFO: Hybrid key exchange groups dropped from ${_cnf}: this nginx is not built with OpenSSL 3.5"
+    fi
+  done
+}
+
+#
 # Purge legacy Nginx config.
 _nginx_clean_legacy_config() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _nginx_clean_legacy_config"
   fi
+  _nginx_pq_groups_fit
   if [ -e "/var/aegir/config/server_master/nginx/pre.d/nginx_speed_purge.conf" ]; then
     rm -f /var/aegir/config/server_master/nginx/pre.d/nginx_speed_purge.conf
   fi
@@ -2552,6 +2582,7 @@ _nginx_config_update_fix() {
     else
       _msg "NOTE: cron routes stay open to 127.0.0.1 only: ${_CRON_IP} is not an address of this box"
     fi
+    _nginx_pq_groups_fit
     _mrun "service nginx reload"
     _nginx_proxy_stray_log_purge
   fi
