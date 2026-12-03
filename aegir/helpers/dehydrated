@@ -423,7 +423,9 @@ load_config() {
   HOOK=
   PREFERRED_CHAIN=
   HOOK_CHAIN="no"
-  RENEW_DAYS="69"
+  # BOA: empty, a certificate is due once a third of its own lifetime is left
+  # (_renew_seconds); a number keeps the upstream meaning, days left.
+  RENEW_DAYS=""
   KEYSIZE="4096"
   WELLKNOWN=
   PRIVATE_KEY_RENEW="yes"
@@ -1851,6 +1853,33 @@ normalize_san_list() {
   cat | awk '{print tolower($0)}' | _sed 's/ $//' | _sed 's/^ //' | ipv6_normalize | tr ' ' '\n' | sort -u | tr '\n' ' ' | _sed 's/ $//'
 }
 
+# BOA: how many seconds before its expiry the certificate $1 is due. With
+# RENEW_DAYS empty, a third of its own lifetime (notBefore to notAfter), the
+# renewal point Let's Encrypt advises, so 90-, 64- and 45-day certificates are
+# each renewed at two thirds of their life and never on every run; 30 days
+# when its dates cannot be read. A number in RENEW_DAYS keeps its meaning.
+_renew_seconds() {
+  local _notBefore _notAfter
+  if [[ -n "${RENEW_DAYS}" ]]; then
+    echo "$((RENEW_DAYS * 86400))"
+    return 0
+  fi
+  # set -e and pipefail hold here: a date that cannot be read falls back below
+  _notBefore="$("${OPENSSL}" x509 -startdate -noout -in "${1}" 2>/dev/null | cut -d= -f2- || true)"
+  _notAfter="$("${OPENSSL}" x509 -enddate -noout -in "${1}" 2>/dev/null | cut -d= -f2- || true)"
+  # date -d reads an empty string as today's midnight
+  if [[ -n "${_notBefore}" ]] && [[ -n "${_notAfter}" ]]; then
+    _notBefore="$(date -u -d "${_notBefore}" +%s 2>/dev/null || true)"
+    _notAfter="$(date -u -d "${_notAfter}" +%s 2>/dev/null || true)"
+  fi
+  if [[ "${_notBefore}" =~ ^[0-9]+$ ]] && [[ "${_notAfter}" =~ ^[0-9]+$ ]] \
+    && [[ "${_notAfter}" -gt "${_notBefore}" ]]; then
+    echo "$(( (_notAfter - _notBefore) / 3 ))"
+  else
+    echo "$((30 * 86400))"
+  fi
+}
+
 # Usage: --cron (-c)
 # Description: Sign/renew non-existent/changed/expiring certificates.
 command_sign_domains() {
@@ -2005,10 +2034,12 @@ command_sign_domains() {
     if [[ -e "${cert}" ]]; then
       echo " + Checking expire date of existing cert..."
       valid="$("${OPENSSL}" x509 -enddate -noout -in "${cert}" | cut -d= -f2- )"
+      local _renewSecs
+      _renewSecs="$(_renew_seconds "${cert}")"
 
       printf " + Valid till %s " "${valid}"
-      if ("${OPENSSL}" x509 -checkend $((RENEW_DAYS * 86400)) -in "${cert}" 2>&1 | grep -q "will not expire"); then
-        printf "(Longer than %d days). " "${RENEW_DAYS}"
+      if ("${OPENSSL}" x509 -checkend "${_renewSecs}" -in "${cert}" 2>&1 | grep -q "will not expire"); then
+        printf "(Longer than %d days). " "$((_renewSecs / 86400))"
         if [[ "${force_renew}" = "yes" ]]; then
           echo "Ignoring because renew was forced!"
         else
@@ -2018,7 +2049,7 @@ command_sign_domains() {
           skip="yes"
         fi
       else
-        echo "(Less than ${RENEW_DAYS} days). Renewing!"
+        echo "(Less than $((_renewSecs / 86400)) days). Renewing!"
       fi
     fi
 
