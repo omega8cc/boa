@@ -15049,12 +15049,57 @@ _ssh_armour_rewrite() {
 }
 
 ###
+### OpenSSH 10.4p1 and 10.5p1 made the ML-DSA host key under the vendor name
+### ssh-mldsa44-ed25519@openssh.com (make install runs ssh-keygen -A). Since
+### 10.6p1 the type is the IANA name ssh-mldsa44-ed25519: the old file no
+### longer loads, and ssh-keygen -A skips a file that exists, so such a
+### server never gets a key it can use. Replace only that exact file: one
+### this ssh-keygen cannot load, whose public half names the vendor type,
+### while this OpenSSH lists the IANA name. No client can have been offered
+### it since the upgrade. The old pair is kept in /var/backups/sshd.
+###
+_ssh_armour_mldsa_key() {
+  local _KEYGEN="$1"
+  local _KEY="$2"
+  local _BAK="/var/backups/sshd"
+  if [ ! -s "${_KEY}" ] || [ ! -s "${_KEY}.pub" ]; then
+    return 0
+  fi
+  if "${_KEYGEN}" -y -P "" -f "${_KEY}" > /dev/null 2>&1 < /dev/null; then
+    return 0
+  fi
+  if [ "$(cut -d' ' -f1 "${_KEY}.pub")" != "ssh-mldsa44-ed25519@openssh.com" ]; then
+    return 0
+  fi
+  rm -f "${_KEY}.new" "${_KEY}.new.pub"
+  if ! "${_KEYGEN}" -t mldsa44-ed25519 -N "" -q -f "${_KEY}.new" < /dev/null \
+    || ! "${_KEYGEN}" -y -P "" -f "${_KEY}.new" > /dev/null 2>&1 < /dev/null; then
+    rm -f "${_KEY}.new" "${_KEY}.new.pub"
+    _msg "ALRT: A new ML-DSA host key could not be made, ${_KEY} stays as it was"
+    return 1
+  fi
+  [ -d "${_BAK}" ] || mkdir -p "${_BAK}"
+  if mv -f "${_KEY}" "${_BAK}/$(basename "${_KEY}").vendor-name" \
+    && mv -f "${_KEY}.pub" "${_BAK}/$(basename "${_KEY}").vendor-name.pub" \
+    && mv -f "${_KEY}.new" "${_KEY}" \
+    && mv -f "${_KEY}.new.pub" "${_KEY}.pub"; then
+    _msg "INFO: ${_KEY} replaced, OpenSSH no longer reads its old type name"
+    return 0
+  fi
+  _msg "ALRT: The new ML-DSA host key could not be moved in"
+  return 1
+}
+
+###
 ### Armoured OpenSSH profile, _SSH_ARMOUR=YES. First written in 2016 from
 ### https://blog.stribik.technology/2015/01/04/secure-secure-shell.html
-### which dropped finite field Diffie-Hellman and the NIST curves from the
-### key exchange, SHA-1 and 64-bit tags from the MACs, and every host key
-### but Ed25519 and RSA 4096. The lists now subtract exactly that from the
-### defaults of the OpenSSH that reads them, instead of naming what is left:
+### which dropped the SHA-1 and fixed-group Diffie-Hellman exchanges and the
+### NIST curves from the key exchange, SHA-1 and 64-bit tags from the MACs,
+### and every host key but Ed25519 and RSA 4096. The lists now subtract that
+### from the defaults of the OpenSSH that reads them, and also the one
+### Diffie-Hellman exchange the guide kept, as the server default of OpenSSH
+### 10 does. A client with no Curve25519 key exchange can no longer connect.
+### They subtract from the defaults instead of naming what is left:
 ### every newer default stays on, the hybrid post-quantum key exchange
 ### included, and a name a newer OpenSSH drops is skipped instead of keeping
 ### sshd from starting. OpenSSH reads the "-" form since 7.5. The default
@@ -15085,7 +15130,9 @@ _sshd_armour() {
       local _KEX="-diffie-hellman-*,ecdh-sha2-nistp*"
       local _MACS="-hmac-sha1*,umac-64*"
       local _SSHQ="/usr/local/bin/ssh"
-      local _SRV _CLI
+      local _KEYGEN="/usr/local/bin/ssh-keygen"
+      local _MLK="/etc/ssh/ssh_host_mldsa44_ed25519_key"
+      local _MLT _SRV _CLI
       if [ ! -e "/etc/ssh/.vanilla.sshd_config" ]; then
         cp -a /etc/ssh/sshd_config /etc/ssh/.vanilla.sshd_config
       fi
@@ -15105,15 +15152,23 @@ _sshd_armour() {
         touch /etc/ssh/.ssh_host_rsa_key4096.pid
         _msg "NOTE: You will be asked to accept the new SSH fingerprint the next time you connect"
       fi
-      [ -x "${_SSHQ}" ] || _SSHQ="ssh"
+      if [ ! -x "${_SSHQ}" ] || [ ! -x "${_KEYGEN}" ]; then
+        _SSHQ="ssh"
+        _KEYGEN="ssh-keygen"
+      fi
       _SRV="$(printf '%s\n' "${_MARK}" \
         "KexAlgorithms ${_KEX}" \
         "MACs ${_MACS}" \
         "HostKey /etc/ssh/ssh_host_ed25519_key" \
         "HostKey /etc/ssh/ssh_host_rsa_key")"
-      if "${_SSHQ}" -Q key 2> /dev/null | grep -qE '^ssh-mldsa44-ed25519(@openssh\.com)?$' \
-        && [ -s "/etc/ssh/ssh_host_mldsa44_ed25519_key" ]; then
-        _SRV="$(printf '%s\n' "${_SRV}" "HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key")"
+      _MLT="$("${_SSHQ}" -Q key 2> /dev/null | grep -E '^ssh-mldsa44-ed25519(@openssh\.com)?$' | head -n 1)"
+      if [ "${_MLT}" = "ssh-mldsa44-ed25519" ]; then
+        _ssh_armour_mldsa_key "${_KEYGEN}" "${_MLK}"
+      fi
+      if [ -n "${_MLT}" ] \
+        && [ -s "${_MLK}" ] \
+        && "${_KEYGEN}" -y -P "" -f "${_MLK}" > /dev/null 2>&1 < /dev/null; then
+        _SRV="$(printf '%s\n' "${_SRV}" "HostKey ${_MLK}")"
       fi
       _ssh_armour_rewrite server /etc/ssh/sshd_config "${_MARK}" "${_SRV}"
       if [ -e "/etc/ssh/ssh_config" ]; then

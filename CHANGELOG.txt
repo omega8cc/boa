@@ -63,7 +63,17 @@
       lines once, at its next barracuda upgrade, and no 2048-bit moduli
       are generated any more. Where the system's own ssh client is older
       than OpenSSH 7.5, which cannot read these lists, ssh_config keeps
-      its old lines and each upgrade says why.
+      its old lines and each upgrade says why. An SSH client with no
+      Curve25519 key exchange, which an armoured server served through
+      diffie-hellman-group-exchange-sha256 until now, can no longer
+      connect: among them PuTTY before 0.68, Paramiko before 2.5.0,
+      OpenSSH before 6.5 and the JCraft releases of JSch. The ML-DSA host
+      key is named only when the server's ssh-keygen can load it. An
+      ML-DSA host key that OpenSSH 10.4p1 or 10.5p1 made under the old
+      type name ssh-mldsa44-ed25519@openssh.com, which OpenSSH 10.6p1 and
+      later no longer read, is replaced by a new one, so an armoured
+      server offers a post-quantum host key; the old pair is kept
+      in /var/backups/sshd.
 
 @=> Improvements
 
