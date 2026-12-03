@@ -56,6 +56,12 @@
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
 
+    * The control panel has a Light, System and Dark switch in its header.
+      System, the default, follows the device's light or dark setting; the
+      choice is kept in the browser, and pop-ups and the maintenance page
+      open in it. Text in the light mode is darker, for a contrast that
+      reads well on a dimmed screen.
+
 @=> Changes and Upgrades
 
     * New Grav platforms are built on Grav 2.2.36, where a form email or
