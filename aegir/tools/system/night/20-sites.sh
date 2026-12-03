@@ -4707,8 +4707,8 @@ _le_ssl_check_update() {
   fi
   ### The immutable marker Provision honours on Verify must also stop this
   ### nightly leg: dehydrated decides on the leftover cert.pem, so when its
-  ### names differ from the order's, or once it has less than RENEW_DAYS
-  ### runway, it re-issues LE symlinks straight over the operator's custom
+  ### names differ from the order's, or once a third of its lifetime is
+  ### left, it re-issues LE symlinks straight over the operator's custom
   ### PEM files. Checked before any www-strip -- the marker named after the
   ### site URI, as the docs name it.
   if [ -e "${_usEr}/tools/le/.ctrl/dont-overwrite-${_Dom}.pid" ]; then
