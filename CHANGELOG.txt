@@ -52,6 +52,47 @@
       still reaches every site on a Let's Encrypt certificate, which BOA
       issues as ECDSA.
 
+    * With _SSH_ARMOUR=YES, SSH keeps the hybrid post-quantum key
+      exchange OpenSSH offers by default: sshd_config and ssh_config no
+      longer pin the key exchange, cipher and MAC lists of 2016, they take
+      OpenSSH's own defaults less the Diffie-Hellman and NIST curve key
+      exchanges and the SHA-1 and 64-bit MACs. A rewritten file replaces
+      the old one only once sshd, or each ssh client on the server, reads
+      it without an error, so a name a newer OpenSSH drops can no longer
+      keep sshd from starting. A server already armoured gets the new
+      lines once, at its next barracuda upgrade, and no 2048-bit moduli
+      are generated any more. Where the system's own ssh client is older
+      than OpenSSH 7.5, which cannot read these lists, ssh_config keeps
+      its old lines and each upgrade says why. An SSH client with no
+      Curve25519 key exchange, which an armoured server served through
+      diffie-hellman-group-exchange-sha256 until now, can no longer
+      connect: among them PuTTY before 0.68, Paramiko before 2.5.0,
+      OpenSSH before 6.5 and the JCraft releases of JSch. The ML-DSA host
+      key is named only when the server's ssh-keygen can load it.
+
+    * Ægir Provision: the Master's nginx config loads the server's own
+      vhosts, the control panel's among them, before the hosted accounts'
+      vhosts, so a hosted account's vhost that names one of the server's
+      own sites on the same port no longer takes that name over. A server
+      takes the new order at its next Verify.
+
+    * Ægir Provision: each new site's database password, and the admin
+      passwords it makes for Drupal 7 to 10, Backdrop and Grav sites, now
+      come from the system's secure random source and are 32 characters
+      long. Before, they were ten characters from PHP's mt_rand, whose
+      whole output follows from one 32-bit seed. A site keeps the password
+      it has until a Clone or a Migrate gives it a new database.
+
+    * ngxstore, armed: an account's copies leave out any server name the
+      server's own config holds (the control panel, the server's address,
+      another account's panel proxy) or another account's copies held
+      first, on every port and whatever order nginx loads the accounts
+      in; also a wildcard that reaches such a name or covers a whole
+      public suffix such as *.co.uk, a regular expression name and a name
+      that ends in a wildcard. The daily report and the incident mail name
+      each one. BOA now installs Debian's publicsuffix package, which
+      holds the list of public suffixes.
+
 @=> Improvements
 
     * Text downloads ask for a compressed copy where the server keeps one
@@ -108,6 +149,15 @@
       2 or later; the terms of the branches are unchanged.
 
 @=> Important Fixes
+
+    * SSH: a server upgraded while BOA built OpenSSH 10.4p1 or 10.5p1
+      offers a post-quantum host key again. Those releases made the ML-DSA
+      host key under the type name ssh-mldsa44-ed25519@openssh.com, which
+      OpenSSH 10.6p1 and later no longer read, and sshd skipped the file
+      without a word. Each barracuda upgrade now replaces exactly such a
+      key with a new one, with _SSH_ARMOUR on or off, as a new install
+      already has; the old pair is kept in /var/backups/sshd. The Ed25519
+      and RSA host keys are never touched.
 
     * xtrim: a shrink no longer leaves the account's old control panel
       unstyled. Its files/ and private/ folders, links into the account's
