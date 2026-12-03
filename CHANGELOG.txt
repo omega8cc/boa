@@ -76,6 +76,13 @@
       own sites on the same port no longer takes that name over. A server
       takes the new order at its next Verify.
 
+    * Ægir Provision: each new site's database password, and the admin
+      passwords it makes for Drupal 7 to 10, Backdrop and Grav sites, now
+      come from the system's secure random source and are 32 characters
+      long. Before, they were ten characters from PHP's mt_rand, whose
+      whole output follows from one 32-bit seed. A site keeps the password
+      it has until a Clone or a Migrate gives it a new database.
+
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
       another account's panel proxy) or another account's copies held
