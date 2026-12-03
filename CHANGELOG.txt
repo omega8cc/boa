@@ -157,7 +157,9 @@
       without a word. Each barracuda upgrade now replaces exactly such a
       key with a new one, with _SSH_ARMOUR on or off, as a new install
       already has; the old pair is kept in /var/backups/sshd. The Ed25519
-      and RSA host keys are never touched.
+      and RSA host keys are never touched. The pass that first applies
+      _SSH_ARMOUR=YES, which moves every host key aside and makes new
+      Ed25519 and RSA keys, now makes a new ML-DSA key with them.
 
     * xtrim: a shrink no longer leaves the account's old control panel
       unstyled. Its files/ and private/ folders, links into the account's
