@@ -920,17 +920,19 @@ _vka_main() {
     esac
     shift
   done
-  # a pass rewrites pools and restarts PHP: the pool files wait for it
-  _VKA_SKIP_POOLS=NO
-  for _r in ${_VKA_RUNS}; do
-    [ -e "${_r}" ] && _VKA_SKIP_POOLS=YES
-  done
   case "${_cmd}" in
     sync|rotate|status) ;;
     *) echo "usage: valkeyacct sync [--quiet] | rotate [<account>] | status" >&2; exit 2 ;;
   esac
   exec 9> "${_VKA_LOCK}"
   flock -w 120 9 || _die "another valkeyacct runs"
+  # a pass rewrites pools, restarts PHP and writes the shared password: the
+  # pool files and the password change wait for it; read after the lock, so a
+  # pass started during the wait counts
+  _VKA_SKIP_POOLS=NO
+  for _r in ${_VKA_RUNS}; do
+    [ -e "${_r}" ] && _VKA_SKIP_POOLS=YES
+  done
   case "${_cmd}" in
     sync) _vka_sync ;;
     rotate) _vka_rotate "${_arg}" ;;
