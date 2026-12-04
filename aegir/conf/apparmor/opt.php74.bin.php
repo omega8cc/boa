@@ -27,6 +27,8 @@
   ptrace (read) peer=/opt/php*/bin/php,
   signal (send) peer=unconfined,
   signal (send) peer=/usr/sbin/nginx,
+  # A step run through sudo is stopped with its group: sudo passes it on
+  signal (send) peer=boa_sudo,
   ptrace (read) peer=/opt/php*/sbin/php-fpm,
   ptrace (read) peer=/usr/bin/mysqld_safe,
   ptrace (read) peer=/usr/local/sbin/pure-ftpd,

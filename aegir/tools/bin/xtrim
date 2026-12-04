@@ -27,6 +27,10 @@ SHELL=/bin/bash
 ###                                   box-wide stage C, only when every
 ###                                   account is shrunk; run again on a
 ###                                   finalized box, it brings it level
+###   xtrim panel [--live]            the local panels of shrunk accounts
+###                                   alone: their files/ and private/ kept
+###                                   in the site folder, and the page that
+###                                   says the panel only forwards now
 ###   xtrim restore <oN>              undo stage A from quarantine (refused
 ###                                   once stage B has started)
 ###   xtrim names [<oN>|all]          read-only: where DNS points every name
@@ -82,7 +86,7 @@ _manage_single_lock() {
     && command -v _single_instance_lock >/dev/null 2>&1; then
     _single_instance_lock
   else
-    _CNT=$(pgrep -u root -U root -fc "(^|(^| )[^ ]*bash )[^ ]*/${_SELF_NAME}( --[^ ]*)* (status|plan|quiesce|shrink|finalize|restore)( |$)")
+    _CNT=$(pgrep -u root -U root -fc "(^|(^| )[^ ]*bash )[^ ]*/${_SELF_NAME}( --[^ ]*)* (status|plan|quiesce|shrink|finalize|panel|restore)( |$)")
     if [ "${_CNT:-0}" -gt 2 ]; then
       echo "${_SELF_NAME}: another instance is running; exiting."
       echo "$(date 2>/dev/null) too many xtrim already running (count=${_CNT})" \
@@ -897,6 +901,137 @@ _trim_static_here() {
       _info "${1}: removed static tree ${2}/static/${_f#./}"
     fi
   done
+}
+
+### One of the local panel's two stores (./$3, files or private), run inside
+### its real site folder ($5; $1 account, $2 its root, $4 DRY|LIVE). The
+### panel's files/ and private/ are links into static/files/<panel>/, which
+### stage B removes with the rest of the account's store: the panel then has
+### nowhere to write its aggregated styles and scripts (it answers unstyled)
+### and no temporary folder. The link is replaced by a real folder of the
+### same name holding a copy of the store, or, where the store is already
+### gone, the folders Drupal writes into. A real folder is left as it is.
+_panel_store_here() {
+  local _oN="$1" _usr="$2" _n="$3" _mode="$4" _sp="$5" _r="" _t
+  [ -d "./${_n}" ] && [ ! -L "./${_n}" ] && return 0
+  if [ -e "./${_n}" ] && [ ! -L "./${_n}" ]; then
+    _alrt "${_oN}: panel ${_sp}/${_n} is neither a folder nor a link -- left as it is"
+    return 0
+  fi
+  [ -L "./${_n}" ] && _r="$(_safe_resolved "./${_n}" "${_usr}")"
+  [ -n "${_r}" ] && { [ -d "${_r}" ] && [ ! -L "${_r}" ]; } || _r=""
+  if [ "${_mode}" != "LIVE" ]; then
+    if [ -n "${_r}" ]; then
+      _info "[DRY-PLAN] ${_oN}: would copy the panel's ${_n} store ${_r} into ${_sp}/${_n}, in place of its link"
+    else
+      _info "[DRY-PLAN] ${_oN}: would make ${_sp}/${_n} a real folder (its store is gone)"
+    fi
+    return 0
+  fi
+  _t=".${_n}.xtrim-new"
+  rm -rf -- "./${_t}"
+  if ! mkdir -m 2775 -- "./${_t}"; then
+    _alrt "${_oN}: could not make ${_sp}/${_t} -- the panel's ${_n} left as it is"
+    return 0
+  fi
+  if [ -n "${_r}" ]; then
+    if ! cp -a -- "${_r}/." "./${_t}/"; then
+      rm -rf -- "./${_t}"
+      _alrt "${_oN}: copy of ${_r} failed -- the panel's ${_n} link left as it is"
+      return 0
+    fi
+  elif [ "${_n}" = "files" ]; then
+    mkdir -p -- "./${_t}/css" "./${_t}/js" "./${_t}/ctools" "./${_t}/styles" "./${_t}/tmp"
+  else
+    mkdir -p -- "./${_t}/files" "./${_t}/temp" "./${_t}/config"
+  fi
+  chown -R -h -P "${_oN}:www-data" -- "./${_t}"
+  find "./${_t}" -type d -exec chmod 2775 {} +
+  if rm -f -- "./${_n}" && mv -T -- "./${_t}" "./${_n}"; then
+    if [ -n "${_r}" ]; then
+      _info "${_oN}: the panel's ${_n} is now a real folder in ${_sp} (copied from ${_r})"
+    else
+      _info "${_oN}: the panel's ${_n} is now a real folder in ${_sp} (its store was gone)"
+    fi
+  else
+    _alrt "${_oN}: could not put ${_sp}/${_n} in place -- ${_sp}/${_t} left for a look"
+  fi
+}
+
+### The local control panel's files/ and private/ moved out of the account's
+### store into its site folder, before stage B removes the store, and put
+### back by finalize where an older shrink removed them. $1 account, $2
+### DRY|LIVE. The site folder comes from the hostmaster alias, and must be a
+### real folder of the account's aegir/ tree.
+_panel_keep_stores() {
+  local _oN="$1" _mode="$2" _usr="/data/disk/$1" _sp _n
+  _sp="$(_alias_field "${_usr}/.drush/hostmaster.alias.drushrc.php" "site_path")"
+  _sp="${_sp%/}"
+  [ -n "${_sp}" ] || return 0
+  case "${_sp}" in
+    "${_usr}"/aegir/?*/sites/?*) ;;
+    *)
+      _alrt "${_oN}: panel site folder ${_sp} lies outside the account's aegir/ tree -- its files left as they are"
+      return 0
+    ;;
+  esac
+  if ! _in_real_dir "${_sp}" true; then
+    _alrt "${_oN}: panel site folder ${_sp} is not a real folder of the account -- its files left as they are"
+    return 0
+  fi
+  for _n in files private; do
+    _in_real_dir "${_sp}" _panel_store_here "${_oN}" "${_usr}" "${_n}" "${_mode}" "${_sp}"
+  done
+}
+
+### The words the old panel shows in place of its maintenance text: it only
+### forwards, as the moved account's SSH logins are told, but naming neither
+### the new server nor the new panel: the panel's name follows from the
+### server's. $1 account. Printed on one line, HTML the maintenance page
+### keeps.
+_panel_note_text() {
+  local _oN="$1" _at _day="" _old _s="This account's"
+  _at="$(_mig_mark_at "${_oN}")" || _at=""
+  [ -n "${_at}" ] && _day="$(date -d "@${_at}" '+%Y-%m-%d' 2> /dev/null)"
+  [[ "${_day}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || _day=""
+  _old="$(hostname -f 2> /dev/null)"
+  _old="${_old,,}"
+  [[ "${_old}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || _old=""
+  [ -n "${_day}" ] && _s="Since ${_day}, this account's"
+  printf '%s' "<h2>This control panel has moved to another server</h2>"
+  printf '%s' "<p>${_s} sites are served by a new server. "
+  printf '%s' "This server${_old:+, ${_old},} only forwards their traffic: this control panel is an old copy, its tasks no longer run, and nothing changed here reaches the live sites.</p>"
+  printf '%s\n' "<p>Use the control panel on the new server instead. If you do not have its address, please ask your host's support for it.</p>"
+}
+
+### The local panel of a moved account held in maintenance, its page saying
+### it only forwards. Set only when it differs, then the page cache cleared
+### (the panel serves anonymous pages from it). $1 account, $2 DRY|LIVE.
+_panel_note() {
+  local _oN="$1" _mode="$2" _txt _cur _m
+  _mig_is_proxied "${_oN}" || return 0
+  _txt="$(_panel_note_text "${_oN}")"
+  if [ "${_mode}" != "LIVE" ]; then
+    _info "[DRY-PLAN] ${_oN}: would hold the local panel in maintenance with the moved-account notice"
+    return 0
+  fi
+  _m="$(su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vget maintenance_mode --exact --format=string" 2> /dev/null | tail -n 1)"
+  _cur="$(su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vget maintenance_mode_message --exact --format=string" 2> /dev/null)"
+  if [ "${_m}" = "1" ] && [ "${_cur}" = "${_txt}" ]; then
+    return 0
+  fi
+  ### A proxy's one CPU is often busy with the box's own jobs, and a drush
+  ### call then fails now and then: three tries, the last one's words shown.
+  local _try _out=""
+  for _try in 1 2 3; do
+    [ "${_try}" = "1" ] || sleep 15
+    _out="$(su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vset --always-set maintenance_mode 1" 2>&1)" || continue
+    _out="$(printf '%s' "${_txt}" | su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster vset --always-set maintenance_mode_message -" 2>&1)" || continue
+    su -s /bin/bash - "${_oN}" -c "drush8 @hostmaster cache-clear all" &> /dev/null
+    _info "${_oN}: the local panel shows the moved-account notice"
+    return 0
+  done
+  _alrt "${_oN}: the moved-account notice could not be set on the local panel (drush8 @hostmaster vset, 3 tries): $(printf '%s\n' "${_out}" | grep -v '^[[:space:]]*$' | tail -n 1)"
 }
 
 _map_account() {
@@ -2206,6 +2341,31 @@ _mysqldump_routine_lines() {
   fi
 }
 
+### The account's own off-site backup in flight: multiback's lock of one of
+### its entries (/run/duplicity_<service>_<oN>.pid), held by a live process of
+### root's that runs that entry ("multiback backup <service> <oN>"). Prints
+### "<service> <pid>" for the first one found, status 1 when none runs. Once
+### stage B begins, the schedule and multiback take no new backup of a shrunk
+### account, but a run that started before would go on over the removal and
+### leave a half-removed copy as the bucket's last backup.
+_acct_own_backup_live() {
+  local _a="$1" _f _p _s _c
+  for _f in /run/duplicity_*_"${_a}".pid; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    _s="${_f#/run/duplicity_}"
+    _s="${_s%_"${_a}".pid}"
+    [[ "${_s}" =~ ^[a-z0-9_]+$ ]] || continue
+    _p=$(tr -dc '0-9' 2> /dev/null < "${_f}")
+    # an empty or dead pid has no status to read: it fails the owner test
+    [ "$(awk '/^Uid:/ { print $2 " " $3; exit }' "/proc/${_p}/status" 2> /dev/null)" = "0 0" ] || continue
+    _c=$(tr '\0' ' ' 2> /dev/null < "/proc/${_p}/cmdline")
+    [[ "${_c}" =~ (^|/| )multiback\ backup\ ${_s}\ ${_a}( |$) ]] || continue
+    echo "${_s} ${_p}"
+    return 0
+  done
+  return 1
+}
+
 _stage_b() {
   local _oN="$1"
   local _db _f _r _dumps="${_XTRIM_BASE}/${_oN}/dbdumps"
@@ -2267,6 +2427,11 @@ _stage_b() {
   ### Mark the irreversible point HERE, not at function entry: everything
   ### above (dump, verify, re-proof) deletes nothing, and stamping earlier
   ### made `restore` refuse after a failed dump that had destroyed nothing.
+  ### and no backup of the account's own may run over the removal: one that
+  ### started after the check at the shrink's start is caught here
+  if _r=$(_acct_own_backup_live "${_oN}"); then
+    _die "${_oN}: its own off-site backup (${_r% *}) runs now (pid ${_r#* }) -- run the shrink again once it ends; nothing was removed, the dumps are kept"
+  fi
   _phase_set "${_oN}" "stage-b-started"
   for _db in ${_MAP_ALL_DBS}; do
     mysql --silent -u root -e "DROP DATABASE IF EXISTS \`${_db}\`" 2>/dev/null \
@@ -2315,6 +2480,12 @@ _stage_b() {
   ### the symlink -- never 'rm -rf static' blind (the known cleanup leak).
   ### static/ is group-writable: its entries are listed and removed from
   ### inside the real directory, never through a link put in its place.
+  ### The local panel's own files go into its site folder first: the store
+  ### removal would leave it unstyled.
+  if [ "${_MAP_PANEL_LOCAL}" = "YES" ]; then
+    _panel_keep_stores "${_oN}" LIVE
+    _panel_note "${_oN}" LIVE
+  fi
   if _in_real_dir "${_USR}/static" true; then
     _in_real_dir "${_USR}/static" _trim_static_here "${_oN}" "${_USR}"
   elif [ -e "${_USR}/static" ] || [ -L "${_USR}/static" ]; then
@@ -2443,24 +2614,47 @@ _proxy_sql_pool_status() {
   fi
 }
 
-### The PHP-FPM versions a finalized proxy keeps running and those finalize
-### stands down: every installed version (its init script and its PHP
+### The PHP versions a finalized proxy keeps and those finalize stands down
+### and parks: every installed version (its init script and its PHP
 ### binary, the test the PHP watchdog uses) goes in one of the two lists.
 ### $1 the panel front's version, $2 the masters the local panels answer
-### through. Sets _FPM_KEEP and _FPM_DOWN.
+### through and the box's command line. A version holding a panel pool
+### (oN.hm) is kept too: a panel answers through it. Sets _FPM_KEEP,
+### _FPM_DOWN (installed, to stand down and park now) and _FPM_HELD (those
+### and the versions an earlier run parked, as the marker names them).
 _finalize_fpm_sets() {
-  local _v
+  local _v _h _p
   _FPM_KEEP=""
   _FPM_DOWN=""
+  _FPM_HELD=""
   for _v in 86 85 84 83 82 81 80 74 73 72 71 70 56; do
+    if [ -x "/var/backups/off-php${_v}-arch/bin/php" ] && [ ! -x "/opt/php${_v}/bin/php" ]; then
+      case " $1 $2 " in
+        *" ${_v} "*) ;;
+        *) _FPM_HELD="${_FPM_HELD} ${_v}" ;;
+      esac
+      continue
+    fi
     [ -e "/etc/init.d/php${_v}-fpm" ] && [ -x "/opt/php${_v}/bin/php" ] || continue
+    _h=""
+    for _p in "/opt/php${_v}/etc/pool.d/"*.hm.conf; do
+      [ -e "${_p}" ] && _h=YES && break
+    done
     case " $1 $2 " in
       *" ${_v} "*) _FPM_KEEP="${_FPM_KEEP} ${_v}" ;;
-      *) _FPM_DOWN="${_FPM_DOWN} ${_v}" ;;
+      *)
+        if [ -n "${_h}" ]; then
+          _FPM_KEEP="${_FPM_KEEP} ${_v}"
+        else
+          _FPM_DOWN="${_FPM_DOWN} ${_v}"
+          _FPM_HELD="${_FPM_HELD} ${_v}"
+        fi
+        ;;
     esac
   done
   _FPM_KEEP="${_FPM_KEEP# }"
   _FPM_DOWN="${_FPM_DOWN# }"
+  _FPM_HELD="${_FPM_HELD# }"
 }
 
 ### The pool files a stood-down version still holds, by name: what a
@@ -2478,47 +2672,82 @@ _finalize_fpm_left() {
   echo "${_o# }"
 }
 
-### /root/.proxy.cnf marks the box a finalized proxy and names the PHP-FPM
-### versions finalize stood down (_XTRIM_FPM_DOWN): the PHP watchdog never
-### starts one of them on a relay. Created here, or in a marker already
-### there only that line is set, the rest left as found.
+### /root/.proxy.cnf marks the box a finalized proxy and names its PHP: the
+### versions kept (_XTRIM_FPM_KEEP), the only ones every later barracuda
+### pass installs there, and those finalize stood down and parked
+### (_XTRIM_FPM_DOWN), which the PHP watchdog never starts on a relay.
+### Created here, or in a marker already there only those two lines are
+### set, the rest left as found.
 _finalize_mark() {
   local _pc="/root/.proxy.cnf" _t
   if [ ! -e "${_pc}" ]; then
     {
       echo "# PX0 proxy node -- created by xtrim finalize $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-      echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
+      echo "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\""
+      echo "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\""
     } > "${_pc}"
-    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP-FPM held down: ${_FPM_DOWN:-none}"
+    rm -f "${_pc}.xmass-php"
+    _info "finalize: /root/.proxy.cnf created -- BOA machinery stands down; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_HELD:-none}"
     return 0
   fi
   _t="${_pc}.xtrim.$$"
   rm -f "${_t}"
   {
-    grep -v '^_XTRIM_FPM_DOWN=' "${_pc}"
-    echo "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\""
+    grep -v -e '^_XTRIM_FPM_KEEP=' -e '^_XTRIM_FPM_DOWN=' "${_pc}"
+    echo "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\""
+    echo "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\""
   } > "${_t}"
-  if grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_DOWN}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
-    _alrt "finalize: /root/.proxy.cnf already existed -- kept, its stood-down PHP-FPM line set; PHP-FPM held down: ${_FPM_DOWN:-none}"
+  if grep -qx "_XTRIM_FPM_KEEP=\"${_FPM_KEEP}\"" "${_t}" \
+    && grep -qx "_XTRIM_FPM_DOWN=\"${_FPM_HELD}\"" "${_t}" && mv -f "${_t}" "${_pc}"; then
+    rm -f "${_pc}.xmass-php"
+    _alrt "finalize: /root/.proxy.cnf already existed -- kept, its PHP lines set; PHP kept: ${_FPM_KEEP:-none}; PHP-FPM held down: ${_FPM_HELD:-none}"
   else
     rm -f "${_t}"
-    _alrt "finalize: /root/.proxy.cnf already existed and its PHP-FPM line could not be set -- the PHP watchdog may start the stood-down masters again"
+    _alrt "finalize: /root/.proxy.cnf already existed and its PHP lines could not be set -- the PHP watchdog may start the stood-down masters again, and a barracuda pass may install every version"
   fi
 }
 
-### FPM: the panel front's master and every master a local panel answers
-### through keep running, each with its www pool: the PHP watchdog judges a
-### master by its www socket, so a kept master without one is restarted
-### every round. Every other installed master is stopped and disabled, its
-### www pool quarantined. The marker names it, so the watchdog never starts
-### it again, whatever its pool.d still holds: a panel-only account keeps a
-### pool in every version, and a barracuda pass puts every www pool back.
-### The www pool of a version that is not installed is quarantined too.
-### A kept master with no www pool (an older finalize moved it away) is
-### named, never given one back here: the pool's group line follows the
-### master's web group, which only barracuda's own writer applies.
+### Stop the PHP-FPM master of version $1 and wait for it to be gone: by
+### the pids found before the stop (an exiting process has no command line
+### left for a name search): force-quit after 10 s, as barracuda's own
+### retirement does, and give up after 15 s.
+_finalize_fpm_stop() {
+  local _pids _p _i _left
+  _pids=$(pgrep -u root -U root -f "^php-fpm: master process.*/opt/php$1/etc/php$1-fpm.conf" 2> /dev/null | tr '\n' ' ')
+  service "php$1-fpm" stop &> /dev/null
+  for _i in $(seq 1 30); do
+    _left=""
+    for _p in ${_pids}; do
+      kill -0 "${_p}" 2> /dev/null && _left=YES && break
+    done
+    [ -z "${_left}" ] && return 0
+    [ "${_i}" = "20" ] && service "php$1-fpm" force-quit &> /dev/null
+    sleep 0.5
+  done
+}
+
+### FPM: a proxy runs only the PHP its local control panels answer through.
+### The panel front's master and every master a local panel answers through
+### keep running, each with its www pool: the PHP watchdog judges a master
+### by its www socket, so a kept master without one is restarted every
+### round. Every other installed version is stopped and parked as
+### barracuda's php-idle parks it (lib/functions/php.sh.inc,
+### _php_not_used_disable: its boot links removed, the init script to
+### /var/backups/initd-phpNN-fpm, /opt/phpNN to /var/backups/off-phpNN-arch,
+### a panel-only account's pools in that version with it), so nothing that
+### starts, reloads or writes pools for an installed version sees it, and
+### "barracuda php-idle enable" brings it back once the box is no proxy.
+### The marker names both lists: the watchdog never starts a stood-down
+### version, and every barracuda pass installs the kept ones alone. A
+### parked version keeps its www pool in its parked tree, so php-idle brings
+### it back whole; a www pool of a version that is not installed is
+### quarantined. /opt/phpNN moves before the init script: a move that fails
+### leaves the version installed and held, for the next run to park. A kept
+### master with no www pool (an older finalize moved it away) is named,
+### never given one back here: the pool's group line follows the master's
+### web group, which only barracuda's own writer applies.
 _finalize_fpm() {
-  local _q="${_XTRIM_BASE}/finalize/pools" _p _v _o
+  local _q="${_XTRIM_BASE}/finalize/pools" _p _v _o _b="/var/backups"
   mkdir -p "${_q}"
   for _v in ${_FPM_KEEP}; do
     if [ -e "/opt/php${_v}/etc/pool.d/www${_v}.conf" ]; then
@@ -2530,39 +2759,71 @@ _finalize_fpm() {
   for _p in /opt/php*/etc/pool.d/www*.conf; do
     [ -e "${_p}" ] || continue
     _v=$(echo "${_p}" | sed "s|/opt/php\([0-9]*\)/.*|\1|")
-    case " ${_FPM_KEEP} " in
+    case " ${_FPM_KEEP} ${_FPM_DOWN} " in
       *" ${_v} "*) continue ;;
     esac
     mv -f "${_p}" "${_q}/"
   done
   for _v in ${_FPM_DOWN}; do
-    service "php${_v}-fpm" stop &> /dev/null
-    update-rc.d "php${_v}-fpm" disable &> /dev/null
+    # the watchdog's cooldown first, as barracuda's own retirement stamps it
+    date +%s > "/run/php${_v}-fpm.cooldown" 2> /dev/null
+    _finalize_fpm_stop "${_v}"
     _o="$(_finalize_fpm_left "${_v}")"
     if pgrep -u root -U root -f "^php-fpm: master process.*/opt/php${_v}/etc/php${_v}-fpm.conf" > /dev/null 2>&1; then
-      _alrt "finalize: php${_v}-fpm did not stop -- stop it by hand (service php${_v}-fpm stop); the watchdog will not start it again"
-    else
-      _info "finalize: php${_v}-fpm stood down (www${_v} pool quarantined)${_o:+; never started on what its pool.d still holds: ${_o}}"
+      update-rc.d "php${_v}-fpm" disable &> /dev/null
+      _alrt "finalize: php${_v}-fpm did not stop, so it is not parked -- stop it by hand (service php${_v}-fpm stop), then run xtrim finalize again; the watchdog will not start it again"
+      continue
     fi
+    update-rc.d -f "php${_v}-fpm" remove &> /dev/null
+    rm -rf "${_b}/off-php${_v}-arch"
+    if ! mv -f "/opt/php${_v}" "${_b}/off-php${_v}-arch"; then
+      update-rc.d "php${_v}-fpm" disable &> /dev/null
+      _alrt "finalize: php${_v}-fpm stood down, but /opt/php${_v} could not be moved to ${_b}/off-php${_v}-arch, so it is not parked -- the watchdog will not start it; run xtrim finalize again"
+      continue
+    fi
+    rm -f "${_b}/initd-php${_v}-fpm"
+    mv -f "/etc/init.d/php${_v}-fpm" "${_b}/initd-php${_v}-fpm"
+    _info "finalize: php${_v} stood down and parked (/opt/php${_v} in ${_b}/off-php${_v}-arch, its init script ${_b}/initd-php${_v}-fpm)${_o:+; its pool.d went with it: ${_o}}"
   done
+  # autoupboa writes its barracuda lines into /etc/crontab once a release, a
+  # php key in them on a box finalized since: its own marks go, as it lets
+  # them go itself, so its next run writes them again with none
+  rm -f /var/log/boa/.etc_crontab_update_dev_ctrl*.pid /var/log/boa/.etc_crontab_update_prod_ctrl*.pid
+  _info "finalize: autoupboa writes its barracuda lines again on its next run, with no php key on a proxy"
 }
 
-### One line for status on a finalized proxy: the PHP-FPM versions the
-### watchdog leaves down, or that the marker names none (a box finalized by
-### an older xtrim, where the watchdog starts every installed version).
+### One line for status on a finalized proxy: the PHP it keeps and the
+### versions it holds down, or that the marker names no kept PHP (a box
+### finalized by an older xtrim, where every barracuda pass installs and
+### starts every version again).
 _finalize_fpm_status() {
-  local _l
+  local _k _l
   [ -e "/root/.proxy.cnf" ] || return 0
-  if grep -q '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null; then
+  if grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null; then
+    _k="$(grep -m1 '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
     _l="$(grep -m1 '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -d '"')"
-    echo "box: PHP-FPM held down by the watchdog: ${_l:-none}"
+    echo "box: PHP kept: ${_k:-none}; PHP-FPM held down: ${_l:-none}"
+  elif [ -s "/root/.proxy.cnf.xmass-php" ]; then
+    echo "box: the marker's PHP lines are set aside in /root/.proxy.cnf.xmass-php by a move onto this box, which keeps every version its sites need: xmass restore-target puts them back when the move is undone; once the box only relays again, xtrim finalize, then xtrim finalize --live, writes them anew"
+  elif [ -e "/root/.standby.cnf" ] || [ -e "/root/.standby.prep.cnf" ]; then
+    echo "box: a move's standby (or a box a move prepares as one): every PHP version its sites need is installed here"
   else
-    echo "box: the marker names no stood-down PHP-FPM version, so the PHP watchdog starts every installed one again: run xtrim finalize, then xtrim finalize --live"
+    echo "box: the marker names no kept PHP, so every barracuda pass installs and starts every version again: run xtrim finalize, then xtrim finalize --live"
   fi
 }
 
 _finalize() {
-  local _mode="$1" _drop_datadir="$2" _n _nn _panel _p
+  local _mode="$1" _drop_datadir="$2" _n _nn _panel _p _pp
+  ### Never beside a BOA pass: finalize stops MySQL and parks PHP versions
+  ### that pass may be building or restarting.
+  for _p in boa_run.pid boa_wait.pid octopus_install_run.pid; do
+    [ -e "/run/${_p}" ] && _die "finalize: /run/${_p} present -- a BOA install or upgrade is running; run finalize again once it has ended"
+  done
+  ### Nor on a move's standby, or a box a move prepares as one: it is to
+  ### serve, and finalize would park the PHP its sites need.
+  for _p in /root/.standby.cnf /root/.standby.prep.cnf; do
+    [ -e "${_p}" ] && _die "finalize: ${_p} present -- this box is a move's standby, or a move prepares it as one: finalize would park the PHP it is to serve with (a preparation given up leaves its mark: remove it first)"
+  done
   ### Only when every real account is shrunk. A panel-only account (its
   ### control panel local, no proxied domain) has nothing to shrink and is
   ### not waited for -- its panel keeps serving through the kept MySQL.
@@ -2604,7 +2865,21 @@ _finalize() {
   if [ -n "${_keep_sql}" ] && [ "${_drop_datadir}" = "YES" ]; then
     _die "finalize: --drop-datadir refused -- local control panel(s) keep their databases here:${_keep_sql}"
   fi
-  _finalize_fpm_sets "${_panel}" "${_keep_masters}"
+  ### The box's PHP command line stays too: the master panel's cron
+  ### dispatches through it every minute.
+  local _cli
+  _cli=$(grep -m1 '^_PHP_CLI_VERSION=' /root/.barracuda.cnf 2>/dev/null | cut -d= -f2 | tr -d -c 0-9)
+  [ -n "${_cli}" ] && [ -x "/opt/php${_cli}/bin/php" ] || _cli="${_panel}"
+  _finalize_fpm_sets "${_panel}" "${_keep_masters} ${_cli}"
+  [ -n "${_FPM_KEEP}" ] \
+    || _die "finalize: no installed PHP version would be kept (the panel front's _PHP_FPM_VERSION names ${_panel}, the command line's ${_cli}): install it, or name an installed version there, then run finalize again"
+  ### Each local panel keeps its own files in its site folder and says it
+  ### only forwards; run again on a finalized box, this puts back what an
+  ### older shrink removed.
+  for _p in ${_keep_sql}; do
+    _panel_keep_stores "${_p%%:*}" "${_mode}"
+    _panel_note "${_p%%:*}" "${_mode}"
+  done
   if [ "${_mode}" != "LIVE" ]; then
     _info "[DRY-PLAN] would remove shared codebases /data/all"
     if [ -n "${_keep_sql}" ]; then
@@ -2615,16 +2890,25 @@ _finalize() {
     fi
     _info "[DRY-PLAN] would stop + disable solr9/solr7/jetty9"
     if [ -e "/root/.proxy.cnf" ]; then
-      _info "[DRY-PLAN] would keep /root/.proxy.cnf as found and set its stood-down PHP-FPM line, before the FPM step"
+      _info "[DRY-PLAN] would keep /root/.proxy.cnf as found and set its PHP lines, before the FPM step"
     else
-      _info "[DRY-PLAN] would create /root/.proxy.cnf, naming the stood-down PHP-FPM versions, before the FPM step"
+      _info "[DRY-PLAN] would create /root/.proxy.cnf, naming the PHP kept and the PHP stood down, before the FPM step"
     fi
-    _info "[DRY-PLAN] would keep php-fpm ${_FPM_KEEP:-none} running with its www pool (the panel front's$( [ -n "${_keep_masters// /}" ] && echo " and the master(s) the local panels answer through"))"
-    _info "[DRY-PLAN] would stand down php-fpm ${_FPM_DOWN:-none}: www pool quarantined, master stopped + disabled, never started again by the PHP watchdog"
+    _info "[DRY-PLAN] would keep php ${_FPM_KEEP:-none} running with its www pool (the panel front's, the box's command line$( [ -n "${_keep_masters// /}" ] && echo " and the master(s) the local panels answer through")); every later barracuda pass installs that alone"
+    if [ -n "${_FPM_DOWN}" ]; then
+      _info "[DRY-PLAN] would stand down and park php ${_FPM_DOWN} (/opt/phpNN to /var/backups/off-phpNN-arch, its init script to /var/backups/initd-phpNN-fpm, as barracuda's php-idle parks it)"
+    else
+      _info "[DRY-PLAN] no other PHP version installed to stand down"
+    fi
+    [ "${_FPM_HELD}" != "${_FPM_DOWN}" ] \
+      && _info "[DRY-PLAN] would name php ${_FPM_HELD} held down in the marker (with those an earlier run parked)"
     for _nn in ${_FPM_DOWN}; do
       _p="$(_finalize_fpm_left "${_nn}")"
-      [ -n "${_p}" ] && _info "[DRY-PLAN]   php${_nn} pool.d keeps ${_p} (the master is not started on it)"
+      [ -n "${_p}" ] && _info "[DRY-PLAN]   php${_nn} pool.d holds ${_p} (parked with it)"
     done
+    _p="$(echo ${_FPM_KEEP} | wc -w | tr -d ' ')"
+    [ "${_p}" -gt 1 ] \
+      && _alrt "[DRY-PLAN] the local panels and the command line need ${_p} PHP versions here (${_FPM_KEEP}): a proxy keeps one when the panels, their pools and _PHP_CLI_VERSION all name the same version"
     for _nn in ${_FPM_KEEP}; do
       [ -e "/opt/php${_nn}/etc/pool.d/www${_nn}.conf" ] \
         || _alrt "[DRY-PLAN] php${_nn}-fpm is kept with no www${_nn} pool (an older finalize moved it away): the PHP watchdog restarts it every round until a barracuda pass writes the pool again"
@@ -2682,7 +2966,18 @@ _finalize() {
     _alrt "finalize: the PHP watchdog's lock was not taken within 300s -- a round still running may start a stood-down master again: run xtrim finalize, then xtrim finalize --live, once more"
   fi
   _finalize_mark
-  _finalize_fpm
+  ### a pass started since the check above may be building or restarting
+  ### the versions this step parks: they stay held by the marker, unparked
+  _pp=""
+  for _p in boa_run.pid boa_wait.pid octopus_install_run.pid; do
+    [ -e "/run/${_p}" ] && _pp="${_p}"
+  done
+  [ -z "${_pp}" ] && _finalize_fpm
+  [ -n "${_pp}" ] \
+    && _alrt "finalize: /run/${_pp} appeared during the run -- a BOA pass started, so no PHP version was parked (the marker holds them down): run xtrim finalize, then xtrim finalize --live, once it has ended"
+  _p="$(echo ${_FPM_KEEP} | wc -w | tr -d ' ')"
+  [ "${_p}" -gt 1 ] \
+    && _alrt "finalize: the local panels and the command line need ${_p} PHP versions here (${_FPM_KEEP}): a proxy keeps one when the panels, their pools and _PHP_CLI_VERSION all name the same version"
   if [ -n "${_wfd}" ]; then
     flock -u "${_wfd}" 2> /dev/null
     exec {_wfd}>&-
@@ -3159,7 +3454,7 @@ _cmd_space() {
 _run_one() {
   ### $1 verb (plan|quiesce|shrink), $2 acct, $3 mode
   local _verb="$1" _oN="$2" _mode="$3"
-  local _phase
+  local _phase _r
   _load_cnf_defaults
   _preflight "${_oN}"
   case $? in
@@ -3217,6 +3512,10 @@ _run_one() {
     _info "${_oN}: PLAN (DRY): stage A would park run-${_oN}, quarantine FPM pools + post.d includes, unload+quarantine solr cores"
     _info "${_oN}: PLAN (DRY): stage B would dump+verify then DROP: ${_MAP_ALL_DBS}"
     _info "${_oN}: PLAN (DRY): stage B would remove backups/, src/, undo/, distro/, platforms, static trees (store resolved first)"
+    if [ "${_MAP_PANEL_LOCAL}" = "YES" ]; then
+      _panel_keep_stores "${_oN}" DRY
+      _panel_note "${_oN}" DRY
+    fi
     [ -n "${_MAP_ACCEPTED// /}" ] \
       && _alrt "${_oN}: PLAN (DRY): accepted as not serving on the target, by the operator's list (name:answer):${_MAP_ACCEPTED} -- their data goes with the rest"
     _state_write plan "${_oN}" DRY CLEAN
@@ -3224,6 +3523,11 @@ _run_one() {
     return 0
   fi
   if [ "${_mode}" = "LIVE" ]; then
+    ### A backup of the account's own that runs now would go on over the
+    ### removal: the shrink waits for it to end (it is run again after)
+    if _r=$(_acct_own_backup_live "${_oN}"); then
+      _die "${_oN}: its own off-site backup (${_r% *}) runs now (pid ${_r#* }) -- run the shrink again once it ends; nothing was changed"
+    fi
     ### An account quiesced earlier is already in stage A; re-running it
     ### would re-park an empty quarantine and re-drain for nothing.
     if [ "${_phase}" = "stage-a" ]; then
@@ -3235,6 +3539,9 @@ _run_one() {
     _state_write shrink "${_oN}" LIVE DONE
   else
     _info "${_oN}: shrink DRY -- stage A/B actions planned only (see plan output above)"
+    if _r=$(_acct_own_backup_live "${_oN}"); then
+      _alrt "${_oN}: its own off-site backup (${_r% *}) runs now (pid ${_r#* }): the live shrink refuses until it ends"
+    fi
     _state_write shrink "${_oN}" DRY CLEAN
     _info "${_oN}: shrink DRY CLEAN -- next: xtrim shrink ${_oN} --live"
   fi
@@ -3528,6 +3835,27 @@ case "$1" in
       _info "finalize DRY CLEAN -- next: xtrim finalize --live${_XTRIM_DROP_DATADIR:+ }$([ "${_XTRIM_DROP_DATADIR}" = "YES" ] && echo '--drop-datadir')"
     fi
   ;;
+  panel)
+    ### The local panels' own steps alone (their files kept in the site
+    ### folder, the moved notice), for a shrunk account: finalize runs them
+    ### too, with everything else it brings level.
+    _manage_single_lock
+    _mig_adopt_once
+    for _n in $(_list_accounts); do
+      case "$(_phase_get "${_n}")" in
+        stage-b) ;;
+        *) _panel_only "${_n}" || continue ;;
+      esac
+      _u="$(_alias_field "/data/disk/${_n}/.drush/hostmaster.alias.drushrc.php" "uri")"
+      [ -n "${_u}" ] || continue
+      [ -e "/data/disk/${_n}/config/server_master/nginx/vhost.d/${_u}" ] || continue
+      _read_file "/data/disk/${_n}/config/server_master/nginx/vhost.d/${_u}" \
+        | grep -q "proxy_pass" && continue
+      _panel_keep_stores "${_n}" "${_XTRIM_MODE}"
+      _panel_note "${_n}" "${_XTRIM_MODE}"
+    done
+    [ "${_XTRIM_MODE}" = "LIVE" ] || _info "panel DRY -- next: xtrim panel --live"
+  ;;
   restore)
     _acct="$2"
     [ -z "${_acct}" ] && _die "Usage: xtrim restore <oN>"
@@ -3554,6 +3882,7 @@ case "$1" in
     echo "       xtrim restore  <oN>                undo a quiesce from quarantine"
     echo "       xtrim shrink   <oN|all> [--live]   stage A (if needed) + stage B -- ONE-WAY"
     echo "       xtrim finalize [--live] [--drop-datadir]   box-wide, all accounts shrunk"
+    echo "       xtrim panel    [--live]            the local panels of shrunk accounts: own files kept, moved notice"
     echo "       xtrim names    [<oN>|all]          where DNS points each relayed name -- read-only"
     echo "       xtrim space                        what the root filesystem holds -- read-only"
     exit 1

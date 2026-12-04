@@ -18,7 +18,7 @@ The Ægir control panel in BOA now takes a Drupal 10 or newer site to its next r
 
 ## 30 Years of Heritage
 
-We are unique within the hosting industry for many important reasons. Our 15 years of Ægir-based hosting, plus earlier experience with Adgrafix (the first company to offer a control panel for website management in 1995), have helped shape what makes us different today. We take **Open Source seriously** — it’s not a buzzword for us. It’s about freedom from corporate control. Here's a short look back at our 15-year Ægir journey and 19 years with Drupal. [**Read the full story!**](https://github.com/omega8cc/boa/tree/5.x-dev/DIFFERENT30Y.md)
+We are unique within the hosting industry for many important reasons. Our 17 years of Ægir-based hosting, plus earlier experience with Adgrafix (the first company to offer a control panel for website management in 1995), have helped shape what makes us different today. We take **Open Source seriously** — it’s not a buzzword for us. It’s about freedom from corporate control. Here's a short look back at our 17-year Ægir journey and 19 years with Drupal. [**Read the full story!**](https://github.com/omega8cc/boa/tree/5.x-dev/DIFFERENT30Y.md)
 
 ## What is Ægir?
 
@@ -179,5 +179,7 @@ Thanks to the Ægir Project founders and developers. [**Ægir Team**](https://do
 ## Support
 
 Support BOA development by purchasing a commercial license or using Omega8.cc hosted services. Check out [**Omega8.cc**](https://omega8.cc/compare) for more info.
+
+Self-hosting BOA? [**Hosted plans, BOA Pro and the dates that matter**](https://docs.boa.io/self-hosting/hosted-plans-and-dates) says what exists beside the free LTS edition and which dates to plan around.
 
 Thank you for supporting BOA!

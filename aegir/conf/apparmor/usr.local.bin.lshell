@@ -22,6 +22,10 @@
   include <abstractions/python>
   include <abstractions/wutmp>
 
+  # The shell login's build program starts its Composer steps here and stops
+  # them at its limits or at the backend's stop
+  signal (receive) peer=boa_ftp_build,
+
   # Read access to its own config and logs
   /etc/ssh/sftp_config r,
   /etc/lshell.conf r,

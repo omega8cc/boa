@@ -2853,10 +2853,31 @@ _set_tree_vars() {
 # partial body on a dropped transfer, and one cut after the release line can
 # still parse, so without the tail an incomplete launcher could be installed
 # that defines its functions and exits 0 without running anything.
+#
+# A mirror's front answers 520, 521, 523, 525 to 527 or 530 while the server
+# behind it does not, and curl's --retry leaves those alone (it retries 522
+# and 524 itself), so one such answer stopped a fresh server's first pass
+# for the hour its next try waits. Those answers and an empty reply are
+# asked again, six tries 30 seconds apart; any other failure, a network
+# that is down among them, still refuses at once.
 _launcher_release_fetch() {
-  local _url="$1" _dst="$2"
-  rm -f "${_dst}"
-  curl ${_crlGet} "${_url}" -o "${_dst}" 2> /dev/null || rm -f "${_dst}"
+  local _url="$1" _dst="$2" _code _rc _try=1
+  while :; do
+    rm -f "${_dst}"
+    _rc=0
+    _code=$(curl ${_crlGet} -w '%{http_code}' "${_url}" -o "${_dst}" 2> /dev/null) || _rc=$?
+    [ "${_rc}" = "0" ] && break
+    rm -f "${_dst}"
+    if [ "${_rc}" != "52" ]; then
+      case "${_code}" in
+        520|521|523|525|526|527|530) ;;
+        *) break ;;
+      esac
+    fi
+    [ "${_try}" -ge 6 ] && break
+    _try=$((_try + 1))
+    sleep 30
+  done
   if [ ! -s "${_dst}" ] \
     || [ "$(head -n 1 "${_dst}" 2> /dev/null)" != "#!/bin/bash" ] \
     || ! tail -n 4 "${_dst}" 2> /dev/null | grep -qx '_proceed' \

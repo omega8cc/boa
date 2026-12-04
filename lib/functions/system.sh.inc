@@ -3181,10 +3181,77 @@ _php_legacy_versions_cleanup_cnf() {
 }
 
 #
+# A finalized relay runs only the PHP its local control panels answer
+# through: xtrim finalize names those versions in /root/.proxy.cnf
+# (_XTRIM_FPM_KEEP) and parks every other one. True, with the set in
+# _PROXY_PHP_KEEP (dotted, as _PHP_MULTI_INSTALL holds it), when the marker
+# names it and the box is no standby and no box a move prepares as one,
+# which serve again. The box's own FPM and CLI versions are in the set
+# whatever the marker says (the master panel and its cron need both, and a
+# php key or a single-PHP switch may have moved them since the finalize),
+# and in single-PHP mode the set is that version alone once it is installed
+# (until a pass has built it, the set keeps it beside the others, so nothing
+# running is parked before its successor exists).
+_php_proxy_relay_keep() {
+  local _l _v _out="" _add=""
+  _PROXY_PHP_KEEP=""
+  [ -f "/root/.proxy.cnf" ] && [ ! -L "/root/.proxy.cnf" ] || return 1
+  [ ! -e "/root/.standby.cnf" ] && [ ! -e "/root/.standby.prep.cnf" ] || return 1
+  _l=$(grep -m1 '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null | cut -d= -f2- | tr -c '0-9' ' ')
+  for _v in ${_l}; do
+    [[ "${_v}" =~ ^[5-8][0-9]$ ]] || continue
+    _out="${_out} ${_v:0:1}.${_v:1:1}"
+  done
+  [ -n "${_out}" ] || return 1
+  case "${_PHP_SINGLE_INSTALL}" in
+    8.3|8.4|8.5|8.6)
+      if [ -x "/opt/php${_PHP_SINGLE_INSTALL//./}/bin/php" ]; then
+        _PROXY_PHP_KEEP="${_PHP_SINGLE_INSTALL}"
+      else
+        [[ " ${_out} " == *" ${_PHP_SINGLE_INSTALL} "* ]] || _out="${_out} ${_PHP_SINGLE_INSTALL}"
+        _PROXY_PHP_KEEP="${_out# }"
+      fi
+      return 0
+      ;;
+  esac
+  for _v in "${_PHP_FPM_VERSION}" "${_PHP_CLI_VERSION}"; do
+    [[ "${_v}" =~ ^[5-8]\.[0-9]$ ]] || continue
+    [[ " ${_out} ${_add} " == *" ${_v} "* ]] || _add="${_add} ${_v}"
+  done
+  if [ -n "${_add}" ]; then
+    _msg "NOTE: /root/.proxy.cnf keeps PHP${_out}; _PHP_FPM_VERSION=${_PHP_FPM_VERSION} and _PHP_CLI_VERSION=${_PHP_CLI_VERSION} add${_add}: give both the same version, then run xtrim finalize again to keep one"
+  fi
+  _PROXY_PHP_KEEP="${_out# }${_add}"
+  return 0
+}
+
+#
 # Cleanup for PHP versions list.
 _php_if_versions_cleanup_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _php_if_versions_cleanup_cnf"
+  fi
+  # A finalized relay: the list is the PHP its local panels answer through
+  # and the box's own FPM and CLI versions, whatever the accounts' control
+  # files, a php-min, php-all or php-max list or the hosted defaults would
+  # name, and every other version is parked on every pass, the cleanup mark
+  # or none.
+  if [ "${_STATUS}" = "UPGRADE" ] && _php_proxy_relay_keep; then
+    _msg "INFO: finalized proxy: PHP ${_PROXY_PHP_KEEP} alone, every other version parked"
+    _PHP_MULTI_INSTALL="${_PROXY_PHP_KEEP}"
+    _php_multi_uniq
+    export _PHP_MULTI_INSTALL="${_PHP_MULTI_INSTALL}"
+    sed -i "s/^_PHP_MULTI_INSTALL.*//g" ${_barCnf}
+    wait
+    sed -i "s/^_PHP_ORIG_MULTI.*//g" ${_barCnf}
+    wait
+    sed -i "/^$/d" ${_barCnf}
+    wait
+    echo "_PHP_MULTI_INSTALL=\"${_PHP_MULTI_INSTALL}\"" >> ${_barCnf}
+    _PHP_MULTI_OPTIM="${_PHP_MULTI_INSTALL}"
+    export _PHP_MULTI_OPTIM="${_PHP_MULTI_OPTIM}"
+    _php_not_used_disable
+    return 0
   fi
   # the PHP choices below are read only from control folders the accounts own
   _acct_ctrl_judge_all
@@ -10922,7 +10989,14 @@ _if_php_idle_on_off() {
     echo $$ > /run/boa_php_idle_quiesce.pid
     pkill -9 -f '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)'
     sleep 5
-    _php_not_used_enable_again
+    # a finalized relay keeps its panels' PHP alone: nothing parked comes
+    # back there until its marker names no kept PHP
+    if _php_proxy_relay_keep; then
+      _msg "NOTE: this finalized proxy keeps PHP ${_PROXY_PHP_KEEP} alone, so php-idle enable brings no parked version back: remove the _XTRIM_FPM_ lines of /root/.proxy.cnf first"
+      _php_if_versions_cleanup_cnf
+    else
+      _php_not_used_enable_again
+    fi
     sed -i "s/^_PHP_IDLE.*//g" ${_barCnf}
     wait
     rm -f /run/boa_php_idle_quiesce.pid
@@ -14838,18 +14912,224 @@ _java_check_fix() {
   fi
 }
 
+###
+### Print an OpenSSH config file read on stdin either without the lines the
+### armoured profile manages (keep) or with only those lines (have). Managed
+### in sshd_config: Protocol, KexAlgorithms, Ciphers, MACs, HostKey, all of
+### them global-only. Managed in ssh_config, inside Host * blocks only:
+### Ciphers, HostKeyAlgorithms, KexAlgorithms, MACs and the two 2016 lines
+### PubkeyAuthentication yes and UseRoaming no; a Host * block left empty
+### by the removal goes with them. The profile's own marker line counts as
+### managed in both. $1 = server or client, $2 = keep or have, $3 = marker.
+###
+_ssh_armour_lines() {
+  awk -v mode="$1" -v what="$2" -v mark="$3" '
+    function trim(s) {
+      sub(/^[ \t]+/, "", s)
+      sub(/[ \t\r]+$/, "", s)
+      return s
+    }
+    function managed(line,   s) {
+      s = trim(line)
+      if (s == mark) return 1
+      s = tolower(s)
+      if (mode == "server") {
+        return (s ~ /^(protocol|kexalgorithms|ciphers|macs|hostkey)([ \t=]|$)/)
+      }
+      if (!star) return 0
+      return (s ~ /^(ciphers|hostkeyalgorithms|kexalgorithms|macs)([ \t=]|$)/ \
+        || s ~ /^pubkeyauthentication[ \t=]+yes$/ || s ~ /^useroaming[ \t=]+no$/)
+    }
+    function is_star(line,   s) {
+      s = tolower(trim(line))
+      return (s ~ /^host[ \t=]+\*$/)
+    }
+    BEGIN { star = 1 }
+    {
+      s = tolower(trim($0))
+      if (s ~ /^(host|match)[ \t=]/) star = is_star($0)
+      if (managed($0)) {
+        if (what == "have") print
+      } else if (what == "keep") {
+        keep[++n] = $0
+      }
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        if (mode == "client" && is_star(keep[i])) {
+          empty = 1
+          for (j = i + 1; j <= n; j++) {
+            t = trim(keep[j])
+            if (t == "" || substr(t, 1, 1) == "#") continue
+            if (tolower(t) !~ /^(host|match)[ \t=]/) empty = 0
+            break
+          }
+          if (empty) continue
+        }
+        print keep[i]
+      }
+    }'
+}
+
+###
+### Bring one OpenSSH config file to the armoured profile. Nothing happens
+### when its managed lines already are the wanted block. Otherwise the
+### candidate is the file without its managed lines plus the wanted block
+### (behind a Host * line in ssh_config), and it is moved in only when every
+### binary that reads the file accepts it: sshd -t -f for sshd_config, and
+### ssh -G -F for ssh_config with both the BOA-built and the distro client.
+### A rejected candidate leaves the file as it was.
+### $1 = server or client, $2 = the file, $3 = marker, $4 = wanted block.
+### Returns 0 when the file is current or was replaced, 1 when it was kept.
+###
+_ssh_armour_rewrite() {
+  local _MODE="$1" _CNF="$2" _MARK="$3" _WANT="$4"
+  local _HAVE _CAND _BINS _BIN _REAL _SEEN="" _OUT _RC
+  _HAVE="$(_ssh_armour_lines "${_MODE}" have "${_MARK}" < "${_CNF}")"
+  if [ "${_HAVE}" = "${_WANT}" ]; then
+    if [ "${_DEBUG_MODE}" = "YES" ]; then
+      _msg "INFO: ${_CNF} already carries the armoured profile"
+    fi
+    return 0
+  fi
+  _CAND="$(mktemp "${_CNF%/*}/.${_CNF##*/}.armour.XXXXXX" 2> /dev/null)"
+  if [ -z "${_CAND}" ]; then
+    _msg "ALRT: No temporary file next to ${_CNF}, it stays as it was"
+    return 1
+  fi
+  if ! {
+    _ssh_armour_lines "${_MODE}" keep "${_MARK}" < "${_CNF}" \
+      && { [ "${_MODE}" = "server" ] || echo "Host *"; } \
+      && printf '%s\n' "${_WANT}"
+  } > "${_CAND}"; then
+    rm -f "${_CAND}"
+    _msg "ALRT: The armoured copy of ${_CNF} could not be written, it stays as it was"
+    return 1
+  fi
+  if [ "${_MODE}" = "server" ]; then
+    _BINS="/usr/sbin/sshd /usr/local/sbin/sshd"
+  else
+    _BINS="/usr/local/bin/ssh /usr/bin/ssh"
+  fi
+  for _BIN in ${_BINS}; do
+    [ -x "${_BIN}" ] || continue
+    _REAL="$(readlink -f "${_BIN}")"
+    case " ${_SEEN} " in
+      *" ${_REAL} "*) continue ;;
+    esac
+    _SEEN="${_SEEN} ${_REAL}"
+    if [ "${_MODE}" = "server" ]; then
+      _OUT="$("${_BIN}" -t -f "${_CAND}" 2>&1)"
+      _RC=$?
+    else
+      _OUT="$("${_BIN}" -G -F "${_CAND}" localhost 2>&1 > /dev/null)"
+      _RC=$?
+    fi
+    if [ "${_RC}" -ne 0 ]; then
+      rm -f "${_CAND}"
+      _msg "ALRT: ${_BIN} rejects the armoured ${_CNF}, it stays as it was"
+      _msg "ALRT: ${_BIN} says: $(echo "${_OUT}" | head -n 1)"
+      return 1
+    fi
+  done
+  if [ -z "${_SEEN}" ]; then
+    rm -f "${_CAND}"
+    _msg "ALRT: No binary to check the armoured ${_CNF}, it stays as it was"
+    return 1
+  fi
+  if chmod --reference="${_CNF}" "${_CAND}" \
+    && chown --reference="${_CNF}" "${_CAND}" \
+    && mv -f "${_CAND}" "${_CNF}"; then
+    _msg "INFO: ${_CNF} now carries the armoured profile"
+    return 0
+  fi
+  rm -f "${_CAND}"
+  _msg "ALRT: The armoured copy of ${_CNF} could not be moved in, it stays as it was"
+  return 1
+}
+
+###
+### OpenSSH 10.4p1 and 10.5p1 made the ML-DSA host key under the vendor name
+### ssh-mldsa44-ed25519@openssh.com (make install runs ssh-keygen -A). Since
+### 10.6p1 the type is the IANA name ssh-mldsa44-ed25519: the old file no
+### longer loads, and ssh-keygen -A skips a file that exists, so such a
+### server never gets a key it can use. Replace only that exact file: one
+### this ssh-keygen cannot load, whose public half names the vendor type,
+### while this OpenSSH lists the IANA name. No client can have been offered
+### it since the upgrade. The old pair is kept in /var/backups/sshd. Done
+### with the armoured profile on or off: a new install gets a key it can
+### read from ssh-keygen -A, which the default sshd list offers last.
+###
+_sshd_mldsa_key_heal() {
+  local _KEYGEN="$1"
+  local _KEY="$2"
+  local _BAK="/var/backups/sshd"
+  if [ ! -s "${_KEY}" ] || [ ! -s "${_KEY}.pub" ]; then
+    return 0
+  fi
+  if "${_KEYGEN}" -y -P "" -f "${_KEY}" > /dev/null 2>&1 < /dev/null; then
+    return 0
+  fi
+  if [ "$(cut -d' ' -f1 "${_KEY}.pub")" != "ssh-mldsa44-ed25519@openssh.com" ]; then
+    return 0
+  fi
+  rm -f "${_KEY}.new" "${_KEY}.new.pub"
+  if ! "${_KEYGEN}" -t mldsa44-ed25519 -N "" -q -f "${_KEY}.new" < /dev/null \
+    || ! "${_KEYGEN}" -y -P "" -f "${_KEY}.new" > /dev/null 2>&1 < /dev/null; then
+    rm -f "${_KEY}.new" "${_KEY}.new.pub"
+    _msg "ALRT: A new ML-DSA host key could not be made, ${_KEY} stays as it was"
+    return 1
+  fi
+  [ -d "${_BAK}" ] || mkdir -p "${_BAK}"
+  if mv -f "${_KEY}" "${_BAK}/$(basename "${_KEY}").vendor-name" \
+    && mv -f "${_KEY}.pub" "${_BAK}/$(basename "${_KEY}").vendor-name.pub" \
+    && mv -f "${_KEY}.new" "${_KEY}" \
+    && mv -f "${_KEY}.new.pub" "${_KEY}.pub"; then
+    _msg "INFO: ${_KEY} replaced, OpenSSH no longer reads its old type name"
+    return 0
+  fi
+  _msg "ALRT: The new ML-DSA host key could not be moved in"
+  return 1
+}
+
+###
+### Armoured OpenSSH profile, _SSH_ARMOUR=YES. First written in 2016 from
+### https://blog.stribik.technology/2015/01/04/secure-secure-shell.html
+### which dropped the SHA-1 and fixed-group Diffie-Hellman exchanges and the
+### NIST curves from the key exchange, SHA-1 and 64-bit tags from the MACs,
+### and every host key but Ed25519 and RSA 4096. The lists now subtract that
+### from the defaults of the OpenSSH that reads them, and also the one
+### Diffie-Hellman exchange the guide kept, as the server default of OpenSSH
+### 10 does. A client with no Curve25519 key exchange can no longer connect.
+### They subtract from the defaults instead of naming what is left:
+### every newer default stays on, the hybrid post-quantum key exchange
+### included, and a name a newer OpenSSH drops is skipped instead of keeping
+### sshd from starting. OpenSSH reads the "-" form since 7.5. The default
+### ciphers are the set the guide kept, so there is no Ciphers line. The
+### client block has no HostKeyAlgorithms line: an explicit list stops the
+### client preferring the key type it already knows for a host. With the
+### Diffie-Hellman exchanges gone, no moduli are generated any more.
+###
 _sshd_armour() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _sshd_armour"
   fi
-  ###
-  ### See: https://blog.stribik.technology/2015/01/04/secure-secure-shell.html
-  ### Also: https://github.com/stribika/stribika.github.io/wiki/Secure-Secure-Shell
-  ###
   if [ -e "/etc/ssh/sshd_config" ]; then
+    local _SSHQ="/usr/local/bin/ssh"
+    local _KEYGEN="/usr/local/bin/ssh-keygen"
+    local _MLK="/etc/ssh/ssh_host_mldsa44_ed25519_key"
+    local _MLT
+    if [ ! -x "${_SSHQ}" ] || [ ! -x "${_KEYGEN}" ]; then
+      _SSHQ="ssh"
+      _KEYGEN="ssh-keygen"
+    fi
     if [ -e "/etc/ssh/ssh_config" ]; then
       grep -q '^[^#]*GSSAPIAuthentication' /etc/ssh/ssh_config && sed -i '/^[^#]*GSSAPIAuthentication/s/^/#/' /etc/ssh/ssh_config
       _mrun "service ssh restart"
+    fi
+    _MLT="$("${_SSHQ}" -Q key 2> /dev/null | grep -E '^ssh-mldsa44-ed25519(@openssh\.com)?$' | head -n 1)"
+    if [ "${_MLT}" = "ssh-mldsa44-ed25519" ]; then
+      _sshd_mldsa_key_heal "${_KEYGEN}" "${_MLK}"
     fi
     if [ "${_SSH_ARMOUR}" = "NO" ] \
       || [ -z "${_SSH_ARMOUR}" ]; then
@@ -14860,74 +15140,25 @@ _sshd_armour() {
         mv -f /etc/ssh/.vanilla.ssh_config /etc/ssh/ssh_config
       fi
     else
+      local _MARK="### BOA _SSH_ARMOUR v2: these lists subtract from OpenSSH defaults"
+      local _KEX="-diffie-hellman-*,ecdh-sha2-nistp*"
+      local _MACS="-hmac-sha1*,umac-64*"
+      local _SRV _CLI
       if [ ! -e "/etc/ssh/.vanilla.sshd_config" ]; then
         cp -a /etc/ssh/sshd_config /etc/ssh/.vanilla.sshd_config
       fi
-      if [ ! -e "/etc/ssh/.vanilla.ssh_config" ]; then
+      if [ ! -e "/etc/ssh/.vanilla.ssh_config" ] && [ -e "/etc/ssh/ssh_config" ]; then
         cp -a /etc/ssh/ssh_config /etc/ssh/.vanilla.ssh_config
-      fi
-      _SSH_PROTOCOL_TEST=$(grep "Protocol" /etc/ssh/sshd_config 2>&1)
-      if [[ "${_SSH_PROTOCOL_TEST}" =~ (^)"Protocol 2" ]]; then
-        _DO_NOTHING=YES
-      elif [[ "${_SSH_PROTOCOL_TEST}" =~ "Protocol" ]]; then
-        sed -i "s/.*Protocol.*/Protocol 2/g" /etc/ssh/sshd_config &> /dev/null
-        wait
-      else
-        echo >> /etc/ssh/sshd_config
-        echo "Protocol 2" >> /etc/ssh/sshd_config
-      fi
-      _SSH_ALGO_TEST=$(grep "KexAlgorithms" /etc/ssh/sshd_config 2>&1)
-      if [[ "${_SSH_ALGO_TEST}" =~ (^)"KexAlgorithms curve25519-sha256" ]]; then
-        _DO_NOTHING=YES
-      elif [[ "${_SSH_ALGO_TEST}" =~ "KexAlgorithms" ]]; then
-        sed -i "s/.*KexAlgorithms.*//g" /etc/ssh/sshd_config &> /dev/null
-        wait
-        echo "KexAlgorithms curve25519-sha256@libssh.org,diffie-hellman-group-exchange-sha256" >> /etc/ssh/sshd_config
-      else
-        echo >> /etc/ssh/sshd_config
-        echo "KexAlgorithms curve25519-sha256@libssh.org,diffie-hellman-group-exchange-sha256" >> /etc/ssh/sshd_config
-      fi
-      _SSH_CIPHERS_TEST=$(grep "Ciphers" /etc/ssh/sshd_config 2>&1)
-      if [[ "${_SSH_CIPHERS_TEST}" =~ (^)"Ciphers chacha20-poly1305" ]]; then
-        _DO_NOTHING=YES
-      elif [[ "${_SSH_CIPHERS_TEST}" =~ "Ciphers" ]]; then
-        sed -i "s/.*Ciphers.*//g" /etc/ssh/sshd_config &> /dev/null
-        wait
-        echo "Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr" >> /etc/ssh/sshd_config
-      else
-        echo >> /etc/ssh/sshd_config
-        echo "Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr" >> /etc/ssh/sshd_config
-      fi
-      _SSH_MACS_TEST=$(grep "MACs" /etc/ssh/sshd_config 2>&1)
-      if [[ "${_SSH_MACS_TEST}" =~ (^)"MACs hmac-sha2-512-etm" ]]; then
-        _DO_NOTHING=YES
-      elif [[ "${_SSH_MACS_TEST}" =~ "MACs" ]]; then
-        sed -i "s/.*MACs.*//g" /etc/ssh/sshd_config &> /dev/null
-        wait
-        echo "MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com" >> /etc/ssh/sshd_config
-      else
-        echo >> /etc/ssh/sshd_config
-        echo "MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com" >> /etc/ssh/sshd_config
-      fi
-      _SSH_HKEY_TEST=$(grep "HostKey" /etc/ssh/sshd_config 2>&1)
-      if [[ "${_SSH_HKEY_TEST}" =~ (^)"HostKey" ]] \
-        && [[ "${_SSH_HKEY_TEST}" =~ "ssh_host_ed25519_key" ]]; then
-        _DO_NOTHING=YES
-      elif [[ "${_SSH_HKEY_TEST}" =~ "HostKey" ]]; then
-        sed -i "s/.*HostKey.*//g" /etc/ssh/sshd_config &> /dev/null
-        wait
-        echo "HostKey /etc/ssh/ssh_host_ed25519_key" >> /etc/ssh/sshd_config
-        echo "HostKey /etc/ssh/ssh_host_rsa_key" >> /etc/ssh/sshd_config
-      else
-        echo >> /etc/ssh/sshd_config
-        echo "HostKey /etc/ssh/ssh_host_ed25519_key" >> /etc/ssh/sshd_config
-        echo "HostKey /etc/ssh/ssh_host_rsa_key" >> /etc/ssh/sshd_config
       fi
       if [ ! -e "/etc/ssh/.ssh_host_ed25519_key.pid" ]; then
         [ -d "/var/backups/sshd" ] || mkdir -p /var/backups/sshd
         mv -f /etc/ssh/ssh_host_*key* /var/backups/sshd/
         _msg "INFO: Generating new ssh_host_ed25519_key..."
         ssh-keygen -t ed25519 -N "" -q -f /etc/ssh/ssh_host_ed25519_key < /dev/null
+        if [ "${_MLT}" = "ssh-mldsa44-ed25519" ]; then
+          _msg "INFO: Generating new ssh_host_mldsa44_ed25519_key..."
+          "${_KEYGEN}" -t mldsa44-ed25519 -N "" -q -f "${_MLK}" < /dev/null
+        fi
         touch /etc/ssh/.ssh_host_ed25519_key.pid
       fi
       if [ ! -e "/etc/ssh/.ssh_host_rsa_key4096.pid" ]; then
@@ -14936,56 +15167,22 @@ _sshd_armour() {
         touch /etc/ssh/.ssh_host_rsa_key4096.pid
         _msg "NOTE: You will be asked to accept the new SSH fingerprint the next time you connect"
       fi
-      _isKeyg="$(which ssh-keygen)"
-      if [ -x "${_isKeyg}" ] \
-        && [ -e "${_SYSCONFDIR}/moduli" ] \
-        && [ ! -e "${_SYSCONFDIR}/.moduli_bak" ]; then
-        _msg "WAIT: New SSH moduli generate may take a long time, please wait..."
-        cd /var/opt
-        rm -rf /var/opt/moduli-*
-        _mrun "${_isKeyg} -M generate -O bits=2048 moduli-2048.candidates"
-        wait
-        _mrun "${_isKeyg} -M screen -f moduli-2048.candidates moduli-2048"
-        wait
-        if [ -e "/var/opt/moduli-2048" ]; then
-          cp -af ${_SYSCONFDIR}/moduli ${_SYSCONFDIR}/.moduli_bak
-          cp -af /var/opt/moduli-2048 ${_SYSCONFDIR}/moduli
-          _mrun "service ssh restart"
-        fi
+      _SRV="$(printf '%s\n' "${_MARK}" \
+        "KexAlgorithms ${_KEX}" \
+        "MACs ${_MACS}" \
+        "HostKey /etc/ssh/ssh_host_ed25519_key" \
+        "HostKey /etc/ssh/ssh_host_rsa_key")"
+      if [ -n "${_MLT}" ] \
+        && [ -s "${_MLK}" ] \
+        && "${_KEYGEN}" -y -P "" -f "${_MLK}" > /dev/null 2>&1 < /dev/null; then
+        _SRV="$(printf '%s\n' "${_SRV}" "HostKey ${_MLK}")"
       fi
-      _SSH_KEXALGO_TEST=$(grep "KexAlgorithms" /etc/ssh/ssh_config 2>&1)
-      if [[ "${_SSH_KEXALGO_TEST}" =~ "KexAlgorithms curve25519-sha256" ]]; then
-        _DO_NOTHING=YES
-      elif [[ "${_SSH_KEXALGO_TEST}" =~ "KexAlgorithms" ]]; then
-        sed -i "s/.*PubkeyAuthentication.*//g" /etc/ssh/ssh_config &> /dev/null
-        wait
-        sed -i "s/.*UseRoaming.*//g" /etc/ssh/ssh_config &> /dev/null
-        wait
-        sed -i "s/.*Ciphers.*//g" /etc/ssh/ssh_config &> /dev/null
-        wait
-        sed -i "s/.*HostKeyAlgorithms.*//g" /etc/ssh/ssh_config &> /dev/null
-        wait
-        sed -i "s/.*KexAlgorithms.*//g" /etc/ssh/ssh_config &> /dev/null
-        wait
-        sed -i "s/.*MACs.*//g" /etc/ssh/ssh_config &> /dev/null
-        wait
-        echo >> /etc/ssh/ssh_config
-        echo "Host *" >> /etc/ssh/ssh_config
-        echo "  PubkeyAuthentication yes" >> /etc/ssh/ssh_config
-        echo "  UseRoaming no" >> /etc/ssh/ssh_config
-        echo "  Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr" >> /etc/ssh/ssh_config
-        echo "  HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com,ssh-rsa-cert-v01@openssh.com,ssh-ed25519,ssh-rsa" >> /etc/ssh/ssh_config
-        echo "  KexAlgorithms curve25519-sha256@libssh.org,diffie-hellman-group-exchange-sha256" >> /etc/ssh/ssh_config
-        echo "  MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com" >> /etc/ssh/ssh_config
-      else
-        echo >> /etc/ssh/ssh_config
-        echo "Host *" >> /etc/ssh/ssh_config
-        echo "  PubkeyAuthentication yes" >> /etc/ssh/ssh_config
-        echo "  UseRoaming no" >> /etc/ssh/ssh_config
-        echo "  Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr" >> /etc/ssh/ssh_config
-        echo "  HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com,ssh-rsa-cert-v01@openssh.com,ssh-ed25519,ssh-rsa" >> /etc/ssh/ssh_config
-        echo "  KexAlgorithms curve25519-sha256@libssh.org,diffie-hellman-group-exchange-sha256" >> /etc/ssh/ssh_config
-        echo "  MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com" >> /etc/ssh/ssh_config
+      _ssh_armour_rewrite server /etc/ssh/sshd_config "${_MARK}" "${_SRV}"
+      if [ -e "/etc/ssh/ssh_config" ]; then
+        _CLI="$(printf '  %s\n' "${_MARK}" \
+          "KexAlgorithms ${_KEX}" \
+          "MACs ${_MACS}")"
+        _ssh_armour_rewrite client /etc/ssh/ssh_config "${_MARK}" "${_CLI}"
       fi
     fi
     _mrun "service ssh restart"

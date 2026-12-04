@@ -690,12 +690,17 @@ if ! _install_held && _self_lock_gate; then
   # run knows the answer came from its parent.
   _boaShTmp=/var/opt/.boa.sh.txt.$$
   _boaShLcl="/var/www/static/versions/${_tRee}/boa/BOA.sh.txt"
+  # The mirror sends BOA.sh.txt gzipped, about a quarter of its size, only
+  # when asked; a wget older than 1.19.2 or built without zlib lacks the
+  # option and would refuse the whole fetch, so it is asked only where known.
+  _wgetZ=""
+  wget --help 2>/dev/null | grep -q -- '--compression=' && _wgetZ="--compression=auto"
   if [[ -s "${_boaShLcl}" ]] && _local_tree_current \
     && cp -f "${_boaShLcl}" "${_boaShTmp}" 2>/dev/null \
     && grep -q "^export _tRee=" "${_boaShTmp}"; then
     _LCL_TREE_KEY="versions/${_tRee}/boa" _LCL_TREE_OK=YES _LCL_TREE_BY="$$" \
       bash < "${_boaShTmp}"
-  elif wget -q -O "${_boaShTmp}" https://${_USE_MIR}/versions/${_tRee}/boa/BOA.sh.txt \
+  elif wget -q ${_wgetZ} -O "${_boaShTmp}" https://${_USE_MIR}/versions/${_tRee}/boa/BOA.sh.txt \
     && grep -q "^export _tRee=" "${_boaShTmp}"; then
     _LCL_TREE_KEY="versions/${_tRee}/boa" _LCL_TREE_OK=NO _LCL_TREE_BY="$$" \
       bash < "${_boaShTmp}"
