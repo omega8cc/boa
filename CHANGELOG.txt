@@ -91,6 +91,13 @@
       against, came from mt_rand or MySQL's RAND(); the CiviCRM site key the
       panel stores came from rand() and mt_rand(). Existing values are kept.
 
+    * Control panel: a site's one-time login link, which the site page
+      offers for 24 hours after an install or a Reset login, is kept in the
+      panel's own database. It went to the panel's cache, which on a BOA
+      server is the Valkey store every hosted site reaches with one shared
+      password, so another account's code could read it and sign in to the
+      site as its admin. A CiviCRM site's link is kept the same way.
+
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
       another account's panel proxy) or another account's copies held
