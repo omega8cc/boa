@@ -256,6 +256,12 @@
       named in an ALERT the first night, then in a plain line on the nights
       after. Before, both waited on the list without a word.
 
+    * The records of numbers freed by removed account logins
+      (/data/conf/acct-uids) stay root's alone, the folder 0711 and its
+      files 0600, as BOA writes them. Every Octopus upgrade, and the
+      nightly permissions pass after a new release, set them to 0755 and
+      0644, so every user and site on the server could read them.
+
     * ngxstore, armed: the store keeps the forms BOA's own writers use in
       an account's nginx files (Let's Encrypt's certificate links, basic
       auth, a move's proxies) and copies a file an operator writes by hand

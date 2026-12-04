@@ -5636,13 +5636,17 @@ _instance_group_held() {
 # Each directory and regular file named (find -execdir, or in a pinned
 # directory) made root's, with the mode $1 for a directory (its set-ID bits
 # kept, as chmod 0755 keeps them) and $2 for a file, except xmass's two
-# records, which xmass writes 0600. An entry is checked by lstat before it is
+# records, which xmass writes 0600, and the account number records, which
+# their writers make root's alone (_acct_gone_write): the folder acct-uids
+# 0711 and every file in it 0600. An entry is checked by lstat before it is
 # opened, so a FIFO or a device is never opened, and is changed through its
 # own handle, never through a link. A hard-linked file is taken back too:
 # /data/conf is never an account's, so a file an account linked there is
 # made root's, as chown -R root:root made it.
 _CONF_ROOT_PL='use Fcntl;
+use Cwd;
 my ($dm, $fm) = (oct(shift @ARGV), oct(shift @ARGV));
+my $rec = ((getcwd() // q()) =~ m{/acct-uids\z});
 for my $f (@ARGV) {
   my @l = lstat($f);
   next unless @l && (-d _ || -f _);
@@ -5651,16 +5655,17 @@ for my $f (@ARGV) {
   if (@s && $s[0] == $l[0] && $s[1] == $l[1]) {
     if (-d _) {
       chown(0, 0, $h);
-      chmod($dm | ($s[2] & 06000), $h);
+      chmod(($f =~ m{(^|/)acct-uids\z} ? 0711 : $dm) | ($s[2] & 06000), $h);
     } elsif (-f _) {
       chown(0, 0, $h);
-      chmod($f =~ m{(^|/)xmass_(state|solr_used)\.cnf(\.tmp\.\d+)?$} ? 0600 : $fm, $h);
+      chmod($rec || $f =~ m{(^|/)xmass_(state|solr_used)\.cnf(\.tmp\.\d+)?$} ? 0600 : $fm, $h);
     }
   }
   close($h);
 }'
 # /data/conf (the current, pinned directory) and everything below it made
-# root's (_CONF_ROOT_PL): directories 0755, files 0644, the top 0711. Every
+# root's (_CONF_ROOT_PL): directories 0755, files 0644 (the records it
+# names kept root's alone), the top 0711. Every
 # site on the box loads its global includes from here and nothing an account
 # runs writes here, so it is never handed to an account.
 _satellite_conf_root_here() (
