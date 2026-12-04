@@ -177,6 +177,10 @@
       own (2.2.37); after the next Octopus upgrade the Upgrade Grav task
       brings an existing site to it.
 
+    * The Drupal 11.5 platform, built where a platform list names DE5, is
+      11.5.0-rc1, which carries the core security fixes of 18 and 25
+      November that 11.5.0-beta1 lacks.
+
     * BOA.sh.txt no longer puts the Upgrade's two fixed files into a
       control panel BOA-5.88.888 laid down: an Octopus upgrade to
       BOA-5.88.899 or later brings them. Its old log,
