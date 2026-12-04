@@ -64,6 +64,9 @@ _VKA_POOLS="/opt"
 _VKA_LOCK="/run/valkeyacct.lock"
 _VKA_RUNS="/run/boa_run.pid /run/octopus_install_run.pid"
 _VKA_OWNER_VK="valkey:valkey"
+_VKA_RUID=0
+_VKA_ROWN="root:root"
+_VKA_TOWN=""
 if [ "${VKA_TEST}" = "1" ]; then
   _VKA_CNF="${VKA_CNF:-${_VKA_CNF}}"
   _VKA_STATE_DIR="${VKA_STATE_DIR:-${_VKA_STATE_DIR}}"
@@ -80,6 +83,10 @@ if [ "${VKA_TEST}" = "1" ]; then
   _VKA_LOCK="${VKA_LOCK:-${_VKA_LOCK}}"
   _VKA_RUNS="${VKA_RUNS-${_VKA_RUNS}}"
   _VKA_OWNER_VK="${VKA_OWNER_VK:-${_VKA_OWNER_VK}}"
+  # a sandbox run by an ordinary user: its own uid and group stand for root's
+  _VKA_RUID="${VKA_RUID:-${_VKA_RUID}}"
+  _VKA_ROWN="${VKA_ROWN:-${_VKA_ROWN}}"
+  _VKA_TOWN="${VKA_ROWN:-}"
 fi
 _VKA_STATE="${_VKA_STATE_DIR}/logins"
 _VKA_ACCT="${_VKA_DIR}/acct"
@@ -226,6 +233,7 @@ _vka_free_db() {
 _vka_put() {
   local _f="${1}" _c="${2}" _o="${3}" _m="${4}"
   local _t
+  [ -n "${_VKA_TOWN}" ] && _o="${_VKA_TOWN}"
   if [ -f "${_f}" ] && [ ! -L "${_f}" ] \
     && [ "$(cat "${_f}" 2> /dev/null)" = "${_c}" ] \
     && [ "$(stat -c '%U:%G %a' "${_f}")" = "${_o} ${_m}" ]; then
@@ -248,7 +256,7 @@ _vka_dir() {
     return 1
   fi
   [ -d "${1}" ] || mkdir -p "${1}" || return 1
-  chown root:root "${1}" && chmod "${2}" "${1}"
+  chown "${_VKA_ROWN}" "${1}" && chmod "${2}" "${1}"
 }
 
 # Valkey has room for database $1: databases raised in its config and the
@@ -279,7 +287,9 @@ _vka_users() {
   done
   _vka_put "${_VKA_USERS}" "${_c%$'\n'}" "${_VKA_OWNER_VK}" 600 || true
   if ! grep -qxF "${_VKA_INCL}" "${_VKA_VCONF}"; then
-    printf '\n%s\n%s\n' "${_VKA_INCL_NOTE}" "${_VKA_INCL}" >> "${_VKA_VCONF}"
+    # no blank line of its own: not armed again, valkey.conf is as it was
+    [ -n "$(tail -c 1 "${_VKA_VCONF}")" ] && echo >> "${_VKA_VCONF}"
+    printf '%s\n%s\n' "${_VKA_INCL_NOTE}" "${_VKA_INCL}" >> "${_VKA_VCONF}"
   fi
   for _a in "${!_VKA_DB[@]}"; do
     _sha="$(_vka_sha "${_VKA_PASS[${_a}]}")"
@@ -388,18 +398,18 @@ _vka_pools() {
 _vka_flagdir() {
   local _a="${1}"
   [ -d "${_VKA_FLAGS}" ] && [ ! -L "${_VKA_FLAGS}" ] \
-    && [ "$(stat -c '%u' "${_VKA_FLAGS}")" = "0" ] || return 0
+    && [ "$(stat -c '%u' "${_VKA_FLAGS}")" = "${_VKA_RUID}" ] || return 0
   (
-    cd -P -- "${_VKA_FLAGS}" && [ "$(stat -c '%u' .)" = "0" ] || exit 1
+    cd -P -- "${_VKA_FLAGS}" && [ "$(stat -c '%u' .)" = "${_VKA_RUID}" ] || exit 1
     if [ -L "./valkey.${_a}" ] || { [ -e "./valkey.${_a}" ] && [ ! -d "./valkey.${_a}" ]; } \
-      || { [ -d "./valkey.${_a}" ] && [ "$(stat -c '%u' "./valkey.${_a}")" != "0" ]; }; then
+      || { [ -d "./valkey.${_a}" ] && [ "$(stat -c '%u' "./valkey.${_a}")" != "${_VKA_RUID}" ]; }; then
       _old="$(mktemp -d ./.valkey.old.XXXXXXXX)" || exit 1
       mv -T -- "./valkey.${_a}" "${_old}/v"
       rm -rf --one-file-system -- "${_old}"
     fi
     [ -d "./valkey.${_a}" ] || mkdir -m 0777 "./valkey.${_a}" || exit 1
-    if [ "$(stat -c '%g %a' "./valkey.${_a}")" != "0 777" ]; then
-      chgrp root "./valkey.${_a}" && chmod 0777 "./valkey.${_a}"
+    if [ "$(stat -c '%G %a' "./valkey.${_a}")" != "${_VKA_ROWN#*:} 777" ]; then
+      chgrp "${_VKA_ROWN#*:}" "./valkey.${_a}" && chmod 0777 "./valkey.${_a}"
     fi
   )
 }
@@ -413,12 +423,12 @@ _vka_shared() {
   _p="$(head -n 1 "${_VKA_PASSF}" 2> /dev/null | tr -d '\r\n')"
   if [ "${1}" != "YES" ]; then
     if [ -f "${_VKA_DIR}/pass.inc" ] && [ ! -L "${_VKA_DIR}/pass.inc" ]; then
-      chown root:root "${_VKA_DIR}/pass.inc" && chmod 644 "${_VKA_DIR}/pass.inc"
+      chown "${_VKA_ROWN}" "${_VKA_DIR}/pass.inc" && chmod 644 "${_VKA_DIR}/pass.inc"
     fi
     return 0
   fi
   if [ -f "${_VKA_DIR}/pass.inc" ] && [ ! -L "${_VKA_DIR}/pass.inc" ]; then
-    chown root:root "${_VKA_DIR}/pass.inc" && chmod 600 "${_VKA_DIR}/pass.inc"
+    chown "${_VKA_ROWN}" "${_VKA_DIR}/pass.inc" && chmod 600 "${_VKA_DIR}/pass.inc"
   fi
   [ -n "${_p}" ] && [ "${_p}" != "isfoobared" ] || return 0
   for _f in "${_VKA_GLOBAL}/global-if-valkey.inc" "${_VKA_GLOBAL}/global-valkey.inc" \
@@ -426,8 +436,8 @@ _vka_shared() {
     [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
     grep -qF -- "'${_p}'" "${_f}" || continue
     _d="$(dirname "${_f}")"
-    if [ -L "${_d}" ] || [ "$(stat -c '%u' "${_d}")" != "0" ] \
-      || [ "$(stat -c '%u' "${_f}")" != "0" ]; then
+    if [ -L "${_d}" ] || [ "$(stat -c '%u' "${_d}")" != "${_VKA_RUID}" ] \
+      || [ "$(stat -c '%u' "${_f}")" != "${_VKA_RUID}" ]; then
       _alrt "${_f} is not root's: the shared password is still in it"
       continue
     fi
@@ -479,7 +489,7 @@ _vka_arm() {
       "root:${_a}" 640 || true
     if _vka_put "${_VKA_FPM}/${_a}.conf" \
       "env[BOA_VALKEY_USER] = acct.${_a}"$'\n'"env[BOA_VALKEY_DB] = ${_VKA_DB[${_a}]}"$'\n'"env[BOA_VALKEY_PASS] = ${_VKA_PASS[${_a}]}" \
-      root:root 600; then
+      "${_VKA_ROWN}" 600; then
       _VKA_RELOAD["${_a}"]=1
     fi
     _vka_flagdir "${_a}"
@@ -558,7 +568,7 @@ _vka_rotate() {
       "root:${_a}" 640 || true
     _vka_put "${_VKA_FPM}/${_a}.conf" \
       "env[BOA_VALKEY_USER] = acct.${_a}"$'\n'"env[BOA_VALKEY_DB] = ${_VKA_DB[${_a}]}"$'\n'"env[BOA_VALKEY_PASS] = ${_VKA_PASS[${_a}]}" \
-      root:root 600 || true
+      "${_VKA_ROWN}" 600 || true
     _VKA_RELOAD["${_a}"]=1
   done
   _vka_pools YES
