@@ -136,7 +136,8 @@
       another account's sites switch Valkey off. It arms only once a
       barracuda pass has brought the sites' Valkey includes that read the
       logins, and unarms where they are older. Warnings go to
-      /var/log/boa/valkeyacct.log.
+      /var/log/boa/valkeyacct.log. No password goes on a command line, where
+      /proc shows it.
 
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,

@@ -562,7 +562,8 @@ _vka_shared() {
   for _f in "${_VKA_GLOBAL}/global-if-valkey.inc" "${_VKA_GLOBAL}/global-valkey.inc" \
     "${_VKA_GLOBAL%/*}/global.inc"; do
     [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
-    grep -qF -- "'${_p}'" "${_f}" || continue
+    # the password reaches grep on a pipe: a command line shows in /proc
+    grep -qF -f <(printf "'%s'\n" "${_p}") -- "${_f}" || continue
     _d="$(dirname "${_f}")"
     if [ -L "${_d}" ] || [ "$(stat -c '%u' "${_d}")" != "${_VKA_RUID}" ] \
       || [ "$(stat -c '%u' "${_f}")" != "${_VKA_RUID}" ]; then
@@ -603,7 +604,7 @@ _vka_conf_default() {
   _t="$(mktemp "${_VKA_VCONF%/*}/.vka.XXXXXX")" || return 1
   if N="${1}" perl -pe 's/^user default on .*/user default on >$ENV{N} allcommands allkeys/' \
       "${_VKA_VCONF}" > "${_t}" \
-    && [ "$(grep -c "^user default on >${1} allcommands allkeys\$" "${_t}")" = "1" ] \
+    && [ "$(grep -cxF -f <(printf 'user default on >%s allcommands allkeys\n' "${1}") "${_t}")" = "1" ] \
     && cat "${_t}" > "${_VKA_VCONF}"; then
     rm -f -- "${_t}"
     return 0
