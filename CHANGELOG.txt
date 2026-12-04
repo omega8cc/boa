@@ -21,13 +21,215 @@
       is there, and no role of an account's logins holds the permission
       "build shell-built platform_successor".
 
+@=> Security
+
+    * Web TLS offers every hybrid post-quantum key exchange first where
+      nginx is built with OpenSSL 3.5 or later: a client that lists
+      X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
+      over HTTPS and HTTP/3. Before, the two NIST-curve hybrids were
+      refused and a client that sent a classical key share kept it. The
+      main nginx config takes the list at the server's next Verify, and
+      an nginx rebuilt on an older OpenSSL drops it before it starts.
+
+    * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
+      CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
+      of 2 December 2026, among them an SMS callback through which an
+      anonymous visitor could include PHP files already on the server. A
+      site on an older CiviCRM catalogue platform gets the fixes with a
+      Migrate to the new one, which runs CiviCRM's database upgrade.
+
+    * New OpenFed platforms are built on OpenFed 13.6.12. With it, no
+      catalogue distribution carries the modules of drupal.org's contrib
+      advisories of 2 December 2026 any more: Allowed Formats, CKEditor 5
+      Premium Features, Coffee, Section Library and Translation Management
+      Tool are at their fixed releases in every rebuilt distribution.
+
+    * New Textpattern platforms are built on Textpattern 4.9.3, which
+      fixes two cross-site scripting flaws in the Sections panel and brings
+      DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the
+      Upgrade Textpattern task brings an existing site to it on a copy.
+
+    * Catalogue distributions on a Drupal core that carries its Twig fix
+      (10.6.18, 11.3.18, 11.4.8 and later) are built with Twig's current
+      release, which fixes nine Twig advisories; Twig stays below 3.30 only
+      for a distribution whose core lacks that fix.
+
+    * HTTPS over TLS 1.2 takes only the six ECDHE suites with AES-GCM or
+      ChaCha20-Poly1305, so every connection has forward secrecy and
+      authenticated encryption; TLS 1.3 is unchanged. The CBC, static RSA,
+      DHE and CCM suites are gone, and with them the last clients that
+      needed them: Safari on iOS 5 to 8 and on OS X 10.9 and 10.10, Chrome
+      30 and Opera 17 can no longer connect to any site, and Internet
+      Explorer 11 on Windows 7 and 8.1 can no longer reach a site on an RSA
+      certificate (the self-signed default, or one its owner brought). It
+      still reaches every site on a Let's Encrypt certificate, which BOA
+      issues as ECDSA.
+
+    * With _SSH_ARMOUR=YES, SSH keeps the hybrid post-quantum key
+      exchange OpenSSH offers by default: sshd_config and ssh_config no
+      longer pin the key exchange, cipher and MAC lists of 2016, they take
+      OpenSSH's own defaults less the Diffie-Hellman and NIST curve key
+      exchanges and the SHA-1 and 64-bit MACs. A rewritten file replaces
+      the old one only once sshd, or each ssh client on the server, reads
+      it without an error, so a name a newer OpenSSH drops can no longer
+      keep sshd from starting. A server already armoured gets the new
+      lines once, at its next barracuda upgrade, and no 2048-bit moduli
+      are generated any more. Where the system's own ssh client is older
+      than OpenSSH 7.5, which cannot read these lists, ssh_config keeps
+      its old lines and each upgrade says why. An SSH client with no
+      Curve25519 key exchange, which an armoured server served through
+      diffie-hellman-group-exchange-sha256 until now, can no longer
+      connect: among them PuTTY before 0.68, Paramiko before 2.5.0,
+      OpenSSH before 6.5 and the JCraft releases of JSch. The ML-DSA host
+      key is named only when the server's ssh-keygen can load it.
+
+    * Ægir Provision: the Master's nginx config loads the server's own
+      vhosts, the control panel's among them, before the hosted accounts'
+      vhosts, so a hosted account's vhost that names one of the server's
+      own sites on the same port no longer takes that name over. A server
+      takes the new order at its next Verify.
+
+    * Ægir Provision: each new site's database password, and the admin
+      passwords it makes for Drupal 7 to 10, Backdrop and Grav sites, now
+      come from the system's secure random source and are 32 characters
+      long. Before, they were ten characters from PHP's mt_rand, whose
+      whole output follows from one 32-bit seed. A site keeps the password
+      it has until a Clone or a Migrate gives it a new database.
+
+    * Ægir Provision, renameaegirhost and the CiviCRM panel module: three
+      more secrets come from a secure random source. A new Backdrop site's
+      hash salt, which signs its one-time login links, fell back to mt_rand
+      when OpenSSL failed; the Textpattern login nonces a Rename, Deploy or
+      renameaegirhost writes, which the public-side login cookie is checked
+      against, came from mt_rand or MySQL's RAND(); the CiviCRM site key the
+      panel stores came from rand() and mt_rand(). Existing values are kept.
+
+    * Control panel: a site's one-time login link, which the site page
+      offers for 24 hours after an install or a Reset login, is kept in the
+      panel's own database. It went to the panel's cache, which on a BOA
+      server is the Valkey store every hosted site reaches with one shared
+      password, so another account's code could read it and sign in to the
+      site as its admin. A CiviCRM site's link is kept the same way.
+
+    * ngxstore, armed: an account's copies leave out any server name the
+      server's own config holds (the control panel, the server's address,
+      another account's panel proxy) or another account's copies held
+      first, on every port and whatever order nginx loads the accounts
+      in; also a wildcard that reaches such a name or covers a whole
+      public suffix such as *.co.uk (an international one too, in its
+      punycode form), a regular expression name and a name that ends in
+      a wildcard. The daily report and the incident mail name each one.
+      BOA now installs the list, Debian's publicsuffix package.
+
 @=> Improvements
+
+    * Text downloads ask for a compressed copy where the server keeps one
+      and the local wget or curl can unpack it: the BOA.sh.txt fetch of
+      every self-update check (405 KB down to 112 KB), the Composer phar
+      and installer, and staticbuild's Packagist, drupal.org and GitHub
+      release lookups (about a tenth of the size). Thanks to Jordi
+      Boggiano for the Composer phar change (#1956).
+
+    * An old server kept as a relay runs one PHP version, the one its
+      control panels and its command line use. xtrim finalize stops and
+      parks every other version as php-idle does, every barracuda pass
+      keeps the server on that version whatever a php key or the accounts
+      name, php-idle enable brings no parked version back there, and
+      autoupboa's upgrade lines carry no php key. A move onto such a
+      server sets that aside first, so the PHP its sites need is
+      installed. Running finalize again brings a server finalized earlier
+      to one version.
 
     * A build from a platform's own composer.lock gives the fingerprint of
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
 
+    * The control panel has a Light, System and Dark switch in its header.
+      System, the default, follows the device's light or dark setting; the
+      choice is kept in the browser, and pop-ups and the maintenance page
+      open in it. Text in the light mode is darker, for a contrast that
+      reads well on a dimmed screen.
+
+@=> Changes and Upgrades
+
+    * Let's Encrypt certificates are renewed once a third of their own
+      lifetime is left (30 days of a 90-day certificate), no longer once
+      fewer than 69 days are left, which would have renewed the 64-day
+      certificates Let's Encrypt issues from 10 February 2027 on every
+      nightly run until its weekly limit refused them. A RENEW_DAYS set in
+      tools/le/config still applies. The certificate mirror on a migration
+      proxy counts a set as not renewed in the last quarter of its own
+      lifetime at most, no longer in its last 60 days.
+
+    * New Grav platforms are built on Grav 2.2.37. A form email or saved
+      entry whose body includes the Form plugin's default data templates
+      renders again with the Twig sandbox on (2.2.36), and a signed-in user
+      stays signed in on a site that keeps its accounts in a folder of its
+      own (2.2.37); after the next Octopus upgrade the Upgrade Grav task
+      brings an existing site to it.
+
+    * BOA.sh.txt no longer puts the Upgrade's two fixed files into a
+      control panel BOA-5.88.888 laid down: an Octopus upgrade to
+      BOA-5.88.899 or later brings them. Its old log,
+      /var/log/boa/panel-upgrade-targets.log, is left as it is.
+
+    * The repository root carries the GNU GPL version 2 text as LICENSE,
+      so GitHub and software directories can read BOA's licence, and
+      DUALLICENSE.md says the code is licensed under the GNU GPL, version
+      2 or later; the terms of the branches are unchanged.
+
 @=> Important Fixes
+
+    * Control panel: the owner of a Grav site can now sign in to its
+      admin. The site's install and Reset login make a new admin password,
+      but the panel kept only the /admin address, so the password was
+      shown nowhere. The site page's "Log in to" link now shows it once,
+      for 24 hours after the task, to users allowed to reset the password;
+      it never goes to the task log or to any mail.
+
+    * SSH: a server upgraded while BOA built OpenSSH 10.4p1 or 10.5p1
+      offers a post-quantum host key again. Those releases made the ML-DSA
+      host key under the type name ssh-mldsa44-ed25519@openssh.com, which
+      OpenSSH 10.6p1 and later no longer read, and sshd skipped the file
+      without a word. Each barracuda upgrade now replaces exactly such a
+      key with a new one, with _SSH_ARMOUR on or off, as a new install
+      already has; the old pair is kept in /var/backups/sshd. The Ed25519
+      and RSA host keys are never touched. The pass that first applies
+      _SSH_ARMOUR=YES, which moves every host key aside and makes new
+      Ed25519 and RSA keys, now makes a new ML-DSA key with them.
+
+    * xtrim: a shrink no longer leaves the account's old control panel
+      unstyled. Its files/ and private/ folders, links into the account's
+      store that the shrink removes, become real folders in the panel's own
+      site folder first, holding a copy of what the store held, and the
+      panel page says it is an old copy on a server that only forwards the
+      account's sites, naming neither the new server nor its panel.
+      finalize does both for every local panel, and the new xtrim panel
+      --live does them alone on a server shrunk earlier, giving a panel
+      whose store is already gone empty folders to write into.
+
+    * boa-ftp-build: the shell login's build steps run as a limited shell
+      session of that login runs, so the Composer plugins a project names
+      reach no more than in such a session: under the Landlock rules lshell
+      builds for the login from its own settings, with the login's home
+      taken out but for Composer's folders, and with Composer under the
+      limited shell's AppArmor profile, the program's own steps under one of
+      their own. A build's folders stay the login's alone until its install
+      ends, and a build cut off before then is removed by the login before
+      its platform's Delete runs. The build refuses to start where a session
+      of the login runs under no Landlock rules.
+
+    * AppArmor: with the profiles in enforce mode, a backend task's stop
+      reaches a step it runs through sudo. PHP-CLI's profiles could not
+      signal sudo's, and sudo's could not pass a signal on to a command
+      running at another uid, so such a step ran on until its own end.
+
+    * barracuda: a mirror's front answering 520, 521, 523, 525 to 527 or
+      530, or an empty reply, while the server behind it does not, no longer
+      stops an upgrade at its launcher's release read: that read is asked
+      again, six tries 30 seconds apart, before it refuses. A fresh
+      server's first automatic pass stopped there on one such answer and
+      waited an hour for its next try.
 
     * Ægir Provision: Delete Platform works on a Composer build cut off in
       its install, whose docroot has autoload.php and core but not yet the
@@ -35,6 +237,16 @@
       bootstrapped such a root and ended on the missing file, so the task
       failed and the record and the folder stayed. Such a root now holds no
       codebase: only the record goes, and the disk stays as it is.
+
+    * Ægir Provision: a Delete never follows a link swapped in for a
+      folder while it removes a tree. The walk checked each entry and then
+      opened it by its path from the top, so a folder the account can write
+      in a platform added by its path, replaced by a link while the Delete
+      ran, led the backend user to delete what it could reach behind the
+      link. Each folder is now entered by its name and walked only as the
+      folder read there, and every entry removed by its name inside it; the
+      walk that makes a Composer project writable before its Delete works
+      the same way.
 
     * A moved account's own off-site backups stop on its old server once
       xtrim has shrunk the account there: the backup schedule leaves its
@@ -51,6 +263,24 @@
       takes no account's restore there, as on a mirror, since every account
       lives on the server it moved to. Until now the server's own daily and
       interval backups went on there every day.
+
+    * xtrim shrink: an account's data is never removed while that account's
+      own off-site backup runs. A live shrink stops before stage A, and
+      again right before its first drop, with nothing removed, and says to
+      run it again once that backup ends; a dry run says so too. A backup
+      left running over the removal kept a half-removed copy as the old
+      bucket's last set.
+
+    * A move onto a server that names itself as the old one does keeps the
+      bucket names, so both servers wrote one duplicity chain: two copies
+      interleaved in it, and each server's retention pruned the other's
+      sets. The old server now stops writing those buckets at the move:
+      xoct proxy (and an xmass cutover, through it) records it for each
+      account it converts, and the end of an xmass cutover for the
+      server's own backups. The backup schedule leaves those entries out
+      and multiback, backboa and duobackboa refuse their backup verb, while
+      the account stays proxied there or the move stays complete;
+      restores still read the buckets.
 
     * xtrim finalize: the PHP-FPM masters it stands down on an old server
       kept as a relay stay down. A panel-only account keeps a pool in every
@@ -70,12 +300,38 @@
       the same way. The smallest tier's PHP budgets are at least 256 MB, and
       memorytuner sizes on the same basis.
 
-    * A finalized proxy (a box xtrim finalized) keeps its relay through a
-      high-load pause: the pause stops PHP-FPM only and keeps nginx, all
-      such a box serves, and the nginx watchdog's heals run there while the
-      pause holds. On a one-CPU proxy the pause had stopped nginx twice in
-      the minutes after a boot, so every name still pointing at the old
-      server answered nothing until the load fell.
+    * A finalized proxy (a box xtrim finalized) pauses nothing under high
+      load: nginx, the relay that is all such a box serves, and the one
+      PHP-FPM its old control panels keep both stay up, the incident log
+      says "Nothing paused: finalized proxy", no alert is mailed for it,
+      and the nginx watchdog's heals run there while the load holds. On a
+      one-CPU proxy the pause had stopped nginx twice in the minutes after
+      a boot, so every name still pointing at the old server answered
+      nothing until the load fell, and then stopped PHP-FPM four times in
+      a morning, each a downtime of the panel page outside monitoring
+      watches. The load there is the box's own work, never the relayed
+      traffic. At the critical level long-running php, wget and curl jobs
+      are still ended, and hosted servers pause as before.
+
+    * FFmpeg (the FMG extra) is installed from the distribution's own
+      repository, and the upgrade no longer adds the deb-multimedia source,
+      whose keyring it could not install from that same untrusted source:
+      apt then reported the source as not signed on every update, and
+      tools that stop on a failed apt-get update stopped there. A source
+      an earlier upgrade added is removed unless its keyring is installed.
+
+    * Control panel: the Modules page table fits the page. The on/off
+      switches, long module names and the Operations buttons keep to their
+      own columns, the page footer comes after the table instead of halfway
+      down under its rows, and the table stays beside the package tabs
+      below 100% browser zoom. On phones the tabs sit above the table
+      instead of leaving it under 100px wide, the Save button stays at the
+      foot of the screen instead of at the top of a long page, and a tab
+      picked after the phone or tablet is turned scrolls to the table.
+
+    * Control panel: a table row being dragged, just moved or ticked shows
+      its highlight again, in both colour modes; the striped rows' colour
+      covered it.
 
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION

@@ -1,6 +1,6 @@
 # 30 Years of Heritage
 
-We are unique within the hosting industry for many important reasons. Our 15 years of Ægir-based hosting, plus earlier experience with Adgrafix (the first company to offer a control panel for website management in 1995), have helped shape what makes us different today.
+We are unique within the hosting industry for many important reasons. Our 17 years of Ægir-based hosting, plus earlier experience with Adgrafix (the first company to offer a control panel for website management in 1995), have helped shape what makes us different today.
 
 Fun fact: Robert “Bo” Bennett, the founder of Adgrafix, started as a self-taught programmer and created the world's first web hosting control panel entirely in Perl. We continued to build on that foundation for almost ten years, adding shopping cart and marketing tools and the early BOA version -- everything in Perl. Why not in PHP? Because PHP was still in its infancy, since its early prototype 1.0 was released in June 1995 by Rasmus Lerdorf, while Perl 4 had been out since 1991 and was already a stable, mature, widely adopted language used both for server tools, websites backend and frontend.
 
@@ -18,7 +18,7 @@ Today the same standard admits three more families: **Backdrop CMS**, the Drupal
 
 ## Technological sovereignty
 
-We take **Open Source seriously** — it’s not a buzzword for us. It’s about freedom from corporate control. Here's a short look back at our 15-year Ægir journey and 19 years with Drupal.
+We take **Open Source seriously** — it’s not a buzzword for us. It’s about freedom from corporate control. Here's a short look back at our 17-year Ægir journey and 19 years with Drupal.
 
 Our BOA system is the most complete solution of its kind. It was designed from the ground up to make Drupal hosting **faster, easier, safer, and more efficient** — especially for teams that don’t want to get lost in DevOps — and today it does the same for Backdrop, Grav and Textpattern. It was always built on Debian OS, but we never accepted systemd, imposed by Red Hat. After years of battling, we switched fully to **Devuan** — the true Debian fork without systemd, built by Debian veterans.
 
@@ -30,19 +30,21 @@ Bottom line: BOA is **architected around technological freedom and independence*
 
 ## Support for legacy Drupal versions
 
-While Drupal 7 users were largely abandoned by core developers without an upgrade path to Drupal 8 and beyond, we still fully support Pressflow 6 and Drupal 7. We even maintain our own improved core forks, provide Drupal 7 LTS, and made Drupal 7 compatible with the latest PHP 8.5. Make your legacy Drupal sites **Fast and Secure** with our [**Basic Hosted Plans &raquo;**](https://omega8.cc/basic)
+While Drupal 7 users were largely abandoned by core developers without an upgrade path to Drupal 8 and beyond, we still fully support Pressflow 6 and Drupal 7. We even maintain our own improved core forks, provide Drupal 7 LTS, and made Drupal 7 compatible with the latest PHP 8.6. Make your legacy Drupal sites **Fast and Secure** with our [**Hosted Plans &raquo;**](https://omega8.cc/hosted)
 
 ## Support for Ægir 3 and Drupal 11+
 
-Many believed Ægir 3 would never support Drupal 9 — until we made it work. Same for Drupal 10. In 2025, we did it again and added Drupal 11 support to Ægir — a “mission impossible” at first glance. We recently took over the technical stewardship of Ægir 3 project, ensuring its future is bright. Make your modern Drupal sites **Blazing Fast and Secure** with our [**Advanced Hosted Plans &raquo;**](https://omega8.cc/advanced)
+We are the lead development team for Ægir 3: we brought Drupal 9, 10 and 11 to it, and we develop it in the open on BOA, with a release every few weeks. Make your modern Drupal sites **Blazing Fast and Secure** with our [**Advanced Hosted Plans &raquo;**](https://omega8.cc/advanced)
 
 ## 90 days of backups, files every six hours
 
 Your site files are backed up automatically every six hours and your databases every night, all kept off-site with a full 90-day retention period. Far better than the industry-standard daily or weekly backups. You can also configure your own automatic backups to any of the supported storage providers. Because there is no such thing in the universe like "too many backups".
 
-## Managed Drupal updates, same day
+## Upgrades with the way back built in
 
-We build tailored update automation around your Drupal codebase, including custom Composer-based setups and multi-environment workflows, and prove the first update end to end before the monthly service begins. If you’re tired of constant updates, PHP compatibility issues, or security patching, we handle them in the backend, with critical security releases typically patched the same day they ship — check our [**Managed Drupal Updates Plans &raquo;**](https://omega8.cc/managed)
+The stack underneath your sites patches and heals itself, while your Drupal codebase stays yours: your developers keep it, and an upgrade happens when you decide. When you do, the **Upgrade** task in the Ægir control panel makes a switched-off copy of a Drupal 10 or newer site as it stands, moves the site onto a newer platform, and checks that the database updates finished and that the home and login pages still answer. If either check fails the move reverses itself, and **Go back** returns the kept copy later if you change your mind.
+
+Every hosted plan includes help when an upgrade is due, be it a Drupal 10 site moving to Drupal 11 or a Drupal 7 site crossing to Backdrop. We run it with you through the panel tasks every customer already has, on a living copy of your site first, with no separate pipeline and no separate contract. See what is included in our [**Upgrade Assistance &raquo;**](https://omega8.cc/upgrade)
 
 **We’d be happy to show you how it all works and talk through how it could fit with your projects** — [**Contact Us Today! &raquo;**](https://omega8.cc/contact) to discuss your needs.
 

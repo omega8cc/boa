@@ -38,6 +38,50 @@ if [ -e "/root/.proxy.cnf" ] && [ "${1:-}" = "backup" ]; then
   exit 0
 fi
 
+# A move that kept the server's name keeps the bucket names: the server an
+# account moved to, or, for root's own backups, the one this server moved
+# to, writes the buckets this one wrote, and two writers interleave two
+# copies in one duplicity chain. The move tool's record says so: this
+# server's bucket host on its first line, the new server's address on its
+# second. It counts while root's marker says the account $1 is proxied here
+# (an account moved back is served here again) or, with no account, while
+# this server's last xmass round is complete. Prints the address. Root's own
+# regular files alone, never a link. Verbatim in create_cron_entries.sh,
+# multiback, backboa and duobackboa.
+_backup_handed_over() {
+  local _a="${1:-}" _f _m _p _h _me
+  case "${_a}" in
+    "")
+      _f="/etc/boa/control/backup-handover.txt"
+      _m="/data/conf/xmass_state.cnf"
+      _p="_XMASS_PHASE=complete"
+      ;;
+    *[!a-zA-Z0-9_-]*) return 1 ;;
+    *)
+      _f="/etc/boa/control/backup-handover.${_a}.txt"
+      _m="/root/.${_a}.migproxy.proxied"
+      _p="_MIG_PROXIED=COMPLETE"
+      ;;
+  esac
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ -O "${_f}" ] || return 1
+  [ -f "${_m}" ] && [ ! -L "${_m}" ] && [ -O "${_m}" ] || return 1
+  head -c 4096 -- "${_m}" 2> /dev/null | tr -d '\r' | grep -qx -- "${_p}" || return 1
+  _me="$(cat /etc/hostname 2> /dev/null | tr -d '[:space:]')"
+  if [ -z "${_me}" ]; then
+    _me="$(hostname -f 2> /dev/null | tr -d '[:space:]')"
+    case "${_me}" in localhost|localhost.*) _me="" ;; esac
+  fi
+  _h="$(head -n 1 -- "${_f}" 2> /dev/null | tr -d '[:space:]')"
+  [ -n "${_me}" ] && [ "${_h,,}" = "${_me,,}" ] || return 1
+  sed -n 2p -- "${_f}" 2> /dev/null | tr -cd '0-9A-Fa-f.:'
+  return 0
+}
+
+if [ "${1:-}" = "backup" ] && _HANDED_TO="$(_backup_handed_over "")"; then
+  echo "${_HANDED_TO:-The new server} writes this server's buckets since it moved: no backup runs here; restores and the other verbs still run"
+  exit 0
+fi
+
 # Duplicity runs in flight, counted from root's processes alone: root's own
 # duplicity, and root's mybackup pass, which runs an account's queued restore
 # as the account through su. An account's own process is never counted: the

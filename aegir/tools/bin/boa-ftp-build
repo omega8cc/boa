@@ -35,11 +35,19 @@
 ###       this login, never through a link
 ###
 ### Composer runs through websh, which is /bin/sh on BOA and the shell the
-### account's logins get, so the PHP is the one a build by hand gets. Files
-### are made as a shell session makes them (umask 002), and every folder a
-### verb leaves is open to its owner and the account's group, so the build
-### can be removed whole: a failed one by this program's own remove, a kept
-### one by the platform's Delete.
+### account's logins get, so the PHP is the one a build by hand gets. Each
+### Composer step runs as a session of this login runs: under the Landlock
+### rules lshell gives that session, built by lshell's own code from
+### /etc/lshell.conf, with the login's home narrowed to Composer's own
+### folders, and under the limited shell's AppArmor profile. The plugins a
+### project names reach no more than in such a session, and never the
+### login's keys, its dot files or this program's records. A step refuses to
+### run where a session of the login has no Landlock rules.
+### A build stays the login's alone while its steps run: its folders are
+### closed to the account's group, which could otherwise put a link in one
+### that a later step follows. The install, however it ends, opens every
+### folder to the group, so a kept build can be removed whole by the
+### platform's Delete; a failed one is removed by this program's own remove.
 ### Each verb is bounded on its own: 45 minutes in all and 5 minutes without
 ### a line of output, then it is stopped with everything it started; a TERM,
 ### which sudo passes on from the backend's own stop, stops it the same way.
@@ -49,7 +57,7 @@
 ###
 export PATH=/usr/local/bin:/usr/bin:/bin
 export SHELL=/bin/bash
-umask 0002
+umask 0022
 
 # The test switches reach only a run as root that sudo did not start (the
 # tests'): sudo's password helper runs this program as its caller, with the
@@ -64,8 +72,18 @@ _STOP_GRACE=5
 _POLL=5
 _SH=/bin/sh
 _WEBSH=/opt/local/bin/websh
+_PYTHON=/usr/bin/python3
+_LSHELL_CONF=/etc/lshell.conf
+_LANDLOCK=1
 _LOGIN_NAME="$(id -un 2> /dev/null)"
 if [[ "${BFB_TEST:-}" == "1" ]]; then
+  # The tests run the confinement only when they name its launcher.
+  _LANDLOCK=""
+  if [[ -n "${BFB_PYTHON:-}" ]]; then
+    _LANDLOCK=1
+    _PYTHON="${BFB_PYTHON}"
+    _LSHELL_CONF="${BFB_LSHELL_CONF:-${_LSHELL_CONF}}"
+  fi
   _DISK="${BFB_DISK:-${_DISK}}"
   _STEP_LIMIT="${BFB_STEP_LIMIT:-${_STEP_LIMIT}}"
   _SILENCE_LIMIT="${BFB_SILENCE_LIMIT:-${_SILENCE_LIMIT}}"
@@ -228,18 +246,27 @@ _new_build_id() {
   )
 }
 
-# Every folder of build $1 that this login owns gets group write, as a shell
-# session's umask gives the folders it makes: archives keep the modes they
-# carry, and the platform's Delete removes a kept build whole. Each verb does
-# it on its way out, whatever ended it, from inside the build: a folder the
-# login can neither read nor search is opened as find reaches it, so find
-# goes on into it, and the rest in batches, each by its own name.
-_open_tree() {
-  local _d="${1}" _id="${2}"
+# Every folder of build $1 that this login owns, set for what comes next,
+# from inside the build: a folder the login can neither read nor search is
+# set as find reaches it, so find goes on into it, and the rest in batches,
+# each by its own name. Each verb does it on its way out, whatever ended it.
+# closed: the login's alone to write (u+rwx, g+rx), while the build's steps
+#   still run: the account's group can read it, never put a link in it.
+# open: group write too, as a shell session's umask gives the folders it
+#   makes, so the platform's Delete removes a kept build whole.
+_set_tree() {
+  local _d="${1}" _id="${2}" _how="${3}" _mode _off
+  if [[ "${_how}" == "open" ]]; then
+    _mode="u+rwx,g+rwx"
+    _off=(! -perm -0770)
+  else
+    _mode="u+rwx,g+rx,g-w,o-w"
+    _off=(\( ! -perm -0750 -o -perm /0022 \))
+  fi
   (
     _enter_build "${_d}" "${_id}" || exit 0
-    find -P . -xdev -type d -user "$(id -u)" ! -perm -0500 -execdir chmod u+rwx,g+rwx -- {} \; 2> /dev/null
-    find -P . -xdev -type d -user "$(id -u)" ! -perm -0770 -execdir chmod u+rwx,g+rwx -- {} + 2> /dev/null
+    find -P . -xdev -type d -user "$(id -u)" ! -perm -0500 -execdir chmod "${_mode}" -- {} \; 2> /dev/null
+    find -P . -xdev -type d -user "$(id -u)" "${_off[@]}" -execdir chmod "${_mode}" -- {} + 2> /dev/null
   )
   return 0
 }
@@ -381,9 +408,73 @@ _bounded() {
   return "${_rc}"
 }
 
+# The launcher of a Composer step: the Landlock rules lshell builds for a
+# session of this login, by lshell's own code from its own settings, the
+# login's home taken out but for Composer's own folders; then the step's
+# shell under them, for good. It runs as a session's process does: started
+# under the limited shell's AppArmor profile, it sets its rules there, so
+# the shell and Composer stay in that profile, under those rules.
+# Arguments: lshell's settings, the login's home, the command to run.
+read -r -d '' _LANDLOCK_PY << 'PYEOF'
+import io, os, stat, sys
+def refuse(why):
+    sys.stdout.write("boa-ftp-build: refused: %s\n" % why)
+    sys.stdout.flush()
+    os._exit(2)
+try:
+    conf_file, home = sys.argv[1], sys.argv[2].rstrip("/")
+    args = sys.argv[3:]
+    if not args or not args[0].startswith("/"):
+        refuse("no command to run under the rules")
+    env = dict(os.environ)
+    cwd = os.getcwd()
+    lib = "/usr/local/lib/python%d.%d/dist-packages" % sys.version_info[:2]
+    st = os.lstat(lib)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        refuse("lshell's library folder %s is not root's alone" % lib)
+    sys.path.insert(0, lib)
+    from lshell.checkconfig import CheckConfig
+    from lshell import landlock
+    sink = io.StringIO()
+    conf = CheckConfig(["--config", conf_file], stdout=sink, stderr=sink).returnconf()
+except SystemExit:
+    refuse("lshell has no session for this login here")
+except Exception as err:
+    refuse("the rules of a session of this login could not be read (%s)" % type(err).__name__)
+abi = conf.get("landlock_abi", 0)
+rules = conf.get("landlock_rules") or []
+if not landlock.enabled(conf) or not abi or not rules:
+    refuse("a session of this login runs under no Landlock rules here, so its steps would not either")
+homes = set([home, str(conf.get("home_path", "")).rstrip("/")]) - set([""])
+def in_home(p):
+    return any(p == h or p.startswith(h + "/") for h in homes)
+kept = [(p, m) for p, m in rules if not in_home(p)]
+uid = os.getuid()
+for sub in (".composer", ".config/composer", ".cache/composer", ".tmp"):
+    p = home + "/" + sub
+    try:
+        st = os.lstat(p)
+    except OSError:
+        continue
+    if stat.S_ISDIR(st.st_mode) and st.st_uid == uid:
+        kept.append((p, "rw"))
+if not any(m == "rw" for p, m in kept):
+    refuse("a session of this login has no folder to write in")
+try:
+    os.chdir(cwd)
+    landlock.restrict(kept, abi)
+except OSError as err:
+    refuse("the kernel did not take the rules (%s)" % err)
+try:
+    os.execve(args[0], args, env)
+except OSError as err:
+    refuse("%s could not be started under the rules (%s)" % (args[0], err))
+PYEOF
+
 # Composer through websh as the account's logins get it, in the build this
 # shell has entered by its identity: never by its name again, which the
-# backend user could have moved by now.
+# backend user could have moved by now; under a session's rules, through the
+# launcher, wherever the program runs for real.
 _composer() {
   local _line _w
   [[ "$(readlink -f "${_SH}" 2> /dev/null)" == "$(readlink -f "${_WEBSH}" 2> /dev/null)" && -x "${_WEBSH}" ]] \
@@ -392,7 +483,14 @@ _composer() {
   for _w in "$@"; do
     _line="${_line} '${_w}'"
   done
-  _bounded "${_SH}" -c "${_line}"
+  if [[ -z "${_LANDLOCK}" ]]; then
+    _bounded "${_SH}" -c "${_line}"
+    return $?
+  fi
+  [[ -x "${_PYTHON}" ]] || _die "${_PYTHON} is not there, so no Landlock rules would hold the step"
+  [[ -f "${_LSHELL_CONF}" ]] || _die "${_LSHELL_CONF} is not there, so no Landlock rules would hold the step"
+  [[ -n "${HOME:-}" && "${HOME}" == /* ]] || _die "the login has no home"
+  _bounded "${_PYTHON}" -I -S -c "${_LANDLOCK_PY}" "${_LSHELL_CONF}" "${HOME}" "${_SH}" -c "${_line}"
 }
 
 # The copy itself, from inside the new build: two archives through pipes, as
@@ -464,11 +562,11 @@ _verb_copy() {
     rmdir -- "${_new}" 2> /dev/null
     _die "${_new} could not be made and recorded as a build of its own"
   fi
-  ( _enter_build "${_new}" "${_id}" && chmod u+rwx,g+rwx,o+rx . ) || _die "${_new} is not the folder this program made"
+  ( _enter_build "${_new}" "${_id}" && chmod u+rwx,g+rx,g-w,o+rx,o-w . ) || _die "${_new} is not the folder this program made"
   _msg "copying ${_src} to ${_new}"
   _bounded _copy_tree "${_src}" "${_new}" "${_id}" "${_sites}" "$@"
   _rc=$?
-  _open_tree "${_new}" "${_id}"
+  _set_tree "${_new}" "${_id}" closed
   [[ "${_rc}" == "0" ]] && _info "copied to ${_new}"
   return "${_rc}"
 }
@@ -508,7 +606,7 @@ _verb_resolve() {
   _composer update "$@" --no-install --no-scripts --no-plugins --no-audit --no-interaction --no-progress
   _rc=$?
   unset COMPOSER_POLICY_ADVISORIES_BLOCK
-  _open_tree "${_new}" "${_BUILD_ID}"
+  _set_tree "${_new}" "${_BUILD_ID}" closed
   [[ "${_rc}" == "0" ]] && _info "resolved in ${_new}"
   return "${_rc}"
 }
@@ -521,7 +619,7 @@ _verb_install() {
   export COMPOSER_NO_INTERACTION=1 COLUMNS=500
   _composer install --no-dev --no-interaction --no-progress --no-scripts
   _rc=$?
-  _open_tree "${_new}" "${_BUILD_ID}"
+  _set_tree "${_new}" "${_BUILD_ID}" open
   [[ "${_rc}" == "0" ]] && _info "installed in ${_new}"
   return "${_rc}"
 }
