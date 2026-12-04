@@ -1228,8 +1228,10 @@ _txp_repoint_database() {
   # the STORED nonce, and after a cutover the old FQDN keeps resolving to the
   # SOURCE box, where the same site and the same database are still served --
   # a copy of this site answering at another name. Nothing in the three
-  # tables is content, and passwords are not touched: the nonce is the
-  # session salt, not the secret.
+  # tables is content, and passwords are not touched. The new nonce must not
+  # be guessable: Textpattern's public side accepts a txp_login_public cookie
+  # carrying part of md5(nonce), so each row gets 16 bytes from the server's
+  # own RANDOM_BYTES() (Percona 5.7 and later), never RAND() or UUID().
   for _T in txp_token txp_log txp_discuss_nonce; do
     _txp_table_exists "${_DB}" "${_PFX}${_T}" || continue
     if [ "${_DRY_RUN}" = "YES" ]; then
@@ -1242,8 +1244,8 @@ _txp_repoint_database() {
   done
   if _txp_table_exists "${_DB}" "${_PFX}txp_users"; then
     if [ "${_DRY_RUN}" = "YES" ]; then
-      echo "DRY:  mysql --defaults-file=/root/.my.cnf -N -B ${_DB} -e \"UPDATE ${_PFX}txp_users SET nonce = MD5(CONCAT(RAND(), UUID()))\""
-    elif _txp_sql "${_DB}" "UPDATE ${_PFX}txp_users SET nonce = MD5(CONCAT(RAND(), UUID()))"; then
+      echo "DRY:  mysql --defaults-file=/root/.my.cnf -N -B ${_DB} -e \"UPDATE ${_PFX}txp_users SET nonce = LOWER(HEX(RANDOM_BYTES(16)))\""
+    elif _txp_sql "${_DB}" "UPDATE ${_PFX}txp_users SET nonce = LOWER(HEX(RANDOM_BYTES(16)))"; then
       _info "    txp sessions cleared, every user nonce rotated in ${_DB}"
     else
       _alrt "    ${_PFX}txp_users nonces could not be rotated in ${_DB} — cookies minted at ${_OLDURI} stay valid"
