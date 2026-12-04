@@ -29,6 +29,9 @@ _get_core_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      if declare -F _boa_sign_dl > /dev/null; then
+        _boa_sign_dl "https://${_USE_MIR}/core/$1" "$1" || return 1
+      fi
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -179,6 +182,9 @@ _stage_grav_releases() {
   rm -f -- "${_gTmp}"
   curl ${_crlGet} --max-time 600 -o "${_gTmp}" \
     "https://${_USE_MIR}/core/${_gZip}" 2> /dev/null
+  if declare -F _boa_sign_dl > /dev/null; then
+    _boa_sign_dl "https://${_USE_MIR}/core/${_gZip}" "${_gTmp}"
+  fi
   if [ -s "${_gTmp}" ] && unzip -l "${_gTmp}" > /dev/null 2>&1 \
     && chmod 0644 "${_gTmp}" && mv -f -T -- "${_gTmp}" "${_gDir}/${_gZip}"; then
     _msg "INFO: Grav admin bundle staged: ${_gDir}/${_gZip}"
@@ -4910,6 +4916,8 @@ _o_contrib_backdrop_webform_get() {
   for _try in 1 2 3; do
     rm -rf "${_dst}/webform" "${_dst}/${_tgz}"
     if curl ${_crlGet} "${_urlDev}/${_tRee}/contrib/${_tgz}" -o "${_dst}/${_tgz}" \
+      && { ! declare -F _boa_sign_dl > /dev/null \
+        || _boa_sign_dl "${_urlDev}/${_tRee}/contrib/${_tgz}" "${_dst}/${_tgz}"; } \
       && gzip -t "${_dst}/${_tgz}" &> /dev/null \
       && tar -xzf "${_dst}/${_tgz}" -C "${_dst}" --no-same-owner \
       && [ -e "${_dst}/webform/webform.info" ] \
@@ -12601,6 +12609,9 @@ _satellite_child_b_letsencrypt() {
     cp -af ${_bldPth}/aegir/helpers/dehydrated ${_pthLe}
   else
     curl ${_crlGet} "${_urlHmr}/helpers/dehydrated" -o ${_pthLe}
+    if declare -F _boa_sign_dl > /dev/null; then
+      _boa_sign_dl "${_urlHmr}/helpers/dehydrated" "${_pthLe}"
+    fi
   fi
   if [ ! -e "${_leRoot}" ]; then
     _leSetup="YES"

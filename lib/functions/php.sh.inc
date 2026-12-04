@@ -3112,6 +3112,9 @@ _newrelic_key_check() {
       _msg "INFO: New Relic upstream unreachable, trying mirror: ${_key_url_mirror}"
     fi
     curl ${_crlGet} "${_key_url_mirror}" -o "${_tmp_key_raw}"
+    if declare -F _boa_sign_dl > /dev/null; then
+      _boa_sign_dl "${_key_url_mirror}" "${_tmp_key_raw}"
+    fi
   fi
 
   if [ ! -s "${_tmp_key_raw}" ]; then

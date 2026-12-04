@@ -968,6 +968,110 @@ _extract_archive() {
 }
 
 #
+# Signed downloads. The tree's signed manifest lists every file of the boa
+# tree, the artifact manifest every file under dev/, core/ and distro/; the
+# check is /root/.boa-sign/boasig.inc, one lib for every caller, and its mode
+# is _BOA_SIGN_CHECK in /root/.barracuda.cnf (REPORT by default: check and
+# log only). Nothing is checked before the tree carries a key list.
+#
+# One small file of the tree ($1, its path in the tree) into a cache file
+# ($2): the local tree's copy when this box reads it ($3, the webroot), else a
+# conditional request, so an unchanged file costs a 304. 0 when the cache
+# holds a copy.
+_boa_sign_get() {
+  local _p="$1" _c="$2" _lr="$3"
+  rm -f "${_c}.new"
+  if [[ -n "${_lr}" ]] && [[ -s "${_lr}/versions/${_BSIG_TR}/boa/${_p}" ]]; then
+    cp -pf "${_lr}/versions/${_BSIG_TR}/boa/${_p}" "${_c}.new" 2> /dev/null
+  elif [[ -s "${_c}" ]]; then
+    curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R -z "${_c}" \
+      -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
+  else
+    curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R \
+      -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
+  fi
+  [[ -s "${_c}.new" ]] && mv -f "${_c}.new" "${_c}"
+  rm -f "${_c}.new"
+  [[ -s "${_c}" ]]
+}
+
+#
+# Set up the check once a run, from the tree ${_urlHmr} names. The installed
+# lib is read first, so a new lib goes in only when the one this box already
+# trusts passes it; then the tree's key list, pinned on first sight and
+# replaced only by a copy a held key signed.
+_boa_sign_prep() {
+  local _lib="/root/.boa-sign/boasig.inc" _c _lr=""
+  [[ -n "${_BSIG_PREP:-}" ]] && return 0
+  [[ "${_urlHmr:-}" =~ ^(https?://[^/]+)/versions/([^/]+)/boa/aegir$ ]] || return 0
+  _BSIG_PREP=YES
+  _BSIG_BASE="${BASH_REMATCH[1]}"
+  _BSIG_TR="${BASH_REMATCH[2]}"
+  mkdir -p /root/.boa-sign/cache 2> /dev/null || return 0
+  chmod 700 /root/.boa-sign 2> /dev/null
+  # the local tree, as _fetch_versioned trusts it: clear.sh's answer, or the
+  # one this run reached itself
+  if [[ "${_LCL_TREE_BY:-}" == "run:$$" || "${_LCL_TREE_BY:-}" == "${PPID}" ]] \
+    && [[ "${_LCL_TREE_KEY:-}" == "versions/${_BSIG_TR}/boa" ]] \
+    && [[ "${_LCL_TREE_OK:-}" == "YES" ]]; then
+    _lr=/var/www/static
+  fi
+  # shellcheck disable=SC1090
+  [[ -s "${_lib}" ]] && source "${_lib}"
+  _c="/root/.boa-sign/cache/boasig.inc-${_BSIG_TR}"
+  if _boa_sign_get aegir/tools/system/boasig.inc "${_c}" "${_lr}" \
+    && [[ "$(head -n 1 "${_c}")" == "#!/bin/bash" ]] \
+    && tail -c 4096 "${_c}" | grep -q '^_bsig_keys_take()' \
+    && ! cmp -s "${_c}" "${_lib}"; then
+    if ! declare -F _bsig_gate > /dev/null \
+      || _bsig_gate tree "${_BSIG_TR}" aegir/tools/system/boasig.inc "${_c}" "${_BSIG_BASE}" "${_lr}"; then
+      cp -f "${_c}" "${_lib}.new.$$" && chmod 600 "${_lib}.new.$$" \
+        && mv -f "${_lib}.new.$$" "${_lib}"
+      rm -f "${_lib}.new.$$"
+      # shellcheck disable=SC1090
+      source "${_lib}"
+    else
+      echo "OOPS: the new signature check is not the signed copy; the installed one stays"
+    fi
+  fi
+  declare -F _bsig_keys_take > /dev/null || return 0
+  [[ "${_BOA_SIGN_CHECK}" == "NO" ]] && return 0
+  _c="/root/.boa-sign/cache/keys-${_BSIG_TR}"
+  if _boa_sign_get aegir/conf/var/boa-sign.keys "${_c}" "${_lr}" \
+    && [[ "$(head -n 1 "${_c}")" == "BOA-SIGN-KEYS 1" ]]; then
+    _bsig_keys_take "${_c}" "${_BSIG_TR}" "${_BSIG_BASE}" "${_lr}"
+  fi
+  return 0
+}
+
+#
+# Is a download the signed copy? $1 its URL, $2 the file, $3 the local
+# webroot it was copied from, if any. A file in a versions tree is checked
+# against that tree's manifest, one under dev/, core/ or distro/ against the
+# artifact manifest; anything else is not covered. 0: use it. 1: refused (only
+# with _BOA_SIGN_CHECK=YES once this box has accepted a signed list of that
+# kind): the file is removed and the caller keeps what it had.
+_boa_sign_url() {
+  local _u="${1%%\?*}" _f="$2" _lr="${3:-}" _b _p
+  [[ -s "${_f}" ]] || return 0
+  [[ "${_u}" =~ ^(https?://[^/]+)/(.+)$ ]] || return 0
+  _b="${BASH_REMATCH[1]}"
+  _p="${BASH_REMATCH[2]}"
+  _boa_sign_prep
+  declare -F _bsig_gate > /dev/null || return 0
+  if [[ "${_p}" =~ ^versions/([^/]+)/boa/(.+)$ ]]; then
+    _bsig_gate tree "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${_f}" "${_b}" "${_lr}" && return 0
+  elif [[ "${_p}" =~ ^(dev|core|distro)/ ]]; then
+    _bsig_gate artifacts all "${_p}" "${_f}" "${_b}" "${_lr}" && return 0
+  else
+    return 0
+  fi
+  rm -f "${_f}"
+  echo "OOPS: ${_p} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
+#
 # Download and extract from dev/contrib mirror.
 _get_dev_contrib() {
   if [ ! -z "${1}" ]; then
@@ -989,6 +1093,7 @@ _get_dev_contrib() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_url "${_urlDev}/${_tRee}/contrib/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1218,6 +1323,7 @@ _get_dev_src() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_url "${_urlDev}/src/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1236,7 +1342,8 @@ _if_clean_boa_env() {
     ### script itself goes into /etc/init.d
     rm -f /var/backups/clean-boa-env.new
     curl ${_crlGet} "${_urlHmr}/conf/var/clean-boa-env" -o /var/backups/clean-boa-env.new
-    if grep -qx '# Provides:          clean-boa-env' /var/backups/clean-boa-env.new 2> /dev/null; then
+    if grep -qx '# Provides:          clean-boa-env' /var/backups/clean-boa-env.new 2> /dev/null \
+      && _boa_sign_url "${_urlHmr}/conf/var/clean-boa-env" /var/backups/clean-boa-env.new; then
       mv -f /var/backups/clean-boa-env.new /etc/init.d/clean-boa-env
       chmod 700 /etc/init.d/clean-boa-env
       chown root:root /etc/init.d/clean-boa-env
@@ -2244,6 +2351,14 @@ _fetch_versioned() {
     echo "The ${_cnm} fetch was refused: content sentinel missing!"
     rm -f "${_new}"
   fi
+  # A copy that would change what is installed is checked against the tree's
+  # signed manifest; a refused one (_BOA_SIGN_CHECK=YES only) leaves the
+  # working copy, as a failed fetch does.
+  if [[ -s "${_new}" ]] && ! cmp -s "${_new}" "${_dst}" 2>/dev/null \
+    && ! _boa_sign_url "${_url}" "${_new}" "${_lcl:+/var/www/static}"; then
+    _fetch_failed_note "${_cnm}" "${_url}" "unsigned"
+    _noted=YES
+  fi
   if [[ -s "${_new}" ]]; then
     if [[ -e "${_dst}" ]] && cmp -s "${_new}" "${_dst}"; then
       # Only a marker of a DIFFERENT fNN, with none for this one, promises new
@@ -2952,7 +3067,7 @@ _update_agents() {
   # missing or moved config can never take the publisher off a mirror
   # master.
   if [ -e "/root/.cf-purge.cnf" ]; then
-    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f99 --guard /local/bin/getboa
+    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f98 --guard /local/bin/getboa
   fi
 
   if [ -e "/root/.remote_backups/schedule/backup_schedule.txt" ]; then
@@ -3107,7 +3222,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/mysql_repair.sh "${_urlHmr}/tools/system/mysql_repair.sh" f88
     _fetch_versioned /var/xdrago/purge_binlogs.sh "${_urlHmr}/tools/system/purge_binlogs.sh" f87
     _fetch_versioned /var/xdrago/checksql.sh "${_urlHmr}/tools/system/checksql.sh" f92
-    _fetch_versioned /var/xdrago/clear.sh "${_urlHmr}/tools/system/clear.sh" f54
+    _fetch_versioned /var/xdrago/clear.sh "${_urlHmr}/tools/system/clear.sh" f53
     _fetch_versioned /var/xdrago/night/night.inc.sh "${_urlHmr}/tools/system/night/night.inc.sh" f39
     _fetch_versioned /var/xdrago/night/20-sites.sh "${_urlHmr}/tools/system/night/20-sites.sh" f87
     _fetch_versioned /var/xdrago/night/10-account.sh "${_urlHmr}/tools/system/night/10-account.sh" f11
@@ -4049,6 +4164,7 @@ _fix_core_dgd() {
     && [ ! -e "${_saQPatch}" ]; then
     mkdir -p /var/xdrago/conf
     curl ${_crlGet} "${_urlHmr}/patches/8-core/${_saQCoreS}.patch" -o ${_saQPatch}
+    _boa_sign_url "${_urlHmr}/patches/8-core/${_saQCoreS}.patch" "${_saQPatch}"
   fi
 
   # SA-CORE D7 patch
@@ -4057,6 +4173,7 @@ _fix_core_dgd() {
     && [ ! -e "${_saPatch}" ]; then
     mkdir -p /var/xdrago/conf
     curl ${_crlGet} "${_urlHmr}/patches/7-core/${_saCoreS}.patch" -o ${_saPatch}
+    _boa_sign_url "${_urlHmr}/patches/7-core/${_saCoreS}.patch" "${_saPatch}"
   fi
 
   # SA-CORE D6 patch
@@ -4693,6 +4810,7 @@ _if_fix_myquick() {
   _mqRan=NO
   rm -rf /var/opt/mydumper_*
   curl ${_crlGet} "${_urlDev}/${_mqDeb}.gz" -o "/var/opt/${_mqDeb}.gz"
+  _boa_sign_url "${_urlDev}/${_mqDeb}.gz" "/var/opt/${_mqDeb}.gz"
   [ -e "/var/opt/${_mqDeb}.gz" ] && gunzip -q "/var/opt/${_mqDeb}.gz"
   ### The mirror answers a missing file with a page rather than a 404, and
   ### the file name is built here, not confirmed by the mirror: the deb's
@@ -5182,6 +5300,7 @@ _fix_adminer_version() {
   if ( cd -- "${_new}" \
       && curl ${_crlGet} --retry 0 --max-time 60 --max-filesize 4194304 \
         "${_src}?r=$(date +%s)" -o adminer.tar.gz \
+      && _boa_sign_url "${_src}" adminer.tar.gz \
       && _extract_archive adminer.tar.gz ) &> /dev/null \
     && mv -f -T -- "${_new}/adminer/adminer-${_ADMINER_VRN}-mysql.php" \
       "${_new}/adminer/index.php" 2> /dev/null \
@@ -5322,6 +5441,7 @@ _fix_eldir() {
     && [ ! -e "${_eldirP}" ]; then
     mkdir -p /var/xdrago/conf
     curl ${_crlGet} "${_urlHmr}/patches/${_eldirF}" -o ${_eldirP}
+    _boa_sign_url "${_urlHmr}/patches/${_eldirF}" "${_eldirP}"
   fi
 }
 
@@ -6224,8 +6344,10 @@ _fetch_core_coverage() {
   _tmp="${_dst}.new.$$"
   if [ -s "/var/www/static/core/drupal-supported.txt" ]; then
     cp -f "/var/www/static/core/drupal-supported.txt" "${_tmp}" 2> /dev/null
+    _boa_sign_url "https://${_USE_MIR}/core/drupal-supported.txt" "${_tmp}" /var/www/static
   else
     curl ${_crlGet} --max-time 60 "https://${_USE_MIR}/core/drupal-supported.txt" -o "${_tmp}" 2> /dev/null
+    _boa_sign_url "https://${_USE_MIR}/core/drupal-supported.txt" "${_tmp}"
   fi
   _l="$(head -n 1 "${_tmp}" 2> /dev/null | tr -d '\r')"
   if [[ "${_l}" =~ ^[0-9]+\.[0-9]+(\ [0-9]+\.[0-9]+)*$ ]]; then
@@ -6251,6 +6373,8 @@ _fetch_core_coverage() {
 _update_boa_tools() {
   mkdir -p ${_usrBin}
   _FETCH_FAIL_CNT=0
+  # the signature check and the tree's key list, before any tool is fetched
+  _boa_sign_prep
   # The ONE home for the core tool set every box carries. Runs on EVERY pass
   # (installer, Skynet-active, and _SKYNET_MODE=OFF key-tools paths alike) --
   # the old once-per-release updateBOAtools latch is retired, so a tool update
@@ -6378,7 +6502,7 @@ CSFSTANDBY
     # Backup family: guard on duplicity itself -- never replace a backup tool
     # while a backup run is in flight.
     _fetch_versioned ${_optBin}/backboa "${_urlHmr}/${_tBn}/backboa" f37 --guard duplicity
-    _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f24 --guard /local/bin/barracuda
+    _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f23 --guard /local/bin/barracuda
     _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f72 --guard /local/bin/boa
     # The shell login's build program: run by sudo as an account's <oN>.ftp, so
     # world-executable.
@@ -6416,7 +6540,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/lock.inc "${_urlHmr}/${_tBn}/lock.inc" f84 --guard /local/bin/lock.inc
     _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f66 --guard duplicity
     _fetch_versioned ${_optBin}/mybackup "${_urlHmr}/${_tBn}/mybackup" f83 --mode 755 --guard duplicity
-    _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f40 --guard /local/bin/octopus
+    _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f39 --guard /local/bin/octopus
     _fetch_versioned ${_optBin}/perftest "${_urlHmr}/${_tBn}/perftest" f92 --symlink ${_usrBin}/perftest --guard /local/bin/perftest
     _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f37 --guard /local/bin/renameaegirhost
     _fetch_versioned ${_optBin}/screenfetch "${_urlHmr}/${_tBn}/screenfetch" f99 --guard /local/bin/screenfetch

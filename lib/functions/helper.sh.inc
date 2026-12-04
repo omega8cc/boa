@@ -1228,6 +1228,40 @@ _extract_archive() {
 }
 
 #
+# Signed downloads: is a file fetched from a mirror the signed copy? $1 its
+# URL, $2 the file. A file under dev/, core/ or distro/ is checked against the
+# artifact manifest, one in versions/<tree>/boa against that tree's; anything
+# else is not covered. The check is the lib BOA.sh.txt keeps at /root/.boa-sign
+# (_BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default: check and log
+# only). 1: refused, the file removed. Kept in step with the barracuda.sh.cnf
+# and octopus.sh.cnf copies.
+_boa_sign_dl() {
+  local _u="${1%\?*}" _b _p _k _t
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -s "$2" ] || return 0
+  [[ "${_u}" =~ ^(https?://[^/]+)/(.+)$ ]] || return 0
+  _b="${BASH_REMATCH[1]}"
+  _p="${BASH_REMATCH[2]}"
+  if [[ "${_p}" =~ ^versions/([^/]+)/boa/(.+)$ ]]; then
+    _k=tree
+    _t="${BASH_REMATCH[1]}"
+    _p="${BASH_REMATCH[2]}"
+  elif [[ "${_p}" =~ ^(dev|core|distro)/ ]]; then
+    _k=artifacts
+    _t=all
+  else
+    return 0
+  fi
+  # shellcheck disable=SC1091
+  if ( source /root/.boa-sign/boasig.inc || exit 0
+    _bsig_gate "${_k}" "${_t}" "${_p}" "$2" "${_b}" ); then
+    return 0
+  fi
+  rm -f "$2"
+  _msg "OOPS: ${_p} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
+#
 # Download and extract archive from dev mirror.
 _get_dev_arch() {
   if [ ! -z "${1}" ]; then
@@ -1249,6 +1283,7 @@ _get_dev_arch() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1325,6 +1360,11 @@ _install_boa_deb() {
   if [ -z "${_debSum}" ] \
     || ! echo "${_debSum}  ${_debFile}.gz" | sha256sum -c - &> /dev/null; then
     _msg "NOTE: Checksum mismatch on ${_debFile}.gz; falling back to sources"
+    rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
+    return 1
+  fi
+  if ! _boa_sign_dl "${_urlDev}/${_debFile}.gz" "${_debFile}.gz"; then
+    _msg "NOTE: ${_debFile}.gz is not the signed copy; falling back to sources"
     rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
     return 1
   fi
@@ -1441,6 +1481,8 @@ _get_dev_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      # the boa archive is checked as a tree once unpacked
+      [ "$1" = "boa.tar.gz" ] || _boa_sign_dl "${_urlDev}/${_tRee}/$1${_dlQry}" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1475,6 +1517,7 @@ _get_dev_stc() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/${_tRee}/static/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1511,6 +1554,7 @@ _get_dev_contrib() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/${_tRee}/contrib/$1" "$1" || return 1
       # A module that did not unpack whole counts as a failed fetch, as in
       # the core and distro fetchers: the stages built from these (a shared
       # tree, a refreshed bundle) are never placed with it
@@ -1558,6 +1602,7 @@ _get_dev_src() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/src/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1593,6 +1638,7 @@ _get_dev_src_wget() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/src/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else

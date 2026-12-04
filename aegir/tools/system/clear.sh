@@ -623,6 +623,18 @@ _self_lock_gate() {
   done
   return 1
 }
+# Is this copy of BOA.sh.txt ($1) the signed one? Checked by the lib the last
+# run of BOA.sh.txt installed, against the tree's signed manifest read from
+# the local webroot ($2) or the mirror named ($3, the box's own by default).
+# A box without the lib, or with _BOA_SIGN_CHECK=NO, runs what it fetched;
+# REPORT, the default, logs a mismatch and runs it; YES refuses it once this
+# box has accepted a signed list of the tree.
+_boa_sh_signed() {
+  [[ -s "/root/.boa-sign/boasig.inc" ]] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    _bsig_gate tree "${_tRee}" BOA.sh.txt "$1" "https://${3:-${_USE_MIR}}" "$2" )
+}
 # Does this box carry the published tree, and does no mirror serve a newer
 # copy of it? The same test as the local read in _fetch_versioned
 # (BOA.sh.txt): the tree's own stamp, versions/<tree>/boa/.update.txt, written
@@ -697,15 +709,39 @@ if ! _install_held && _self_lock_gate; then
   # option and would refuse the whole fetch, so it is asked only where known.
   _wgetZ=""
   wget --help 2>/dev/null | grep -q -- '--compression=' && _wgetZ="--compression=auto"
+  # A copy that is not the signed one (_boa_sh_signed) is not run: the local
+  # tree's gives way to a download, and the mirror's to files.aegir.cc, the
+  # name with no cache in front of it. With neither signed, nothing runs.
+  _boaShRun=""
   if [[ -s "${_boaShLcl}" ]] && _local_tree_current \
     && cp -f "${_boaShLcl}" "${_boaShTmp}" 2>/dev/null \
-    && grep -q "^export _tRee=" "${_boaShTmp}"; then
+    && grep -q "^export _tRee=" "${_boaShTmp}" \
+    && _boa_sh_signed "${_boaShTmp}" /var/www/static; then
+    _boaShRun=LOCAL
+  fi
+  _boaShMir="${_USE_MIR}"
+  while [[ -z "${_boaShRun}" || "${_boaShRun}" = "REFUSED" ]]; do
+    if wget -q ${_wgetZ} -O "${_boaShTmp}" https://${_boaShMir}/versions/${_tRee}/boa/BOA.sh.txt \
+      && grep -q "^export _tRee=" "${_boaShTmp}"; then
+      if _boa_sh_signed "${_boaShTmp}" "" "${_boaShMir}"; then
+        _boaShRun=FETCHED
+        break
+      fi
+      _boaShRun=REFUSED
+    fi
+    [[ "${_boaShRun}" = "REFUSED" ]] && [[ "${_boaShMir}" != "files.aegir.cc" ]] || break
+    _boaShMir=files.aegir.cc
+  done
+  if [[ "${_boaShRun}" = "LOCAL" ]]; then
     _LCL_TREE_KEY="versions/${_tRee}/boa" _LCL_TREE_OK=YES _LCL_TREE_BY="$$" \
       bash < "${_boaShTmp}"
-  elif wget -q ${_wgetZ} -O "${_boaShTmp}" https://${_USE_MIR}/versions/${_tRee}/boa/BOA.sh.txt \
-    && grep -q "^export _tRee=" "${_boaShTmp}"; then
+  elif [[ "${_boaShRun}" = "FETCHED" ]]; then
     _LCL_TREE_KEY="versions/${_tRee}/boa" _LCL_TREE_OK=NO _LCL_TREE_BY="$$" \
       bash < "${_boaShTmp}"
+  elif [[ "${_boaShRun}" = "REFUSED" ]]; then
+    [ -d "/var/log/boa" ] \
+      && echo "$(date) OOPS: no signed BOA.sh.txt for the ${_tRee} tree at ${_USE_MIR} or files.aegir.cc; not run" \
+        >> /var/log/boa/mirror.incident.log
   else
     [ -d "/var/log/boa" ] \
       && echo "$(date) OOPS: ${_USE_MIR} served no usable BOA.sh.txt for the ${_tRee} tree" \

@@ -1,0 +1,464 @@
+#!/bin/bash
+#
+# boasig.inc: the check of BOA's signed manifests. Sourced, never run.
+#
+# One copy serves every caller: BOA.sh.txt and clear.sh on a server, the
+# barracuda and octopus libs, getboa on the mirror master and boasign on the
+# signing Mac (so it stays bash 3.2 and BSD-tool clean, and leaves regex
+# intervals to grep: a server's awk is mawk). A server keeps it at
+# /root/.boa-sign/boasig.inc, installed by the same fetch as its tools.
+#
+# What is signed: versions/<tree>/boa.manifest lists every file of the boa
+# tree at one commit; dev/artifacts.manifest lists every file a server
+# downloads under dev/, core/ and distro/. Each carries two signatures over
+# its exact bytes, <manifest>.ed25519 and <manifest>.mldsa65, and is accepted
+# only when both verify with the two keys of one key set the server holds.
+# Where OpenSSL has no ML-DSA yet (before BOA's own OpenSSL build), Ed25519
+# alone is checked and the log says so.
+#
+# _BOA_SIGN_CHECK in /root/.barracuda.cnf:
+#   NO      no check at all
+#   REPORT  check and log only (default)
+#   YES     refuse a file that fails, once a signed manifest of its kind and
+#           tree has verified on this server (the ratchet): from then on a
+#           missing manifest fails like a wrong one
+# Nothing is checked until a key list is pinned at /root/.boa-sign/keys.
+# Log: /var/log/boa/boasign.log.
+
+_BSIG_DIR="${_BSIG_DIR:-/root/.boa-sign}"
+_BSIG_LOG="${_BSIG_LOG:-/var/log/boa/boasign.log}"
+# A mismatch is first read as a mirror not caught up with a publish; one that
+# lasts this long is also written to the incident log.
+_BSIG_LAG_MIN="${_BSIG_LAG_MIN:-60}"
+# The mode: the caller's, else the last line of /root/.barracuda.cnf that
+# sets it; anything but NO, REPORT or YES reads as REPORT.
+if [[ -z "${_BOA_SIGN_CHECK:-}" ]]; then
+  _BOA_SIGN_CHECK="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=[\"']?([A-Za-z]+).*/\2/p" \
+    "${_BSIG_CNF:-/root/.barracuda.cnf}" 2>/dev/null | tail -n 1 | tr '[:lower:]' '[:upper:]')"
+fi
+case "${_BOA_SIGN_CHECK}" in
+  NO|REPORT|YES) ;;
+  *) _BOA_SIGN_CHECK=REPORT ;;
+esac
+
+_bsig_say() {
+  local _d="${_BSIG_LOG%/*}"
+  [[ -d "${_d}" ]] || return 0
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')" "$*" >> "${_BSIG_LOG}" 2>/dev/null
+}
+
+# SHA-256 of a file, or of stdin given /dev/stdin.
+_bsig_sha256() {
+  local _h=""
+  if command -v sha256sum > /dev/null 2>&1; then
+    _h="$(sha256sum 2>/dev/null < "$1")"
+  else
+    _h="$(shasum -a 256 2>/dev/null < "$1")"
+  fi
+  _h="${_h%% *}"
+  [[ "${_h}" =~ ^[0-9a-f]{64}$ ]] || return 1
+  echo "${_h}"
+}
+
+# "<hash> <type>" of a path as a manifest lists it: a symlink (l) by the hash
+# of its target text, a file (f) by its bytes.
+_bsig_entry_hash() {
+  local _t _h
+  if [[ -L "$1" ]]; then
+    _t="$(readlink "$1")" || return 1
+    _h="$(printf '%s' "${_t}" | _bsig_sha256 /dev/stdin)" || return 1
+    echo "${_h} l"
+  else
+    [[ -f "$1" ]] || return 1
+    _h="$(_bsig_sha256 "$1")" || return 1
+    echo "${_h} f"
+  fi
+}
+
+# The OpenSSL to verify with: one with ML-DSA-65 if any, else one that can
+# verify Ed25519 over raw input. _BSIG_OPENSSL_TRY overrides the list.
+_bsig_openssl() {
+  [[ -n "${_BSIG_OSSL:-}" ]] && return 0
+  local _c _try
+  _try="${_BSIG_OPENSSL_TRY:-/usr/local/ssl3/bin/openssl /opt/local/bin/openssl /usr/local/ssl/bin/openssl /usr/bin/openssl}"
+  _BSIG_MLDSA=NO
+  for _c in ${_try}; do
+    [[ -x "${_c}" ]] || continue
+    "${_c}" pkeyutl -help 2>&1 | grep -q -- '-rawin' || continue
+    if "${_c}" list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-65'; then
+      _BSIG_OSSL="${_c}"
+      _BSIG_MLDSA=YES
+      return 0
+    fi
+  done
+  for _c in ${_try}; do
+    [[ -x "${_c}" ]] || continue
+    "${_c}" pkeyutl -help 2>&1 | grep -q -- '-rawin' || continue
+    if "${_c}" list -public-key-algorithms 2>/dev/null | grep -qi 'ED25519'; then
+      _BSIG_OSSL="${_c}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Split a key list into <dir>/<set>.<alg>.pem; print the sets that have both
+# keys. Fails on a file that is not a key list.
+_bsig_keys_split() {
+  local _k="$1" _o="$2" _p _s
+  [[ "$(head -n 1 "${_k}" 2>/dev/null)" == "BOA-SIGN-KEYS 1" ]] || return 1
+  rm -rf "${_o}"
+  mkdir -p "${_o}" || return 1
+  awk -v o="${_o}" '
+    w { print > f; if ($0 == "-----END PUBLIC KEY-----") { close(f); w = 0 }; next }
+    /^key: [a-z0-9-]+ (ed25519|mldsa65)$/ { f = o "/" $2 "." $3 ".pem"; w = 1; next }
+  ' "${_k}" || return 1
+  for _p in "${_o}"/*.ed25519.pem; do
+    [[ -s "${_p}" ]] || continue
+    _s="${_p##*/}"
+    _s="${_s%.ed25519.pem}"
+    [[ -s "${_o}/${_s}.mldsa65.pem" ]] && echo "${_s}"
+  done
+}
+
+# Prints the set whose keys verify both signatures of a manifest (Ed25519
+# alone where OpenSSL has no ML-DSA).
+_bsig_sigs_ok() {
+  local _m="$1" _kd="$2" _sets="$3" _s
+  for _s in ${_sets}; do
+    "${_BSIG_OSSL}" pkeyutl -verify -pubin -inkey "${_kd}/${_s}.ed25519.pem" \
+      -rawin -in "${_m}" -sigfile "${_m}.ed25519" > /dev/null 2>&1 || continue
+    if [[ "${_BSIG_MLDSA}" == "YES" ]]; then
+      "${_BSIG_OSSL}" pkeyutl -verify -pubin -inkey "${_kd}/${_s}.mldsa65.pem" \
+        -rawin -in "${_m}" -sigfile "${_m}.mldsa65" > /dev/null 2>&1 || continue
+    fi
+    echo "${_s}"
+    return 0
+  done
+  return 1
+}
+
+# Header value of a manifest: _bsig_head <file> <key>
+_bsig_head() {
+  awk -v k="$2" '$0 == "--" { exit } index($0, k ": ") == 1 { print substr($0, length(k) + 3); exit }' "$1"
+}
+
+# Is this a well-formed manifest of the kind and tree asked for?
+_bsig_form_ok() {
+  local _m="$1" _kind="$2" _tree="$3" _bad
+  [[ "$(head -n 1 "${_m}" 2>/dev/null)" == "BOA-MANIFEST 1" ]] || return 1
+  grep -qx -- '--' "${_m}" || return 1
+  [[ "$(_bsig_head "${_m}" kind)" == "${_kind}" ]] || return 1
+  [[ "$(_bsig_head "${_m}" published)" =~ ^[0-9]{9,11}$ ]] || return 1
+  if [[ "${_kind}" == "tree" ]]; then
+    [[ "$(_bsig_head "${_m}" tree)" == "${_tree}" ]] || return 1
+    [[ "$(_bsig_head "${_m}" commit)" =~ ^[0-9a-f]{40}$ ]] || return 1
+  fi
+  _bad="$(awk 'f { print } $0 == "--" { f = 1 }' "${_m}" \
+    | grep -Evc '^[0-9a-f]{64} [fl] [^/]')"
+  [[ "${_bad}" == "0" ]]
+}
+
+# The key list this process checks with, split once into a folder named by
+# its hash (kept across runs; another list's folder goes).
+_bsig_keys_load() {
+  local _h _d
+  [[ -s "${_BSIG_DIR}/keys" ]] || return 1
+  _h="$(_bsig_sha256 "${_BSIG_DIR}/keys")" || return 1
+  _d="${_BSIG_DIR}/.keys-${_h:0:16}"
+  [[ -n "${_BSIG_SETS:-}" ]] && [[ "${_BSIG_KD:-}" == "${_d}" ]] && return 0
+  if [[ ! -s "${_d}/.sets" ]]; then
+    _bsig_keys_split "${_BSIG_DIR}/keys" "${_d}" > "${_d}.sets.$$" 2>/dev/null \
+      && [[ -s "${_d}.sets.$$" ]] && mv -f "${_d}.sets.$$" "${_d}/.sets"
+    rm -f "${_d}.sets.$$"
+  fi
+  _BSIG_SETS="$(tr '\n' ' ' 2>/dev/null < "${_d}/.sets")"
+  [[ -n "${_BSIG_SETS// /}" ]] || { _BSIG_SETS=""; return 1; }
+  _BSIG_KD="${_d}"
+  find "${_BSIG_DIR}" -maxdepth 1 -type d -name '.keys-*' ! -path "${_d}" \
+    -exec rm -rf {} + 2>/dev/null
+  return 0
+}
+
+# Accept a manifest (with its two signature files beside it).
+#   0 accepted  1 bad signature or form  2 older than the newest accepted
+#   3 nothing to check with (no key list, no usable OpenSSL)
+# An accepted manifest that is newer than the one on record becomes the
+# record (when the state can be written), and marks the ratchet.
+_bsig_accept() {
+  local _m="$1" _kind="$2" _tree="$3" _set _pub _sum _old _oldPub _oldSum _st
+  _bsig_keys_load || return 3
+  _bsig_openssl || return 3
+  [[ -s "${_m}" ]] && [[ -s "${_m}.ed25519" ]] || return 1
+  [[ "${_BSIG_MLDSA}" == "NO" ]] || [[ -s "${_m}.mldsa65" ]] || return 1
+  _bsig_form_ok "${_m}" "${_kind}" "${_tree}" || return 1
+  _set="$(_bsig_sigs_ok "${_m}" "${_BSIG_KD}" "${_BSIG_SETS}")" || return 1
+  _BSIG_SET="${_set}"
+  _pub="$(_bsig_head "${_m}" published)"
+  _sum="$(_bsig_sha256 "${_m}")" || return 1
+  _st="${_BSIG_DIR}/state/${_kind}-${_tree}"
+  _old="$(head -n 1 "${_st}.accepted" 2>/dev/null)"
+  _oldPub="${_old%% *}"
+  _oldSum="${_old#* }"
+  if [[ "${_oldPub}" =~ ^[0-9]+$ ]]; then
+    [[ "${_pub}" -lt "${_oldPub}" ]] && return 2
+    [[ "${_pub}" -eq "${_oldPub}" ]] && [[ "${_sum}" != "${_oldSum}" ]] && return 2
+  fi
+  if mkdir -p "${_BSIG_DIR}/state" 2>/dev/null; then
+    if [[ "${_pub}" != "${_oldPub}" ]]; then
+      printf '%s %s\n' "${_pub}" "${_sum}" > "${_st}.accepted.$$" 2>/dev/null \
+        && mv -f "${_st}.accepted.$$" "${_st}.accepted" 2>/dev/null
+    fi
+    [[ -e "${_st}.seen" ]] || touch "${_st}.seen" 2>/dev/null
+  fi
+  return 0
+}
+
+# Fetch a manifest and its signatures into the cache, from a local webroot
+# when given and present, else from a mirror (https://<name>). An unchanged
+# manifest costs a 304; a cache-busting query keeps an edge from answering
+# with an old copy.
+_bsig_fetch() {
+  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q
+  case "${_kind}" in
+    tree) _rel="versions/${_tree}/boa.manifest" ;;
+    artifacts) _rel="dev/artifacts.manifest" ;;
+    *) return 1 ;;
+  esac
+  _c="${_BSIG_DIR}/cache/${_kind}-${_tree}.manifest"
+  mkdir -p "${_BSIG_DIR}/cache" 2>/dev/null || return 1
+  rm -f "${_c}.new" "${_c}.new.ed25519" "${_c}.new.mldsa65"
+  if [[ -n "${_lr}" ]] && [[ -s "${_lr}/${_rel}" ]]; then
+    for _x in "" .ed25519 .mldsa65; do
+      cp -f "${_lr}/${_rel}${_x}" "${_c}.new${_x}" 2>/dev/null
+    done
+  elif [[ -n "${_base}" ]]; then
+    _q="?r=$(date +%s)"
+    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]]; then
+      _code="$(curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
+        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)"
+      if [[ "${_code}" == "304" ]]; then
+        rm -f "${_c}.new"
+        return 0
+      fi
+    else
+      curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
+        -R -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null || rm -f "${_c}.new"
+    fi
+    [[ -s "${_c}.new" ]] || { rm -f "${_c}.new"; return 1; }
+    for _x in .ed25519 .mldsa65; do
+      curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab \
+        -o "${_c}.new${_x}" "${_base}/${_rel}${_x}${_q}" 2>/dev/null || rm -f "${_c}.new${_x}"
+    done
+  else
+    return 1
+  fi
+  [[ -s "${_c}.new" ]] || { rm -f "${_c}.new" "${_c}.new.ed25519" "${_c}.new.mldsa65"; return 1; }
+  for _x in "" .ed25519 .mldsa65; do
+    if [[ -e "${_c}.new${_x}" ]]; then
+      mv -f "${_c}.new${_x}" "${_c}${_x}"
+    else
+      rm -f "${_c}${_x}"
+    fi
+  done
+  return 0
+}
+
+# Load (fetch and accept) a manifest once per process and source.
+# Sets _BSIG_ST (ok bad older none nocheck) and _BSIG_MF (the file).
+_bsig_load() {
+  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _v _rc
+  _v="_BSIG_LD_${_kind}_${_tree}"
+  _BSIG_MF="${_BSIG_DIR}/cache/${_kind}-${_tree}.manifest"
+  if [[ "${!_v:-}" == "${_base}|${_lr}|"* ]]; then
+    _BSIG_ST="${!_v##*|}"
+    return 0
+  fi
+  if _bsig_fetch "${_kind}" "${_tree}" "${_base}" "${_lr}" || [[ -s "${_BSIG_MF}" ]]; then
+    _bsig_accept "${_BSIG_MF}" "${_kind}" "${_tree}"
+    _rc=$?
+    case "${_rc}" in
+      0) _BSIG_ST=ok ;;
+      2) _BSIG_ST=older ;;
+      3) _BSIG_ST=nocheck ;;
+      *) _BSIG_ST=bad ;;
+    esac
+  else
+    _BSIG_ST=none
+  fi
+  printf -v "${_v}" '%s' "${_base}|${_lr}|${_BSIG_ST}"
+  if [[ "${_BSIG_ST}" != "ok" ]]; then
+    _bsig_say "${_kind} ${_tree}: signed list ${_BSIG_ST} (from ${_lr:-${_base}})"
+  elif [[ "${_BSIG_MLDSA}" == "NO" ]]; then
+    _bsig_say "${_kind} ${_tree}: Ed25519 alone checked, ${_BSIG_OSSL} has no ML-DSA"
+  fi
+  return 0
+}
+
+# Forget what this process loaded, so the next check fetches again (after a
+# switch of mirror or of the key list).
+_bsig_reset() {
+  local _v
+  for _v in $(compgen -v _BSIG_LD_); do
+    unset "${_v}"
+  done
+  _BSIG_SETS=""
+  _BSIG_KD=""
+}
+
+# The listed "<hash> <type>" of one path.
+_bsig_lookup() {
+  awk -v p="$2" 'f && substr($0, 68) == p { print substr($0, 1, 66); exit } $0 == "--" { f = 1 }' "$1"
+}
+
+# Check one file against the manifest of its kind and tree, whatever the mode.
+#   _bsig_check <tree|artifacts> <tree|all> <path in manifest> <file> <https://mirror> [local webroot]
+#   0 listed and matching  1 differs  2 not listed  3 no accepted manifest
+#   4 nothing to check (no key list pinned, or no usable OpenSSL)
+_bsig_check() {
+  local _kind="$1" _tree="$2" _rel="$3" _f="$4" _base="$5" _lr="${6:-}" _exp _got
+  [[ -s "${_BSIG_DIR}/keys" ]] || return 4
+  _bsig_load "${_kind}" "${_tree}" "${_base}" "${_lr}"
+  [[ "${_BSIG_ST}" == "nocheck" ]] && return 4
+  [[ "${_BSIG_ST}" == "ok" ]] || return 3
+  _exp="$(_bsig_lookup "${_BSIG_MF}" "${_rel}")"
+  [[ -n "${_exp}" ]] || return 2
+  _got="$(_bsig_entry_hash "${_f}")" || return 1
+  [[ "${_exp}" == "${_got}" ]] || return 1
+  return 0
+}
+
+# Is a manifest of this kind and tree to be insisted on here? (YES mode and
+# the ratchet marked.)
+_bsig_enforced() {
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] && [[ -e "${_BSIG_DIR}/state/$1-$2.seen" ]]
+}
+
+# The download gate: 0 use the file, 1 refuse it. Logs what fails.
+#   _bsig_gate <tree|artifacts> <tree|all> <path in manifest> <file> <https://mirror> [local webroot]
+_bsig_gate() {
+  local _kind="$1" _tree="$2" _rel="$3" _rc _what="" _mk _key
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]] && return 0
+  _bsig_check "$@"
+  _rc=$?
+  _key="$(printf '%s' "${_kind}-${_tree}-${_rel}" | tr -c 'A-Za-z0-9._-' '_')"
+  _mk="${_BSIG_DIR}/state/miss/${_key}"
+  case "${_rc}" in
+    0) rm -f "${_mk}" "${_mk}.told" 2>/dev/null; return 0 ;;
+    4) return 0 ;;
+    1) _what="differs from the signed list" ;;
+    2) _what="is not in the signed list" ;;
+    *) _what="has no accepted signed list (${_BSIG_ST})" ;;
+  esac
+  if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]]; then
+    mkdir -p "${_BSIG_DIR}/state/miss" 2>/dev/null
+    [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
+    if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]] \
+      && [[ ! -e "${_mk}.told" ]] && [[ -d "/var/log/boa" ]]; then
+      echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes" \
+        >> /var/log/boa/mirror.incident.log
+      touch "${_mk}.told" 2>/dev/null
+    fi
+  fi
+  if _bsig_enforced "${_kind}" "${_tree}"; then
+    _bsig_say "REFUSED ${_kind} ${_tree} ${_rel}: ${_what}"
+    return 1
+  fi
+  _bsig_say "report ${_kind} ${_tree} ${_rel}: ${_what}"
+  return 0
+}
+
+# The files of an unpacked tree as manifest entries, sorted by path, without
+# its .update.txt.
+_bsig_tree_entries() {
+  local _d="$1" _sum _p
+  _sum="sha256sum"
+  command -v sha256sum > /dev/null 2>&1 || _sum="shasum -a 256"
+  (
+    cd "${_d}" || exit 1
+    find . -type f ! -path ./.update.txt -print0 | LC_ALL=C xargs -0 ${_sum} \
+      | sed -e 's#^\([0-9a-f]*\)  \./#\1 f #'
+    find . -type l -print | while IFS= read -r _p; do
+      printf '%s %s\n' "$(_bsig_entry_hash "${_p}")" "${_p#./}"
+    done
+  ) | LC_ALL=C sort -k 3
+}
+
+# What differs between a manifest and an unpacked tree: one path per line.
+_bsig_tree_diff() {
+  local _d="$1" _m="$2" _have _want
+  _have="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX")" || return 1
+  _want="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX")" || { rm -f "${_have}"; return 1; }
+  _bsig_tree_entries "${_d}" > "${_have}"
+  awk 'f { print } $0 == "--" { f = 1 }' "${_m}" | LC_ALL=C sort -k 3 > "${_want}"
+  diff "${_want}" "${_have}" | grep -E '^[<>] ' | cut -c 3- \
+    | awk '{ print substr($0, 68) }' | LC_ALL=C sort -u
+  rm -f "${_have}" "${_want}"
+}
+
+# Check a whole unpacked tree (the boa.tar.gz staging tree) against the tree
+# manifest: every listed file present and matching, nothing else but
+# .update.txt, and the commit .update.txt names the manifest's own.
+#   _bsig_tree_check <dir> <tree> <https://mirror> [local webroot]
+# Same return values and mode as _bsig_gate.
+_bsig_tree_check() {
+  local _d="$1" _tree="$2" _base="$3" _lr="${4:-}" _diff _n _stc _cmt _what=""
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]] && return 0
+  [[ -s "${_BSIG_DIR}/keys" ]] || return 0
+  _bsig_load tree "${_tree}" "${_base}" "${_lr}"
+  [[ "${_BSIG_ST}" == "nocheck" ]] && return 0
+  if [[ "${_BSIG_ST}" != "ok" ]]; then
+    _what="has no accepted signed list (${_BSIG_ST})"
+  else
+    _diff="$(_bsig_tree_diff "${_d}" "${_BSIG_MF}")"
+    if [[ -n "${_diff}" ]]; then
+      _n="$(printf '%s\n' "${_diff}" | wc -l | tr -d ' ')"
+      _what="differs from the signed list in ${_n} file(s): $(printf '%s\n' "${_diff}" | head -n 5 | tr '\n' ' ')"
+    fi
+    _stc="$(tail -n 1 "${_d}/.update.txt" 2>/dev/null)"
+    _cmt="$(_bsig_head "${_BSIG_MF}" commit)"
+    if [[ "${_stc}" =~ ^5\.x-[a-z]+\ ([0-9a-f]{7,40})$ ]] \
+      && [[ "${_cmt}" != "${BASH_REMATCH[1]}"* ]]; then
+      _what="${_what:+${_what}; }is commit ${BASH_REMATCH[1]}, the signed list names ${_cmt:0:12}"
+    fi
+  fi
+  [[ -z "${_what}" ]] && return 0
+  if _bsig_enforced tree "${_tree}"; then
+    _bsig_say "REFUSED tree ${_tree} ${_d}: ${_what}"
+    return 1
+  fi
+  _bsig_say "report tree ${_tree} ${_d}: ${_what}"
+  return 0
+}
+
+# Take the tree's key list. Pinned on first sight; a pinned list is replaced
+# only by a copy the signed tree manifest lists, checked with a key set this
+# server already holds, whatever _BOA_SIGN_CHECK says.
+#   _bsig_keys_take <fetched keys file> <tree> <https://mirror> [local webroot]
+_bsig_keys_take() {
+  local _new="$1" _tree="$2" _base="$3" _lr="${4:-}" _sets _tk
+  [[ -s "${_new}" ]] || return 1
+  _tk="$(mktemp -d "${TMPDIR:-/tmp}/bsig.XXXXXX")" || return 1
+  _sets="$(_bsig_keys_split "${_new}" "${_tk}/k" | tr '\n' ' ')"
+  rm -rf "${_tk}"
+  if [[ -z "${_sets// /}" ]]; then
+    _bsig_say "key list refused: not a key list with a complete set"
+    return 1
+  fi
+  mkdir -p "${_BSIG_DIR}" 2>/dev/null && chmod 700 "${_BSIG_DIR}" 2>/dev/null
+  if [[ ! -s "${_BSIG_DIR}/keys" ]]; then
+    cp -f "${_new}" "${_BSIG_DIR}/keys.$$" && mv -f "${_BSIG_DIR}/keys.$$" "${_BSIG_DIR}/keys" || return 1
+    _bsig_reset
+    _bsig_say "key list pinned on first sight: sets ${_sets}"
+    return 0
+  fi
+  cmp -s "${_new}" "${_BSIG_DIR}/keys" && return 0
+  if _bsig_check tree "${_tree}" aegir/conf/var/boa-sign.keys "${_new}" "${_base}" "${_lr}"; then
+    cp -f "${_new}" "${_BSIG_DIR}/keys.$$" && mv -f "${_BSIG_DIR}/keys.$$" "${_BSIG_DIR}/keys" || return 1
+    _bsig_say "key list replaced, signed by set ${_BSIG_SET}: sets now ${_sets}"
+    _bsig_reset
+    return 0
+  fi
+  _bsig_say "key list change refused: the tree's copy is not one a held key signed"
+  return 1
+}

@@ -200,6 +200,9 @@ _get_core_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      if declare -F _boa_sign_dl > /dev/null; then
+        _boa_sign_dl "https://${_USE_MIR}/core/$1" "$1" || return 1
+      fi
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else

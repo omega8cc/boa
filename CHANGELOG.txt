@@ -206,6 +206,21 @@
       a wildcard. The daily report and the incident mail name each one.
       BOA now installs the list, Debian's publicsuffix package.
 
+    * Signed BOA downloads, in report mode: a server checks what it
+      downloads from the mirrors against a list of the published files
+      signed with Ed25519 and ML-DSA-65 (Ed25519 alone where OpenSSL is
+      older than 3.5): BOA.sh.txt, every tool it fetches, the BOA tree an
+      upgrade unpacks, and the prebuilt packages, sources and patches
+      under dev/. The key list is taken on the first signed list a server
+      sees and replaced only by a list one of its held keys signed; an
+      older list is refused. A file that is not the signed one is logged
+      in /var/log/boa/boasign.log and still used; _BOA_SIGN_CHECK=YES in
+      /root/.barracuda.cnf refuses it instead (BOA.sh.txt is not run, a
+      tool keeps its working copy, an upgrade stops, a prebuilt package
+      gives way to a build from sources). Nothing changes until the
+      mirrors serve signed lists: boasign makes them away from the
+      mirror, and getboa publishes exactly the signed commit.
+
 @=> Improvements
 
     * Text downloads ask for a compressed copy where the server keeps one

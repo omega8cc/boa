@@ -72,7 +72,10 @@ _xtra_adminer_stage() {
     if ( cd -- "${1}" \
         && curl ${_crlGet} --max-filesize 4194304 \
           "${_urlDev}/src/${_arc}?r=$(date +%s)" -o "${_arc}" \
-        && ! _dl_is_page "${_arc}" && _extract_archive "${_arc}" ) &> /dev/null \
+        && ! _dl_is_page "${_arc}" \
+        && { ! declare -F _boa_sign_dl > /dev/null \
+          || _boa_sign_dl "${_urlDev}/src/${_arc}" "${_arc}"; } \
+        && _extract_archive "${_arc}" ) &> /dev/null \
       && mv -f -T -- "${1}/adminer/adminer-${_ADMINER_VRN}-mysql.php" \
         "${1}/adminer/index.php" 2> /dev/null \
       && [ "$(_acct_in_real_dir "${1}/adminer" _xtra_adminer_ver_here)" = "${_ADMINER_VRN}" ] \
