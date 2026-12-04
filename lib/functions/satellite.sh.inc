@@ -13245,10 +13245,12 @@ _satellite_db_tls() {
     else
       _msg "INFO: ${_USER}: links to its database server no longer use the checked TLS"
     fi
-    mkdir -p /etc/boa/control
-    date +%s > "${_pend}"
+    if ! { mkdir -p /etc/boa/control && date +%s > "${_pend}"; } 2> /dev/null; then
+      _msg "ALRT: ${_USER}: could not write ${_pend}; if the Verify below is not queued, Verify each site"
+    fi
+  elif [ ! -e "${_pend}" ]; then
+    return 0
   fi
-  [ -e "${_pend}" ] || return 0
   ### Queued, never run here; the queue runs them one at a time.
   _n=$(su -s /bin/bash - ${_USER} -c "${_hmDrush} @hostmaster php-eval '\$n = 0; foreach (db_query(\"SELECT nid FROM {hosting_site} WHERE status = 1\") as \$o) { \$t = hosting_add_task(\$o->nid, \"verify\"); if (is_object(\$t) && !empty(\$t->nid)) { \$n++; } } print \"queued=\" . \$n;'" 2> /dev/null)
   case "${_n}" in
