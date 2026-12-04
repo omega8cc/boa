@@ -147,6 +147,20 @@
       environment. Before, it went on the command line, where /proc showed
       it to the adm group.
 
+    * xmass, opt-in (_XMASS_PQ_TUNNEL=YES on the source): a mirror's MySQL
+      replication runs inside an SSH forward the target keeps up, over a
+      hybrid post-quantum key exchange only (ML-KEM or sntrup761 with
+      X25519) and AES-256-GCM, with MySQL's own TLS and REQUIRE SSL still
+      inside it. MySQL offers only classical key exchanges to its TLS, and
+      no setting changes that, so a recorded stream could be read once
+      those break. The forward key opens the source's MySQL port and
+      nothing else, from the target's address only; a cron entry on the
+      target starts the forward again within a minute of a drop, and the
+      replica retries every 10 seconds meanwhile. A pair already syncing
+      moves onto it and back with no new init: xmass pq-tunnel <target-ip>
+      on|off. A cutover takes it away on both boxes; restore-target stops
+      the target's forward.
+
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
       another account's panel proxy) or another account's copies held

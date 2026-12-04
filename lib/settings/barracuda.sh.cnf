@@ -2591,3 +2591,26 @@ _download_helpers_libs() {
 _HM_CLI_FLOOR=7.4
 _HM_FPM_POOL=YES
 _HM_FPM_VERSION=
+
+
+###----------------------------------------###
+### XMASS REPLICATION PQ TUNNEL             ###
+###----------------------------------------###
+###
+### A mirror's MySQL replication runs TLS, but
+### MySQL picks only classical key exchanges
+### (P-256 to P-521, no setting changes that),
+### so a stream recorded now could be read once
+### those can be broken. With YES on the move's
+### source, xmass init carries the stream inside
+### an SSH forward the target keeps up, over a
+### hybrid post-quantum key exchange only, with
+### MySQL's own TLS still inside it. The forward
+### key opens this MySQL's port and nothing else.
+### A pair already syncing moves onto it with no
+### new init: xmass pq-tunnel <target-ip> on,
+### and back with off. A cutover takes it away.
+###
+###   _XMASS_PQ_TUNNEL=YES
+###
+_XMASS_PQ_TUNNEL=NO
