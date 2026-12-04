@@ -212,6 +212,16 @@
 
 @=> Important Fixes
 
+    * ngxstore, armed: the store keeps the forms BOA's own writers use in
+      an account's nginx files (Let's Encrypt's certificate links, basic
+      auth, a move's proxies) and copies a file an operator writes by hand
+      (post.d's includes, a vhost named *--CDN, and what they include) as
+      written, but for a line that reaches root's files or another
+      account. Such a file may be a link to anywhere in the account's own
+      tree, by full path or by a relative one that climbs with ../ parts.
+      Before, the store kept an earlier copy of the former and refused
+      the latter.
+
     * Control panel: the owner of a Grav site can now sign in to its
       admin. The site's install and Reset login make a new admin password,
       but the panel kept only the /admin address, so the password was
