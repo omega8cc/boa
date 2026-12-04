@@ -6406,7 +6406,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f98 --guard /local/bin/instgrp
     _fetch_versioned ${_optBin}/linkguard "${_urlHmr}/${_tBn}/linkguard" f85 --guard /local/bin/linkguard
     _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f05 --guard /local/bin/ngxstore
-    _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f99 --guard /local/bin/valkeyacct
+    _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f98 --guard /local/bin/valkeyacct
     _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f98 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
     _fetch_core_coverage
     _fetch_versioned ${_optBin}/floodreport "${_urlHmr}/${_tBn}/floodreport" f99 --symlink ${_usrBin}/floodreport --guard /local/bin/floodreport

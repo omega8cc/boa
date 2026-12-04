@@ -229,13 +229,19 @@ _vka_prov_is_old() {
   return 0
 }
 
-# The accounts whose Provision purges with the shared password, one a line.
-# An account owns its copy, so this only warns: an account that keeps an old
-# copy fails its own sites' purges, never the server's arming. An account
-# whose sites are served elsewhere (log/proxied.pid) gets no pass and is left
-# out. Its Octopus pass brings the copy that takes the account's own login.
+# The accounts whose Provision purges with the shared password, one a line,
+# and first, on an armed server, aegir for the master's own copy (unarmed,
+# that copy is a reason it cannot arm). An account owns its copy, so this
+# only warns: an account that keeps an old copy fails its own sites' purges,
+# never the server's arming. An account whose sites are served elsewhere
+# (log/proxied.pid) gets no pass and is left out. Its Octopus pass brings the
+# copy that takes the account's own login, a full barracuda pass the master's.
 _vka_prov_old_accounts() {
   local _a
+  if [ -e "${_VKA_ARMED}" ] && [ -d "${_VKA_MASTER}" ] \
+    && _vka_prov_is_old "${_VKA_MASTER}"; then
+    echo "aegir"
+  fi
   for _a in $(_vka_accounts); do
     [ "${_a}" = "aegir" ] && continue
     [ -e "${_VKA_DISK}/${_a}/log/proxied.pid" ] && continue
@@ -253,7 +259,7 @@ _vka_prov_warn() {
   _was="$(cat "${_f}" 2> /dev/null)"
   [ "${_old}" = "${_was}" ] && return 0
   if [ -n "${_old}" ]; then
-    _alrt "Provision of ${_old// /, } purges with the shared password: their sites' cache purges fail until each account's octopus pass"
+    _alrt "Provision of ${_old// /, } purges with the shared password: their sites' cache purges fail until each one's pass brings the new one (a full barracuda pass for aegir, an octopus pass for an account)"
     ( umask 077; echo "${_old}" > "${_f}" ) 2> /dev/null
   else
     rm -f "${_f}"
@@ -989,9 +995,9 @@ _vka_sync() {
       _msg "not armed: ${_why}"
       return 0
     fi
-    if _vka_arm && [ -e "${_VKA_ARMED}" ]; then
-      _vka_prov_warn
-    fi
+    _vka_arm || return 1
+    [ -e "${_VKA_ARMED}" ] && _vka_prov_warn
+    return 0
   else
     # the users go only with a Valkey that answers, so none stays live
     # after its record is gone; the sites get the shared login at once
@@ -1067,7 +1073,11 @@ _vka_status() {
     echo "state: not armed"
   fi
   for _a in $(_vka_prov_old_accounts); do
-    echo "${_a}: Provision purges with the shared password, failing once armed: its octopus pass brings the new one"
+    if [ "${_a}" = "aegir" ]; then
+      echo "aegir: the master's Provision purges with the shared password, failing armed: a full barracuda pass brings the new one"
+    else
+      echo "${_a}: Provision purges with the shared password, failing once armed: its octopus pass brings the new one"
+    fi
   done
   _live="$(_vka_cli ACL USERS 2> /dev/null | tr -d '\r')"
   _vka_state_load

@@ -155,8 +155,10 @@
       purges would fail armed and leave a restored or moved site its old
       cache, is named by status and in the log until its Octopus pass: the
       account owns that copy, so it never holds back or undoes the arming.
-      Warnings go to /var/log/boa/valkeyacct.log. No password goes on a
-      command line, where /proc shows it.
+      The master's copy found older on an armed server is named the same
+      way, until a full barracuda pass. Warnings go to
+      /var/log/boa/valkeyacct.log. No password goes on a command line, where
+      /proc shows it.
 
     * The Valkey monitor, the SQL probe and the barracuda pass's Valkey
       memory tuning hand Valkey's shared password to valkey-cli in its
