@@ -13180,3 +13180,73 @@ _satellite_child_b_redis_enable_finalize() {
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
   fi
 }
+
+#
+# _THIS_DB_TLS=YES: the account's links to its remote database server run
+# over TLS with the server's certificate checked. provision reads the two
+# files this writes (provision_db_tls_ca()); both are public, root's and 0644
+# in /data/conf, which every pool's open_basedir holds. The operator puts the
+# CA that signed the server's certificate at /root/.<user>.db-tls-ca.pem, and
+# that certificate must name the host in _THIS_DB_HOST. Armed only once a
+# probe proves it: the client checks the certificate before it logs in, so a
+# login that does not exist is answered 1045 (access denied) only over a
+# checked TLS link; any other answer leaves the account as it was. Any other
+# value, or a database on this box, takes both files away. A change queues a
+# Verify of every enabled site, so their settings.php follow.
+_satellite_db_tls() {
+  local _hf="/data/conf/${_USER}_db_tls_host.txt"
+  local _cf="/data/conf/${_USER}_db_tls_ca.pem"
+  local _src="/root/.${_USER}.db-tls-ca.pem"
+  local _before _after _out _n _arm=NO
+  local _hmDrush="${_DRUSHCMD:-drush8}"
+  _before="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
+  if [ "${_THIS_DB_TLS}" = "YES" ] && _satellite_db_head_remote; then
+    if [ ! -f "${_src}" ] || [ -L "${_src}" ]; then
+      _msg "ALRT: ${_USER}: _THIS_DB_TLS=YES but ${_src} is missing; its database link is left as it was"
+    else
+      _out=$(timeout 30 mysql --no-defaults --protocol=tcp \
+        --connect-timeout=10 --ssl-mode=VERIFY_IDENTITY --ssl-ca="${_src}" \
+        -h"${_THIS_DB_HOST}" -P"${_THIS_DB_PORT:-3306}" \
+        -u boa_tls_probe --password=boa_tls_probe -e "SELECT 1" 2>&1)
+      if [[ "${_out}" =~ "ERROR 1045" ]]; then
+        _arm=YES
+      else
+        _msg "ALRT: ${_USER}: the certificate of ${_THIS_DB_HOST} does not check against ${_src}; its database link is left as it was: $(echo "${_out}" | head -n 1)"
+      fi
+    fi
+  fi
+  if [ "${_arm}" = "YES" ]; then
+    mkdir -p /data/conf
+    if cp -f "${_src}" "${_cf}.new" \
+      && chown root:root "${_cf}.new" && chmod 0644 "${_cf}.new" \
+      && mv -f "${_cf}.new" "${_cf}" \
+      && printf '%s\n' "${_THIS_DB_HOST}" > "${_hf}.new" \
+      && chown root:root "${_hf}.new" && chmod 0644 "${_hf}.new" \
+      && mv -f "${_hf}.new" "${_hf}"; then
+      :
+    else
+      _msg "ALRT: ${_USER}: could not write ${_cf} and ${_hf}; its database link is left as it was"
+      rm -f "${_cf}.new" "${_hf}.new" "${_cf}" "${_hf}"
+    fi
+  else
+    rm -f "${_cf}" "${_hf}"
+  fi
+  _after="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
+  [ "${_before}" = "${_after}" ] && return 0
+  if [ -s "${_hf}" ]; then
+    _msg "INFO: ${_USER}: links to ${_THIS_DB_HOST} now run over TLS with its certificate checked"
+  else
+    _msg "INFO: ${_USER}: links to its database server no longer use the checked TLS"
+  fi
+  ### Queued, never run here; the queue runs them one at a time.
+  _n=$(su -s /bin/bash - ${_USER} -c "${_hmDrush} @hostmaster php-eval '\$n = 0; foreach (db_query(\"SELECT nid FROM {hosting_site} WHERE status = 1\") as \$o) { \$t = hosting_add_task(\$o->nid, \"verify\"); if (is_object(\$t) && !empty(\$t->nid)) { \$n++; } } print \"queued=\" . \$n;'" 2> /dev/null)
+  case "${_n}" in
+    *queued=*)
+      _n="${_n##*queued=}"
+      _msg "INFO: ${_USER}: queued a Verify for ${_n%%[^0-9]*} site(s) so their settings.php follow"
+      ;;
+    *)
+      _msg "ALRT: ${_USER}: the frontend did not answer; Verify each site so its settings.php follows"
+      ;;
+  esac
+}

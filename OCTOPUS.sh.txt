@@ -565,6 +565,10 @@ _satellite_make
 _satellite_if_instance_group post
 _satellite_if_web_group post
 _satellite_if_db_broker post
+# an older lib tree has no such step
+if declare -F _satellite_db_tls > /dev/null 2>&1; then
+  _satellite_db_tls
+fi
 _satellite_queue_dbvars_site_verifies
 # an older lib tree has no such step
 if declare -F _satellite_queue_unanswered_site_verifies > /dev/null 2>&1; then

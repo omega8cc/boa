@@ -1461,3 +1461,29 @@ _download_helpers_libs() {
   mkdir -p ${_SRCDIR}
   cd ${_SRCDIR}
 }
+
+
+###----------------------------------------###
+### REMOTE DATABASE TLS                    ###
+###----------------------------------------###
+###
+### Only for an account in remote database
+### mode (a literal _THIS_DB_HOST). With YES,
+### every octopus pass of the account checks
+### the database server's certificate against
+### /root/.<user>.db-tls-ca.pem, the CA that
+### signed it, and the certificate must name
+### the host in _THIS_DB_HOST. Once it checks,
+### the sites' PHP 7.2 and later, the panel,
+### the backend and its dump tools reach the
+### server over TLS with that check, and a
+### server whose certificate does not check is
+### refused instead of reached in plain text.
+### When it does not check, the pass says so in
+### an ALRT line and changes nothing. Its key
+### exchange stays classical: MySQL offers no
+### post-quantum one. Any other value, or a
+### local database, takes it away again. Each
+### change queues a Verify of every site.
+###
+_THIS_DB_TLS=NO

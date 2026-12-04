@@ -31,6 +31,19 @@
       main nginx config takes the list at the server's next Verify, and
       an nginx rebuilt on an older OpenSSL drops it before it starts.
 
+    * An account whose sites use a remote database server can now reach
+      it over TLS checked against that server's own certificate: set
+      _THIS_DB_TLS=YES in the account's octopus.cnf and place the CA that
+      signed the database server's certificate, which must name the
+      server's _THIS_DB_HOST, as /root/.oN.db-tls-ca.pem. The next
+      Octopus pass checks the link with that CA and the server's name
+      before it arms anything, then re-verifies the account's sites:
+      their settings.php, the backend's own connections, the mysql
+      client and mydumper and myloader use the checked link from then
+      on. Off by default; the link stays as it was unless the check
+      passes, and the pass says why. Sites served by PHP older than 7.2
+      keep the plain link, since those PHP versions cannot open TLS 1.2.
+
     * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
       CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
       of 2 December 2026, among them an SMS callback through which an
