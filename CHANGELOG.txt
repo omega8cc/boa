@@ -31,6 +31,19 @@
       main nginx config takes the list at the server's next Verify, and
       an nginx rebuilt on an older OpenSSL drops it before it starts.
 
+    * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
+      CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
+      of 2 December 2026, among them an SMS callback through which an
+      anonymous visitor could include PHP files already on the server. A
+      site on an older CiviCRM catalogue platform gets the fixes with a
+      Migrate to the new one, which runs CiviCRM's database upgrade.
+
+    * New OpenFed platforms are built on OpenFed 13.6.12. With it, no
+      catalogue distribution carries the modules of drupal.org's contrib
+      advisories of 2 December 2026 any more: Allowed Formats, CKEditor 5
+      Premium Features, Coffee, Section Library and Translation Management
+      Tool are at their fixed releases in every rebuilt distribution.
+
     * New Textpattern platforms are built on Textpattern 4.9.3, which
       fixes two cross-site scripting flaws in the Sections panel and brings
       DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the
@@ -148,10 +161,12 @@
       proxy counts a set as not renewed in the last quarter of its own
       lifetime at most, no longer in its last 60 days.
 
-    * New Grav platforms are built on Grav 2.2.36, where a form email or
-      saved entry whose body includes the Form plugin's default data
-      templates renders again with the Twig sandbox on; after the next
-      Octopus upgrade the Upgrade Grav task brings an existing site to it.
+    * New Grav platforms are built on Grav 2.2.37. A form email or saved
+      entry whose body includes the Form plugin's default data templates
+      renders again with the Twig sandbox on (2.2.36), and a signed-in user
+      stays signed in on a site that keeps its accounts in a folder of its
+      own (2.2.37); after the next Octopus upgrade the Upgrade Grav task
+      brings an existing site to it.
 
     * BOA.sh.txt no longer puts the Upgrade's two fixed files into a
       control panel BOA-5.88.888 laid down: an Octopus upgrade to
