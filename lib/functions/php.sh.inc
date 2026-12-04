@@ -868,6 +868,11 @@ _php_conf_update() {
       && getent group "www${e}" > /dev/null 2>&1; then
       echo "group = www${e}" >> "/opt/php${e}/etc/pool.d/www${e}.conf"
     fi
+    # the master's own Valkey login, as valkeyacct writes it: the pool put
+    # again from its template keeps it, so the master's sites keep their cache
+    if [ -e "/data/conf/valkey/acct/armed" ] && [ -f "/data/conf/valkey/fpm/aegir.conf" ]; then
+      echo "include = /data/conf/valkey/fpm/aegir.con[f]" >> "/opt/php${e}/etc/pool.d/www${e}.conf"
+    fi
     if [ ! -e "/opt/php${e}/lib/php.ini" ]; then
       mkdir -p /opt/php${e}/lib
       cp -af ${_locCnf}/php/php${e}-cli.ini /opt/php${e}/lib/php.ini

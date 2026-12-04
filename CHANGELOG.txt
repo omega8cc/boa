@@ -119,6 +119,23 @@
       reads; the shared password becomes root's alone, and a site with no
       login of its own uses its database cache. Needs the server's own
       Valkey 9.1 or newer; root's cron keeps it current each minute.
+      Arming changes the shared password every account could read before
+      (unless /root/.valkey.no.new.password.cnf is there); a Valkey that
+      does not answer for a moment, or a BOA pass at work, leaves it armed;
+      a PHP whose pools do not take the logins holds the arming back; a
+      rotated password, and one rotated again before that, stays valid
+      beside the new one until the pools have reloaded; switched off, the
+      logins go only once Valkey answers, and pool includes an unarming
+      could not remove go at the next sync; each account's outage-flag
+      folder names the account and its users in a root file that is
+      written from inside the folder, never through a link put in its
+      place; an account whose group holds other users gets the pool
+      login only; the account and system passes keep the login in the pool
+      files they write; no account can turn on client-side caching or make
+      another account's sites switch Valkey off. It arms only once a
+      barracuda pass has brought the sites' Valkey includes that read the
+      logins, and unarms where they are older. Warnings go to
+      /var/log/boa/valkeyacct.log.
 
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,

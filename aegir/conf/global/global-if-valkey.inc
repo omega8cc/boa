@@ -100,11 +100,58 @@ function _valkey_backoff_flag_path($flag_dir_run, $fallback, $name = 'valkey') {
   return $path;
 }
 
-/* The flag's mtime, or FALSE when there is no flag: absent, a link or
- * anything else that is not a regular file. */
+/* Whether a file of uid $uid in the flag directory $dir speaks for it. In an
+ * account's own directory (valkey.<account>, 0777 like the shared one) any
+ * other account can make a file: one counts there only when root made it,
+ * this process did, or one of the account's own users did, as root lists
+ * them in the directory's owners file (root's, written by valkeyacct: the
+ * account's name, then the uids). The shared directory and the fallback
+ * keep every file, as before. */
+function _valkey_flag_owner_ok($dir, $uid) {
+  static $owners = array();
+  if (strpos(basename($dir), 'valkey.') !== 0 || $uid === 0
+      || (function_exists('posix_geteuid') && $uid === posix_geteuid())) {
+    return TRUE;
+  }
+  if (!isset($owners[$dir])) {
+    $owners[$dir] = array();
+    // the folder is anyone's: the file read must be the one lstat saw
+    $st = @lstat($dir.'/owners');
+    $fh = FALSE;
+    $fs = FALSE;
+    if (is_array($st) && ($st['mode'] & 0170000) === 0100000 && $st['uid'] === 0
+        && $st['size'] <= 4096) {
+      $fh = @fopen($dir.'/owners', 'rb');
+    }
+    if ($fh) {
+      $fs = @fstat($fh);
+    }
+    if (is_array($fs) && $fs['ino'] === $st['ino'] && $fs['dev'] === $st['dev']
+        && $fs['uid'] === 0) {
+      // the account first: an owners file moved in from another account's
+      // directory names that account, and counts for none here
+      $tok = preg_split('/\s+/', trim((string) @fread($fh, 4096)));
+      if (array_shift($tok) === substr(basename($dir), 7)) {
+        foreach ($tok as $u) {
+          if (preg_match('/^[0-9]{1,10}$/', $u)) {
+            $owners[$dir][(int) $u] = TRUE;
+          }
+        }
+      }
+    }
+    if ($fh) {
+      fclose($fh);
+    }
+  }
+  return isset($owners[$dir][$uid]);
+}
+
+/* The flag's mtime, or FALSE when there is no flag: absent, a link,
+ * anything else that is not a regular file, or one another account made. */
 function _valkey_backoff_mtime($flag_path) {
   $st = @lstat($flag_path);
-  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000) {
+  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000
+      || !_valkey_flag_owner_ok(dirname($flag_path), $st['uid'])) {
     return FALSE;
   }
   return $st['mtime'];
@@ -405,7 +452,8 @@ function _valkey_window_file($flag_path, $scope, $kind) {
 
 function _valkey_window_read($path) {
   $st = @lstat($path);
-  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['size'] > 64) {
+  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['size'] > 64
+      || !_valkey_flag_owner_ok(dirname($path), $st['uid'])) {
     return FALSE;
   }
   $id = trim((string) @file_get_contents($path, FALSE, NULL, 0, 64));
@@ -516,7 +564,8 @@ function _valkey_window_ran_file($flag_path, $scope, $pattern) {
 /* A record: array(window id, pattern), or FALSE. */
 function _valkey_window_read_ran($path) {
   $st = @lstat($path);
-  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['size'] > 128) {
+  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['size'] > 128
+      || !_valkey_flag_owner_ok(dirname($path), $st['uid'])) {
     return FALSE;
   }
   $line = trim((string) @file_get_contents($path, FALSE, NULL, 0, 128));
@@ -567,7 +616,8 @@ function _valkey_window_ran_list($flag_path, $scope, $id) {
  * array(window id, state, mtime), or FALSE. */
 function _valkey_window_read_recovering($path) {
   $st = @lstat($path);
-  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['size'] > 128) {
+  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['size'] > 128
+      || !_valkey_flag_owner_ok(dirname($path), $st['uid'])) {
     return FALSE;
   }
   $line = trim((string) @file_get_contents($path, FALSE, NULL, 0, 128));
