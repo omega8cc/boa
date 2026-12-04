@@ -5219,10 +5219,34 @@ _fix_sftp_server() {
   if [ -e "/etc/ssh/sshd_config" ]; then
     _SFTP_UMASK_TEST=$(grep "sftp-server -u 0002" /etc/ssh/sshd_config 2>&1)
     if [[ ! "${_SFTP_UMASK_TEST}" =~ "sftp-server -u 0002" ]]; then
-      sed -i "s/^Subsystem.*//g" /etc/ssh/sshd_config
-      echo "Subsystem sftp /usr/lib/openssh/sftp-server -u 0002" >> /etc/ssh/sshd_config
-      sed -i "/^$/d" /etc/ssh/sshd_config
-      service ssh restart 2> /dev/null
+      ### Global, so above the first Match line: sshd reads every line below
+      ### it as part of that block. Moved in only when sshd accepts the copy.
+      _SFTP_CAND="/etc/ssh/.sshd_config.sftp-cand"
+      awk -v l="Subsystem sftp /usr/lib/openssh/sftp-server -u 0002" '
+        BEGIN { m = 0 }
+        {
+          s = $0
+          sub(/^[ \t]+/, "", s)
+          if (!m && tolower(s) ~ /^match([ \t=]|$)/) { print l; m = 1 }
+          if (!m && ($0 ~ /^Subsystem/ || $0 ~ /^$/)) next
+          print
+        }
+        END { if (!m) print l }' /etc/ssh/sshd_config > "${_SFTP_CAND}"
+      _SFTP_OK=YES
+      for _SFTP_BIN in /usr/sbin/sshd /usr/local/sbin/sshd; do
+        if [ -x "${_SFTP_BIN}" ] \
+          && ! "${_SFTP_BIN}" -t -f "${_SFTP_CAND}" &> /dev/null; then
+          _SFTP_OK=NO
+        fi
+      done
+      if [ "${_SFTP_OK}" = "YES" ] && [ -s "${_SFTP_CAND}" ] \
+        && chmod --reference=/etc/ssh/sshd_config "${_SFTP_CAND}" \
+        && mv -f "${_SFTP_CAND}" /etc/ssh/sshd_config; then
+        service ssh restart 2> /dev/null
+      else
+        rm -f "${_SFTP_CAND}"
+        echo "OOPS: sshd rejects the new Subsystem line, sshd_config kept"
+      fi
     fi
   fi
 }

@@ -248,6 +248,16 @@
       _SSH_ARMOUR=YES, which moves every host key aside and makes new
       Ed25519 and RSA keys, now makes a new ML-DSA key with them.
 
+    * SSH: a server whose sshd_config ends with a Match block keeps a
+      working sshd after an upgrade. BOA wrote its own settings at the end
+      of the file, so sshd read them as part of that block: most made the
+      file fail sshd's own check, and sshd would not have started at the
+      next boot, while the rest applied to the matched users only. Every
+      setting BOA writes, the _SSH_ARMOUR=YES lines among them, now goes
+      just above the first Match line, the Match blocks stay as they are,
+      and the file is replaced only once sshd reads the new copy without an
+      error. A file an older upgrade broke this way is mended.
+
     * xtrim: a shrink no longer leaves the account's old control panel
       unstyled. Its files/ and private/ folders, links into the account's
       store that the shrink removes, become real folders in the panel's own

@@ -2361,6 +2361,123 @@ _find_server_city() {
 
 #
 # Fix locales.
+###
+### sshd reads every line below a Match line as part of that block: a
+### global-only directive there makes sshd -t fail, so sshd would not start
+### at the next boot, and the others apply to the matched connections only.
+### Print sshd_config read on stdin with the global lines (those above the
+### first Match line) that match the awk regex in _SSHD_DROP removed, and
+### the lines in _SSHD_PUT written just above the first Match line, or at
+### the end when there is none. Lines in Match blocks stay as they are,
+### unless _SSHD_HEAL=YES: then a line there equal to one of the _SSHD_PUT
+### lines goes, as an older pass appended it there.
+###
+_sshd_global_lines() {
+  awk '
+    function trim(s) {
+      sub(/^[ \t]+/, "", s)
+      sub(/[ \t\r]+$/, "", s)
+      return s
+    }
+    BEGIN {
+      drop = ENVIRON["_SSHD_DROP"]
+      put = ENVIRON["_SSHD_PUT"]
+      heal = (ENVIRON["_SSHD_HEAL"] == "YES")
+      n = split(put, p, "\n")
+      for (i = 1; i <= n; i++) {
+        t = trim(p[i])
+        if (t != "") own[t] = 1
+      }
+      inmatch = 0
+    }
+    {
+      if (!inmatch && tolower(trim($0)) ~ /^match([ \t=]|$)/) {
+        if (put != "") print put
+        inmatch = 1
+      }
+      if (!inmatch) {
+        if (drop != "" && $0 ~ drop) next
+      } else if (heal && (trim($0) in own)) {
+        next
+      }
+      print
+    }
+    END {
+      if (!inmatch && put != "") print put
+    }'
+}
+
+###
+### Bring /etc/ssh/sshd_config to the global lines $2 (one per line), with
+### the global lines matching the awk regex $1 (may be empty) removed first;
+### see _sshd_global_lines. The copy is moved in only when every sshd on the
+### system accepts it (sshd -t -f). When it fails, a copy that also drops
+### these lines from the Match blocks is tried, which mends a file an older
+### pass broke by appending them below a trailing Match block. A copy equal
+### to the file changes nothing. Returns 0 when the file is current or was
+### replaced, 1 when it was kept.
+###
+_sshd_cnf_global() {
+  local _DROP="$1" _PUT="$2"
+  local _CNF="/etc/ssh/sshd_config"
+  local _CAND _PREV="" _HEAL _BIN="sshd" _REAL _SEEN _OUT="" _RC
+  [ -e "${_CNF}" ] || return 0
+  _CAND="$(mktemp /etc/ssh/.sshd_config.global.XXXXXX 2> /dev/null)"
+  if [ -z "${_CAND}" ]; then
+    _msg "ALRT: No temporary file next to ${_CNF}, it stays as it was"
+    return 1
+  fi
+  for _HEAL in NO YES; do
+    if ! _SSHD_DROP="${_DROP}" _SSHD_PUT="${_PUT}" _SSHD_HEAL="${_HEAL}" \
+      _sshd_global_lines < "${_CNF}" > "${_CAND}"; then
+      rm -f "${_CAND}" "${_PREV}"
+      _msg "ALRT: A new copy of ${_CNF} could not be written, it stays as it was"
+      return 1
+    fi
+    ### Nothing to mend: the second copy would fail the same way.
+    if [ -n "${_PREV}" ] && cmp -s "${_CAND}" "${_PREV}"; then
+      break
+    fi
+    _PREV="${_CAND}.prev"
+    cp -f "${_CAND}" "${_PREV}"
+    _RC=0
+    _SEEN=""
+    for _BIN in /usr/sbin/sshd /usr/local/sbin/sshd; do
+      [ -x "${_BIN}" ] || continue
+      _REAL="$(readlink -f "${_BIN}")"
+      case " ${_SEEN} " in
+        *" ${_REAL} "*) continue ;;
+      esac
+      _SEEN="${_SEEN} ${_REAL}"
+      _OUT="$("${_BIN}" -t -f "${_CAND}" 2>&1)"
+      _RC=$?
+      [ "${_RC}" -eq 0 ] || break
+    done
+    if [ "${_RC}" -eq 0 ]; then
+      rm -f "${_PREV}"
+      if cmp -s "${_CAND}" "${_CNF}"; then
+        rm -f "${_CAND}"
+        return 0
+      fi
+      if chmod --reference="${_CNF}" "${_CAND}" \
+        && chown --reference="${_CNF}" "${_CAND}" \
+        && mv -f "${_CAND}" "${_CNF}"; then
+        if [ "${_HEAL}" = "YES" ]; then
+          _msg "INFO: BOA's global lines moved out of a Match block in ${_CNF}"
+        fi
+        return 0
+      fi
+      rm -f "${_CAND}"
+      _msg "ALRT: A new copy of ${_CNF} could not be moved in, it stays as it was"
+      return 1
+    fi
+  done
+  rm -f "${_CAND}" "${_PREV}"
+  _msg "ALRT: ${_BIN} rejects the new ${_CNF}, it stays as it was"
+  _msg "ALRT: ${_BIN} says: $(echo "${_OUT}" | head -n 1)"
+  return 1
+}
+
 _locales_check_fix() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _locales_check_fix"
@@ -2375,9 +2492,7 @@ _locales_check_fix() {
     if [[ "${_SSH_LC_TEST}" =~ "AcceptEnv LANG LC_" ]]; then
       _DO_NOTHING=YES
     else
-      sed -i "s/.*AcceptEnv.*//g" /etc/ssh/sshd_config
-      wait
-      echo "AcceptEnv LANG LC_*" >> /etc/ssh/sshd_config
+      _sshd_cnf_global "AcceptEnv" "AcceptEnv LANG LC_*"
     fi
   fi
   _LOC_TEST=$(locale 2>&1)
@@ -14368,8 +14483,8 @@ _pam_umask_check_fix() {
   fi
   _SFTP_UMASK_TEST=$(grep "sftp-server -u 0002" /etc/ssh/sshd_config 2>&1)
   if [[ ! "${_SFTP_UMASK_TEST}" =~ "sftp-server -u 0002" ]]; then
-    sed -i "s/^Subsystem.*//g" /etc/ssh/sshd_config
-    echo "Subsystem sftp /usr/lib/openssh/sftp-server -u 0002" >> /etc/ssh/sshd_config
+    _sshd_cnf_global "^Subsystem" \
+      "Subsystem sftp /usr/lib/openssh/sftp-server -u 0002"
     sed -i "/^$/d" /etc/ssh/sshd_config
     _mrun "service ssh restart"
   fi
@@ -14979,7 +15094,8 @@ _ssh_armour_lines() {
 ### Bring one OpenSSH config file to the armoured profile. Nothing happens
 ### when its managed lines already are the wanted block. Otherwise the
 ### candidate is the file without its managed lines plus the wanted block
-### (behind a Host * line in ssh_config), and it is moved in only when every
+### (above the first Match line in sshd_config, at the end behind a Host *
+### line in ssh_config), and it is moved in only when every
 ### binary that reads the file accepts it: sshd -t -f for sshd_config, and
 ### ssh -G -F for ssh_config with both the BOA-built and the distro client.
 ### A rejected candidate leaves the file as it was.
@@ -15001,11 +15117,21 @@ _ssh_armour_rewrite() {
     _msg "ALRT: No temporary file next to ${_CNF}, it stays as it was"
     return 1
   fi
-  if ! {
-    _ssh_armour_lines "${_MODE}" keep "${_MARK}" < "${_CNF}" \
-      && { [ "${_MODE}" = "server" ] || echo "Host *"; } \
-      && printf '%s\n' "${_WANT}"
-  } > "${_CAND}"; then
+  if [ "${_MODE}" = "server" ]; then
+    ### Above an operator's Match block, where sshd reads them as global.
+    (
+      set -o pipefail
+      _ssh_armour_lines server keep "${_MARK}" < "${_CNF}" \
+        | _SSHD_DROP="" _SSHD_PUT="${_WANT}" _SSHD_HEAL=NO _sshd_global_lines
+    ) > "${_CAND}"
+  else
+    {
+      _ssh_armour_lines client keep "${_MARK}" < "${_CNF}" \
+        && echo "Host *" \
+        && printf '%s\n' "${_WANT}"
+    } > "${_CAND}"
+  fi
+  if [ $? -ne 0 ]; then
     rm -f "${_CAND}"
     _msg "ALRT: The armoured copy of ${_CNF} could not be written, it stays as it was"
     return 1
@@ -15410,8 +15536,7 @@ _initd_update() {
       sed -i "s/.*UseDNS.*/UseDNS no/g" /etc/ssh/sshd_config &> /dev/null
       wait
     else
-      echo >> /etc/ssh/sshd_config
-      echo "UseDNS no" >> /etc/ssh/sshd_config
+      _sshd_cnf_global "" "UseDNS no"
     fi
     _SSH_USEPAM_TEST=$(grep "UsePAM" /etc/ssh/sshd_config 2>&1)
     if [[ "${_SSH_USEPAM_TEST}" =~ (^)"UsePAM no" ]]; then
@@ -15420,8 +15545,7 @@ _initd_update() {
       sed -i "s/.*UsePAM.*/UsePAM no/g" /etc/ssh/sshd_config &> /dev/null
       wait
     else
-      echo >> /etc/ssh/sshd_config
-      echo "UsePAM no" >> /etc/ssh/sshd_config
+      _sshd_cnf_global "" "UsePAM no"
     fi
     _fix_root_locked_shadow
     _mrun "service ssh restart"
@@ -15469,62 +15593,34 @@ _initd_update() {
         /etc/ssh/sshd_config &> /dev/null
       wait
     fi
-    sed -i "s/.*UseDNS.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/.*UsePAM.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/.*PrintMotd.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^ClientAliveCountMax.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^ClientAliveInterval.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^IgnoreUserKnownHosts.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^PasswordAuthentication.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^TCPKeepAlive.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^PermitEmptyPasswords.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^KbdInteractiveAuthentication.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^MaxAuthTries.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^LoginGraceTime.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^MaxStartups.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^X11Forwarding.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^AllowTcpForwarding.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^AllowAgentForwarding.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^Subsystem.*//g" /etc/ssh/sshd_config
-    wait
-    echo >> /etc/ssh/sshd_config
-    echo "IgnoreUserKnownHosts no" >> /etc/ssh/sshd_config
+    ### Every pass writes these anew, above an operator's Match block.
+    _SSHD_PWD=yes
     if [ -e "/root/.ssh.auth.keys.only.cnf" ]; then
-      echo "PasswordAuthentication no" >> /etc/ssh/sshd_config
-    else
-      echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config
+      _SSHD_PWD=no
     fi
-    echo "UseDNS no" >> /etc/ssh/sshd_config
-    echo "UsePAM no" >> /etc/ssh/sshd_config
-    echo "PrintMotd yes" >> /etc/ssh/sshd_config
-    echo "ClientAliveInterval 300" >> /etc/ssh/sshd_config
-    echo "ClientAliveCountMax 10000" >> /etc/ssh/sshd_config
-    echo "TCPKeepAlive yes" >> /etc/ssh/sshd_config
-    echo "PermitEmptyPasswords no" >> /etc/ssh/sshd_config
-    echo "KbdInteractiveAuthentication no" >> /etc/ssh/sshd_config
-    echo "MaxAuthTries 3" >> /etc/ssh/sshd_config
-    echo "LoginGraceTime 30" >> /etc/ssh/sshd_config
-    echo "MaxStartups 5:50:10" >> /etc/ssh/sshd_config
-    echo "X11Forwarding no" >> /etc/ssh/sshd_config
-    echo "AllowTcpForwarding local" >> /etc/ssh/sshd_config
-    echo "AllowAgentForwarding no" >> /etc/ssh/sshd_config
-    echo "Subsystem sftp /usr/lib/openssh/sftp-server -u 0002" >> /etc/ssh/sshd_config
+    _SSHD_STRIP="UseDNS|UsePAM|PrintMotd|^(ClientAliveCountMax|ClientAliveInterval"
+    _SSHD_STRIP+="|IgnoreUserKnownHosts|PasswordAuthentication|TCPKeepAlive"
+    _SSHD_STRIP+="|PermitEmptyPasswords|KbdInteractiveAuthentication|MaxAuthTries"
+    _SSHD_STRIP+="|LoginGraceTime|MaxStartups|X11Forwarding|AllowTcpForwarding"
+    _SSHD_STRIP+="|AllowAgentForwarding|Subsystem)"
+    _SSHD_GLOBAL="IgnoreUserKnownHosts no"$'\n'
+    _SSHD_GLOBAL+="PasswordAuthentication ${_SSHD_PWD}"$'\n'
+    _SSHD_GLOBAL+="UseDNS no"$'\n'
+    _SSHD_GLOBAL+="UsePAM no"$'\n'
+    _SSHD_GLOBAL+="PrintMotd yes"$'\n'
+    _SSHD_GLOBAL+="ClientAliveInterval 300"$'\n'
+    _SSHD_GLOBAL+="ClientAliveCountMax 10000"$'\n'
+    _SSHD_GLOBAL+="TCPKeepAlive yes"$'\n'
+    _SSHD_GLOBAL+="PermitEmptyPasswords no"$'\n'
+    _SSHD_GLOBAL+="KbdInteractiveAuthentication no"$'\n'
+    _SSHD_GLOBAL+="MaxAuthTries 3"$'\n'
+    _SSHD_GLOBAL+="LoginGraceTime 30"$'\n'
+    _SSHD_GLOBAL+="MaxStartups 5:50:10"$'\n'
+    _SSHD_GLOBAL+="X11Forwarding no"$'\n'
+    _SSHD_GLOBAL+="AllowTcpForwarding local"$'\n'
+    _SSHD_GLOBAL+="AllowAgentForwarding no"$'\n'
+    _SSHD_GLOBAL+="Subsystem sftp /usr/lib/openssh/sftp-server -u 0002"
+    _sshd_cnf_global "${_SSHD_STRIP}" "${_SSHD_GLOBAL}"
     sed -i "/^$/d" /etc/ssh/sshd_config
     wait
     _fix_root_locked_shadow
