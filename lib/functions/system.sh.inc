@@ -15155,6 +15155,10 @@ _sshd_armour() {
         mv -f /etc/ssh/ssh_host_*key* /var/backups/sshd/
         _msg "INFO: Generating new ssh_host_ed25519_key..."
         ssh-keygen -t ed25519 -N "" -q -f /etc/ssh/ssh_host_ed25519_key < /dev/null
+        if [ "${_MLT}" = "ssh-mldsa44-ed25519" ]; then
+          _msg "INFO: Generating new ssh_host_mldsa44_ed25519_key..."
+          "${_KEYGEN}" -t mldsa44-ed25519 -N "" -q -f "${_MLK}" < /dev/null
+        fi
         touch /etc/ssh/.ssh_host_ed25519_key.pid
       fi
       if [ ! -e "/etc/ssh/.ssh_host_rsa_key4096.pid" ]; then

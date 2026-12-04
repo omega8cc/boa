@@ -1085,6 +1085,68 @@ sub root_index {
   return \%ix;
 }
 
+# RFC 3492 punycode of one label (characters, not bytes).
+sub punycode {
+  my ($in) = @_;
+  my ($base, $tmin, $tmax, $skew, $damp) = (36, 1, 26, 38, 700);
+  my @cp = map { ord } split //, $in;
+  my $out = join '', map { chr } grep { $_ < 128 } @cp;
+  my $nb = length $out;
+  my $h = $nb;
+  $out .= '-' if $nb > 0;
+  my ($n, $delta, $bias) = (128, 0, 72);
+  while ($h < @cp) {
+    my $m;
+    for my $c (@cp) { $m = $c if $c >= $n && (!defined $m || $c < $m); }
+    $delta += ($m - $n) * ($h + 1);
+    $n = $m;
+    for my $c (@cp) {
+      $delta++ if $c < $n;
+      next if $c != $n;
+      my $q = $delta;
+      for (my $k = $base; ; $k += $base) {
+        my $t = $k <= $bias ? $tmin : $k >= $bias + $tmax ? $tmax : $k - $bias;
+        last if $q < $t;
+        my $d = $t + ($q - $t) % ($base - $t);
+        $out .= chr($d < 26 ? $d + 97 : $d + 22);
+        $q = int(($q - $t) / ($base - $t));
+      }
+      $out .= chr($q < 26 ? $q + 97 : $q + 22);
+      my $dl = $h == $nb ? int($delta / $damp) : int($delta / 2);
+      $dl += int($dl / ($h + 1));
+      my $k = 0;
+      while ($dl > int((($base - $tmin) * $tmax) / 2)) {
+        $dl = int($dl / ($base - $tmin));
+        $k += $base;
+      }
+      $bias = $k + int((($base - $tmin + 1) * $dl) / ($dl + $skew));
+      $delta = 0;
+      $h++;
+    }
+    $delta++;
+    $n++;
+  }
+  return $out;
+}
+
+# The list writes an international suffix in Unicode, and nginx takes and
+# compares a name as written, which for such a domain is its punycode
+# (xn--55qx5d.cn): an entry is read in both forms. undef for an entry that is
+# plain ASCII or not UTF-8.
+sub psl_ascii {
+  my ($r) = @_;
+  return undef if $r !~ /[^\x00-\x7f]/;
+  my $u = $r;
+  return undef if !utf8::decode($u);
+  my @l;
+  for my $l (split /\./, $u, -1) {
+    my $bang = $l =~ s/^!// ? '!' : '';
+    $l = 'xn--' . punycode($l) if $l =~ /[^\x00-\x7f]/;
+    push @l, $bang . $l;
+  }
+  return join '.', @l;
+}
+
 # A name under which anyone may hold a domain (a top-level domain, co.uk and
 # the like), by the public suffix list when the server has one.
 my %PSL;
@@ -1099,6 +1161,8 @@ sub public_suffix {
         next if $l =~ m{^\s*(//|$)};
         my ($r) = $l =~ /^\s*(\S+)/;
         $PSL{ lc $r } = 1;
+        my $a = psl_ascii($r);
+        $PSL{$a} = 1 if defined $a;
       }
       close $fh;
     }
