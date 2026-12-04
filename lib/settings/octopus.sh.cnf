@@ -1474,13 +1474,14 @@ _download_helpers_libs() {
 ### /root/.<user>.db-tls-ca.pem, the CA that
 ### signed it, and the certificate must name
 ### the host in _THIS_DB_HOST. Once it checks,
-### the sites' PHP 7.2 and later, the panel,
-### the backend and its dump tools reach the
-### server over TLS with that check, and a
+### the sites' PHP 7.2 and later, the backend
+### and its dump tools reach the server over
+### TLS with that check, and a
 ### server whose certificate does not check is
 ### refused instead of reached in plain text.
 ### When it does not check, the pass says so in
-### an ALRT line and changes nothing. Its key
+### an ALRT line, ends WITH ERRORS and changes
+### nothing. Its key
 ### exchange stays classical: MySQL offers no
 ### post-quantum one. Any other value, or a
 ### local database, takes it away again. Each
