@@ -84,8 +84,8 @@ _bsig_openssl() {
   _BSIG_MLDSA=NO
   for _c in ${_try}; do
     [[ -x "${_c}" ]] || continue
-    "${_c}" pkeyutl -help 2>&1 | grep -q -- '-rawin' || continue
-    if "${_c}" list -signature-algorithms 2>/dev/null | grep -qi 'ML-DSA-65'; then
+    "${_c}" pkeyutl -help < /dev/null 2>&1 | grep -q -- '-rawin' || continue
+    if "${_c}" list -signature-algorithms < /dev/null 2>/dev/null | grep -qi 'ML-DSA-65'; then
       _BSIG_OSSL="${_c}"
       _BSIG_MLDSA=YES
       return 0
@@ -93,8 +93,8 @@ _bsig_openssl() {
   done
   for _c in ${_try}; do
     [[ -x "${_c}" ]] || continue
-    "${_c}" pkeyutl -help 2>&1 | grep -q -- '-rawin' || continue
-    if "${_c}" list -public-key-algorithms 2>/dev/null | grep -qi 'ED25519'; then
+    "${_c}" pkeyutl -help < /dev/null 2>&1 | grep -q -- '-rawin' || continue
+    if "${_c}" list -public-key-algorithms < /dev/null 2>/dev/null | grep -qi 'ED25519'; then
       _BSIG_OSSL="${_c}"
       return 0
     fi
@@ -127,10 +127,10 @@ _bsig_sigs_ok() {
   local _m="$1" _kd="$2" _sets="$3" _s
   for _s in ${_sets}; do
     "${_BSIG_OSSL}" pkeyutl -verify -pubin -inkey "${_kd}/${_s}.ed25519.pem" \
-      -rawin -in "${_m}" -sigfile "${_m}.ed25519" > /dev/null 2>&1 || continue
+      -rawin -in "${_m}" -sigfile "${_m}.ed25519" < /dev/null > /dev/null 2>&1 || continue
     if [[ "${_BSIG_MLDSA}" == "YES" ]]; then
       "${_BSIG_OSSL}" pkeyutl -verify -pubin -inkey "${_kd}/${_s}.mldsa65.pem" \
-        -rawin -in "${_m}" -sigfile "${_m}.mldsa65" > /dev/null 2>&1 || continue
+        -rawin -in "${_m}" -sigfile "${_m}.mldsa65" < /dev/null > /dev/null 2>&1 || continue
     fi
     echo "${_s}"
     return 0
