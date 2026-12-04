@@ -256,7 +256,9 @@
       setting BOA writes, the _SSH_ARMOUR=YES lines among them, now goes
       just above the first Match line, the Match blocks stay as they are,
       and the file is replaced only once sshd reads the new copy without an
-      error. A file an older upgrade broke this way is mended.
+      error. A file an older upgrade broke this way is mended: below the
+      first Match line, a line goes only when sshd refuses it there and its
+      setting is one BOA writes for the whole server.
 
     * A mirror pick that gets an empty or broken answer from the mirror
       probe uses the default mirror, files.boa.io (for Devuan packages,
