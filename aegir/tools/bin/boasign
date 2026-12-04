@@ -354,7 +354,7 @@ _bs_artifacts() {
   _msg "artifacts: listing ${_BS_WEBROOT}/{dev,core,distro} on ${_BS_MASTER}"
   if [[ "${_BS_MASTER}" == local:* ]]; then
     ( cd "${_BS_WEBROOT}" && find -L dev core distro \( -path dev/.tmp -o -path dev/DEV \) -prune -o -type f -print 2>/dev/null \
-      | while IFS= read -r _p; do printf '%s %s\n' "$(stat -L -f '%z %m' "${_p}" 2>/dev/null || stat -L -c '%s %Y' "${_p}")" "${_p}"; done ) \
+      | while IFS= read -r _p; do printf '%s %s\n' "$(stat -L -c '%s %Y' "${_p}" 2>/dev/null || stat -L -f '%z %m' "${_p}")" "${_p}"; done ) \
       > "${_list}" || _die "listing of ${_BS_WEBROOT} failed"
   else
     ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && find -L dev core distro \\( -path dev/.tmp -o -path dev/DEV \\) -prune -o -type f -printf '%s %T@ %p\\n'" \
