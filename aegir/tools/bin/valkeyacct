@@ -46,9 +46,10 @@
 ### switch, a remote or clustered Valkey, one older than 9.1, sites' Valkey
 ### includes older than the logins (a barracuda pass brings them) unarms. The
 ### master's Provision that purges with the shared password (a full barracuda
-### pass brings the new one) holds back arming; an account's (its octopus pass
-### brings the new one) is only named, since the account owns its copy and an
-### old one fails only its own sites' cache purges. Only an account whose
+### pass brings the new one) holds back arming, and once armed is only named
+### (as aegir); an account's (its octopus pass brings the new one) is only
+### named, since the account owns its copy and an old one fails only its own
+### sites' cache purges. Status and the log name each. Only an account whose
 ### group is its own (no other user in it) gets the command-line login; its
 ### pools get theirs either way.
 ###
