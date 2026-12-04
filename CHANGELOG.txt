@@ -158,6 +158,13 @@
 
 @=> Important Fixes
 
+    * Control panel: the owner of a Grav site can now sign in to its
+      admin. The site's install and Reset login make a new admin password,
+      but the panel kept only the /admin address, so the password was
+      shown nowhere. The site page's "Log in to" link now shows it once,
+      for 24 hours after the task, to users allowed to reset the password;
+      it never goes to the task log or to any mail.
+
     * SSH: a server upgraded while BOA built OpenSSH 10.4p1 or 10.5p1
       offers a post-quantum host key again. Those releases made the ML-DSA
       host key under the type name ssh-mldsa44-ed25519@openssh.com, which
