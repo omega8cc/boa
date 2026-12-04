@@ -142,7 +142,11 @@
       a file only root reads and its command line from a file its group
       reads; the shared password becomes root's alone, and a site with no
       login of its own uses its database cache. Needs the server's own
-      Valkey 9.1 or newer; root's cron keeps it current each minute. Arming
+      Valkey 9.1 or newer (a cluster member's arms too); where it cannot,
+      status says the way out: a barracuda pass, which builds 9.1 and puts
+      a remote _VALKEY_LISTEN_MODE back to SOCKET, or first
+      _VALKEY_MAJOR_RELEASE=9 where _CUSTOM_CONFIG_VALKEY=YES kept an older
+      Valkey. Root's cron keeps it current each minute. Arming
       changes the shared password every account could read before (unless
       /root/.valkey.no.new.password.cnf is there); a Valkey that does not
       answer for a moment, or a BOA pass at work (one that started while the

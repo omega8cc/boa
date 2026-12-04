@@ -18,9 +18,10 @@
 ###   valkeyacct status           what is armed and who has which database
 ###
 ### Armed when /root/.barracuda.cnf sets _VALKEY_ACCT_LOGINS=YES, on a server
-### whose own Valkey 9.1 or newer serves its sites (not a remote one, not a
-### cluster member). Root's cron runs sync once a minute; while a barracuda
-### or octopus pass runs, the pool files wait for the next run after it.
+### whose own Valkey 9.1 or newer serves its sites (not a remote one; a
+### cluster member's is its own). Root's cron runs sync once a minute; while
+### a barracuda or octopus pass runs, the pool files wait for the next run
+### after it.
 ###
 ### What it keeps:
 ###   /root/.valkey.acct/logins        <account> <database> <password>, root's
@@ -43,7 +44,7 @@
 ### Arming changes the shared password (the default user's): every account
 ### could read the old one. A Valkey that does not answer for a while (a
 ### restart, a busy server, a barracuda or octopus pass) changes nothing; the
-### switch, a remote or clustered Valkey, one older than 9.1, sites' Valkey
+### switch, a remote Valkey, one older than 9.1, sites' Valkey
 ### includes older than the logins (a barracuda pass brings them) unarms. The
 ### master's Provision that purges with the shared password (a full barracuda
 ### pass brings the new one) holds back arming, and once armed is only named
@@ -269,21 +270,19 @@ _vka_prov_warn() {
 }
 
 # Why this server cannot arm, or nothing: its own Valkey 9.1 or newer, up,
-# answering the shared login, configured here, not a cluster member, its
-# sites' Valkey includes new enough to read the logins and, before it arms,
-# the master's Provision new enough to purge with its own login. Status 3
-# when the reason may pass by itself: no answer (a restart, a busy server, a
-# shared password changed ahead of the restart that loads it).
+# answering the shared login, configured here, its sites' Valkey includes new
+# enough to read the logins and, before it arms, the master's Provision new
+# enough to purge with its own login. A cluster member (/data/conf/clstr.cnf)
+# arms like any other: the file only changes the cache bins, its Valkey is the
+# local one. Status 3 when the reason may pass by itself: no answer (a
+# restart, a busy server, a shared password changed ahead of the restart that
+# loads it).
 _vka_cannot() {
   local _v _maj _min _mode _try _old
-  if [ -e "/data/conf/clstr.cnf" ] && [ "${VKA_TEST}" != "1" ]; then
-    echo "a cluster member"
-    return 0
-  fi
   _mode="$(_vka_cnf _VALKEY_LISTEN_MODE)"
   case "${_mode}" in
     ""|SOCKET|PORT|127.0.0.1) ;;
-    *) echo "Valkey is remote (_VALKEY_LISTEN_MODE=${_mode})"; return 0 ;;
+    *) echo "Valkey is remote (_VALKEY_LISTEN_MODE=${_mode}): a barracuda pass puts SOCKET back"; return 0 ;;
   esac
   _old="$(_vka_readers_old)"
   if [ -n "${_old}" ]; then
@@ -311,7 +310,12 @@ _vka_cannot() {
   _min="${_v#*.}"
   _min="${_min%%.*}"
   if [ "${_maj}" -lt 9 ] || { [ "${_maj}" -eq 9 ] && [ "${_min}" -lt 1 ]; }; then
-    echo "Valkey ${_v} has no per-database rule (9.1 or newer has)"
+    if [ "$(_vka_cnf _CUSTOM_CONFIG_VALKEY)" = "YES" ] \
+      && [ "$(_vka_cnf _VALKEY_MAJOR_RELEASE)" != "9" ]; then
+      echo "Valkey ${_v} has no per-database rule (9.1 or newer has): set _VALKEY_MAJOR_RELEASE=9, then a barracuda pass builds it"
+    else
+      echo "Valkey ${_v} has no per-database rule (9.1 or newer has): a barracuda pass builds it"
+    fi
   fi
   return 0
 }
