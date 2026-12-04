@@ -37,7 +37,9 @@ _find_fast_devuan_mirror() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         export _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && export _USE_MIR="https://mirrors.dotsrc.org/devuan/merged"
+        ### Anything but a mirror URL (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^https?://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$ ]] || export _USE_MIR="https://mirrors.dotsrc.org/devuan/merged"
       else
         export _USE_MIR="https://mirrors.dotsrc.org/devuan/merged"
       fi

@@ -258,6 +258,12 @@
       and the file is replaced only once sshd reads the new copy without an
       error. A file an older upgrade broke this way is mended.
 
+    * A mirror pick that gets an empty or broken answer from the mirror
+      probe uses the default mirror, files.boa.io (for Devuan packages,
+      mirrors.dotsrc.org), as it already did when the probe itself was
+      broken. An older probe could answer nothing, and the tool then
+      fetched from addresses with no host name in them.
+
     * xtrim: a shrink no longer leaves the account's old control panel
       unstyled. Its files/ and private/ folders, links into the account's
       store that the shrink removes, become real folders in the panel's own
