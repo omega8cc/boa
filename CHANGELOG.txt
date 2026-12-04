@@ -249,6 +249,13 @@
 
 @=> Important Fixes
 
+    * The nightly sweep of freed user numbers no longer waits for good on
+      a number an account took back for one of its own logins: the number
+      leaves the list, with a line in the night's report. A listed number
+      another user has (a package's service user, say) stays listed and is
+      named in an ALERT the first night, then in a plain line on the nights
+      after. Before, both waited on the list without a word.
+
     * ngxstore, armed: the store keeps the forms BOA's own writers use in
       an account's nginx files (Let's Encrypt's certificate links, basic
       auth, a move's proxies) and copies a file an operator writes by hand

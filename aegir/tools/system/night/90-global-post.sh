@@ -1752,9 +1752,12 @@ _dbctl_report() {
 # folder. Every check of a control folder trusts root, none trusts nobody. A
 # number a user has, or a process or thread runs as (real, effective, saved
 # or file system uid), waits for a later night, and the program checks
-# again that it still names nobody. Directories and regular files are
-# handed over through a handle opened without following a link, any other
-# entry (a link, a FIFO, a socket) through a path-only one, each only while
+# again that it still names nobody. A number an account's identity has
+# again (the account took its own back) leaves the list first, and one any
+# other user has is said, in an ALERT the first night (_acct_unswept_held).
+# Directories and regular files are handed over through a handle opened
+# without following a link, any other entry (a link, a FIFO, a socket)
+# through a path-only one, each only while
 # the handle shows what lstat saw. A number leaves the list only when every
 # place was walked whole within two hours, nothing it owned was found gone
 # or left unchanged, no process runs as it, and it was not freed again
@@ -1985,6 +1988,88 @@ _acct_unswept_walk() {
   fi
   return 0
 }
+# Who has the listed number $1 again. Status 0 and "<name> <oN>" when an
+# identity of account oN has it (oN, or a name _acct_walk_uids counts as
+# oN's, oN's home in /data/disk) and no record names it: the account took
+# its own number back (_acct_pick_uid gives a listed number to no other
+# account), and what the removed identity left is the account's own again.
+# Status 1 and "<name>" when any other user has it (a package's system
+# user, made by its own install script): what is left is that user's, and
+# the number stays listed so that it is swept before an account takes it,
+# once that user is gone. Status 2, and nothing, while a record still
+# names it (the writers record a number before deluser frees it), when no
+# user has it, or when passwd or a record cannot be read.
+_acct_unswept_holder() {
+  local _u="${1}" _d=/data/conf/acct-uids _e _n _a _f _c _x _t
+  _e=$(getent passwd "${_u}" 2> /dev/null) || return 2
+  _n="${_e%%:*}"
+  [ -n "${_n}" ] || return 2
+  for _f in "${_d}"/*.gone "${_d}/.purged"; do
+    [ -e "${_f}" ] || continue
+    _c=$(cat -- "${_f}") || return 2
+    while read -r _x _t; do
+      [ "${_x}" = "${_u}" ] && return 2
+    done <<< "${_c}"
+  done
+  _a="${_n%%.*}"
+  if [[ "${_a}" =~ ^[a-z0-9-]+$ ]] \
+    && [[ "${_n}" =~ ^${_a}(\.[a-z0-9]+(-dev)?|\.[0-9]+\.web)?$ ]]; then
+    _e=$(getent passwd "${_a}" 2> /dev/null) || _e=""
+    _e="${_e#*:*:*:*:*:}"
+    if [ "${_e%%:*}" = "/data/disk/${_a}" ]; then
+      echo "${_n} ${_a}"
+      return 0
+    fi
+  fi
+  echo "${_n}"
+  return 1
+}
+# Before the walk, under the list's lock: a listed number an account's own
+# identity has again leaves the list; one another user has stays, said in
+# an ALERT the first night (its number then kept in .unswept.held) and on a
+# plain line on the nights after. A number freed again meanwhile is in its
+# record first, so it stays.
+_acct_unswept_held() {
+  local IFS=$' \t\n'
+  local _d=/data/conf/acct-uids _j _v _s _b _k _m _u _h
+  _j="${_d}/.unswept"
+  [ -f "${_j}" ] && [ ! -L "${_j}" ] || return 0
+  ( flock -w 60 9 || exit 1
+    _v=$(cat -- "${_j}") || exit 1
+    _s=$(cat -- "${_d}/.unswept.held" 2> /dev/null)
+    _b=""
+    _k=""
+    _m=""
+    while IFS= read -r _u; do
+      [[ "${_u}" =~ ^[1-9][0-9]*$ ]] || continue
+      _h=$(_acct_unswept_holder "${_u}")
+      case "$?" in
+        0)
+          _b="${_b}${_u}"$'\n'
+          _m="${_m}acct-unswept: number ${_u} leaves the list: ${_h% *}, an identity of ${_h##* }, has it again"$'\n'
+          ;;
+        1)
+          _k="${_k}${_u}"$'\n'
+          if grep -qx -- "${_u}" <<< "${_s}"; then
+            _m="${_m}acct-unswept: number ${_u} waits on the list: ${_h} has it, no account's identity"$'\n'
+          else
+            _m="${_m}acct-unswept: ALERT number ${_u} waits on the list: ${_h} has it, no account's identity, and holds what the freed identity left"$'\n'
+          fi
+          ;;
+      esac
+    done <<< "${_v}"
+    if [ -n "${_b}" ]; then
+      _acct_gone_write "${_j}" "$(printf '%s\n' "${_v}" | grep -vxF -f <(printf '%s' "${_b}"))" || exit 1
+    fi
+    if [ "${_k%$'\n'}" != "${_s}" ]; then
+      _acct_gone_write "${_d}/.unswept.held" "${_k%$'\n'}"
+    fi
+    printf '%s' "${_m}"
+    exit 0
+  ) 9> "${_d}/.unswept.lock" \
+    || echo "acct-unswept: ALERT the list could not be read or written, numbers users have again kept listed"
+  return 0
+}
 _acct_unswept_sweep() {
   local IFS=$' \t\n'
   local _d=/data/conf/acct-uids _j _v _u _f _a _t _nb _ng _p _rel _rc _b
@@ -2005,6 +2090,7 @@ _acct_unswept_sweep() {
     echo "acct-unswept: the list is locked, nothing swept"
     return 0
   fi
+  _acct_unswept_held
   if [ -f "${_j}" ]; then
     _v=$(cat -- "${_j}") || return 0
   else
