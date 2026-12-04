@@ -43,8 +43,10 @@
 ### Arming changes the shared password (the default user's): every account
 ### could read the old one. A Valkey that does not answer for a while (a
 ### restart, a busy server, a barracuda or octopus pass) changes nothing; the
-### switch, a remote or clustered Valkey, one older than 9.1, or sites' Valkey
-### includes older than the logins (a barracuda pass brings them) unarms. Only an
+### switch, a remote or clustered Valkey, one older than 9.1, sites' Valkey
+### includes older than the logins (a barracuda pass brings them), or an
+### account's Provision that purges with the shared password (its octopus
+### pass brings the new one, the master's a full barracuda pass) unarms. Only an
 ### account whose group is its own (no other user in it) gets the command-line
 ### login; its pools get theirs either way.
 ###
@@ -162,6 +164,25 @@ _vka_cli() {
   fi
 }
 
+# The accounts: the master (aegir) where it is there, and each Octopus
+# account with its cnf and its user. One with no group of its own still gets
+# its pools' login; _vka_group_own decides its command line's.
+_vka_accounts() {
+  local _d _a
+  if [ -d "${_VKA_MASTER}" ] && getent group aegir > /dev/null 2>&1; then
+    echo "aegir"
+  fi
+  for _d in "${_VKA_DISK}"/*; do
+    [ -d "${_d}" ] && [ ! -L "${_d}" ] || continue
+    _a="${_d##*/}"
+    [[ "${_a}" =~ ${_VKA_NAME_RE} ]] || continue
+    [ "${_a}" = "aegir" ] && continue
+    [ -e "/root/.${_a}.octopus.cnf" ] || [ "${VKA_TEST}" = "1" ] || continue
+    getent passwd "${_a}" > /dev/null 2>&1 || continue
+    echo "${_a}"
+  done
+}
+
 # The first of the Valkey includes a barracuda pass deploys that reads no
 # account login, or nothing. Only a pass brings new ones, and the tool comes
 # by itself first: armed on the old ones, every site would lose its cache,
@@ -179,9 +200,32 @@ _vka_readers_old() {
   return 0
 }
 
+# The first account (aegir for the master) whose Provision purges a site's
+# cache with the shared password, or nothing. Armed, that password is root's
+# alone, so such a purge fails and a restored or moved site keeps its old
+# cache. The account's Octopus pass brings the Provision that takes its own
+# login, the master's a full barracuda pass; an account with no Provision
+# purges nothing.
+_vka_provision_old() {
+  local _a _f
+  for _a in $(_vka_accounts); do
+    if [ "${_a}" = "aegir" ]; then
+      _f="${_VKA_MASTER}/.drush/sys/provision/platform/provision_drupal.drush.inc"
+    else
+      _f="${_VKA_DISK}/${_a}/.drush/sys/provision/platform/provision_drupal.drush.inc"
+    fi
+    [ -e "${_f}" ] || continue
+    grep -qF '/data/conf/valkey/acct/armed' "${_f}" 2> /dev/null && continue
+    echo "${_a}"
+    return 0
+  done
+  return 0
+}
+
 # Why this server cannot arm, or nothing: its own Valkey 9.1 or newer, up,
 # answering the shared login, configured here, not a cluster member, its
-# sites' Valkey includes new enough to read the logins. Status 3
+# sites' Valkey includes new enough to read the logins and every account's
+# Provision new enough to purge with its own. Status 3
 # when the reason may pass by itself: no answer (a restart, a busy server, a
 # shared password changed ahead of the restart that loads it).
 _vka_cannot() {
@@ -198,6 +242,14 @@ _vka_cannot() {
   _old="$(_vka_readers_old)"
   if [ -n "${_old}" ]; then
     echo "${_VKA_GLOBAL}/${_old} reads no account login: a barracuda pass brings the new one"
+    return 0
+  fi
+  _old="$(_vka_provision_old)"
+  if [ "${_old}" = "aegir" ]; then
+    echo "the master's Provision purges with the shared password: a full barracuda pass brings the new one"
+    return 0
+  elif [ -n "${_old}" ]; then
+    echo "${_old}'s Provision purges with the shared password: its octopus pass brings the new one"
     return 0
   fi
   [ -s "${_VKA_VCONF}" ] || { echo "no ${_VKA_VCONF}"; return 0; }
@@ -217,25 +269,6 @@ _vka_cannot() {
     echo "Valkey ${_v} has no per-database rule (9.1 or newer has)"
   fi
   return 0
-}
-
-# The accounts: the master (aegir) where it is there, and each Octopus
-# account with its cnf and its user. One with no group of its own still gets
-# its pools' login; _vka_group_own decides its command line's.
-_vka_accounts() {
-  local _d _a
-  if [ -d "${_VKA_MASTER}" ] && getent group aegir > /dev/null 2>&1; then
-    echo "aegir"
-  fi
-  for _d in "${_VKA_DISK}"/*; do
-    [ -d "${_d}" ] && [ ! -L "${_d}" ] || continue
-    _a="${_d##*/}"
-    [[ "${_a}" =~ ${_VKA_NAME_RE} ]] || continue
-    [ "${_a}" = "aegir" ] && continue
-    [ -e "/root/.${_a}.octopus.cnf" ] || [ "${VKA_TEST}" = "1" ] || continue
-    getent passwd "${_a}" > /dev/null 2>&1 || continue
-    echo "${_a}"
-  done
 }
 
 # Whether the group named after account $1 is its own, as Octopus judges a
