@@ -861,6 +861,18 @@ _if_install_ffmpeg() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_install_ffmpeg"
   fi
+  # FFmpeg comes from the distribution's own main repository. The deb-multimedia
+  # source written here before could never get its keyring from itself, so apt
+  # reported it unsigned on every update and installed nothing from it. Remove
+  # such a list, known by its first line, unless that keyring is installed.
+  local _ffmpegList="/etc/apt/sources.list.d/ffmpeg.list"
+  if [ -e "${_ffmpegList}" ] \
+    && [ "$(head -n 1 "${_ffmpegList}")" = "## deb-multimedia APT Repository for FFmpeg" ] \
+    && ! _pkg_installed deb-multimedia-keyring; then
+    rm -f "${_ffmpegList}"
+    _msg "INFO: Unsigned deb-multimedia source removed"
+    _apt_clean_update
+  fi
   if [[ "${_XTRAS_LIST}" =~ "FMG" ]]; then
     if [ ! -x "/usr/bin/ffmpeg" ]; then
       echo " "
@@ -868,29 +880,6 @@ _if_install_ffmpeg() {
         true
         _msg "INFO: Installing FFmpeg..."
         cd /var/opt
-        echo "## deb-multimedia APT Repository for FFmpeg" > /etc/apt/sources.list.d/ffmpeg.list
-        if [ "${_OS_CODE}" = "bookworm" ] \
-          || [ "${_OS_CODE}" = "bullseye" ] \
-          || [ "${_OS_CODE}" = "buster" ] \
-          || [ "${_OS_CODE}" = "stretch" ] \
-          || [ "${_OS_CODE}" = "jessie" ]; then
-          echo "deb http://www.deb-multimedia.org ${_OS_CODE} main non-free" >> /etc/apt/sources.list.d/ffmpeg.list
-          echo "deb http://www.deb-multimedia.org ${_OS_CODE}-backports main" >> /etc/apt/sources.list.d/ffmpeg.list
-        elif [ "${_OS_CODE}" = "excalibur" ]; then
-          echo "deb http://www.deb-multimedia.org trixie main non-free" >> /etc/apt/sources.list.d/ffmpeg.list
-          echo "deb http://www.deb-multimedia.org trixie-backports main" >> /etc/apt/sources.list.d/ffmpeg.list
-        elif [ "${_OS_CODE}" = "daedalus" ]; then
-          echo "deb http://www.deb-multimedia.org bookworm main non-free" >> /etc/apt/sources.list.d/ffmpeg.list
-          echo "deb http://www.deb-multimedia.org bookworm-backports main" >> /etc/apt/sources.list.d/ffmpeg.list
-        elif [ "${_OS_CODE}" = "chimaera" ]; then
-          echo "deb http://www.deb-multimedia.org bullseye main non-free" >> /etc/apt/sources.list.d/ffmpeg.list
-          echo "deb http://www.deb-multimedia.org bullseye-backports main" >> /etc/apt/sources.list.d/ffmpeg.list
-        elif [ "${_OS_CODE}" = "beowulf" ]; then
-          echo "deb http://www.deb-multimedia.org buster main non-free" >> /etc/apt/sources.list.d/ffmpeg.list
-          echo "deb http://www.deb-multimedia.org buster-backports main" >> /etc/apt/sources.list.d/ffmpeg.list
-        fi
-        _apt_clean_update
-        _mrun "apt-get install deb-multimedia-keyring ${_aptYesUnth}"
         _apt_clean_update
         for _PKG in ffmpeg; do
           if ! _pkg_installed "${_PKG}"; then

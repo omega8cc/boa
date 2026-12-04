@@ -398,23 +398,28 @@ _hold_services() {
   local _current_load="$1"
   local _threshold="$2"
   local _load_period="$3"
+  # On a finalized proxy (xtrim's /root/.proxy.cnf) the load is the box's own
+  # work, never the relayed traffic or the one PHP-FPM its control panels
+  # keep. Stopping nginx takes every name still pointing at the box down,
+  # stopping PHP-FPM takes the panels down, which outside monitoring reports
+  # as downtime, and neither relieves the load. Nothing is paused there: the
+  # latch set before this call still stands the heavy jobs and the heals
+  # down, and no alert is sent for an action not taken (it would spend the
+  # cooldown a real alert needs).
+  if [ -e "/root/.proxy.cnf" ]; then
+    echo "$(date) System Load ${_current_load}% (${_load_period}) - Nothing paused: finalized proxy" >> ${_pthOml}
+    echo "Action Taken: nothing paused on a finalized proxy."
+    return 0
+  fi
   touch /run/boa_second_auto_healing.pid
   sleep 3
-  # On a finalized proxy (xtrim's /root/.proxy.cnf) nginx is the relay, all
-  # the box still serves, and the load there is the box's own work, never the
-  # relayed traffic: stopping nginx relieves nothing and takes every name
-  # still pointing at the box down. Only PHP-FPM is paused there.
-  #
-  # Elsewhere the pause ends when the nginx watchdog starts nginx again. With
-  # a configuration nginx -t rejects that start fails and every site would
-  # stay down after the pause, so the running nginx keeps serving and only
-  # PHP-FPM is paused. Tested the way a start loads it: configtest syncs the
-  # store's copies first.
+  # The pause ends when the nginx watchdog starts nginx again. With a
+  # configuration nginx -t rejects that start fails and every site would stay
+  # down after the pause, so the running nginx keeps serving and only PHP-FPM
+  # is paused. Tested the way a start loads it: configtest syncs the store's
+  # copies first.
   local _ngx_keep="" _ngx_subj="" _ngx_out
-  if [ -e "/root/.proxy.cnf" ]; then
-    _ngx_keep="finalized proxy"
-    _ngx_subj="Nginx kept: finalized proxy"
-  elif [ -n "$(pgrep -x nginx)" ] && ! _ngx_out=$(service nginx configtest 2>&1); then
+  if [ -n "$(pgrep -x nginx)" ] && ! _ngx_out=$(service nginx configtest 2>&1); then
     _ngx_out=$(printf '%s\n' "${_ngx_out}" | grep -m1 -E '\[(emerg|alert|crit)\]' | cut -c1-300)
     _ngx_keep="nginx -t fails (${_ngx_out:-no reason given})"
     _ngx_subj="Nginx kept as nginx -t fails"

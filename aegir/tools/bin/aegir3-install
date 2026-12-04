@@ -246,7 +246,7 @@ EOF
   if [[ -n "${_phpv}" ]]; then
     update-alternatives --set php /usr/bin/php"${_phpv}" >>"${_LOG}" 2>&1 || true
     if ! _have composer; then
-      curl -fsS https://getcomposer.org/download/latest-stable/composer.phar \
+      curl --compressed -fsS https://getcomposer.org/download/latest-stable/composer.phar \
         -o /usr/local/bin/composer >>"${_LOG}" 2>&1 \
         && chmod +x /usr/local/bin/composer \
         || _alrt "composer phar download failed - D8+ platform verifies will log errors"

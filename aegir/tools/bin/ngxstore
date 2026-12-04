@@ -24,6 +24,23 @@
 ###
 ### Armed when /root/.barracuda.cnf sets _NGINX_ACCT_STORE=YES.
 ###
+### A file BOA writes is kept only in the forms BOA's own writers use (the
+### vhosts, Let's Encrypt's certificate links, basic auth, a move's proxies).
+### A file an operator writes by hand (post.d's fpm_include*,
+### nginx_force_include* and nginx_vhost_include*, a vhost named *--CDN, and
+### what they include from the account's own tree) is kept as written, but
+### for a line that makes root's nginx open, write or run a file and a line
+### that reaches another account.
+###
+### A server name is left out of the store's copy where the server's own
+### config names it, where another account's copies held it first or a
+### wildcard of theirs reaches it, where it is a regular expression or ends
+### in a wildcard, and where it is a wildcard over a public suffix (*.co.uk):
+### nginx gives a name to the first block it loads and prefers an exact name
+### to a wildcard, so any of these could take over a site that is not the
+### account's. A name left out comes back once it is free. The report and
+### the mail name each one.
+###
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 export SHELL=/bin/bash
 # the test switches never reach a run that sudo started
@@ -51,6 +68,7 @@ my %O = (
   sslpriv  => '/etc/ssl/private',
   dataconf => '/data/conf',
   maxsz    => 4194304,
+  psl      => '/usr/share/publicsuffix/public_suffix_list.dat',
   test_owner => '',
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
@@ -211,17 +229,32 @@ sub ngx_emit {
 ### -------- where an account path leads, and what kind of file it may be --------
 
 my %SRV_OK = map { $_ => 1 } qw(absolute_redirect access_log add_header alias allow
-  auth_basic charset default_type deny error_page etag expires fastcgi_cache
-  fastcgi_cache_bypass fastcgi_cache_key fastcgi_cache_lock fastcgi_cache_lock_timeout
-  fastcgi_cache_methods fastcgi_cache_min_uses fastcgi_cache_use_stale fastcgi_cache_valid
-  fastcgi_ignore_headers fastcgi_index fastcgi_intercept_errors fastcgi_no_cache
-  fastcgi_param fastcgi_pass fastcgi_pass_header fastcgi_split_path_info flv
-  gzip_http_version http2 http3 http3_hq if if_modified_since include index internal
-  limit_conn limit_conn_status limit_req limit_req_status listen location log_not_found
-  mp4 mp4_buffer_size mp4_max_buffer_size open_file_cache return rewrite root
-  send_timeout server_name set ssi ssi_silent_errors ssl_certificate ssl_certificate_key
-  ssl_conf_command ssl_dhparam try_files types);
+  auth_basic auth_basic_user_file charset default_type deny error_page etag expires
+  fastcgi_cache fastcgi_cache_bypass fastcgi_cache_key fastcgi_cache_lock
+  fastcgi_cache_lock_timeout fastcgi_cache_methods fastcgi_cache_min_uses
+  fastcgi_cache_use_stale fastcgi_cache_valid fastcgi_ignore_headers fastcgi_index
+  fastcgi_intercept_errors fastcgi_no_cache fastcgi_param fastcgi_pass fastcgi_pass_header
+  fastcgi_split_path_info flv gzip_http_version gzip_vary http2 http3 http3_hq if
+  if_modified_since include index internal limit_conn limit_conn_status limit_req
+  limit_req_status listen location log_not_found mp4 mp4_buffer_size mp4_max_buffer_size
+  open_file_cache proxy_buffering proxy_connect_timeout proxy_http_version proxy_pass
+  proxy_pass_header proxy_read_timeout proxy_redirect proxy_send_timeout proxy_set_header
+  recursive_error_pages return rewrite root send_timeout server_name set ssi
+  ssi_silent_errors ssl_certificate ssl_certificate_key ssl_conf_command ssl_dhparam
+  ssl_trusted_certificate try_files types);
 my %SRV_BLOCK = map { $_ => 1 } qw(location if types);
+
+# A file an operator writes by hand, which BOA never writes, is copied as
+# written except for a line that makes root's nginx open, write or run a file
+# and a line that reaches another account. These TLS directives read no file.
+my %SSL_PLAIN = map { $_ => 1 } qw(ssl_protocols ssl_ciphers ssl_prefer_server_ciphers
+  ssl_session_cache ssl_session_timeout ssl_session_tickets ssl_buffer_size ssl_early_data
+  ssl_ecdh_curve ssl_reject_handshake ssl_stapling ssl_stapling_verify ssl_verify_depth
+  proxy_ssl_server_name proxy_ssl_name proxy_ssl_protocols proxy_ssl_ciphers
+  proxy_ssl_session_reuse proxy_ssl_verify proxy_ssl_verify_depth);
+# root's own files a relative include names (nginx's prefix folder)
+my %NGX_OWN_INC = map { $_ => 1 } qw(fastcgi_params fastcgi.conf mime.types proxy_params
+  scgi_params uwsgi_params);
 
 # The kind of the file at an account-relative path (a glob only in the last
 # part, and only after the fixed start of a name BOA writes there), or undef.
@@ -239,6 +272,39 @@ sub rel_kind {
   return 'cert' if $rel =~ m{^tools/le/certs/[^/*?\[\]]+/[^/*?\[\]]+$};
   return 'cert' if $rel =~ m{^config/server_master/ssl\.d/[^/*?\[\]]+/[^/*?\[\]]+$};
   return undef;
+}
+
+# An account-relative path with no dot part, no empty part and a glob only in
+# its last part (none at all when $noglob).
+sub rel_sane {
+  my ($rel, $noglob) = @_;
+  return 0 if $rel eq '' || $rel =~ m{^/} || $rel =~ m{//} || $rel =~ m{/$};
+  return 0 if $rel =~ m{(^|/)\.{1,2}(/|$)} || $rel =~ m{[*?\[\]].*/};
+  return 0 if $noglob && $rel =~ m{[*?\[\]]};
+  return 0 if $rel =~ /[\x00-\x1f]/;
+  return 1;
+}
+
+# The files an operator writes by hand and BOA never writes: post.d's
+# includes, a vhost named *--CDN, and the files they include from the
+# account's own tree. Copied as written but for root's files and other
+# accounts (judge_manual).
+sub manual_rel {
+  my ($rel, $kind) = @_;
+  return 1 if $kind eq 'msrv' || $kind eq 'mcert';
+  return 1 if $kind eq 'srv' && $rel =~ m{^config/server_master/nginx/post\.d/(fpm_include|nginx_force_include|nginx_vhost_include)[^/]*$};
+  return 1 if $kind eq 'vhost' && $rel =~ m{^config/server_master/nginx/vhost\.d/[^/]+--CDN$};
+  return 0;
+}
+
+# Which links a file of this kind may be read through: 'cert' for BOA's
+# certificate places (Let's Encrypt's own layout), 'own' for a hand-written
+# file (any link that stays in the account's tree), '' for none.
+sub follow_mode {
+  my ($kind, $rel) = @_;
+  return 'cert' if $kind eq 'cert';
+  return 'own' if manual_rel($rel, $kind);
+  return '';
 }
 
 # A file (or a folder) nginx may read straight: every part root's, no group or
@@ -282,17 +348,27 @@ sub glob_re {
 ### -------- the judge --------
 
 our ($A, $REL, @WHY, @REFS);
+# set while a hand-written file is judged (manual_rel)
+our $MANUAL = 0;
 
 sub why { push @WHY, sprintf('line %d: %s', $_[0]{line}, $_[1]); }
 
 # An include or certificate path in an account's file: the account's own path
-# of the right kind (recorded, so it is copied too), else a reason.
+# of the right kind (recorded, so it is copied too), else a reason. In a
+# hand-written file a path of the account's own tree that is no place BOA
+# keeps files is recorded as $mkind ('msrv' or 'mcert'), judged the same way.
 sub acct_ref {
   my ($n, $path, @kinds) = @_;
   my $base = "$O{disk}/$A/";
   if (index($path, $base) != 0) { why($n, "\"$path\" is not this account's own path"); return 0; }
   my $rel = substr($path, length $base);
   my $k = rel_kind($rel);
+  if ($MANUAL && !defined $k && $kinds[0] =~ /^(srv|cert)$/) {
+    my $mk = $kinds[0] eq 'srv' ? 'msrv' : 'mcert';
+    if (rel_sane($rel, $mk eq 'mcert')) { push @REFS, [$rel, $mk]; return 1; }
+    why($n, "\"$path\" is no plain path of this account's own tree");
+    return 0;
+  }
   if (!defined $k || !grep { $_ eq $k } @kinds) {
     why($n, "\"$path\" is not a place BOA keeps " . join(' or ', @kinds) . ' files');
     return 0;
@@ -301,12 +377,71 @@ sub acct_ref {
   return 1;
 }
 
+# A proxy target: an IP address of another server, never this one's loopback,
+# a private or link-local network or a socket (the move proxies' form; a
+# hand-written file may add a port and a path).
+sub proxy_target_ok {
+  my ($u) = @_;
+  return 0 if $u =~ /\$/;
+  my ($host, $rest);
+  if ($u =~ m{^https?://(\d{1,3}(?:\.\d{1,3}){3})((?::\d{1,5})?(?:/\S*)?)$}) {
+    ($host, $rest) = ($1, $2);
+    my @o = split /\./, $host;
+    return 0 if grep { $_ > 255 || /^0\d/ } @o;
+    return 0 if $o[0] == 0 || $o[0] == 10 || $o[0] == 127 || $o[0] >= 224
+      || ($o[0] == 169 && $o[1] == 254) || ($o[0] == 172 && $o[1] >= 16 && $o[1] <= 31)
+      || ($o[0] == 192 && $o[1] == 168) || ($o[0] == 100 && $o[1] >= 64 && $o[1] <= 127);
+  } elsif ($u =~ m{^https?://\[([0-9A-Fa-f:]+)\]((?::\d{1,5})?(?:/\S*)?)$}) {
+    ($host, $rest) = (lc $1, $2);
+    return 0 if $host =~ /^(::|::1|::ffff:.*|fe[89ab][0-9a-f]?:.*|f[cd][0-9a-f]{0,2}:.*|ff.*)$/;
+    return 0 if $host =~ /^(0+:){7}0*1?$/;
+  } else {
+    return 0;
+  }
+  return 0 if $rest ne '' && !$MANUAL;
+  return 0 if $rest =~ m{(^|/)\.\.?(/|$)};
+  return 1;
+}
+
+# A root or alias in a hand-written file: anything but another account's
+# tree, the master's, root's home, the backups, or a folder above any of them.
+sub path_reaches_other {
+  my ($p) = @_;
+  (my $q = $p) =~ s{/+$}{};
+  return 1 if $q eq '';
+  for my $r ($O{disk}, '/home', '/var/aegir', '/root', '/var/backups') {
+    return 1 if index("$r/", "$q/") == 0;
+    next unless index($q, "$r/") == 0;
+    my ($who) = substr($q, length($r) + 1) =~ m{^([^/]+)};
+    next if $r eq $O{disk} && $who eq $A;
+    next if $r eq '/home' && $who =~ /^\Q$A\E(\.[^\/]+)?$/;
+    return 1;
+  }
+  return 0;
+}
+
+# A directive of a hand-written file that makes root's nginx read, write or
+# run a file, or reaches a service another account shares: its reason, else
+# undef (the rest are judged in judge_srv_node).
+sub manual_refusal {
+  my ($d) = @_;
+  return "\"$d\" makes root's nginx load code or data from a file"
+    if $d =~ /^(perl|js_|njs|lua|xslt|geoip|acme_|otel|zone_sync|load_module$|env$|ssl_engine$)/
+      || $d =~ /_by_lua/;
+  return "\"$d\" makes root's nginx make or write a folder" if $d =~ /_(temp|cache)_path$/;
+  return "\"$d\" makes root's nginx read a file"
+    if ($d =~ /(^|_)ssl_/ || $d eq 'quic_host_key') && !$SSL_PLAIN{$d}
+      && $d !~ /^ssl_(certificate|certificate_key|trusted_certificate|dhparam|conf_command)$/;
+  return "\"$d\" reaches a service every account shares" if $d =~ /^(uwsgi|scgi|grpc|memcached)_pass$/;
+  return undef;
+}
+
 sub judge_srv_node {
   my ($n) = @_;
   my $d = $n->{name};
   my @a = @{ $n->{args} };
   if ($n->{block}) {
-    if (!$SRV_BLOCK{$d}) { why($n, "a \"$d\" block"); return; }
+    if (!$SRV_BLOCK{$d} && !$MANUAL) { why($n, "a \"$d\" block"); return; }
     if ($d eq 'types') {
       for my $c (@{ $n->{block} }) {
         why($c, 'a block inside types') if $c->{block};
@@ -316,25 +451,58 @@ sub judge_srv_node {
     judge_srv_list($n->{block});
     return;
   }
-  if (!$SRV_OK{$d}) { why($n, "the directive \"$d\""); return; }
-  if ($d eq 'access_log' || $d eq 'auth_basic') {
-    why($n, "\"$d\" other than off") unless @a == 1 && $a[0] eq 'off';
+  if ($MANUAL) {
+    my $r = manual_refusal($d);
+    if (defined $r) { why($n, $r); return; }
+  } elsif (!$SRV_OK{$d}) { why($n, "the directive \"$d\""); return; }
+  if ($d eq 'access_log' || $d eq 'error_log') {
+    # syslog opens no file; a hand-written file may log there
+    why($n, "\"$d\" other than off")
+      unless ($d eq 'access_log' && @a == 1 && $a[0] eq 'off') || ($MANUAL && @a && $a[0] =~ /^syslog:/);
+  } elsif ($d eq 'auth_basic') {
+    why($n, 'auth_basic with more than one realm') unless @a == 1;
+  } elsif ($d eq 'auth_basic_user_file') {
+    # the workers read it at each request; pinned to the account's own
+    # passwords.d (its own tree in a hand-written file) or nothing at all
+    my $p = $a[0] // '';
+    my $ok = @a == 1 && $p !~ /\$/ && $p !~ m{(^|/)\.\.?(/|$)} && ($p eq '/dev/null'
+      || $p =~ m{^\Q$O{disk}/$A\E/config/server_master/nginx/passwords\.d/[^/]+$}
+      || ($MANUAL && index($p, "$O{disk}/$A/") == 0 && rel_sane(substr($p, length("$O{disk}/$A/")), 1)));
+    why($n, "a password file not in this account's own passwords.d") unless $ok;
   } elsif ($d eq 'include') {
     if (@a != 1) { why($n, 'include with more than one path'); return; }
     my $p = $a[0];
-    return if $p eq 'fastcgi_params';
+    return if $p eq 'fastcgi_params' || ($MANUAL && $NGX_OWN_INC{$p});
     if ($p =~ m{^\Q$O{dataconf}\E/[^/]+$}) {
       why($n, "\"$p\" is not root's alone") unless root_chain_ok($O{dataconf});
       return;
     }
     acct_ref($n, $p, 'srv');
-  } elsif ($d eq 'ssl_certificate' || $d eq 'ssl_certificate_key') {
+  } elsif ($d eq 'ssl_certificate' || $d eq 'ssl_certificate_key' || $d eq 'ssl_trusted_certificate') {
     if (@a != 1 || $a[0] =~ /\$|^data:/) { why($n, "\"$d\" with a variable or more than one value"); return; }
     if ($a[0] =~ m{^\Q$O{sslpriv}\E/[A-Za-z0-9._-]+$}) {
       why($n, "\"$a[0]\" is not root's alone") unless root_chain_ok($a[0]);
       return;
     }
     acct_ref($n, $a[0], 'cert');
+  } elsif ($d eq 'proxy_pass') {
+    why($n, "proxy_pass other than to another server's address") unless @a == 1 && proxy_target_ok($a[0]);
+  } elsif ($d eq 'disable_symlinks') {
+    why($n, 'disable_symlinks off') unless @a && $a[0] ne 'off';
+  } elsif ($d =~ /^(proxy|fastcgi|scgi|uwsgi)_store$/) {
+    why($n, "\"$d\" other than off") unless @a == 1 && $a[0] eq 'off';
+  } elsif (!$MANUAL && $d =~ /^(proxy_buffering|recursive_error_pages|gzip_vary)$/) {
+    why($n, "\"$d\" other than on or off") unless @a == 1 && $a[0] =~ /^(on|off)$/;
+  } elsif (!$MANUAL && $d =~ /^proxy_(connect|send|read)_timeout$/) {
+    why($n, "\"$d\" other than a time") unless @a == 1 && $a[0] =~ /^\d+(ms|s|m|h)?$/;
+  } elsif (!$MANUAL && $d eq 'proxy_http_version') {
+    why($n, 'a proxy_http_version BOA does not write') unless @a == 1 && $a[0] =~ /^1\.[01]$/;
+  } elsif (!$MANUAL && $d eq 'proxy_redirect') {
+    why($n, 'a proxy_redirect BOA does not write') unless @a == 1 && $a[0] =~ /^(off|default)$/;
+  } elsif (!$MANUAL && $d eq 'proxy_set_header') {
+    why($n, 'proxy_set_header other than a name and a value') unless @a == 2;
+  } elsif (!$MANUAL && $d eq 'proxy_pass_header') {
+    why($n, 'proxy_pass_header other than one name') unless @a == 1;
   } elsif ($d eq 'ssl_dhparam') {
     why($n, "ssl_dhparam outside root's private folder")
       unless @a == 1 && $a[0] =~ m{^\Q$O{sslpriv}\E/[A-Za-z0-9._-]+$} && root_chain_ok($a[0]);
@@ -347,8 +515,12 @@ sub judge_srv_node {
       unless @a == 1 && ($a[0] eq 'unix:/run/$user_socket.fpm.socket'
         || $a[0] =~ m{^unix:(/var)?/run/\Q$A\E(\.[a-z0-9]+)?\.fpm\.socket$});
   } elsif ($d eq 'fastcgi_param') {
-    why($n, "the FastCGI parameter \"$a[0]\"")
-      if @a && $a[0] =~ /^\s*PHP_(ADMIN_)?VALUE\s*$/i;
+    # a hand-written file may set its own pool's PHP values, never one that
+    # widens open_basedir, the line between this account's PHP and the others
+    if (@a && $a[0] =~ /^\s*PHP_(ADMIN_)?VALUE\s*$/i) {
+      why($n, "the FastCGI parameter \"$a[0]\"")
+        unless $MANUAL && join(' ', @a[1 .. $#a]) !~ /open_basedir/i;
+    }
   } elsif ($d eq 'set') {
     if (@a >= 1 && $a[0] eq '$user_socket') {
       why($n, "a PHP-FPM pool not this account's own")
@@ -368,11 +540,14 @@ sub judge_srv_node {
     my $ok = @a == 1 && $p !~ m{(^|/)\.\.?(/|$)};
     if ($ok && $p =~ /\$/) {
       $ok = $d eq 'alias' && $p =~ m{^\Q$O{disk}/$A\E/static/control/mta-sts-\$main_site_name\.txt$};
+    } elsif ($ok && $MANUAL) {
+      $ok = $p =~ m{^/} && !path_reaches_other($p);
     } elsif ($ok) {
       $ok = index($p, "$O{disk}/$A/") == 0 || index($p, '/data/all/') == 0
         || $p eq '/var/www/nginx-default' || index($p, '/var/www/nginx-default/') == 0;
     }
-    why($n, "$d \"$p\" outside this account's own tree") unless $ok;
+    why($n, $MANUAL ? "$d \"$p\" reaches another account's or the system's files"
+      : "$d \"$p\" outside this account's own tree") unless $ok;
   } elsif ($d eq 'listen') {
     my $addr = $a[0] // '';
     my $ok = $addr =~ /^((\*|[0-9.]+|\[[0-9A-Fa-f:.]+\]):)?(80|443)$/;
@@ -433,18 +608,24 @@ sub judge_cert {
 # Returns the tree (undef for a certificate or a parse failure).
 sub judge_text {
   my ($kind, $text) = @_;
-  if ($kind eq 'cert') { judge_cert($text); return undef; }
+  local $MANUAL = manual_rel($REL // '', $kind);
+  if ($kind eq 'cert' || $kind eq 'mcert') { judge_cert($text); return undef; }
   if ($text =~ /\x00/) { push @WHY, 'a NUL byte'; return undef; }
   my $tree = eval { ngx_parse($text) };
   if (!$tree) { (my $e = $@) =~ s/\n$//; push @WHY, "nginx would not read it: $e"; return undef; }
   if ($kind eq 'vhost') {
+    # a vhost's top is nginx's http level: a line there other than a server
+    # sets or defines something for every account's vhosts
     for my $n (@$tree) {
       if ($n->{block} && $n->{name} eq 'server') { judge_srv_list($n->{block}); }
       elsif (!$n->{block} && $n->{name} eq 'include' && @{ $n->{args} } == 1) {
+        local $MANUAL = 0;
         acct_ref($n, $n->{args}[0], 'uamap');
-      } else { why($n, "\"$n->{name}\" at the top of a vhost"); }
+      } else {
+        why($n, "\"$n->{name}\" at the top of a vhost" . ($MANUAL ? ', where it reaches every account' : ''));
+      }
     }
-  } elsif ($kind eq 'srv') {
+  } elsif ($kind eq 'srv' || $kind eq 'msrv') {
     judge_srv_list($tree);
   } elsif ($kind eq 'uamap') {
     my $h = substr(md5_hex(site_of($REL, '.conf')), 0, 12);
@@ -484,7 +665,7 @@ sub to_store {
   my $to = "$O{store}/$A/";
   for my $n (@$tree) {
     if ($n->{block}) { to_store($n->{block}); next; }
-    next unless $n->{name} =~ /^(include|ssl_certificate|ssl_certificate_key)$/;
+    next unless $n->{name} =~ /^(include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate)$/;
     for (@{ $n->{args} }) { s{^\Q$from\E}{$to} }
   }
 }
@@ -508,10 +689,67 @@ sub enter_real {
   return 1;
 }
 
+# The account-relative target of a link in the account folder $dir: an
+# absolute target inside the account's own tree, or a relative one; either
+# with no dot part. undef for any other.
+sub link_rel {
+  my ($dir, $t) = @_;
+  return undef unless defined $t && length $t;
+  my $rel;
+  if ($t =~ m{^/}) {
+    my $base = "$O{disk}/$A/";
+    return undef unless index($t, $base) == 0;
+    $rel = substr($t, length $base);
+  } else {
+    $rel = $dir eq '' ? $t : "$dir/$t";
+  }
+  return rel_sane($rel, 1) ? $rel : undef;
+}
+
+# The real folder an account folder stands for: itself when no part of it is
+# a link; for $mode 'cert' through Let's Encrypt's link
+# config/server_master/ssl.d/<name> -> <account>/tools/le/certs/<name> and no
+# other; for $mode 'own' through any link that stays in the account's tree.
+# undef when there is none. Every folder is then entered by enter_real, so
+# whatever a link is changed to, nothing outside the account is read.
+sub real_reldir {
+  my ($reldir, $mode) = @_;
+  for my $hop (0 .. 7) {
+    return $reldir if enter_real($reldir);
+    return undef unless $mode;
+    my @parts = grep { length } split m{/}, $reldir;
+    my ($at, $next) = ('', undef);
+    for my $i (0 .. $#parts) {
+      enter_real($at) or return undef;
+      my @l = lstat $parts[$i] or return undef;
+      my $here = $at eq '' ? $parts[$i] : "$at/$parts[$i]";
+      if (S_ISDIR($l[2])) { $at = $here; next; }
+      return undef unless S_ISLNK($l[2]);
+      my $t = readlink $parts[$i];
+      my $to;
+      if ($mode eq 'cert') {
+        return undef unless $here =~ m{^config/server_master/ssl\.d/[^/]+$} && defined $t
+          && $t =~ m{^\Q$O{disk}/$A\E/tools/le/certs/([A-Za-z0-9._-]+)$};
+        my $c = $1;
+        return undef if $c eq '.' || $c eq '..';
+        $to = "tools/le/certs/$c";
+      } else {
+        $to = link_rel($at, $t) // return undef;
+      }
+      $next = join('/', $to, @parts[$i + 1 .. $#parts]);
+      last;
+    }
+    return undef unless defined $next;
+    $reldir = $next;
+  }
+  return undef;
+}
+
 # Names in an account folder matching a glob, sorted as nginx's include reads them.
 sub list_glob {
-  my ($reldir, $glob) = @_;
-  enter_real($reldir) or do { chdir '/'; return () };
+  my ($reldir, $glob, $mode) = @_;
+  my $real = real_reldir($reldir, $mode // '');
+  defined $real && enter_real($real) or do { chdir '/'; return () };
   opendir(my $dh, '.') or do { chdir '/'; return () };
   my $re = glob_re($glob);
   my @m = $re ? sort grep { $_ ne '.' && $_ ne '..' && /$re/ } readdir $dh : ();
@@ -520,24 +758,45 @@ sub list_glob {
   return @m;
 }
 
-# (text, stat) of an account file, or (undef, reason). With $sibling, a link
-# whose target is a plain name in the same folder (dehydrated's certificate
-# links) is read as that file; no other link is ever followed.
+# (text, stat) of an account file, or (undef, reason). With no $mode no link
+# is ever followed. With $mode 'cert' (real_reldir) a link to a plain name in
+# the same folder (dehydrated's links) or to a name in the same folder by its
+# full path (Let's Encrypt's openssl.* links) is read as that file; with
+# $mode 'own' any link that stays in the account's tree. Each file is opened
+# without following a link, in a folder entered by enter_real.
 sub read_acct {
-  my ($rel, $sibling) = @_;
+  my ($rel, $mode) = @_;
+  $mode //= '';
   my ($dir, $name) = $rel =~ m{^(.*)/([^/]+)$} or return (undef, 'not a file path');
-  enter_real($dir) or do { chdir '/'; return (undef, 'its folder is a link or missing') };
-  my $fh;
-  my $ok = sysopen($fh, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-  if (!$ok && $!{ELOOP} && $sibling) {
+  my ($fh, $ok, $e);
+  for my $hop (0 .. 7) {
+    my $real = real_reldir($dir, $mode);
+    if (!defined $real || !enter_real($real)) {
+      chdir '/';
+      return (undef, $hop ? 'a link to a missing folder' : 'its folder is a link or missing');
+    }
+    $ok = sysopen($fh, $name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    last if $ok;
+    if (!$!{ELOOP}) { $e = "cannot open: $!"; last; }
+    $e = 'a link';
+    last unless $mode;
     my $t = readlink $name;
-    $ok = defined $t && $t =~ /^[A-Za-z0-9._-]+$/ && $t ne '.' && $t ne '..'
-      && sysopen($fh, $t, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    last unless defined $t;
+    if ($t =~ /^[A-Za-z0-9._-]+$/ && $t ne '.' && $t ne '..') { ($dir, $name) = ($real, $t); next; }
+    if ($mode eq 'cert') {
+      last unless $t =~ m{^\Q$O{disk}/$A/$real\E/([A-Za-z0-9._-]+)$};
+      my $c = $1;
+      last if $c eq '.' || $c eq '..';
+      ($dir, $name) = ($real, $c);
+      next;
+    }
+    my $to = link_rel($real, $t);
+    if (!defined $to) { $e = 'a link out of this account\'s tree'; last; }
+    ($dir, $name) = $to =~ m{/} ? $to =~ m{^(.*)/([^/]+)$} : ('', $to);
   }
   if (!$ok) {
-    my $e = $!{ELOOP} ? 'a link' : "cannot open: $!";
     chdir '/';
-    return (undef, $e);
+    return (undef, $e // 'a link');
   }
   my @st = stat $fh;
   chdir '/';
@@ -580,7 +839,7 @@ sub acct_walk {
   while (my $q = shift @queue) {
     my ($reldir, $glob, $kind) = @$q;
     next if $seen{"$reldir\0$glob\0$kind"}++;
-    my @names = list_glob($reldir, $glob);
+    my @names = list_glob($reldir, $glob, follow_mode($kind, "$reldir/$glob"));
     # a named file (no pattern) that is gone is a refusal, so its previous
     # copy stays: a certificate moved away must not fail the whole server
     if (!@names && $glob !~ /[*?\[]/ && !$files{"$reldir/$glob"}) {
@@ -594,10 +853,14 @@ sub acct_walk {
       local @WHY = ();
       local @REFS = ();
       my %f = (kind => $kind);
-      if (!defined $k || $k ne $kind) {
+      # msrv and mcert: what a hand-written file includes or names from the
+      # account's own tree outside BOA's places
+      my $kind_ok = $kind =~ /^m(srv|cert)$/ ? !defined $k && rel_sane($rel, $kind eq 'mcert')
+        : defined $k && $k eq $kind;
+      if (!$kind_ok) {
         push @WHY, "a $kind include reaches a file that is not one";
       } else {
-        my ($text, $st) = read_acct($rel, $kind eq 'cert');
+        my ($text, $st) = read_acct($rel, follow_mode($kind, $rel));
         if (!defined $text) { push @WHY, $st; }
         else {
           $f{text} = $text;
@@ -621,13 +884,17 @@ sub acct_walk {
 
 # Every line of root's config (outside the accounts and the store) that names
 # an account or store path: [file, line, directive, path]; platform.d links
-# count as [link, 0, 'link', target].
-our @ROOT_SKIP;
+# count as [link, 0, 'link', target]. Also the server names root's files
+# hold, in @ROOT_NAMES: [name, account], the account a file belongs to when it
+# reaches one account alone (an account's panel proxy, by its paths or its
+# marker line), else ''.
+our (@ROOT_SKIP, @ROOT_NAMES);
 sub root_walk {
   my (%seen, @refs);
   my @queue = ($O{conf});
   my $base = $O{conf} =~ m{^(.*)/[^/]+$} ? $1 : '/etc/nginx';
   @ROOT_SKIP = ();
+  @ROOT_NAMES = ();
   while (defined(my $f = shift @queue)) {
     next if $seen{$f}++;
     my $fh;
@@ -636,14 +903,22 @@ sub root_walk {
     close $fh;
     my $tree = eval { ngx_parse($text) };
     if (!$tree) { (my $e = $@) =~ s/\n$//; push @ROOT_SKIP, "$f: $e"; next; }
+    my (%whose, @names);
+    if ($text =~ /^###\s+Secure HTTPS proxy \(START\)\s+(\S+)/m) {
+      my $m = $1;
+      $whose{$m} = 1 if $m =~ $ACCT_RE;
+    }
     my @stack = @$tree;
     while (my $n = shift @stack) {
       if ($n->{block}) { unshift @stack, @{ $n->{block} }; next; }
-      next unless $n->{name} =~ /^(include|ssl_certificate|ssl_certificate_key)$/;
+      if ($n->{name} eq 'server_name') { push @names, @{ $n->{args} }; next; }
+      next unless $n->{name} =~ /^(include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate)$/;
       my $p = $n->{args}[0] // next;
       $p = "$base/$p" unless $p =~ m{^/};
       if (index($p, "$O{disk}/") == 0 || index($p, "$O{store}/") == 0) {
         push @refs, [$f, $n->{line}, $n->{name}, $p];
+        my ($who) = $p =~ m{^(?:\Q$O{disk}\E|\Q$O{store}\E)/([^/]+)};
+        $whose{$who // '*'} = 1;
         next;
       }
       next unless $n->{name} eq 'include';
@@ -661,6 +936,9 @@ sub root_walk {
         push @queue, $g if -f $g;
       }
     }
+    my @w = keys %whose;
+    my $own = @w == 1 && $w[0] =~ $ACCT_RE ? $w[0] : '';
+    push @ROOT_NAMES, [$_, $own] for @names;
   }
   return \@refs;
 }
@@ -712,6 +990,348 @@ sub root_seeds_for {
   return \@s;
 }
 
+### -------- server names: who holds which --------
+
+# nginx keeps the first server block it loads for a name, prefers an exact
+# name to a wildcard and a wildcard to a regular expression, and lets a name
+# answer on a port where its holder has no block. So an account's name is
+# left out of its copies when the server's own config holds it (on any
+# port), when another account's copies hold it first, or when it is a form
+# that can reach a name held elsewhere.
+
+# A name as nginx compares it: lower case, a trailing dot off.
+sub name_norm {
+  my ($x) = @_;
+  $x = lc $x;
+  $x =~ s/\.$// if length $x > 1;
+  return $x;
+}
+
+# What a name claims: ('none'), ('exact', n), ('lead', s) for *.s, ('dot', s)
+# for .s (s and *.s), ('tail', p) for p.*, ('regex') or ('bad').
+sub name_form {
+  my ($x) = @_;
+  return ('none') if $x eq '' || $x eq '_';
+  return ('regex') if $x =~ /^~/;
+  if ($x =~ /\*/) {
+    return ('lead', $1) if $x =~ /^\*\.([^*]+)$/;
+    return ('tail', $1) if $x =~ /^([^*]+)\.\*$/;
+    return ('bad');
+  }
+  return ('dot', substr($x, 1)) if $x =~ /^\.[^.]/;
+  return ('exact', $x);
+}
+
+# The names a name ends in (a.b.c: b.c, c) and starts with (a, a.b).
+sub name_sufs {
+  my ($n) = @_;
+  my @s;
+  while ($n =~ s/^[^.]*\.//) { push @s, $n if length $n; }
+  return @s;
+}
+sub name_pres {
+  my @l = split /\./, $_[0];
+  return map { join('.', @l[0 .. $_]) } 0 .. $#l - 1;
+}
+
+# Every server_name argument in a tree.
+sub tree_names {
+  my ($tree) = @_;
+  my @n;
+  for my $n (@$tree) {
+    if ($n->{block}) { push @n, tree_names($n->{block}); next; }
+    push @n, @{ $n->{args} } if $n->{name} eq 'server_name';
+  }
+  return @n;
+}
+
+# An index of held names: x (exact names), suf (a suffix to the exact names
+# that end in it), lead (*.s), leadsuf (a suffix to the leads that end in
+# it), tail (p.*); each name to its holders.
+sub idx_add {
+  my ($ix, $who, $tok) = @_;
+  my ($form, $v) = name_form(name_norm($tok));
+  if ($form eq 'exact' || $form eq 'dot') {
+    $ix->{x}{$v}{$who} = 1;
+    $ix->{suf}{$_}{$v} = 1 for name_sufs($v);
+  }
+  if ($form eq 'lead' || $form eq 'dot') {
+    $ix->{lead}{$v}{$who} = 1;
+    $ix->{leadsuf}{$_}{$v} = 1 for name_sufs($v);
+  }
+  $ix->{tail}{$v}{$who} = 1 if $form eq 'tail';
+}
+sub idx_del {
+  my ($ix, $who, $tok) = @_;
+  my ($form, $v) = name_form(name_norm($tok));
+  for my $k ($form eq 'dot' ? ('x', 'lead') : $form eq 'exact' ? ('x') : $form eq 'lead' ? ('lead')
+    : $form eq 'tail' ? ('tail') : ()) {
+    delete $ix->{$k}{$v}{$who};
+    delete $ix->{$k}{$v} unless %{ $ix->{$k}{$v} // {} };
+  }
+}
+# The holders of an index entry other than $acct, sorted (their count in
+# scalar context).
+sub held_by {
+  my ($h, $acct) = @_;
+  my @w = sort grep { $_ ne $acct } keys %{ $h // {} };
+  return @w;
+}
+
+# Root's names: held against every account but the one a file belongs to.
+sub root_index {
+  my %ix;
+  idx_add(\%ix, $_->[1], $_->[0]) for @ROOT_NAMES;
+  return \%ix;
+}
+
+# RFC 3492 punycode of one label (characters, not bytes).
+sub punycode {
+  my ($in) = @_;
+  my ($base, $tmin, $tmax, $skew, $damp) = (36, 1, 26, 38, 700);
+  my @cp = map { ord } split //, $in;
+  my $out = join '', map { chr } grep { $_ < 128 } @cp;
+  my $nb = length $out;
+  my $h = $nb;
+  $out .= '-' if $nb > 0;
+  my ($n, $delta, $bias) = (128, 0, 72);
+  while ($h < @cp) {
+    my $m;
+    for my $c (@cp) { $m = $c if $c >= $n && (!defined $m || $c < $m); }
+    $delta += ($m - $n) * ($h + 1);
+    $n = $m;
+    for my $c (@cp) {
+      $delta++ if $c < $n;
+      next if $c != $n;
+      my $q = $delta;
+      for (my $k = $base; ; $k += $base) {
+        my $t = $k <= $bias ? $tmin : $k >= $bias + $tmax ? $tmax : $k - $bias;
+        last if $q < $t;
+        my $d = $t + ($q - $t) % ($base - $t);
+        $out .= chr($d < 26 ? $d + 97 : $d + 22);
+        $q = int(($q - $t) / ($base - $t));
+      }
+      $out .= chr($q < 26 ? $q + 97 : $q + 22);
+      my $dl = $h == $nb ? int($delta / $damp) : int($delta / 2);
+      $dl += int($dl / ($h + 1));
+      my $k = 0;
+      while ($dl > int((($base - $tmin) * $tmax) / 2)) {
+        $dl = int($dl / ($base - $tmin));
+        $k += $base;
+      }
+      $bias = $k + int((($base - $tmin + 1) * $dl) / ($dl + $skew));
+      $delta = 0;
+      $h++;
+    }
+    $delta++;
+    $n++;
+  }
+  return $out;
+}
+
+# The list writes an international suffix in Unicode, and nginx takes and
+# compares a name as written, which for such a domain is its punycode
+# (xn--55qx5d.cn): an entry is read in both forms. undef for an entry that is
+# plain ASCII or not UTF-8.
+sub psl_ascii {
+  my ($r) = @_;
+  return undef if $r !~ /[^\x00-\x7f]/;
+  my $u = $r;
+  return undef if !utf8::decode($u);
+  my @l;
+  for my $l (split /\./, $u, -1) {
+    my $bang = $l =~ s/^!// ? '!' : '';
+    $l = 'xn--' . punycode($l) if $l =~ /[^\x00-\x7f]/;
+    push @l, $bang . $l;
+  }
+  return join '.', @l;
+}
+
+# A name under which anyone may hold a domain (a top-level domain, co.uk and
+# the like), by the public suffix list when the server has one.
+my %PSL;
+my $PSL_READ = 0;
+sub public_suffix {
+  my ($s) = @_;
+  return 1 if $s !~ /\./;
+  if (!$PSL_READ) {
+    $PSL_READ = 1;
+    if (open(my $fh, '<', $O{psl})) {
+      while (my $l = <$fh>) {
+        next if $l =~ m{^\s*(//|$)};
+        my ($r) = $l =~ /^\s*(\S+)/;
+        $PSL{ lc $r } = 1;
+        my $a = psl_ascii($r);
+        $PSL{$a} = 1 if defined $a;
+      }
+      close $fh;
+    }
+  }
+  return 0 if $PSL{"!$s"};
+  return 1 if $PSL{$s};
+  my ($up) = $s =~ /^[^.]+\.(.+)$/;
+  return defined $up && $PSL{"*.$up"} ? 1 : 0;
+}
+
+# Why account $acct may not have the name $tok, or undef. $rix: root's names,
+# $oix: the accounts' copies, $own: the names $acct's own copies hold now.
+sub name_taken {
+  my ($acct, $tok, $rix, $oix, $own) = @_;
+  my $x = name_norm($tok);
+  my ($form, $v) = name_form($x);
+  return undef if $form eq 'none';
+  my @ex = $form eq 'exact' || $form eq 'dot' ? ($v) : ();
+  my @ld = $form eq 'lead' || $form eq 'dot' ? ($v) : ();
+  # the server's own names, whoever had them first
+  for my $e (@ex) {
+    return "the server's own config names it" if held_by($rix->{x}{$e}, $acct);
+  }
+  for my $s (@ld) {
+    for my $n (sort keys %{ $rix->{suf}{$s} // {} }) {
+      return "it matches \"$n\", which the server's own config names" if held_by($rix->{x}{$n}, $acct);
+    }
+  }
+  return "a regular expression name, which can match any other site's name" if $form eq 'regex';
+  return 'a name that ends in a wildcard, which can match any other domain' if $form eq 'tail';
+  return 'not a name form nginx takes' if $form eq 'bad';
+  return 'a wildcard over a whole public suffix, such as a top-level domain' if @ld && public_suffix($ld[0]);
+  # first come: a name this account's copies hold stays its own
+  return undef if $own->{$x};
+  my @h;
+  for my $e (@ex) {
+    return "account $h[0] holds it" if @h = held_by($oix->{x}{$e}, $acct);
+    for my $s (name_sufs($e)) {
+      return "account $h[0]'s \"*.$s\" matches it" if @h = held_by($oix->{lead}{$s}, $acct);
+    }
+    for my $p (name_pres($e)) {
+      return "account $h[0]'s \"$p.*\" matches it" if @h = held_by($oix->{tail}{$p}, $acct);
+    }
+  }
+  for my $s (@ld) {
+    for my $n (sort keys %{ $oix->{suf}{$s} // {} }) {
+      return "it matches \"$n\", which account $h[0] holds" if @h = held_by($oix->{x}{$n}, $acct);
+    }
+    for my $t ($s, name_sufs($s), sort keys %{ $oix->{leadsuf}{$s} // {} }) {
+      return "it overlaps account $h[0]'s \"*.$t\"" if @h = held_by($oix->{lead}{$t}, $acct);
+    }
+    for my $p (sort keys %{ $oix->{tail} // {} }) {
+      return "it overlaps account $h[0]'s \"$p.*\"" if @h = held_by($oix->{tail}{$p}, $acct);
+    }
+  }
+  return undef;
+}
+
+# A store copy nginx reads (one the store wrote with its first line), parsed;
+# undef for a certificate, a link or anything else.
+sub store_tree {
+  my ($p) = @_;
+  return undef if -l $p;
+  my $t = slurp($p) // return undef;
+  return undef unless $t =~ /\A# [^\n]*, judged by ngxstore\n/;
+  return eval { ngx_parse($t) };
+}
+
+# The names an account's store folder holds: its .names list, else every copy
+# read (a folder an older ngxstore wrote).
+sub store_names {
+  my ($dir, $scan) = @_;
+  my %n;
+  my $list = $scan ? undef : slurp("$dir/.names");
+  if (defined $list) { $n{$_} = 1 for grep { length } split /\n/, $list; return \%n; }
+  my @todo = ($dir);
+  while (defined(my $d = shift @todo)) {
+    opendir(my $dh, $d) or next;
+    for my $e (sort readdir $dh) {
+      next if $e eq '.' || $e eq '..' || ($d eq $dir && $e =~ /^\./);
+      my $p = "$d/$e";
+      my @l = lstat $p or next;
+      if (S_ISDIR($l[2])) { push @todo, $p; next; }
+      next unless S_ISREG($l[2]);
+      my $tree = store_tree($p) or next;
+      $n{ name_norm($_) } = 1 for tree_names($tree);
+    }
+    closedir $dh;
+  }
+  return \%n;
+}
+
+# The names to leave out of each file of an account's set (a kept file, or the
+# previous copy a refused one keeps from $old): rel => { name => why }.
+sub name_plan {
+  my ($acct, $set, $old, $rix, $oix, $own) = @_;
+  my %plan;
+  for my $rel (sort keys %$set) {
+    my $f = $set->{$rel};
+    next unless $f->{kind} =~ /^(vhost|srv|msrv)$/;
+    my $tree = !@{ $f->{why} } ? $f->{tree} : $old ? store_tree("$old/$rel") : undef;
+    next unless $tree;
+    my %g;
+    for my $tok (tree_names($tree)) {
+      my $x = name_norm($tok);
+      next if exists $g{$x};
+      my $why = name_taken($acct, $tok, $rix, $oix, $own);
+      $g{$x} = $why if defined $why;
+    }
+    $plan{$rel} = \%g if %g;
+  }
+  return \%plan;
+}
+
+# The names an account's new set will hold: build_acct's copies, read before
+# they are written.
+sub planned_names {
+  my ($set, $old, $plan) = @_;
+  my %n;
+  for my $rel (keys %$set) {
+    my $f = $set->{$rel};
+    next unless $f->{kind} =~ /^(vhost|srv|msrv)$/;
+    my $tree = !@{ $f->{why} } ? $f->{tree} : $old ? store_tree("$old/$rel") : undef;
+    next unless $tree;
+    my $gone = $plan->{$rel} // {};
+    for (tree_names($tree)) { my $x = name_norm($_); $n{$x} = 1 unless exists $gone->{$x}; }
+  }
+  return \%n;
+}
+
+# The names each account's store folder holds now ({ account => { name } }),
+# and their index.
+sub held_index {
+  my (@accts) = @_;
+  my (%held, %ix);
+  for my $acct (@accts) {
+    my @l = lstat "$O{store}/$acct";
+    next unless @l && S_ISDIR($l[2]);
+    $held{$acct} = store_names("$O{store}/$acct");
+    idx_add(\%ix, $acct, $_) for keys %{ $held{$acct} };
+  }
+  return (\%held, \%ix);
+}
+
+# A tree with the names in %$gone taken off its server_name lines; a line left
+# with none goes, and at a vhost's top a server block whose own server_name
+# lines all went goes too.
+sub strip_names {
+  my ($nodes, $gone, $top) = @_;
+  my @keep;
+  for my $n (@$nodes) {
+    if ($n->{block}) {
+      my $had = grep { !$_->{block} && $_->{name} eq 'server_name' } @{ $n->{block} };
+      $n->{block} = strip_names($n->{block}, $gone, 0);
+      my $left = grep { !$_->{block} && $_->{name} eq 'server_name' } @{ $n->{block} };
+      next if $top && $n->{name} eq 'server' && $had && !$left;
+      push @keep, $n;
+      next;
+    }
+    if ($n->{name} eq 'server_name') {
+      my @a = grep { !exists $gone->{ name_norm($_) } } @{ $n->{args} };
+      next unless @a;
+      $n->{args} = \@a;
+    }
+    push @keep, $n;
+  }
+  return \@keep;
+}
+
 ### -------- modes --------
 
 sub cmd_judge {
@@ -731,14 +1351,34 @@ sub cmd_judge {
   if (@WHY) { print "REFUSED $acct $rel: $_\n" for @WHY; return 1; }
   print "KEPT $acct $rel ($kind)\n";
   print "REF $_->[1] $_->[0]\n" for @REFS;
+  if ($tree && $kind =~ /^(vhost|srv|msrv)$/) {
+    my $refs = root_walk();
+    my $rix = root_index();
+    my ($held, $oix) = held_index(accounts_named($refs));
+    my %gone;
+    for my $tok (tree_names($tree)) {
+      my $x = name_norm($tok);
+      next if exists $gone{$x};
+      my $why = name_taken($acct, $tok, $rix, $oix, $held->{$acct} // {});
+      next unless defined $why;
+      $gone{$x} = $why;
+      print "TAKEN \"$x\": $why\n";
+    }
+    $tree = strip_names($tree, \%gone, $kind eq 'vhost') if %gone;
+  }
   if ($tree) { to_store($tree); print ngx_emit($tree, 0); }
   return 0;
 }
 
+# Every account in load order, as a sync would build it: what it refuses, and
+# the server names it leaves out (a store copy's names are the account's own,
+# an account built earlier holds the names its new set keeps).
 sub cmd_report {
   my $refs = root_walk();
   my @acc = accounts_named($refs);
-  my ($nf, $nr) = (0, 0);
+  my $rix = root_index();
+  my ($held, $oix) = held_index(@acc);
+  my ($nf, $nr, $nn) = (0, 0, 0);
   print "ROOT-UNREAD $_\n" for @ROOT_SKIP;
   print "ROOT-REF $_->[2] $_->[3] ($_->[0]:$_->[1])\n" for @$refs;
   for my $acct (@acc) {
@@ -750,9 +1390,19 @@ sub cmd_report {
       $nr++;
       print "REFUSED $acct $rel ($f->{kind}): $_\n" for @{ $f->{why} };
     }
+    my $old = $held->{$acct} ? "$O{store}/$acct" : undef;
+    my $plan = name_plan($acct, $set, $old, $rix, $oix, $held->{$acct} // {});
+    for my $rel (sort keys %$plan) {
+      for my $x (sort keys %{ $plan->{$rel} }) {
+        $nn++;
+        print "TAKEN $acct $rel ($set->{$rel}{kind}): the server name \"$x\" is left out: $plan->{$rel}{$x}\n";
+      }
+    }
+    idx_del($oix, $acct, $_) for keys %{ $held->{$acct} // {} };
+    idx_add($oix, $acct, $_) for keys %{ planned_names($set, $old, $plan) };
   }
-  printf "SUMMARY accounts=%d files=%d refused=%d\n", scalar @acc, $nf, $nr;
-  return $nr ? 1 : 0;
+  printf "SUMMARY accounts=%d files=%d refused=%d names=%d\n", scalar @acc, $nf, $nr, $nn;
+  return $nr || $nn ? 1 : 0;
 }
 
 ### -------- the store --------
@@ -806,21 +1456,26 @@ sub rmtree {
 # Every source file with its kind, identity, times and verdict count: the
 # store is rebuilt only when this changes.
 sub manifest {
-  my ($set) = @_;
-  my @l;
+  my ($set, $plan) = @_;
+  # 'names 1': every set is built once by the ngxstore that keeps .names
+  my @l = ('names 1');
   for my $rel (sort keys %$set) {
     my $f = $set->{$rel};
     my $st = $f->{st} || [];
     push @l, join("\t", $rel, $f->{kind}, join(':', map { $_ // '' } @{$st}[0, 1, 7, 9, 10]),
       scalar @{ $f->{why} });
   }
+  for my $rel (sort keys %{ $plan // {} }) {
+    push @l, join("\t", 'name', $rel, $_) for sort keys %{ $plan->{$rel} };
+  }
   return md5_hex(join("\n", @l));
 }
 
 # The new set of one account in a folder of its own: judged copies, and for a
-# refused file its previous copy when there is one.
+# refused file its previous copy when there is one; the server names of
+# %$plan left out of both, the names the set holds listed in .names.
 sub build_acct {
-  my ($acct, $set, $old) = @_;
+  my ($acct, $set, $old, $plan) = @_;
   local $A = $acct;
   my $new = "$O{store}/.$acct.new.$$";
   rmtree($new);
@@ -829,10 +1484,12 @@ sub build_acct {
   for my $rel (sort keys %$set) {
     my $f = $set->{$rel};
     my $dst = "$new/$rel";
+    my $gone = $plan->{$rel} // {};
     if (!@{ $f->{why} }) {
       my $content;
-      if ($f->{kind} eq 'cert') { $content = $f->{text}; }
+      if ($f->{kind} =~ /^m?cert$/) { $content = $f->{text}; }
       else {
+        $f->{tree} = strip_names($f->{tree}, $gone, $f->{kind} eq 'vhost') if %$gone;
         to_store($f->{tree});
         $content = "# $O{disk}/$acct/$rel, judged by ngxstore\n" . ngx_emit($f->{tree}, 0);
       }
@@ -843,12 +1500,20 @@ sub build_acct {
     if ($old) {
       my $p = slurp("$old/$rel");
       if (defined $p && !-l "$old/$rel") {
+        if (%$gone) {
+          my ($head) = $p =~ /\A(# [^\n]*, judged by ngxstore\n)/;
+          my $tree = $head ? eval { ngx_parse($p) } : undef;
+          $p = $head . ngx_emit(strip_names($tree, $gone, $f->{kind} eq 'vhost'), 0) if $tree;
+        }
         write_new($dst, $p) or die "cannot write $dst: $!\n";
         push @prev, $rel;
       }
     }
   }
-  return ($new, \@refused, \@prev);
+  my $names = store_names($new, 1);
+  write_new("$new/.names", join('', map { "$_\n" } sort keys %$names))
+    or die "cannot write $new/.names: $!\n";
+  return ($new, \@refused, \@prev, $names);
 }
 
 # The root lines of root's own files pointed at the store ($way 'in') or back
@@ -863,7 +1528,7 @@ sub rewrite_root {
     my $text = slurp($f) // next;
     my $out = '';
     for my $line (split /(?<=\n)/, $text) {
-      if ($line =~ m{^(\s*(?:include|ssl_certificate|ssl_certificate_key)\s+["']?)\Q$from\E/([^/\s"';]+)(/.*)$}s) {
+      if ($line =~ m{^(\s*(?:include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate)\s+["']?)\Q$from\E/([^/\s"';]+)(/.*)$}s) {
         my ($pre, $who, $rest) = ($1, $2, $3);
         $line = "$pre$to/$who$rest" if !$only || $who eq '*' || $only->{$who};
       }
@@ -942,20 +1607,29 @@ sub cmd_sync {
     if -e $O{store} && !root_chain_ok($O{store});
   mkdirs_0700($O{store}) or die "cannot make $O{store}\n";
   my $refs = root_walk();
+  my @named = accounts_named($refs);
+  my $rix = root_index();
+  my ($held, $oix) = held_index(@named);
   my (%built, %st, @news);
   my $changed = 0;
-  for my $acct (accounts_named($refs)) {
+  for my $acct (@named) {
     my @l = lstat "$O{disk}/$acct";
     next unless @l && S_ISDIR($l[2]);
     my $set = acct_walk($acct, root_seeds_for($acct, $refs));
     my $cur = "$O{store}/$acct";
     next if !%$set && !-d $cur;
-    my $man = manifest($set);
+    my $old = $held->{$acct} ? $cur : undef;
+    my $own = $held->{$acct} // {};
+    my $plan = name_plan($acct, $set, $old, $rix, $oix, $own);
+    my $man = manifest($set, $plan);
     my $mf = "$O{store}/.$acct.manifest";
     if (-d $cur && (slurp($mf) // '') eq $man) { $built{$acct} = 1; next; }
     # a set that failed the test stays out until the account's files change
     if ((slurp("$O{store}/.$acct.failed") // '') eq $man) { $built{$acct} = 1 if -d $cur; next; }
-    my ($new, $refused, $prev) = build_acct($acct, $set, -d $cur ? $cur : undef);
+    my ($new, $refused, $prev, $names) = build_acct($acct, $set, -d $cur ? $cur : undef, $plan);
+    # the next accounts see this one's new names
+    idx_del($oix, $acct, $_) for keys %$own;
+    idx_add($oix, $acct, $_) for keys %$names;
     my $was = "$O{store}/.$acct.old.$$";
     if (-d $cur) { rename($cur, $was) or die "cannot set aside $cur: $!\n"; } else { $was = ''; }
     rename($new, $cur) or do { rename($was, $cur) if $was; die "cannot put $cur in place: $!\n" };
@@ -975,6 +1649,15 @@ sub cmd_sync {
       my $was_prev = grep { $_ eq $rel } @$prev;
       push @news, "$acct $rel ($f->{kind}) " . ($was_prev ? 'previous copy kept' : 'left out')
         . ': ' . join('; ', @{ $f->{why} });
+    }
+    for my $rel (sort keys %$plan) {
+      for my $x (sort keys %{ $plan->{$rel} }) {
+        my $why = $plan->{$rel}{$x};
+        my $key = join("\t", $rel, 'name', $x, md5_hex($why));
+        push @keep, $key;
+        next if $seen{$key};
+        push @news, "$acct $rel ($set->{$rel}{kind}) server name \"$x\" left out: $why";
+      }
     }
     put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
   }
@@ -1154,6 +1837,7 @@ _ngxs_note() {
     sed 's/^/  /' "${_f}"
     echo
     echo " A refused file keeps its previous judged copy when there is one."
+    echo " A server name left out comes back once nothing else holds it."
     echo " The log: ${_NGXS_INC}"
     printf '\n ---\n This email has been sent by your BOA nginx store (ngxstore)\n'
   } | s-nail -s "BOA nginx: account files refused on $(uname -n)" "${_to}" > /dev/null 2>&1
