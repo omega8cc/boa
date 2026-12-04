@@ -81,11 +81,14 @@ $redis_debug_on  = ($redis_debug && is_file('/data/conf/valkey.debug.flag'));
  * kept by root, used only while it and its sticky parent are real
  * root-owned directories), the flag is read through lstat(), refreshed by
  * renaming a freshly created file over it (rename replaces a link and never
- * follows it) and removed by unlink (which removes a link itself). */
-function _valkey_backoff_flag_path($flag_dir_run, $fallback) {
+ * follows it) and removed by unlink (which removes a link itself). Where each
+ * account has a Valkey login of its own, each has its own such directory,
+ * valkey.<account>, made by root (valkeyacct): its flag and windows speak of
+ * its own database only. */
+function _valkey_backoff_flag_path($flag_dir_run, $fallback, $name = 'valkey') {
   $path = $fallback;
   $dir = rtrim($flag_dir_run, '/');
-  $sub = $dir.'/valkey';
+  $sub = $dir.'/'.$name;
   $pst = @lstat($dir);
   $st = @lstat($sub);
   if (is_array($pst) && ($pst['mode'] & 0170000) === 0040000
@@ -179,6 +182,110 @@ function _valkey_dbg_write($enabled, $log_path, $line) {
   @file_put_contents($path, date('c').' '.$line."\n", FILE_APPEND);
 }
 
+/* AUTH with the shared password (a string) or an account's own login
+ * (array(user, password)). PhpRedis takes the pair from 5.3.0 on; the 4.x
+ * PHP 5.6 runs has no such form, so the command goes as it is. */
+function _valkey_auth($r, $pass) {
+  if (is_array($pass)) {
+    if (version_compare((string) phpversion('redis'), '5.3.0', '>=')) {
+      return (bool) $r->auth($pass);
+    }
+    $a = $r->rawCommand('AUTH', $pass[0], $pass[1]);
+    return ($a === TRUE || $a === 'OK');
+  }
+  return (bool) $r->auth($pass);
+}
+
+/* PHP 5.6's PhpRedis cannot send an account's login: the Drupal 6, 7 and
+ * Backdrop modules then get BOA's copy of their client class, which can
+ * (global-valkey-client.inc), registered ahead of their own autoloader. */
+function _valkey_client_autoload($class) {
+  if ($class === 'Redis_Client_PhpRedis' && is_readable('/data/conf/global/global-valkey-client.inc')) {
+    require_once '/data/conf/global/global-valkey-client.inc';
+  }
+}
+
+function _valkey_client_shim($pass) {
+  if (is_array($pass) && version_compare((string) phpversion('redis'), '5.3.0', '<')
+      && is_readable('/data/conf/global/global-valkey-client.inc')) {
+    spl_autoload_register('_valkey_client_autoload', TRUE, TRUE);
+  }
+}
+
+/* ---------------- The account's own login ------------------------------ */
+/* Where the box gives each hosted account a Valkey login and a database of
+ * its own (valkeyacct, which writes /data/conf/valkey/acct/armed), a site
+ * connects as its account's user, which can use its own database only, and
+ * the shared password (pass.inc) is root's alone. The web pool has the login
+ * in its environment, from an include only root reads; on the command line it
+ * is /data/conf/valkey/acct/<account>.inc, which root and the account's own
+ * group read: the account is the group of the process, or for root the one
+ * whose folder holds the codebase (/var/aegir: the master's, aegir). One
+ * line: <user> <database> <password>. array('user', 'pass', 'db'), or FALSE
+ * when this process has none. */
+function _valkey_acct_login($dir) {
+  if (PHP_SAPI !== 'cli') {
+    $u = getenv('BOA_VALKEY_USER', TRUE);
+    $d = getenv('BOA_VALKEY_DB', TRUE);
+    $p = getenv('BOA_VALKEY_PASS', TRUE);
+    return _valkey_acct_login_ok($u, $d, $p);
+  }
+  $name = FALSE;
+  if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+    $name = _valkey_acct_from_path();
+  }
+  elseif (function_exists('posix_getegid') && function_exists('posix_getgrgid')) {
+    $g = @posix_getgrgid(posix_getegid());
+    if (is_array($g) && isset($g['name'])) {
+      $name = $g['name'];
+    }
+  }
+  if ($name === FALSE || !preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/', $name)) {
+    return FALSE;
+  }
+  $path = $dir.'/'.$name.'.inc';
+  $st = @lstat($path);
+  if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['uid'] !== 0
+      || $st['size'] > 256 || !is_readable($path)) {
+    return FALSE;
+  }
+  $f = preg_split('/\s+/', trim((string) @file_get_contents($path, FALSE, NULL, 0, 256)));
+  if (count($f) !== 3) {
+    return FALSE;
+  }
+  return _valkey_acct_login_ok($f[0], $f[1], $f[2]);
+}
+
+/* The account whose folder holds the codebase this request runs, or FALSE:
+ * /data/disk/<account>/..., or /var/aegir/... for the master (aegir). */
+function _valkey_acct_from_path() {
+  $where = array((string) @getcwd());
+  foreach (array('DOCUMENT_ROOT', 'PWD') as $k) {
+    if (isset($_SERVER[$k]) && is_string($_SERVER[$k])) {
+      $where[] = $_SERVER[$k];
+    }
+  }
+  foreach ($where as $w) {
+    if (preg_match('`^/data/disk/([a-z0-9][a-z0-9._-]{0,63})/`', $w.'/', $m)) {
+      return $m[1];
+    }
+    if (strpos($w.'/', '/var/aegir/') === 0) {
+      return 'aegir';
+    }
+  }
+  return FALSE;
+}
+
+function _valkey_acct_login_ok($u, $d, $p) {
+  if (!is_string($u) || !is_string($d) || !is_string($p)
+      || !preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/', $u)
+      || !preg_match('/^[1-9][0-9]{0,4}$/', $d)
+      || !preg_match('/^[A-Za-z0-9]{16,128}$/', $p)) {
+    return FALSE;
+  }
+  return array('user' => $u, 'pass' => $p, 'db' => (int) $d);
+}
+
 /* One full connect+auth+ping attempt. Returns TRUE on healthy PONG.
  * $reason is set by-ref to 'ok' or a short failure code. Keeps each
  * attempt self-contained so the caller can retry cheaply before
@@ -231,7 +338,7 @@ function _valkey_probe_once($socket_path, $host, $port, $pass, $connect_timeout_
   // second full read timeout; the destructor closes the socket without one.
   if ($pass !== '') {
     try {
-      if (!$r->auth($pass)) {
+      if (!_valkey_auth($r, $pass)) {
         $reason = 'auth-failed';
         return FALSE;
       }
@@ -269,7 +376,8 @@ function _valkey_probe_once($socket_path, $host, $port, $pass, $connect_timeout_
  * beside the backoff flag: win.<scope>.open holds the id of the window last
  * opened ("<start microtime>-<md5>"), win.<scope>.closed the id of the last
  * one recovered; a window is pending while they differ. Scope "box" is this
- * probe path, which every site shares; a site's scope is md5 of its name,
+ * probe path, which every site shares (every site of the account, where each
+ * account has a login and a database of its own); a site's scope is md5 of its name,
  * opened by the redis module's failover on that site (global-window-d8.php)
  * or by a request whose PHP has no phpredis, so one site's own trouble never
  * touches the others.
@@ -279,7 +387,8 @@ function _valkey_probe_once($socket_path, $host, $port, $pass, $connect_timeout_
  * and records its site for the window: win.<scope>.ran.<md5 of the pattern>
  * holds "<window id> <pattern>", the pattern being the site's key prefix in
  * Valkey (md5 of the name, then _, on Drupal; md5 of the database host, name
- * and table prefix, then :, on Backdrop) or * for the whole of database 8.
+ * and table prefix, then :, on Backdrop) or * for the whole of the cache's
+ * database (8, or the account's own where each account has a login).
  * The first request that finds Valkey up recovers the window: it removes the
  * recorded sites' keys and closes it, and sites with no request on the
  * database in the window keep theirs. A request still running on the database
@@ -344,7 +453,8 @@ function _valkey_window_scope_ok($scope) {
 }
 
 function _valkey_window_flag_path() {
-  return _valkey_backoff_flag_path('/var/tmp/fpm', '/data/conf/arch/valkey.disabled.flag');
+  $name = isset($GLOBALS['valkey_flag_sub']) ? (string) $GLOBALS['valkey_flag_sub'] : 'valkey';
+  return _valkey_backoff_flag_path('/var/tmp/fpm', '/data/conf/arch/valkey.disabled.flag', $name);
 }
 
 /* Open a window of this scope unless one is pending; the pending window's id,
@@ -604,13 +714,25 @@ function _valkey_window_keep_key($key) {
   return (bool) preg_match('/^(lock|flood|cachetags):|^[^:]*:(_last_flush|_redis_last_delete_all)$/', substr($key, $c + 1));
 }
 
-/* Extend the lease while it is still this request's; on database 0, back to 8. */
+/* Extend the lease while it is still this request's; in the lease's database,
+ * then back to the one the pass clears. */
 function _valkey_window_lease_refresh($r, $key, $token) {
-  if (!$r->select(0)) {
+  if (!$r->select(_valkey_lease_db())) {
     return FALSE;
   }
   $ok = ($r->get($key) === $token && $r->expire($key, 15));
-  return ($r->select(8) && $ok);
+  return ($r->select(_valkey_data_db()) && $ok);
+}
+
+/* The database a pass clears and the one its lease is kept in: 8 and 0 where
+ * every site shares one login; the account's own database for both where each
+ * account has a login of its own, which may use no other. */
+function _valkey_data_db() {
+  return isset($GLOBALS['valkey_db']) ? (int) $GLOBALS['valkey_db'] : 8;
+}
+
+function _valkey_lease_db() {
+  return !empty($GLOBALS['valkey_login']) ? _valkey_data_db() : 0;
 }
 
 /* Whether this site's keys are part of the pass of this window: a site window
@@ -656,15 +778,16 @@ function _valkey_window_await($flag_path, $scope, $id, $pattern, $deadline) {
 }
 
 /* Recover a pending window, then close it. One request per window wins the
- * lease (SET NX of its own token in database 0, 15 s, extended every 5 s while
+ * lease (SET NX of its own token in database 0, or in the account's own where
+ * each account has a login, 15 s, extended every 5 s while
  * it works; the window closes only while the lease is still its own); the
  * others get 'busy'. The winner first checks that the window is still pending
  * (another winner may have closed it just before), then writes its marker
  * (win.<scope>.recovering): 'deciding', then how it clears, rewritten at every
  * extension, 'failed' when it gives up. It removes the recorded sites' keys
- * from database 8 in one SCAN pass, keeping lock, flood and invalidation keys
+ * from the cache's database in one SCAN pass, keeping lock, flood and invalidation keys
  * (_valkey_window_keep_key()); a site window also removes its own name's
- * prefix and never more. A box window empties the whole of database 8 instead,
+ * prefix and never more. A box window empties the whole of that database instead,
  * as a restart does (Valkey keeps nothing on disk), and bumps the APCu serial,
  * when it cannot rely on its records: the window has no selective token (an
  * earlier release opened it, or a record could not be written), it has no
@@ -706,7 +829,10 @@ function _valkey_window_recover($flag_path, $scope, $id, $socket_path, $host, $p
       // A pass takes longer than a probe's answer.
       $r->setOption(Redis::OPT_READ_TIMEOUT, max((float) $read_timeout_s, 5.0));
     }
-    if ($pass !== '' && !$r->auth($pass)) {
+    if ($pass !== '' && !_valkey_auth($r, $pass)) {
+      return FALSE;
+    }
+    if (_valkey_lease_db() !== 0 && !$r->select(_valkey_lease_db())) {
       return FALSE;
     }
     if (!$r->set($key, $token, array('nx', 'ex' => 15))) {
@@ -745,7 +871,7 @@ function _valkey_window_recover($flag_path, $scope, $id, $socket_path, $host, $p
         $patterns[] = $scope.'_';
       }
     }
-    if (!$r->select(8)) {
+    if (!$r->select(_valkey_data_db())) {
       throw new Exception('select');
     }
     if (!$full && $scope === 'box' && $r->dbSize() > 500000) {
@@ -755,7 +881,19 @@ function _valkey_window_recover($flag_path, $scope, $id, $socket_path, $host, $p
     if (!_valkey_window_write($marker, $id.' '.$mode)) {
       throw new Exception('recovering');
     }
-    if ($full) {
+    if ($full && _valkey_lease_db() === _valkey_data_db()) {
+      // The lease lives in the database it empties: the flush and the lease
+      // set again go in one transaction, so no other request can take it
+      // between the two.
+      $r->multi();
+      $r->flushDb();
+      $r->set($key, $token, array('ex' => 15));
+      $tx = $r->exec();
+      if (!is_array($tx) || empty($tx[0]) || empty($tx[1])) {
+        throw new Exception('flushdb');
+      }
+    }
+    elseif ($full) {
       if (!$r->flushDb()) {
         throw new Exception('flushdb');
       }
@@ -789,7 +927,7 @@ function _valkey_window_recover($flag_path, $scope, $id, $socket_path, $host, $p
         }
       }
     }
-    if (!$r->select(0) || $r->get($key) !== $token) {
+    if (!$r->select(_valkey_lease_db()) || $r->get($key) !== $token) {
       throw new Exception('lease');
     }
   }
@@ -801,7 +939,7 @@ function _valkey_window_recover($flag_path, $scope, $id, $socket_path, $host, $p
       // to the one that took over.
       $mine = TRUE;
       try {
-        $r->select(0);
+        $r->select(_valkey_lease_db());
         $mine = ($r->get($key) === $token);
         if ($mine) {
           $r->del($key);
@@ -881,8 +1019,30 @@ function _valkey_apcu_serial_sync($flag_path) {
   return TRUE;
 }
 
+/* ------------------- The login this request uses ---------------------- */
+/* Where each account has its own login (see _valkey_acct_login()), this
+ * request uses its account's, its database and its account's flag directory;
+ * a request with none (a pool file rewritten and not yet given its include
+ * again) runs on its database like a request without phpredis, in a window of
+ * its site recorded in its account's directory, never on the shared password.
+ * What later code reads is in $GLOBALS: settings run inside a function. */
+$valkey_acct_armed = is_file('/data/conf/valkey/acct/armed');
+$valkey_login = $valkey_acct_armed ? _valkey_acct_login('/data/conf/valkey/acct') : FALSE;
+$valkey_db = ($valkey_login !== FALSE) ? $valkey_login['db'] : 8;
+$valkey_flag_sub = 'valkey';
+if ($valkey_login !== FALSE) {
+  // the user is acct.<account>; the directory is valkey.<account>
+  $valkey_flag_sub = 'valkey.'.preg_replace('/^acct\./', '', $valkey_login['user']);
+}
+elseif ($valkey_acct_armed && ($vk_acct = _valkey_acct_from_path()) !== FALSE) {
+  $valkey_flag_sub = 'valkey.'.$vk_acct;
+}
+$GLOBALS['valkey_login'] = ($valkey_login !== FALSE);
+$GLOBALS['valkey_db'] = $valkey_db;
+$GLOBALS['valkey_flag_sub'] = $valkey_flag_sub;
+
 /* ------------------- Probe Valkey once with guard --------------------- */
-$flag_path = _valkey_backoff_flag_path($flag_dir_run, $flag_file_fallback);
+$flag_path = _valkey_backoff_flag_path($flag_dir_run, $flag_file_fallback, $valkey_flag_sub);
 $flag_existed = (_valkey_backoff_mtime($flag_path) !== FALSE);
 $skip_probe = _valkey_backoff_is_active($flag_path, $backoff_ttl_s);
 $last_reason = 'init';
@@ -905,7 +1065,7 @@ $vw_runs = array();
  * (Redis_Client::getGlobalPrefix()), read the way Backdrop core reads the
  * settings (backdrop_settings_initialize()): $database as a URL string (with
  * $database_prefix) or as an array (with its own prefix) wins over the
- * $databases array. Unknown: * (the whole of database 8). */
+ * $databases array. Unknown: * (the whole of the cache's database). */
 $vw_pattern = isset($valkey_window_scopes[1]) ? $valkey_window_scopes[1].'_' : '*';
 if (!empty($backdropcms)) {
   $vw_pattern = '*';
@@ -935,10 +1095,25 @@ $GLOBALS['valkey_window_pattern'] = $vw_pattern;
 $GLOBALS['valkey_window_backdrop'] = !empty($backdropcms);
 
 if ($use_valkey) {
-  if (!$skip_probe) {
-    // Resolve password (file overrides hardcoded fallback).
+  if ($valkey_acct_armed && $valkey_login === FALSE) {
+    // No login of its own: its site runs on its database in a window of its
+    // own, kept pending while such requests keep coming (as with no phpredis).
+    $valkey_up = FALSE;
+    $last_reason = 'no-login';
+    if (isset($valkey_window_scopes[1])) {
+      $vw_runs[$valkey_window_scopes[1]] = _valkey_window_open($valkey_window_scopes[1], $flag_path);
+      _valkey_backoff_touch(_valkey_window_file($flag_path, $valkey_window_scopes[1], 'seen'));
+    }
+    _valkey_dbg_write($redis_debug_on, $redis_debug_log, 'VALKEY NOLOGIN action=site-window flag='.$flag_path);
+  }
+  elseif (!$skip_probe) {
+    // Resolve password (file overrides hardcoded fallback); the account's own
+    // login where it has one.
     $auth_pass = 'isfoobared';
-    if (is_file($valkey_pass_file)) {
+    if ($valkey_login !== FALSE) {
+      $auth_pass = array($valkey_login['user'], $valkey_login['pass']);
+    }
+    elseif (is_file($valkey_pass_file)) {
       $auth_pass = trim((string) @file_get_contents($valkey_pass_file));
     }
 
@@ -1125,6 +1300,8 @@ if ($cache_dbg_hdr && empty($is_backend) && !headers_sent()) {
       $vk_state = 'window';
     } elseif ($last_reason === 'no-phpredis') {
       $vk_state = 'nophpredis';
+    } elseif ($last_reason === 'no-login') {
+      $vk_state = 'nologin';
     } else {
       $vk_state = 'down';
     }

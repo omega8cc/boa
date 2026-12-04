@@ -111,6 +111,15 @@
       password, so another account's code could read it and sign in to the
       site as its admin. A CiviCRM site's link is kept the same way.
 
+    * valkeyacct, opt-in (_VALKEY_ACCT_LOGINS=YES): each Octopus account
+      and the master get a Valkey user that can use one database of their
+      own, so one account's PHP can no longer read or change the cache of
+      another account's sites. The login reaches the account's pools from
+      a file only root reads and its command line from a file its group
+      reads; the shared password becomes root's alone, and a site with no
+      login of its own uses its database cache. Needs the server's own
+      Valkey 9.1 or newer; root's cron keeps it current each minute.
+
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
       another account's panel proxy) or another account's copies held
