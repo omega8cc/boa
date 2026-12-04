@@ -149,13 +149,14 @@
       system passes keep the login in the pool files they write; no account
       can turn on client-side caching or make another account's sites switch
       Valkey off. It arms only once a barracuda pass has brought the sites'
-      Valkey includes that read the logins and every account's Provision
-      purges a site's cache with the account's own login (an Octopus pass
-      brings it, the master's with a full barracuda pass), and unarms where
-      either is older: armed on an older Provision, a restored or moved
-      site would keep its old cache. Warnings go to
-      /var/log/boa/valkeyacct.log. No password goes on a command line, where
-      /proc shows it.
+      Valkey includes that read the logins (and unarms where they are
+      older), and a full barracuda pass the master's Provision that purges
+      a site's cache with its own login. An account's older Provision, whose
+      purges would fail armed and leave a restored or moved site its old
+      cache, is named by status and in the log until its Octopus pass: the
+      account owns that copy, so it never holds back or undoes the arming.
+      Warnings go to /var/log/boa/valkeyacct.log. No password goes on a
+      command line, where /proc shows it.
 
     * The Valkey monitor, the SQL probe and the barracuda pass's Valkey
       memory tuning hand Valkey's shared password to valkey-cli in its
