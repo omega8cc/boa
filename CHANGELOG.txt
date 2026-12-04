@@ -83,6 +83,17 @@
       OpenSSH before 6.5 and the JCraft releases of JSch. The ML-DSA host
       key is named only when the server's ssh-keygen can load it.
 
+    * SSH: /root/.ssh.auth.keys.only.cnf, /root/.ssh.root.auth.keys.only.cnf
+      and a hosted server's root rule now hold where a provider or
+      cloud-init left a file in /etc/ssh/sshd_config.d. sshd keeps the
+      first value it reads and reads that folder before the lines BOA
+      writes, so such a file's "PasswordAuthentication yes" left password
+      logins open with the keys-only switch on. BOA now writes its own
+      10-boa.conf there with only what a switch or the hosted rule makes
+      stricter, removes it when none applies, and keeps the previous one
+      when sshd refuses the result. A file an operator names to sort before
+      it still wins.
+
     * Ægir Provision: the Master's nginx config loads the server's own
       vhosts, the control panel's among them, before the hosted accounts'
       vhosts, so a hosted account's vhost that names one of the server's
@@ -273,6 +284,14 @@
       error. A file an older upgrade broke this way is mended: below the
       first Match line, a line goes only when sshd refuses it there and its
       setting is one BOA writes for the whole server.
+
+    * SSH: the install, the csf pass and autoupboa now change only the
+      global part of sshd_config, as the upgrade does. A new install turned
+      a commented UseDNS or UsePAM line inside an operator's Match block
+      into a setting sshd refuses there, so sshd would not start again; the
+      csf pass did the same with a commented Port or TCPKeepAlive line, and
+      its whole update was then refused, the new SSH port included; and
+      autoupboa turned an sftp group's own "AllowTcpForwarding no" into "local".
 
     * A mirror pick that gets an empty or broken answer from the mirror
       probe uses the default mirror, files.boa.io (for Devuan packages,
