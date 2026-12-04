@@ -2522,6 +2522,89 @@ _sshd_cnf_global() {
   return 1
 }
 
+###
+### sshd keeps the first value it reads, and the Include line of the
+### distribution's sshd_config reads /etc/ssh/sshd_config.d/*.conf before
+### any line BOA writes there, so a drop-in a provider or cloud-init left
+### (PasswordAuthentication yes) beats BOA's own setting. BOA's drop-in,
+### 10-boa.conf, carries only what an operator switch or the hosted policy
+### makes stricter, and goes when none applies; a file named to sort before
+### it stays the operator's own. It is written only where the folder is
+### included in the global part. The previous copy is kept as a dotfile,
+### which the Include glob skips, and put back when sshd rejects the result.
+### Returns 0 when the drop-in is current or gone, 1 when sshd rejects the
+### new one or it cannot be written; the folder then stays as it was.
+###
+_sshd_dropin_enforce() {
+  local _CNF="/etc/ssh/sshd_config"
+  local _DIR="/etc/ssh/sshd_config.d"
+  local _OWN="/etc/ssh/sshd_config.d/10-boa.conf"
+  local _PREV="/etc/ssh/sshd_config.d/.10-boa.conf.prev"
+  local _NEW="/etc/ssh/sshd_config.d/.10-boa.conf.new"
+  local _WANT="" _BIN _REAL _SEEN="" _OUT _BAD=""
+  [ -e "${_CNF}" ] || return 0
+  _if_hosted_sys
+  if [ -e "/root/.ssh.auth.keys.only.cnf" ]; then
+    _WANT+="PasswordAuthentication no"$'\n'
+  fi
+  if [ "${_hostedSys}" = "YES" ] \
+    || [ -e "/root/.ssh.root.auth.keys.only.cnf" ]; then
+    _WANT+="PermitRootLogin prohibit-password"$'\n'
+  fi
+  if [ -n "${_WANT}" ] && ! awk '
+    { s = tolower($0); sub(/^[ \t]+/, "", s) }
+    s ~ /^match([ \t=]|$)/ { exit }
+    s ~ /^include[ \t=]/ && s ~ /sshd_config\.d\// { f = 1 }
+    END { exit !f }' "${_CNF}"; then
+    _WANT=""
+  fi
+  if [ -z "${_WANT}" ]; then
+    rm -f "${_OWN}" "${_PREV}" "${_NEW}"
+    return 0
+  fi
+  _WANT="# Written by BOA on every system pass: the settings an operator switch"$'\n'"# or the hosted policy makes stricter. Edits here do not last."$'\n'"${_WANT}"
+  if [ -e "${_OWN}" ] && [ "$(cat "${_OWN}")"$'\n' = "${_WANT}" ]; then
+    return 0
+  fi
+  [ -d "${_DIR}" ] || mkdir -m 0755 "${_DIR}" 2> /dev/null
+  rm -f "${_PREV}"
+  [ -e "${_OWN}" ] && cp -pf "${_OWN}" "${_PREV}"
+  if ! printf '%s' "${_WANT}" > "${_NEW}" \
+    || ! chmod 0644 "${_NEW}" \
+    || ! mv -f "${_NEW}" "${_OWN}"; then
+    rm -f "${_NEW}"
+    _msg "ALRT: ${_OWN} could not be written, it stays as it was"
+    return 1
+  fi
+  [ -d /run/sshd ] || mkdir -m 0755 /run/sshd 2> /dev/null
+  for _BIN in /usr/sbin/sshd /usr/local/sbin/sshd; do
+    [ -x "${_BIN}" ] || continue
+    _REAL="$(readlink -f "${_BIN}")"
+    case " ${_SEEN} " in
+      *" ${_REAL} "*) continue ;;
+    esac
+    _SEEN="${_SEEN} ${_REAL}"
+    if ! _OUT="$("${_BIN}" -t -f "${_CNF}" 2>&1)"; then
+      _BAD="${_BIN} says: $(echo "${_OUT}" \
+        | grep -v -e 'Deprecated option' -e 'Unsupported option' | head -n 1)"
+      break
+    fi
+  done
+  if [ -n "${_BAD}" ]; then
+    if [ -e "${_PREV}" ]; then
+      mv -f "${_PREV}" "${_OWN}"
+    else
+      rm -f "${_OWN}"
+    fi
+    _msg "ALRT: sshd rejects ${_OWN}, it stays as it was"
+    _msg "ALRT: ${_BAD}"
+    return 1
+  fi
+  rm -f "${_PREV}"
+  _msg "INFO: ${_OWN} holds the stricter sshd settings"
+  return 0
+}
+
 #
 # Fix locales.
 _locales_check_fix() {
@@ -15596,25 +15679,10 @@ _initd_update() {
     cp -af ${_locCnf}/var/clean-boa-env /etc/init.d/clean-boa-env
     chmod 755 /etc/init.d/clean-boa-env &> /dev/null
     _mrun "update-rc.d clean-boa-env defaults"
-    _SSH_USEDNS_TEST=$(grep "UseDNS" /etc/ssh/sshd_config 2>&1)
-    _SSH_USEDNS_TEST=$(grep "UseDNS" /etc/ssh/sshd_config 2>&1)
-    if [[ "${_SSH_USEDNS_TEST}" =~ (^)"UseDNS no" ]]; then
-      _DO_NOTHING=YES
-    elif [[ "${_SSH_USEDNS_TEST}" =~ "UseDNS" ]]; then
-      sed -i "s/.*UseDNS.*/UseDNS no/g" /etc/ssh/sshd_config &> /dev/null
-      wait
-    else
-      _sshd_cnf_global "" "UseDNS no"
-    fi
-    _SSH_USEPAM_TEST=$(grep "UsePAM" /etc/ssh/sshd_config 2>&1)
-    if [[ "${_SSH_USEPAM_TEST}" =~ (^)"UsePAM no" ]]; then
-      _DO_NOTHING=YES
-    elif [[ "${_SSH_USEPAM_TEST}" =~ "UsePAM" ]]; then
-      sed -i "s/.*UsePAM.*/UsePAM no/g" /etc/ssh/sshd_config &> /dev/null
-      wait
-    else
-      _sshd_cnf_global "" "UsePAM no"
-    fi
+    ### Global lines only: a line of an operator's Match block, a comment
+    ### included, stays as it is, as on an upgrade.
+    _sshd_cnf_global "^.*(UseDNS|UsePAM)" "UseDNS no"$'\n'"UsePAM no"
+    _sshd_dropin_enforce
     _fix_root_locked_shadow
     _mrun "service ssh restart"
     _tune_memory_limits
@@ -15691,6 +15759,7 @@ _initd_update() {
     _sshd_cnf_global "${_SSHD_STRIP}" "${_SSHD_GLOBAL}"
     sed -i "/^$/d" /etc/ssh/sshd_config
     wait
+    _sshd_dropin_enforce
     _fix_root_locked_shadow
     _mrun "service ssh restart"
     _fix_on_upgrade
