@@ -83,15 +83,30 @@
       whole output follows from one 32-bit seed. A site keeps the password
       it has until a Clone or a Migrate gives it a new database.
 
+    * Ægir Provision, renameaegirhost and the CiviCRM panel module: three
+      more secrets come from a secure random source. A new Backdrop site's
+      hash salt, which signs its one-time login links, fell back to mt_rand
+      when OpenSSL failed; the Textpattern login nonces a Rename, Deploy or
+      renameaegirhost writes, which the public-side login cookie is checked
+      against, came from mt_rand or MySQL's RAND(); the CiviCRM site key the
+      panel stores came from rand() and mt_rand(). Existing values are kept.
+
+    * Control panel: a site's one-time login link, which the site page
+      offers for 24 hours after an install or a Reset login, is kept in the
+      panel's own database. It went to the panel's cache, which on a BOA
+      server is the Valkey store every hosted site reaches with one shared
+      password, so another account's code could read it and sign in to the
+      site as its admin. A CiviCRM site's link is kept the same way.
+
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
       another account's panel proxy) or another account's copies held
       first, on every port and whatever order nginx loads the accounts
       in; also a wildcard that reaches such a name or covers a whole
-      public suffix such as *.co.uk, a regular expression name and a name
-      that ends in a wildcard. The daily report and the incident mail name
-      each one. BOA now installs Debian's publicsuffix package, which
-      holds the list of public suffixes.
+      public suffix such as *.co.uk (an international one too, in its
+      punycode form), a regular expression name and a name that ends in
+      a wildcard. The daily report and the incident mail name each one.
+      BOA now installs the list, Debian's publicsuffix package.
 
 @=> Improvements
 
@@ -150,6 +165,13 @@
 
 @=> Important Fixes
 
+    * Control panel: the owner of a Grav site can now sign in to its
+      admin. The site's install and Reset login make a new admin password,
+      but the panel kept only the /admin address, so the password was
+      shown nowhere. The site page's "Log in to" link now shows it once,
+      for 24 hours after the task, to users allowed to reset the password;
+      it never goes to the task log or to any mail.
+
     * SSH: a server upgraded while BOA built OpenSSH 10.4p1 or 10.5p1
       offers a post-quantum host key again. Those releases made the ML-DSA
       host key under the type name ssh-mldsa44-ed25519@openssh.com, which
@@ -157,7 +179,9 @@
       without a word. Each barracuda upgrade now replaces exactly such a
       key with a new one, with _SSH_ARMOUR on or off, as a new install
       already has; the old pair is kept in /var/backups/sshd. The Ed25519
-      and RSA host keys are never touched.
+      and RSA host keys are never touched. The pass that first applies
+      _SSH_ARMOUR=YES, which moves every host key aside and makes new
+      Ed25519 and RSA keys, now makes a new ML-DSA key with them.
 
     * xtrim: a shrink no longer leaves the account's old control panel
       unstyled. Its files/ and private/ folders, links into the account's
