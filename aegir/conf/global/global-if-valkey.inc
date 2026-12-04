@@ -101,12 +101,13 @@ function _valkey_backoff_flag_path($flag_dir_run, $fallback, $name = 'valkey') {
 }
 
 /* Whether a file of uid $uid in the flag directory $dir speaks for it. In an
- * account's own directory (valkey.<account>, 0777 like the shared one) any
- * other account can make a file: one counts there only when root made it,
- * this process did, or one of the account's own users did, as root lists
- * them in the directory's owners file (root's, written by valkeyacct: the
- * account's name, then the uids). The shared directory and the fallback
- * keep every file, as before. */
+ * account's own directory (valkey.<account>) only the account's own users
+ * can write since valkeyacct gives it their group (0770); where it could not
+ * (0777, like the shared one) any other account can make a file. Either way
+ * one counts there only when root made it, this process did, or one of the
+ * account's own users did, as root lists them in the directory's owners
+ * file (root's, written by valkeyacct: the account's name, then the uids).
+ * The shared directory and the fallback keep every file, as before. */
 function _valkey_flag_owner_ok($dir, $uid) {
   static $owners = array();
   if (strpos(basename($dir), 'valkey.') !== 0 || $uid === 0

@@ -138,6 +138,8 @@ declare -A _VKA_WANT=()
 declare -A _VKA_RELOAD=()
 # the PHP versions whose pools did not take the change (test or reload failed)
 _VKA_POOLS_FAILED=""
+# the gid of the flag directory group of the account at hand (_vka_flaggrp)
+_VKA_FGID=""
 
 # A value from root's cnf: its last assignment, quotes taken off.
 _vka_cnf() {
@@ -394,6 +396,39 @@ _vka_users() {
   done
 }
 
+# Each flag directory group whose account has no login (gone, or all of them
+# when not armed): its directory, when it still carries the group, handed
+# back to root's group as before (0777, from inside once its real path and
+# owner say it is root's own), then the group deleted, so a later group of
+# that number gets no directory.
+_vka_flaggrp_gone() {
+  local _g _a _gid _l
+  for _g in $(getent group 2> /dev/null | cut -d: -f1 | grep '^_vk\.'); do
+    _a="${_g#_vk.}"
+    [[ "${_a}" =~ ${_VKA_NAME_RE} ]] || continue
+    [ -n "${_VKA_WANT[${_a}]:-}" ] && continue
+    _l="$(getent group "${_g}")" || continue
+    _gid="${_l#*:*:}"
+    _gid="${_gid%%:*}"
+    [[ "${_gid}" =~ ^[0-9]+$ ]] || continue
+    if [ -d "${_VKA_FLAGS}" ] && [ ! -L "${_VKA_FLAGS}" ] \
+      && [ "$(stat -c '%u' "${_VKA_FLAGS}")" = "${_VKA_RUID}" ]; then
+      (
+        cd -P -- "${_VKA_FLAGS}" && _top="$(/bin/pwd -P)" || exit 1
+        cd -P -- "./valkey.${_a}" 2> /dev/null \
+          && [ "$(/bin/pwd -P)" = "${_top%/}/valkey.${_a}" ] \
+          && [ "$(stat -c '%u %g' .)" = "${_VKA_RUID} ${_gid}" ] || exit 0
+        chgrp "${_VKA_ROWN#*:}" . && chmod 0777 .
+      ) || continue
+    fi
+    if groupdel "${_g}" > /dev/null 2>&1; then
+      _info "account ${_a}: group ${_g} removed"
+    else
+      _alrt "account ${_a}: group ${_g} not removed"
+    fi
+  done
+}
+
 # Accounts that are gone: their users deleted, their databases emptied.
 _vka_drop_gone() {
   local _u _a _d
@@ -407,10 +442,12 @@ _vka_drop_gone() {
     [ -n "${_VKA_WANT[${_a}]:-}" ] && continue
     _d="${_VKA_DB[${_a}]}"
     _vka_cli -n "${_d}" FLUSHDB > /dev/null 2>&1
-    rm -f -- "${_VKA_ACCT}/${_a}.inc" "${_VKA_FPM}/${_a}.conf" "${_VKA_STATE_DIR}/old.${_a}"
+    rm -f -- "${_VKA_ACCT}/${_a}.inc" "${_VKA_FPM}/${_a}.conf" "${_VKA_STATE_DIR}/old.${_a}" \
+      "${_VKA_STATE_DIR}/grp.${_a}"
     unset "_VKA_DB[${_a}]" "_VKA_PASS[${_a}]"
     _info "account ${_a} gone: its database ${_d} emptied"
   done
+  _vka_flaggrp_gone
 }
 
 # The account a pool file serves: the master (aegir) for its www<NN> pools,
@@ -499,17 +536,69 @@ _vka_owner_uids() {
     | grep -E '^[0-9]+$' | sort -n -u | tr '\n' ' ' | sed 's/ $//'
 }
 
+# The names of the same users, comma-separated, sorted.
+_vka_owner_names() {
+  getent passwd | awk -F: -v u="${1}" \
+    '$1 == u || index($1, u ".") == 1 || (u == "aegir" && $1 ~ /^www[0-9]+$/) { print $1 }' \
+    | grep -E '^[a-z0-9][a-z0-9._-]*$' | LC_ALL=C sort -u | tr '\n' ',' | sed 's/,$//'
+}
+
+# The group of account $1's flag directory: _vk.<account>, a name no account
+# carries (an account's starts with a letter or digit), made when it is
+# missing, its members exactly the account's own users. A change of them
+# reloads the account's pools (a worker takes its groups as it starts), at
+# the first run that may.
+# _VKA_FGID: the group's gid, or empty when there is none to use (the
+# directory then stays open to every user, as before the group).
+_vka_flaggrp() {
+  local _a="${1}" _g="_vk.${1}" _m _have _l
+  _VKA_FGID=""
+  if [ "${#_g}" -gt 32 ]; then
+    _alrt "account ${_a}: no group ${_g} (over 32 characters): its flag directory stays open to every user"
+    return 1
+  fi
+  _m="$(_vka_owner_names "${_a}")"
+  [ -n "${_m}" ] || return 1
+  if ! getent group "${_g}" > /dev/null 2>&1 \
+    && ! groupadd --system "${_g}" > /dev/null 2>&1; then
+    _alrt "account ${_a}: group ${_g} not made: its flag directory stays open to every user"
+    return 1
+  fi
+  _l="$(getent group "${_g}")" || return 1
+  _have="$(printf '%s\n' "${_l##*:}" | tr ',' '\n' | sed '/^$/d' | LC_ALL=C sort -u | tr '\n' ',' | sed 's/,$//')"
+  if [ "${_have}" != "${_m}" ]; then
+    if ! gpasswd -M "${_m}" "${_g}" > /dev/null 2>&1; then
+      _alrt "account ${_a}: group ${_g} not set to its users: its flag directory stays open to every user"
+      return 1
+    fi
+    # kept until the pools reloaded (a pass at work holds them back)
+    : > "${_VKA_STATE_DIR}/grp.${_a}"
+    _VKA_RELOAD["${_a}"]=1
+    _info "account ${_a}: its flag directory's group ${_g} holds ${_m}"
+    _l="$(getent group "${_g}")" || return 1
+  fi
+  _l="${_l#*:*:}"
+  _l="${_l%%:*}"
+  [[ "${_l}" =~ ^[0-9]+$ ]] || return 1
+  _VKA_FGID="${_l}"
+}
+
 # The account's own outage-flag directory, made as root makes the shared one
-# (php.sh): inside root's sticky /var/tmp/fpm, never through a link. Any
-# account can make a file in it (0777, so each of the account's users can):
-# its owners file, root's, names the account and the users PHP takes a flag
-# or window from, so one moved in from another account's directory counts
-# for none. Changed only from inside the directory, once its real path and
-# owner say it is root's own: a name another user can set is never followed.
+# (php.sh): inside root's sticky /var/tmp/fpm, never through a link. Mode
+# 0770 with the group of the account's own users (_vka_flaggrp), so each of
+# them can make, replace and remove the flag and the windows there and no
+# other account can; not sticky, as the account's users differ (its pools,
+# its command line, its .ftp login). Where it has no such group, 0777 as
+# before. Its owners file, root's, names the account and the users PHP takes
+# a flag or window from, so one moved in from another account's directory
+# counts for none. Changed only from inside the directory, once its real path
+# and owner say it is root's own: a name another user can set is never
+# followed.
 _vka_flagdir() {
   local _a="${1}" _uids _c
   _uids="$(_vka_owner_uids "${_a}")"
   _c="${_a}${_uids:+ ${_uids}}"
+  _vka_flaggrp "${_a}" || _VKA_FGID=""
   [ -d "${_VKA_FLAGS}" ] && [ ! -L "${_VKA_FLAGS}" ] \
     && [ "$(stat -c '%u' "${_VKA_FLAGS}")" = "${_VKA_RUID}" ] || return 0
   (
@@ -525,7 +614,11 @@ _vka_flagdir() {
       || mkdir -m 0777 "./valkey.${_a}" || exit 1
     cd -P -- "./valkey.${_a}" && [ "$(/bin/pwd -P)" = "${_top%/}/valkey.${_a}" ] \
       && [ "$(stat -c '%u' .)" = "${_VKA_RUID}" ] || exit 1
-    if [ "$(stat -c '%G %a' .)" != "${_VKA_ROWN#*:} 777" ]; then
+    if [ -n "${_VKA_FGID}" ]; then
+      if [ "$(stat -c '%g %a' .)" != "${_VKA_FGID} 770" ]; then
+        chgrp "${_VKA_FGID}" . && chmod 0770 .
+      fi
+    elif [ "$(stat -c '%G %a' .)" != "${_VKA_ROWN#*:} 777" ]; then
       chgrp "${_VKA_ROWN#*:}" . && chmod 0777 .
     fi
     if [ -f ./owners ] && [ ! -L ./owners ] \
@@ -588,6 +681,7 @@ _vka_old_done() {
   local _a _gone=NO
   [ -z "${_VKA_POOLS_FAILED}" ] || return 0
   for _a in "${!_VKA_RELOAD[@]}"; do
+    rm -f -- "${_VKA_STATE_DIR}/grp.${_a}"
     [ -f "${_VKA_STATE_DIR}/old.${_a}" ] || continue
     rm -f -- "${_VKA_STATE_DIR}/old.${_a}"
     _gone=YES
@@ -682,6 +776,7 @@ _vka_arm() {
   # an old password still kept: its pools have not reloaded yet
   for _a in "${!_VKA_DB[@]}"; do
     [ -f "${_VKA_STATE_DIR}/old.${_a}" ] && _VKA_RELOAD["${_a}"]=1
+    [ -f "${_VKA_STATE_DIR}/grp.${_a}" ] && _VKA_RELOAD["${_a}"]=1
   done
   _vka_users
   _vka_dir "${_VKA_DIR}" 755 && _vka_dir "${_VKA_ACCT}" 711 \
@@ -790,9 +885,11 @@ _vka_unarm() {
   done
   grep -vxF -e "${_VKA_INCL_NOTE}" -e "${_VKA_INCL}" "${_VKA_VCONF}" > "${_VKA_VCONF}.vka" \
     && cat "${_VKA_VCONF}.vka" > "${_VKA_VCONF}"
-  rm -f -- "${_VKA_VCONF}.vka" "${_VKA_USERS}" "${_VKA_STATE}" "${_VKA_STATE_DIR}"/old.*
+  rm -f -- "${_VKA_VCONF}.vka" "${_VKA_USERS}" "${_VKA_STATE}" "${_VKA_STATE_DIR}"/old.* \
+    "${_VKA_STATE_DIR}"/grp.*
   rm -rf --one-file-system -- "${_VKA_ACCT}" "${_VKA_FPM}"
   _vka_owners_drop
+  _vka_flaggrp_gone
   _info "account logins removed"
 }
 
