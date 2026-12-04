@@ -139,6 +139,11 @@
       /var/log/boa/valkeyacct.log. No password goes on a command line, where
       /proc shows it.
 
+    * The Valkey monitor, the SQL probe and the barracuda pass's Valkey
+      memory tuning hand Valkey's shared password to valkey-cli in its
+      environment. Before, it went on the command line, where /proc showed
+      it to the adm group.
+
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
       another account's panel proxy) or another account's copies held

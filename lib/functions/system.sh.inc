@@ -1473,9 +1473,9 @@ _valkey_ceiling_derive() {
     _VK_UPTM=""
     _VK_BASE_MB=""
     if [ -n "${_VK_PSW}" ]; then
-      _VK_INFO=$(timeout 5 valkey-cli -a "${_VK_PSW}" --no-auth-warning INFO 2>/dev/null)
+      _VK_INFO=$(REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli --no-auth-warning INFO 2>/dev/null)
       if [ -z "${_VK_INFO}" ] && [ -S "/run/valkey/valkey.sock" ]; then
-        _VK_INFO=$(timeout 5 valkey-cli -s /run/valkey/valkey.sock -a "${_VK_PSW}" --no-auth-warning INFO 2>/dev/null)
+        _VK_INFO=$(REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli -s /run/valkey/valkey.sock --no-auth-warning INFO 2>/dev/null)
       fi
       _VK_USED=$(echo "${_VK_INFO}" | grep "^used_memory:" | cut -d: -f2 | tr -d "[:space:]\r")
       _VK_USED="${_VK_USED//[^0-9]/}"
@@ -2237,9 +2237,9 @@ _tune_memory_limits() {
       # conf at the next natural restart instead); the _RAM/3 fallback
       # path never touches the running server. Same socket fallback as
       # the measurement read.
-      if ! timeout 5 valkey-cli -a "${_VK_PSW}" --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null; then
+      if ! REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null; then
         if [ -S "/run/valkey/valkey.sock" ]; then
-          timeout 5 valkey-cli -s /run/valkey/valkey.sock -a "${_VK_PSW}" --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null
+          REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli -s /run/valkey/valkey.sock --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null
         fi
       fi
     fi
