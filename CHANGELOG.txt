@@ -83,6 +83,14 @@
       whole output follows from one 32-bit seed. A site keeps the password
       it has until a Clone or a Migrate gives it a new database.
 
+    * Ægir Provision, renameaegirhost and the CiviCRM panel module: three
+      more secrets come from a secure random source. A new Backdrop site's
+      hash salt, which signs its one-time login links, fell back to mt_rand
+      when OpenSSL failed; the Textpattern login nonces a Rename, Deploy or
+      renameaegirhost writes, which the public-side login cookie is checked
+      against, came from mt_rand or MySQL's RAND(); the CiviCRM site key the
+      panel stores came from rand() and mt_rand(). Existing values are kept.
+
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
       another account's panel proxy) or another account's copies held
