@@ -239,11 +239,11 @@ _bs_tree() {
   fi
   _d="${_BS_WORK}/tree-${_tree}"
   _bs_checkout "${_BS_BOA_CLONE}" "${_commit}" "${_d}" || _die "checkout of ${_commit:0:12} failed"
-  # a server's GNU sha256sum escapes a backslash or line break in a name and
-  # never matches the list; this Mac's sha256sum does not, so the form check
-  # below would pass such a name
-  _f="$(cd "${_d}" && find . \( -name '*\\*' -o -name "*"$'\n'"*" \) -print | head -n 1)"
-  [[ -z "${_f}" ]] || _die "${_tree}: a name with a backslash or line break cannot be signed, rename it: ${_f#./}"
+  # a server's GNU sha256sum escapes a backslash, line break or carriage
+  # return in a name and never matches the list; this Mac's sha256sum does
+  # not, so the form check below would pass such a name
+  _f="$(cd "${_d}" && find . \( -name '*\\*' -o -name "*"$'\n'"*" -o -name "*"$'\r'"*" \) -print | head -n 1)"
+  [[ -z "${_f}" ]] || _die "${_tree}: a name with a backslash, line break or carriage return cannot be signed, rename it: $(printf '%q' "${_f#./}")"
   _out="${_BS_WORK}/out-${_tree}"
   mkdir -p "${_out}"
   _pub="$(_bs_epoch tree "${_tree}")"
@@ -428,10 +428,18 @@ _bs_artifacts() {
   grep -Ev ' dev/[^/]+/boa\.(tar\.gz|stamp)$|\.manifest(\.ed25519|\.mldsa65)?$' "${_list}" \
     | LC_ALL=C sort -k 3 > "${_list}.s"
   _msg "artifacts: $(wc -l < "${_list}.s" | tr -d ' ') files listed"
-  # GNU sha256sum escapes a backslash in a name, so the master's own checksum
-  # of such a file never matches the one taken here
-  _p="$(grep -m 1 -F '\' "${_list}.s")"
-  [[ -z "${_p}" ]] || _die "artifacts: a name with a backslash cannot be signed, rename it: ${_p#* * }"
+  # GNU sha256sum escapes a backslash, line break or carriage return in a
+  # name, so the master's own checksum of such a file never matches the one
+  # taken here; a line break also splits the name's listing line in two, so
+  # every line must have the form a plain name gives
+  _p="$(LC_ALL=C grep -m 1 -Ev '^[0-9]+ [0-9.]+ (dev|core|distro)/[^\'$'\r'']*$' "${_list}.s")"
+  if [[ -n "${_p}" ]]; then
+    # the blanks a local stat leaves on a broken line, then the size and time
+    _p="${_p#"${_p%%[! ]*}"}"
+    _f='^[0-9]+ [0-9.]+ (.*)$'
+    [[ "${_p}" =~ ${_f} ]] && _p="${BASH_REMATCH[1]}"
+    _die "artifacts: a name with a backslash, line break or carriage return cannot be signed, rename the file this listing line names: $(printf '%q' "${_p}")"
+  fi
   # KEEP: the size and time it had at the last signing, so its signed hash
   # stays (a file swapped under the same size and time then fails on every
   # server, never passes); GET: new or changed, read and hashed here.
