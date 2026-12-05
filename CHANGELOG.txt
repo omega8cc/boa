@@ -314,6 +314,16 @@
 
 @=> Important Fixes
 
+    * A control panel move that met a load peak no longer leaves the
+      panel's alias on the new root, where no copy of the panel is, which
+      failed every later barracuda or octopus pass at the panel's verify.
+      The move waits at its start, up to 10 minutes, for the load to drop,
+      and once started its own steps are not stopped by the load check; a
+      move that fails still saves the alias back on the old root, since
+      the save that does it is never refused for load. A panel already
+      left that way is put back on the root its web server serves by the
+      next pass, before it runs anything on the panel.
+
     * A MyQuick backup, or a boa-dbctl dump, no longer fails when its
       global read lock waits behind a long query past mydumper's 60
       seconds, which stopped an Octopus upgrade at its first site backup:
