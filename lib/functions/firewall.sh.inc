@@ -259,8 +259,8 @@ _csf_install() {
         _msg "OOPS: verify csf.conf TCP_IN matches the port sshd actually listens on (${_SSH_PORT} was not applied)"
       fi
     fi
-    pkill -9 -f '^(sshd: )?/usr/sbin/sshd( |$)' || true
-    _mrun "service ssh start"
+    ### system.sh.inc: mends the file and keeps a listener sshd cannot replace.
+    _sshd_listener_restart
     if [ "${_CSF_MODE}" = "install" ]; then
       if [ "${_DEBUG_MODE}" = "YES" ]; then
         _msg "INFO: csf/lfd firewall installed"

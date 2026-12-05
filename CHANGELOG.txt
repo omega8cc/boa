@@ -330,6 +330,39 @@
       its whole update was then refused, the new SSH port included; and
       autoupboa turned an sftp group's own "AllowTcpForwarding no" into "local".
 
+    * SSH: an upgrade no longer leaves a server with no SSH listener while
+      its sshd_config is one sshd refuses, such as a file with a line an
+      older upgrade wrote inside a Match block. The OpenSSH step, and the
+      csf step when it installs or upgrades csf, stopped the running sshd
+      and could not start it again, so no new login was possible until a
+      later step of the same pass mended the file, and for good when it
+      could not. Both steps now first drop the lines BOA wrote that sshd
+      refuses inside a Match block, and stop the running sshd only once
+      sshd takes the file. When it still refuses the file, the running
+      sshd is kept and the pass ends with an ALRT naming it, also when the
+      running sshd is the build the pass just replaced. The one exception
+      is a replaced sshd older than OpenSSH 9.8 (the distro's on the first
+      move to BOA's build, or an older build of BOA's) under a build of
+      9.8 or later and not started with -r: it can take no new connection,
+      so it is stopped, and a later restart can start sshd once the file
+      is fixed. One started with -r serves each connection itself and is kept.
+
+    * SSH: the root rule of a hosted server and of
+      /root/.ssh.root.auth.keys.only.cnf is a floor for an operator's
+      Match blocks, not a rewrite of them. The upgrade rewrote every
+      PermitRootLogin line written at the start of a line, those of a
+      Match block too, so a block that kept root out of every address but
+      one network let root in by key from everywhere. Now a block's
+      "PermitRootLogin yes" becomes prohibit-password, quoted or not, and
+      a stricter line stays as the operator wrote it.
+
+    * SSH: turning _SSH_ARMOUR off keeps the SSH port. The sshd_config
+      kept when the armour went on predates a Port line written after it,
+      and came back without it, so sshd went back to port 22 at its next
+      start. It now comes back with the Port lines in force, and only once
+      sshd reads it without an error; a copy sshd refuses no longer
+      replaces a working file.
+
     * A mirror pick that gets an empty or broken answer from the mirror
       probe uses the default mirror, files.boa.io (for Devuan packages,
       mirrors.dotsrc.org), as it already did when the probe itself was
