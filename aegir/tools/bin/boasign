@@ -459,6 +459,26 @@ _bs_master_bytes() {
   fi
 }
 
+# A webroot path as a URL path: every byte but A-Z a-z 0-9 . _ ~ - and /
+# percent-encoded, so a name such as r+e.gex[c]a(r)s reaches the mirror as
+# itself (curl reads [ ] and { } as its own patterns, nginx a # or ? as the
+# end of the path).
+_bs_urlpath() {
+  local LC_ALL=C _s="$1" _o="" _c _i
+  if [[ "${_s}" =~ ^[A-Za-z0-9._~/-]*$ ]]; then
+    printf '%s' "${_s}"
+    return 0
+  fi
+  for (( _i = 0; _i < ${#_s}; _i++ )); do
+    _c="${_s:_i:1}"
+    case "${_c}" in
+      [A-Za-z0-9._~/-]) _o+="${_c}" ;;
+      *) _o+="$(printf '%%%02X' "'${_c}")" ;;
+    esac
+  done
+  printf '%s' "${_o}"
+}
+
 # Read the listed file $1 from _BS_FETCH into $3 at the size the master
 # lists ($2), waiting up to _BS_WAIT seconds for the mirror to pull it.
 _bs_fetch_listed() {
@@ -466,7 +486,7 @@ _bs_fetch_listed() {
   _end=$(( $(date +%s) + _BS_WAIT ))
   while :; do
     rm -f "${_f}"
-    if curl -s --fail -A iCab -L --max-redirs 3 -o "${_f}" "${_BS_FETCH}/${_p}" \
+    if curl -s -g --fail -A iCab -L --max-redirs 3 -o "${_f}" "${_BS_FETCH}/$(_bs_urlpath "${_p}")" \
       && [[ "$(wc -c < "${_f}" | tr -d ' ')" == "${_sz}" ]]; then
       return 0
     fi
@@ -595,7 +615,7 @@ _bs_wait_served() {
   _end=$(( $(date +%s) + _BS_WAIT ))
   while :; do
     rm -f "${_f}"
-    if curl -s --fail -A iCab -L --max-redirs 3 -o "${_f}" "${_BS_FETCH}/${_p}" \
+    if curl -s -g --fail -A iCab -L --max-redirs 3 -o "${_f}" "${_BS_FETCH}/$(_bs_urlpath "${_p}")" \
       && [[ "$(_bsig_sha256 "${_f}")" == "${_want}" ]]; then
       _msg "${_BS_FETCH} serves the new ${_p}"
       return 0
