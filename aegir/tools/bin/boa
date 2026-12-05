@@ -3286,6 +3286,67 @@ _csf_check_fix() {
 }
 
 #
+# The /etc/hosts line numbers (as sed deletes, "Nd;Md;") naming this box at
+# a private address none of its interfaces holds; empty on a box with no
+# public IPv4 of its own. A Windows line end does not hide the name.
+_own_name_hosts_lines() {
+  local _hn="${1}" _held _ip _pub=NO
+  _held=$(ip -4 addr show 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2}')
+  for _ip in ${_held}; do
+    case "${_ip}" in
+      10.*|127.*|169.254.*|192.168.*) ;;
+      172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
+      100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) ;;
+      *) _pub=YES ;;
+    esac
+  done
+  [ "${_pub}" = "YES" ] || return 0
+  awk -v hn="${_hn}" -v held=" $(tr '\n' ' ' <<< "${_held}")" '
+    { sub(/\r$/, "") }
+    $1 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { next }
+    $1 !~ /^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\./ { next }
+    index(held, " " $1 " ") { next }
+    {
+      for (i = 2; i <= NF; i++) {
+        if ($i ~ /^#/) break
+        if (tolower($i) == tolower(hn)) { printf "%sd;", NR; next }
+      }
+    }' /etc/hosts 2>/dev/null
+}
+
+#
+# Drop an /etc/hosts line naming this box at a private address none of its
+# interfaces holds (an installer line kept after a re-addressing): it wins
+# over DNS for every libc lookup of the box's own name (hostname -i, getent,
+# PHP, a database client by name), which then reaches another machine.
+# Skipped on a box with no public address of its own and in local network
+# mode, where such a line can be the only way the name resolves; and in the
+# first ten minutes after a boot, with a second read 5 s later, so an
+# address the box takes late (a DHCP lease, an interface restart) is never
+# read as foreign. The file before goes to /etc/.was.hosts, and the own
+# address strip in the same call keeps that copy (_ownHostsSaved).
+_fix_own_name_hosts() {
+  local _hn _lines _up
+  _ownHostsSaved=NO
+  [ -e "/etc/hosts" ] || return 0
+  _hn=$(uname -n 2>/dev/null)
+  [[ "${_hn}" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || return 0
+  if [ -e "/root/.barracuda.cnf" ] \
+    && grep -qE '^_LOCAL_NETWORK_(IP|HN)="?[^"[:space:]]' /root/.barracuda.cnf; then
+    return 0
+  fi
+  _up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+  [[ "${_up}" =~ ^[0-9]+$ ]] && [ "${_up}" -ge 600 ] || return 0
+  _lines=$(_own_name_hosts_lines "${_hn}")
+  [ -n "${_lines}" ] || return 0
+  sleep 5
+  [ "$(_own_name_hosts_lines "${_hn}")" = "${_lines}" ] || return 0
+  cp -af /etc/hosts /etc/.was.hosts
+  _ownHostsSaved=YES
+  sed -i "${_lines%;}" /etc/hosts
+}
+
+#
 # Find correct IP.
 _find_correct_ip() {
   local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
@@ -3295,6 +3356,7 @@ _find_correct_ip() {
     && [[ ! "$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')" =~ ${_ipv4Re} ]]; then
     rm -f /root/.found_correct_ipv4.cnf
   fi
+  _fix_own_name_hosts
   if [ -e "/root/.found_correct_ipv4.cnf" ]; then
     _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')
   else
@@ -3307,9 +3369,10 @@ _find_correct_ip() {
       echo ${_LOC_IP} > /root/.found_correct_ipv4.cnf
     fi
   fi
-  if [ -n "${_LOC_IP}" ] && grep -qE "${_LOC_IP}\s" /etc/hosts; then
-    cp -af /etc/hosts /etc/.was.hosts
-    sed -i "s/^${_LOC_IP}.*//g" /etc/hosts
+  if [[ "${_LOC_IP}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+    && grep -qE "^${_LOC_IP//./\\.}[[:space:]]" /etc/hosts; then
+    [ "${_ownHostsSaved}" = "YES" ] || cp -af /etc/hosts /etc/.was.hosts
+    sed -i -E "/^${_LOC_IP//./\\.}[[:space:]]/d" /etc/hosts
     [ -x "/etc/init.d/unbound" ] && [ ! -e "/usr/etc/unbound/unbound.conf.d" ] && mkdir -p /usr/etc/unbound/unbound.conf.d
     [ -x "/etc/init.d/unbound" ] && service unbound restart &> /dev/null
   fi
