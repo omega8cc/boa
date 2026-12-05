@@ -7280,6 +7280,54 @@ _satellite_pre_heal_d7_panel() {
   _satellite_as_user "$(declare -f _satellite_heal_d7_error_handler); _satellite_heal_d7_error_handler $(printf '%q' "${_hmR}")"
 }
 
+# A panel alias whose root holds no copy of the panel (a migrate that failed
+# and whose rollback could not save it back) is put back on the root the
+# panel's vhost serves, through the platform alias of that root. Every
+# @hostmaster command fails while the alias names a root with no site. The
+# alias and the vhost are the account's files: read without following a
+# link, a root taken from them only inside its own hostmaster tree, and the
+# platform alias found and the save run as the account user.
+# Returns 0 when the alias is good or was healed, 1 when it stays broken.
+_satellite_hm_alias_heal() {
+  local _hmR _hmU _hmV _hmP _tCliPth=""
+  [ -e "${_ROOT}/.drush/hostmaster.alias.drushrc.php" ] || return 0
+  _hmR=$(_satellite_hm_alias_get "root'")
+  _hmR="${_hmR%/}"
+  _hmU=$(_satellite_hm_alias_get "uri'")
+  [[ "${_hmU}" =~ ^[A-Za-z0-9.-]+$ ]] || return 0
+  if _satellite_hm_path_ok "${_hmR}" \
+    && [ -e "${_hmR}/sites/${_hmU}/settings.php" ]; then
+    return 0
+  fi
+  _hmV=$(_acct_read_in "${_ROOT}/config/server_master/nginx/vhost.d" "${_hmU}" \
+    | awk '$1 == "root" { sub(/;$/, "", $2); print $2; exit }')
+  _hmV="${_hmV%/}"
+  if ! _satellite_hm_path_ok "${_hmV}" \
+    || [ ! -e "${_hmV}/sites/${_hmU}/settings.php" ]; then
+    _msg "${_STATUS} A: ALRT: the panel alias names ${_hmR:-no root}, which holds no copy of the panel, and its vhost names no root that does"
+    return 1
+  fi
+  _hmP=$(_satellite_as_user "grep -l -F -- $(printf '%q' "'root' => '${_hmV}',") .drush/platform_*.alias.drushrc.php 2> /dev/null | head -n 1")
+  _hmP="${_hmP##*/}"
+  _hmP="${_hmP%.alias.drushrc.php}"
+  if [[ ! "${_hmP}" =~ ^platform_[A-Za-z0-9_]+$ ]]; then
+    _msg "${_STATUS} A: ALRT: the panel alias names ${_hmR:-no root}, which holds no copy of the panel, and no platform alias names ${_hmV}"
+    return 1
+  fi
+  if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
+    _tCliPth="PATH=${_T_CLI}:\${PATH} "
+  fi
+  _satellite_as_user "${_tCliPth}drush8 --root= --uri= provision-save @hostmaster --platform=@${_hmP}" &> /dev/null
+  _hmR=$(_satellite_hm_alias_get "root'")
+  _hmR="${_hmR%/}"
+  if [ "${_hmR}" = "${_hmV}" ]; then
+    _msg "${_STATUS} A: Panel alias put back on ${_hmV}, the root its vhost serves"
+    return 0
+  fi
+  _msg "${_STATUS} A: ALRT: the panel alias could not be put back on ${_hmV}; it names ${_hmR:-no root}"
+  return 1
+}
+
 _satellite_run_pre_install() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_run_pre_install"
@@ -7333,6 +7381,9 @@ _satellite_run_pre_install() {
     else
       mysql -u root -e "FLUSH NO_WRITE_TO_BINLOG HOSTS" &> /dev/null
     fi
+    ### Before the first command run on the panel: an alias left on a root
+    ### that holds no copy of it fails every one of them.
+    _satellite_hm_alias_heal
     ### syncpass and the password sync store the new password in the panel
     ### through Drush on PHP 8: an old panel core is healed first.
     _satellite_pre_heal_d7_panel

@@ -1642,6 +1642,53 @@ _master_heal_d7_error_handler() {
   return 0
 }
 
+# One value ($2, as root or uri) of a drushrc alias file ($1), as var_export
+# writes it: '  'key' => 'value','.
+_master_alias_value() {
+  sed -n "s/^ *'${2}' => '\(.*\)',\$/\1/p" "${1}" 2> /dev/null | head -n 1
+}
+
+# A Master panel alias whose root holds no copy of the panel (a migrate that
+# failed and whose rollback could not save it back) is put back on the root
+# the panel's vhost serves, through the platform alias of that root. Every
+# @hostmaster command fails while the alias names a root with no site: the
+# panel verify, the migrate's own validate, the database password store.
+# Returns 0 when the alias is good or was healed, 1 when it stays broken.
+_master_hm_alias_heal() {
+  local _hmAls="/var/aegir/.drush/hostmaster.alias.drushrc.php"
+  local _hmRoot _hmUri _hmVhost _hmVroot _hmPlat _hmPname
+  [ -e "${_hmAls}" ] || return 0
+  _hmRoot=$(_master_alias_value "${_hmAls}" root)
+  _hmRoot="${_hmRoot%/}"
+  _hmUri=$(_master_alias_value "${_hmAls}" uri)
+  [[ "${_hmUri}" =~ ^[A-Za-z0-9.-]+$ ]] || return 0
+  if [ -n "${_hmRoot}" ] && [ -e "${_hmRoot}/sites/${_hmUri}/settings.php" ]; then
+    return 0
+  fi
+  _hmVhost="/var/aegir/config/server_master/nginx/vhost.d/${_hmUri}"
+  _hmVroot=$(awk '$1 == "root" { sub(/;$/, "", $2); print $2; exit }' "${_hmVhost}" 2> /dev/null)
+  _hmVroot="${_hmVroot%/}"
+  if [ -z "${_hmVroot}" ] || [ ! -e "${_hmVroot}/sites/${_hmUri}/settings.php" ]; then
+    _msg "ALRT: the Master panel alias names ${_hmRoot:-no root}, which holds no copy of the panel, and its vhost names no root that does"
+    return 1
+  fi
+  _hmPlat=$(grep -l -F "'root' => '${_hmVroot}'," /var/aegir/.drush/platform_*.alias.drushrc.php 2> /dev/null | head -n 1)
+  _hmPname=$(basename "${_hmPlat}" .alias.drushrc.php 2> /dev/null)
+  if [[ ! "${_hmPname}" =~ ^platform_[A-Za-z0-9_]+$ ]]; then
+    _msg "ALRT: the Master panel alias names ${_hmRoot:-no root}, which holds no copy of the panel, and no platform alias names ${_hmVroot}"
+    return 1
+  fi
+  su -s /bin/bash - aegir -c "drush8 --root= --uri= provision-save @hostmaster --platform=@${_hmPname}" &> /dev/null
+  _hmRoot=$(_master_alias_value "${_hmAls}" root)
+  _hmRoot="${_hmRoot%/}"
+  if [ "${_hmRoot}" = "${_hmVroot}" ]; then
+    _msg "INFO: Master panel alias put back on ${_hmVroot}, the root its vhost serves"
+    return 0
+  fi
+  _msg "ALRT: the Master panel alias could not be put back on ${_hmVroot}; it names ${_hmRoot:-no root}"
+  return 1
+}
+
 _aegir_master_upgrade() {
   # Reached from the barracuda process, which exports no _ROOT: every
   # ${_ROOT}/... below then resolves against the filesystem root, and
@@ -1690,6 +1737,9 @@ _aegir_master_upgrade() {
       mkdir -p /var/aegir/.drush/{sys,xts,usr}
       ${_gCb} ${_BRANCH_PRN} ${_gitHub}/provision.git /var/aegir/.drush/sys/provision &> /dev/null
     fi
+    ### Before the first read of the panel's root: one that is gone would be
+    ### made anew below as an empty skeleton.
+    _master_hm_alias_heal
     _THIS_HM_ROOT=$(cat /var/aegir/.drush/hm.alias.drushrc.php \
       | grep "root'" \
       | cut -d: -f2 \
