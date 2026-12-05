@@ -7291,9 +7291,9 @@ _satellite_pre_heal_d7_panel() {
 _satellite_hm_alias_heal() {
   local _hmR _hmU _hmV _hmP _tCliPth=""
   [ -e "${_ROOT}/.drush/hostmaster.alias.drushrc.php" ] || return 0
-  _hmR=$(_satellite_hm_alias_get "root'")
+  _hmR=$(_satellite_hm_alias_get "'root'")
   _hmR="${_hmR%/}"
-  _hmU=$(_satellite_hm_alias_get "uri'")
+  _hmU=$(_satellite_hm_alias_get "'uri'")
   [[ "${_hmU}" =~ ^[A-Za-z0-9.-]+$ ]] || return 0
   if _satellite_hm_path_ok "${_hmR}" \
     && [ -e "${_hmR}/sites/${_hmU}/settings.php" ]; then
@@ -7318,7 +7318,7 @@ _satellite_hm_alias_heal() {
     _tCliPth="PATH=${_T_CLI}:\${PATH} "
   fi
   _satellite_as_user "${_tCliPth}drush8 --root= --uri= provision-save @hostmaster --platform=@${_hmP}" &> /dev/null
-  _hmR=$(_satellite_hm_alias_get "root'")
+  _hmR=$(_satellite_hm_alias_get "'root'")
   _hmR="${_hmR%/}"
   if [ "${_hmR}" = "${_hmV}" ]; then
     _msg "${_STATUS} A: Panel alias put back on ${_hmV}, the root its vhost serves"
