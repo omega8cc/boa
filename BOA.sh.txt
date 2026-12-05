@@ -3082,8 +3082,11 @@ _update_agents() {
   # removed: a box without the file keeps whatever copy it has, so a
   # missing or moved config can never take the publisher off a mirror
   # master.
+  # pkgbuild beside it: the panel and backend package builder, run on the
+  # master by the publisher's signing tool.
   if [ -e "/root/.cf-purge.cnf" ]; then
     _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f97 --guard /local/bin/getboa
+    _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f01 --guard /local/bin/pkgbuild
   fi
 
   if [ -e "/root/.remote_backups/schedule/backup_schedule.txt" ]; then

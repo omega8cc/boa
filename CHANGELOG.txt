@@ -226,6 +226,18 @@
 
 @=> Improvements
 
+    * The control panel and backend packages (make_local.tar.gz,
+      backend.tar.gz) are built on the mirror master by the new pkgbuild
+      instead of by hand: the git parts from the public branch heads, the
+      panel core from the pinned Drupal 7 core, each part named in the
+      archive's .boa-parts, so boasign checks it part by part against the
+      publisher's own clones before it signs. boasign now runs the whole
+      publish from the publisher's machine: boasign backend dev, or
+      boasign make_local dev lts pro, builds, waits until the mirror
+      serves the new archive, signs and publishes it; boasign dev signs
+      and publishes the tree; restore puts the previous archive back. A
+      file the mirror has not pulled yet is waited for, not refused.
+
     * Text downloads ask for a compressed copy where the server keeps one
       and the local wget or curl can unpack it: the BOA.sh.txt fetch of
       every self-update check (405 KB down to 112 KB), the Composer phar

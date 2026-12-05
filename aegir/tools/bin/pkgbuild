@@ -1,0 +1,323 @@
+#!/bin/bash
+
+###
+### pkgbuild: build make_local.tar.gz or backend.tar.gz on the mirror master
+### and put it into the named trees, with the .boa-parts list boasign checks
+### part by part before it signs the archive.
+###
+### The archive the first named tree publishes now is the base. Its parts are
+### kept as they are, except:
+###
+###   git parts    cloned again from the public repo at the head of
+###                5.x-<branch> (provision in backend; hosting, its modules,
+###                hostmaster and eldir in make_local); --keep holds a part
+###                at the commit the base's part list names
+###   drupal       make_local's panel core: always the pinned Drupal 7 core
+###                tarball (core/drupal-<_SMALLCORE7_V>.tar.gz), the core the
+###                upgrades check the panel against
+###   --put        a folder replaced from a tarball under the webroot or an
+###                https URL, holding one top folder (a new contrib release)
+###
+### Each tree's file is replaced in one rename; the copy it replaces is kept
+### in /var/opt/pkgbuild/prev (the last ten), and "restore" puts the newest
+### back. Every placed file is printed as "BUILT <sha256> <path>", the line
+### boasign reads to wait for the mirror before it signs.
+###
+### Usage: pkgbuild {backend|make_local} [--branch <dev|lts|pro>]
+###          [--keep <part>[,<part>...]] [--put <folder>=<source>]...
+###          <tree> [<tree>...]
+###        pkgbuild restore {backend|make_local} <tree> [<tree>...]
+###
+
+if [ -z "${BASH_VERSINFO[0]}" ] || [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+  echo "pkgbuild: bash 4 or later is needed" >&2
+  exit 1
+fi
+
+umask 022
+export LC_ALL=C
+
+_PB_WEBROOT="${_PB_WEBROOT:-/var/www/static}"
+_PB_GIT="${_PB_GIT:-https://github.com/omega8cc}"
+_PB_URL="${_PB_URL:-https://files.aegir.cc}"
+_PB_VAR="${_PB_VAR:-/var/opt/pkgbuild}"
+_PB_LOCK="${_PB_LOCK:-/var/run/pkgbuild.lock}"
+_PB_KEEP_PREV=10
+
+_msg() { echo "pkgbuild: $*"; }
+_alrt() { echo "pkgbuild: WARN: $*" >&2; }
+_die() { echo "pkgbuild: $*" >&2; exit 1; }
+
+_usage() {
+  echo "Usage: pkgbuild {backend|make_local} [--branch <dev|lts|pro>]"
+  echo "         [--keep <part>[,<part>...]] [--put <folder>=<source>]..."
+  echo "         <tree> [<tree>...]"
+  echo "       pkgbuild restore {backend|make_local} <tree> [<tree>...]"
+  exit 1
+}
+
+# The git parts of each archive: <folder>:<repo>
+_pb_git_parts() {
+  case "$1" in
+    backend) echo "sys/provision:provision" ;;
+    make_local)
+      echo "hosting:hosting hosting_civicrm:hosting_civicrm" \
+        "hosting_custom_settings:hosting_custom_settings hosting_deploy:hosting_deploy" \
+        "hosting_git:hosting_git hosting_le:hosting_le hosting_tasks_extra:hosting_tasks_extra" \
+        "hostmaster:hostmaster eldir:eldir"
+      ;;
+  esac
+}
+
+# How deep a part folder sits when the base has no part list yet
+_pb_part_depth() {
+  case "$1" in
+    backend) echo 2 ;;
+    make_local) echo 1 ;;
+  esac
+}
+
+_pb_lock() {
+  mkdir -p "$(dirname "${_PB_LOCK}")"
+  mkdir "${_PB_LOCK}" 2>/dev/null || _die "another pkgbuild runs (${_PB_LOCK})"
+  trap 'rm -rf "${_PB_LOCK}"' EXIT
+}
+
+_pb_sha() {
+  if command -v sha256sum > /dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+_pb_tar() {
+  if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+    tar "$@"
+  elif command -v gtar > /dev/null 2>&1; then
+    gtar "$@"
+  else
+    _die "GNU tar is needed"
+  fi
+}
+
+_pb_check_tree() {
+  case "$1" in
+    dev|lts|pro) [[ -d "${_PB_WEBROOT}/dev/$1" ]] || _die "no ${_PB_WEBROOT}/dev/$1" ;;
+    *) _die "not a tree: $1 (dev, lts or pro)" ;;
+  esac
+}
+
+_pb_check_folder() {
+  case "$1" in
+    ""|/*|*..*|*" "*|.*) _die "not a part folder: $1" ;;
+  esac
+}
+
+# Unpack the tarball $1 into the folder $2, which must end up as the one top
+# folder the tarball holds.
+_pb_unpack_one() {
+  local _tgz="$1" _dst="$2" _x="${_PB_W}/one" _top
+  rm -rf "${_x}"
+  mkdir -p "${_x}"
+  _pb_tar -C "${_x}" -xzf "${_tgz}" || _die "${_tgz} does not unpack"
+  _top="$(find "${_x}" -mindepth 1 -maxdepth 1)"
+  [[ -n "${_top}" ]] && [[ "$(printf '%s\n' "${_top}" | grep -c .)" == "1" ]] && [[ -d "${_top}" ]] \
+    || _die "${_tgz} must hold exactly one top folder"
+  rm -rf "${_dst}"
+  mkdir -p "$(dirname "${_dst}")"
+  mv "${_top}" "${_dst}" || _die "cannot move the folder of ${_tgz} into place"
+}
+
+# A --put source: a file under the webroot (named relative to it) or an
+# https URL, copied to ${_PB_W}/src.tar.gz; sets _PB_SRC_WORD, the source
+# the part list names.
+_pb_fetch_source() {
+  local _src="$1" _f="${_PB_W}/src.tar.gz"
+  rm -f "${_f}"
+  case "${_src}" in
+    https://*)
+      curl -sS --fail -L --max-redirs 3 -o "${_f}" "${_src}" || _die "cannot read ${_src}"
+      _PB_SRC_WORD="${_src}"
+      ;;
+    /*|*..*|*" "*) _die "a source is a path under ${_PB_WEBROOT} or an https URL: ${_src}" ;;
+    *)
+      [[ -f "${_PB_WEBROOT}/${_src}" ]] || _die "no ${_PB_WEBROOT}/${_src}"
+      cp -f "${_PB_WEBROOT}/${_src}" "${_f}" || _die "cannot copy ${_src}"
+      _PB_SRC_WORD="${_PB_URL}/${_src}"
+      ;;
+  esac
+}
+
+# Put the archive $1 into tree $2 as <$3>.tar.gz, keeping the copy it replaces.
+_pb_place() {
+  local _new="$1" _t="$2" _arc="$3" _dst _stg _prev _sha _p
+  _dst="${_PB_WEBROOT}/dev/${_t}/${_arc}.tar.gz"
+  # staged on the trees' filesystem, so the rename is atomic; boasign never
+  # signs dev/.tmp
+  _stg="${_PB_WEBROOT}/dev/.tmp/pkgbuild"
+  _prev="${_PB_VAR}/prev/${_t}"
+  mkdir -p "${_stg}" "${_prev}" || _die "cannot make ${_stg} or ${_prev}"
+  if [[ -s "${_dst}" ]]; then
+    cp -p "${_dst}" "${_prev}/${_arc}.tar.gz.$(date +%Y%m%d-%H%M%S)" || _die "cannot keep ${_dst}"
+    ls -1 "${_prev}/${_arc}.tar.gz."* 2>/dev/null | sort -r | tail -n +$(( _PB_KEEP_PREV + 1 )) \
+      | while IFS= read -r _p; do rm -f "${_p}"; done
+  fi
+  cp -f "${_new}" "${_stg}/${_t}-${_arc}.tar.gz" && chmod 644 "${_stg}/${_t}-${_arc}.tar.gz" \
+    && mv -f "${_stg}/${_t}-${_arc}.tar.gz" "${_dst}" || _die "cannot place ${_dst}"
+  _sha="$(_pb_sha "${_dst}")"
+  echo "BUILT ${_sha} dev/${_t}/${_arc}.tar.gz"
+}
+
+_pb_build() {
+  local _arc="$1" _br="dev" _keep="" _puts=() _trees=() _p _fold _repo _src _base _b _old _line
+  local _kind _u _brn _cmt _pin _core _out _t _bad
+  shift
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --branch) _br="$2"; shift 2 ;;
+      --keep) _keep="${_keep},$2"; shift 2 ;;
+      --put) _puts+=("$2"); shift 2 ;;
+      -*) _usage ;;
+      *) _trees+=("$1"); shift ;;
+    esac
+  done
+  case "${_br}" in dev|lts|pro) ;; *) _die "--branch is dev, lts or pro" ;; esac
+  [[ "${#_trees[@]}" -gt 0 ]] || _usage
+  for _t in "${_trees[@]}"; do _pb_check_tree "${_t}"; done
+  _base="${_PB_WEBROOT}/dev/${_trees[0]}/${_arc}.tar.gz"
+  [[ -s "${_base}" ]] || _die "no base archive ${_base}"
+  _pb_lock
+  _PB_W="${_PB_VAR}/work"
+  rm -rf "${_PB_W}"
+  mkdir -p "${_PB_W}/u" "${_PB_W}/g" || _die "cannot make ${_PB_W}"
+  _msg "base: ${_base}"
+  _pb_tar -C "${_PB_W}/u" -xzf "${_base}" || _die "the base does not unpack"
+  [[ "$(cd "${_PB_W}/u" && ls -A)" == "${_arc}" ]] && [[ -d "${_PB_W}/u/${_arc}" ]] \
+    || _die "the base must hold only the folder ${_arc}/"
+  _b="${_PB_W}/u/${_arc}"
+  # the parts: folder -> "<kind> <source> <branch> <commit>"
+  declare -A _parts=()
+  _old="${_b}/.boa-parts"
+  if [[ -f "${_old}" ]]; then
+    [[ "$(head -n 1 "${_old}")" == "BOA-PARTS 1" ]] || _die "the part list of the base is not BOA-PARTS 1"
+    while read -r _kind _fold _u _brn _cmt; do
+      [[ -n "${_fold}" ]] && _parts["${_fold}"]="${_kind} ${_u} ${_brn} ${_cmt}"
+    done < <(awk 'f && NF == 5 { print } $0 == "--" { f = 1 }' "${_old}")
+    rm -f "${_old}"
+  else
+    _msg "the base has no part list: its folders become parts"
+    while IFS= read -r _fold; do
+      _parts["${_fold#./}"]="other carried - -"
+    done < <(cd "${_b}" && find . -mindepth "$(_pb_part_depth "${_arc}")" -maxdepth "$(_pb_part_depth "${_arc}")" -type d)
+  fi
+  # git parts at the branch head, unless held
+  for _p in $(_pb_git_parts "${_arc}"); do
+    _fold="${_p%%:*}"
+    _repo="${_p#*:}"
+    if [[ ",${_keep}," == *",${_fold},"* ]] || [[ ",${_keep}," == *",${_repo},"* ]]; then
+      [[ "${_parts[${_fold}]}" == git\ * ]] || _die "--keep ${_fold}: the base names no commit for it"
+      [[ -d "${_b}/${_fold}" ]] || _die "--keep ${_fold}: not in the base"
+      _msg "${_fold} kept at ${_parts[${_fold}]##* }"
+      continue
+    fi
+    _u="${_PB_GIT}/${_repo}.git"
+    rm -rf "${_PB_W}/g/${_repo}"
+    git clone -q --depth 1 --branch "5.x-${_br}" "${_u}" "${_PB_W}/g/${_repo}" \
+      || _die "cannot clone 5.x-${_br} of ${_u}"
+    _cmt="$(git -C "${_PB_W}/g/${_repo}" rev-parse HEAD)"
+    [[ "${_cmt}" =~ ^[0-9a-f]{40}$ ]] || _die "no commit for ${_u}"
+    rm -rf "${_PB_W}/g/${_repo}/.git"
+    [[ -z "$(find "${_PB_W}/g/${_repo}" -name .git)" ]] || _die "${_repo} holds a nested .git"
+    date > "${_PB_W}/g/${_repo}/.update.txt"
+    rm -rf "${_b:?}/${_fold}"
+    mkdir -p "$(dirname "${_b}/${_fold}")"
+    mv "${_PB_W}/g/${_repo}" "${_b}/${_fold}" || _die "cannot move ${_repo} into place"
+    _parts["${_fold}"]="git ${_u} 5.x-${_br} ${_cmt}"
+    _msg "${_fold} = ${_repo} 5.x-${_br} ${_cmt:0:12}"
+  done
+  # the panel core from the pinned core tarball
+  if [[ "${_arc}" == "make_local" ]]; then
+    _pin="$(sed -n 's/^_SMALLCORE7_V=\([0-9.]*\).*/\1/p' "${_PB_WEBROOT}/versions/${_br}/boa/BARRACUDA.sh.txt" 2>/dev/null | head -n 1)"
+    [[ -n "${_pin}" ]] || _die "no _SMALLCORE7_V in ${_PB_WEBROOT}/versions/${_br}/boa/BARRACUDA.sh.txt"
+    _core="core/drupal-${_pin}.tar.gz"
+    [[ -s "${_PB_WEBROOT}/${_core}" ]] || _die "no ${_PB_WEBROOT}/${_core} (staticbuild makes it)"
+    _pb_unpack_one "${_PB_WEBROOT}/${_core}" "${_b}/drupal"
+    _parts["drupal"]="other ${_PB_URL}/${_core} - -"
+    _msg "drupal = ${_core}"
+  fi
+  for _p in "${_puts[@]}"; do
+    _fold="${_p%%=*}"
+    _src="${_p#*=}"
+    [[ "${_p}" == *=* ]] && [[ -n "${_src}" ]] || _die "--put <folder>=<source>"
+    _pb_check_folder "${_fold}"
+    [[ "${_parts[${_fold}]}" == git\ * ]] && _die "--put ${_fold}: a git part comes from its repo"
+    [[ "${_fold}" == "drupal" ]] && [[ "${_arc}" == "make_local" ]] && _die "--put drupal: the panel core follows the pin"
+    _pb_fetch_source "${_src}"
+    _pb_unpack_one "${_PB_W}/src.tar.gz" "${_b}/${_fold}"
+    _parts["${_fold}"]="other ${_PB_SRC_WORD} - -"
+    _msg "${_fold} = ${_PB_SRC_WORD}"
+  done
+  for _fold in "${!_parts[@]}"; do
+    [[ -d "${_b}/${_fold}" ]] || { _alrt "part ${_fold} has no folder, dropped"; unset "_parts[${_fold}]"; }
+  done
+  [[ -z "$(find "${_b}" -name .git)" ]] || _die "a .git is in the archive: $(find "${_b}" -name .git | head -n 3)"
+  # every file in a part, and no two names a case-folding unpack would merge
+  ( cd "${_b}" && find . ! -type d | sed 's#^\./##' ) > "${_PB_W}/files"
+  printf '%s\n' "${!_parts[@]}" > "${_PB_W}/folders"
+  _bad="$(awk 'FILENAME == ARGV[1] { f[$0 "/"] = 1; next }
+    { for (p in f) if (index($0, p) == 1) next; print }' "${_PB_W}/folders" "${_PB_W}/files" | head -n 10)"
+  [[ -z "${_bad}" ]] || _die "files in no part: $(printf '%s\n' "${_bad}" | tr '\n' ' ')"
+  _bad="$(tr 'A-Z' 'a-z' < "${_PB_W}/files" | sort | uniq -d | head -n 3)"
+  [[ -z "${_bad}" ]] || _die "names that differ only in case: ${_bad}"
+  {
+    echo "BOA-PARTS 1"
+    echo "archive: ${_arc}.tar.gz"
+    echo "tree: ${_br}"
+    echo "built: $(date +%s)"
+    echo "--"
+    for _fold in "${!_parts[@]}"; do
+      _line="${_parts[${_fold}]}"
+      echo "${_line%% *} ${_fold} ${_line#* }"
+    done | sort -k 2
+  } > "${_b}/.boa-parts"
+  chmod 644 "${_b}/.boa-parts"
+  _out="${_PB_W}/${_arc}.tar.gz"
+  _pb_tar --sort=name -C "${_PB_W}/u" -cf - "${_arc}" | gzip -n -9 > "${_out}"
+  [[ "${PIPESTATUS[0]}${PIPESTATUS[1]}" == "00" ]] || _die "packing failed"
+  _msg "packed $(wc -l < "${_PB_W}/files" | tr -d ' ') files in ${#_parts[@]} parts"
+  for _t in "${_trees[@]}"; do
+    _pb_place "${_out}" "${_t}" "${_arc}"
+  done
+  rm -rf "${_PB_W}"
+}
+
+_pb_restore() {
+  local _arc="$1" _t _last _w
+  shift
+  [[ "$#" -gt 0 ]] || _usage
+  for _t in "$@"; do _pb_check_tree "${_t}"; done
+  _pb_lock
+  _w="${_PB_VAR}/restore"
+  mkdir -p "${_w}" || _die "cannot make ${_w}"
+  for _t in "$@"; do
+    _last="$(ls -1 "${_PB_VAR}/prev/${_t}/${_arc}.tar.gz."* 2>/dev/null | sort -r | head -n 1)"
+    [[ -n "${_last}" ]] || _die "no earlier ${_arc}.tar.gz kept for ${_t}"
+    mv -f "${_last}" "${_w}/${_arc}.tar.gz" || _die "cannot take ${_last}"
+    _msg "${_t}: back to ${_last##*/}"
+    _pb_place "${_w}/${_arc}.tar.gz" "${_t}" "${_arc}"
+    rm -f "${_w}/${_arc}.tar.gz"
+  done
+}
+
+case "$1" in
+  backend|make_local) _pb_build "$@" ;;
+  restore)
+    shift
+    case "$1" in
+      backend|make_local) _pb_restore "$@" ;;
+      *) _usage ;;
+    esac
+    ;;
+  *) _usage ;;
+esac
