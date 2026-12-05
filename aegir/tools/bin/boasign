@@ -214,7 +214,7 @@ _bs_upload() {
     return 0
   fi
   COPYFILE_DISABLE=1 tar -C "${_dir}" -cf - . \
-    | ssh "${_BS_MASTER}" "umask 077 && mkdir -p ${_BS_INCOMING} && rm -rf ${_BS_INCOMING}/.up.${_what} && mkdir ${_BS_INCOMING}/.up.${_what} && tar -C ${_BS_INCOMING}/.up.${_what} -xf - && rm -rf ${_BS_INCOMING}/${_what}.old && { [ ! -d ${_BS_INCOMING}/${_what} ] || mv ${_BS_INCOMING}/${_what} ${_BS_INCOMING}/${_what}.old; } && mv ${_BS_INCOMING}/.up.${_what} ${_BS_INCOMING}/${_what} && rm -rf ${_BS_INCOMING}/${_what}.old" \
+    | ssh "${_BS_MASTER}" "umask 077 && mkdir -p ${_BS_INCOMING} && rm -rf ${_BS_INCOMING}/.up.${_what} && mkdir ${_BS_INCOMING}/.up.${_what} && tar --no-same-owner -C ${_BS_INCOMING}/.up.${_what} -xf - && rm -rf ${_BS_INCOMING}/${_what}.old && { [ ! -d ${_BS_INCOMING}/${_what} ] || mv ${_BS_INCOMING}/${_what} ${_BS_INCOMING}/${_what}.old; } && mv ${_BS_INCOMING}/.up.${_what} ${_BS_INCOMING}/${_what} && rm -rf ${_BS_INCOMING}/${_what}.old" \
     || _die "upload of the ${_what} manifest to ${_BS_MASTER} failed"
   _info "${_what}: signed manifest is on ${_BS_MASTER} in ${_BS_INCOMING}/${_what}; getboa publishes it"
 }
