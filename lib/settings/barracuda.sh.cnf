@@ -434,6 +434,29 @@ _VALKEY_MAJOR_RELEASE=9
 
 
 ###----------------------------------------###
+### VALKEY LOGIN PER ACCOUNT                ###
+###----------------------------------------###
+###
+### Every site on the server otherwise uses one
+### Valkey login and one database, so the PHP of
+### one account can read and change the cache
+### of every other account's sites. With YES,
+### valkeyacct gives each Octopus account, and
+### the master, a Valkey user that can use its
+### own database only; its pools and command
+### line get that login, and the shared password
+### becomes root's alone. Needs this server's own
+### Valkey 9.1 or newer (not a remote one, not a
+### cluster member). Root's cron brings it in
+### line each minute; NO takes it all away again
+### at the next minute. See valkeyacct status.
+###
+###   _VALKEY_ACCT_LOGINS=YES
+###
+_VALKEY_ACCT_LOGINS=NO
+
+
+###----------------------------------------###
 ### REDIS LISTEN MODE                      ###
 ###----------------------------------------###
 ###
@@ -2076,7 +2099,9 @@ _find_fast_mirror_cnf() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         export _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && export _USE_MIR="files.boa.io"
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || export _USE_MIR="files.boa.io"
       else
         export _USE_MIR="files.boa.io"
       fi
@@ -2566,3 +2591,26 @@ _download_helpers_libs() {
 _HM_CLI_FLOOR=7.4
 _HM_FPM_POOL=YES
 _HM_FPM_VERSION=
+
+
+###----------------------------------------###
+### XMASS REPLICATION PQ TUNNEL             ###
+###----------------------------------------###
+###
+### A mirror's MySQL replication runs TLS, but
+### MySQL picks only classical key exchanges
+### (P-256 to P-521, no setting changes that),
+### so a stream recorded now could be read once
+### those can be broken. With YES on the move's
+### source, xmass init carries the stream inside
+### an SSH forward the target keeps up, over a
+### hybrid post-quantum key exchange only, with
+### MySQL's own TLS still inside it. The forward
+### key opens this MySQL's port and nothing else.
+### A pair already syncing moves onto it with no
+### new init: xmass pq-tunnel <target-ip> on,
+### and back with off. A cutover takes it away.
+###
+###   _XMASS_PQ_TUNNEL=YES
+###
+_XMASS_PQ_TUNNEL=NO

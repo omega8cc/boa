@@ -37,7 +37,9 @@ _find_fast_devuan_mirror() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         export _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && export _USE_MIR="https://mirrors.dotsrc.org/devuan/merged"
+        ### Anything but a mirror URL (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^https?://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?$ ]] || export _USE_MIR="https://mirrors.dotsrc.org/devuan/merged"
       else
         export _USE_MIR="https://mirrors.dotsrc.org/devuan/merged"
       fi
@@ -1186,6 +1188,10 @@ _global_inc_conf_update() {
     "${_locCnf}/global/global-window-d7.inc" global-window-d7.inc
   _acct_in_real_dir "${_GL_D}" _sys_conf_cp_here \
     "${_locCnf}/global/global-window-bd.inc" global-window-bd.inc
+  ### PHP 5.6's client for an account's own Valkey login, which the Valkey
+  ### includes load only when they find it readable.
+  _acct_in_real_dir "${_GL_D}" _sys_conf_cp_here \
+    "${_locCnf}/global/global-valkey-client.inc" global-valkey-client.inc
   ### The chained backend for a process without APCu lands before the Valkey
   ### include that lists it (which checks the file is readable first).
   _acct_in_real_dir "${_GL_D}" _sys_conf_cp_here \
@@ -1469,9 +1475,9 @@ _valkey_ceiling_derive() {
     _VK_UPTM=""
     _VK_BASE_MB=""
     if [ -n "${_VK_PSW}" ]; then
-      _VK_INFO=$(timeout 5 valkey-cli -a "${_VK_PSW}" --no-auth-warning INFO 2>/dev/null)
+      _VK_INFO=$(REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli --no-auth-warning INFO 2>/dev/null)
       if [ -z "${_VK_INFO}" ] && [ -S "/run/valkey/valkey.sock" ]; then
-        _VK_INFO=$(timeout 5 valkey-cli -s /run/valkey/valkey.sock -a "${_VK_PSW}" --no-auth-warning INFO 2>/dev/null)
+        _VK_INFO=$(REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli -s /run/valkey/valkey.sock --no-auth-warning INFO 2>/dev/null)
       fi
       _VK_USED=$(echo "${_VK_INFO}" | grep "^used_memory:" | cut -d: -f2 | tr -d "[:space:]\r")
       _VK_USED="${_VK_USED//[^0-9]/}"
@@ -2233,9 +2239,9 @@ _tune_memory_limits() {
       # conf at the next natural restart instead); the _RAM/3 fallback
       # path never touches the running server. Same socket fallback as
       # the measurement read.
-      if ! timeout 5 valkey-cli -a "${_VK_PSW}" --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null; then
+      if ! REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null; then
         if [ -S "/run/valkey/valkey.sock" ]; then
-          timeout 5 valkey-cli -s /run/valkey/valkey.sock -a "${_VK_PSW}" --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null
+          REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli -s /run/valkey/valkey.sock --no-auth-warning CONFIG SET maxmemory $(( _MAX_MEM_VALKEY * 1024 * 1024 )) &> /dev/null
         fi
       fi
     fi
@@ -2355,6 +2361,499 @@ _find_server_city() {
   fi
 }
 
+###
+### Print an sshd_config read on stdin with the global lines matching the awk
+### regex _SSHD_DROP removed (the lines above the first Match line; empty
+### drops nothing) and the lines of _SSHD_PUT written just above that first
+### Match line, or at the end when the file has none. sshd reads every line
+### below a Match line as part of that block, so a global setting appended
+### behind an operator's trailing Match block either fails sshd -t or only
+### applies to the matched users. The Match blocks are copied as they are,
+### except that with _SSHD_ROOT_FLOOR=YES a "PermitRootLogin yes" line of a
+### block becomes "PermitRootLogin prohibit-password", its indent kept. Each
+### line, the Match lines too, is read as sshd reads it, quoted or not
+### (sshd_kv below).
+###
+_sshd_global_lines() {
+  awk '
+    # The line s up to its first NUL byte. NUL is that byte, or empty in an
+    # awk that cuts a line at it itself (no NUL then reaches the program).
+    function nulcut(s,    i) {
+      if (NUL != "" && (i = index(s, NUL)) > 0) s = substr(s, 1, i - 1)
+      return s
+    }
+    # One word of the keyword part as sshd splits it (strdelim): it ends at a
+    # blank, a carriage return, an "=" or a double quote; a double quote
+    # deletes itself and the word runs to the next one; the blanks after the
+    # word are skipped, and one "=" more after a word ended by a blank. W is
+    # the word, R the rest; false when a quote is never closed.
+    function sshd_word(s,    i, c, q) {
+      i = match(s, /[ \t\r="]/)
+      if (i == 0) {
+        W = s
+        R = ""
+        return 1
+      }
+      c = substr(s, i, 1)
+      if (c == "\"") {
+        s = substr(s, 1, i - 1) substr(s, i + 1)
+        q = index(substr(s, i), "\"")
+        if (q == 0) return 0
+        W = substr(s, 1, i + q - 2)
+        R = substr(s, i + q)
+        sub(/^[ \t\r]+/, "", R)
+        return 1
+      }
+      W = substr(s, 1, i - 1)
+      R = substr(s, i + 1)
+      sub(/^[ \t\r]+/, "", R)
+      if (c != "=" && substr(R, 1, 1) == "=") {
+        R = substr(R, 2)
+        sub(/^[ \t\r]+/, "", R)
+      }
+      return 1
+    }
+    # The keyword (K) and first value (V) of a line, lower case, as sshd reads
+    # them: a NUL byte left at the end of the file ends the line, the blanks
+    # and carriage returns that start the line go as sshd loads the file, then
+    # the blanks and form feeds that end it; the keyword
+    # is the first word, or the second when the first is empty (a line that
+    # starts with one "=" or a pair of double quotes); in the value only
+    # spaces and tabs end a word, and double and single quotes group. A
+    # backslash never makes a yes that sshd reads, so it is taken as it stands.
+    function sshd_kv(s,    i, c, q) {
+      K = ""
+      V = ""
+      s = nulcut(s)
+      sub(/^[ \t\r]+/, "", s)
+      sub(/[ \t\r\f]+$/, "", s)
+      if (!sshd_word(s)) return
+      if (W == "" && !sshd_word(R)) return
+      K = tolower(W)
+      s = R
+      q = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q == "" && (c == " " || c == "\t")) break
+        if (q == "" && (c == "\"" || c == "\047")) q = c
+        else if (q != "" && c == q) q = ""
+        else V = V c
+      }
+      if (q != "") V = ""
+      V = tolower(V)
+    }
+    BEGIN {
+      drop = ENVIRON["_SSHD_DROP"]
+      put = ENVIRON["_SSHD_PUT"]
+      floor = ENVIRON["_SSHD_ROOT_FLOOR"]
+      NUL = sprintf("%c", 0)
+      inmatch = 0
+    }
+    {
+      # sshd ends a line at a NUL byte and joins the next line to it, the
+      # blanks and carriage returns that start that line gone: the Match test,
+      # the drop and the floor read the joined line, and the lines it took are
+      # printed, dropped or raised together.
+      raw = $0
+      line = $0
+      while (NUL != "" && index(line, NUL) > 0 && (getline nxt) > 0) {
+        raw = raw "\n" nxt
+        line = nulcut(line)
+        sub(/^[ \t\r]+/, "", nxt)
+        line = line nxt
+      }
+      sshd_kv(line)
+      if (!inmatch && K == "match") {
+        if (put != "") print put
+        inmatch = 1
+      }
+      if (!inmatch && drop != "" && nulcut(line) ~ drop) next
+      if (inmatch && floor == "YES" && K == "permitrootlogin" && V == "yes") {
+        match(raw, /^[ \t]*/)
+        print substr(raw, 1, RLENGTH) "PermitRootLogin prohibit-password"
+        next
+      }
+      print raw
+    }
+    END {
+      if (!inmatch && put != "") print put
+    }'
+}
+
+###
+### Check the sshd_config copy $1 with every sshd on the system (sshd -t -f).
+### While one refuses a line of that copy below its first Match line as not
+### allowed within a Match block, and the line's keyword is one BOA writes, or
+### once wrote, as a global setting, the line is dropped and the copy checked
+### again: older passes appended BOA's lines at the end of the file, where an
+### operator's trailing Match block took them in. Only that refusal counts,
+### never a warning sshd prints first about an old option. A line sshd
+### accepts is never dropped, nor one of another keyword, so every Match line
+### sshd takes stays as it is, whoever wrote it. Sets
+### _SSHD_MENDED (lines dropped), _SSHD_CHECKED (sshd binaries run) and
+### _SSHD_SAYS (the last rejection). Returns 0 when every sshd accepts the
+### copy, 1 otherwise.
+###
+_sshd_cand_mend() {
+  local _CAND="$1"
+  local _KEYS="acceptenv allowagentforwarding allowtcpforwarding ciphers"
+  local _BIN _REAL _SEEN _OUT _RC _N _M _K _TRY=0
+  _KEYS+=" clientalivecountmax clientaliveinterval hostkey ignoreuserknownhosts"
+  _KEYS+=" kbdinteractiveauthentication kexalgorithms logingracetime macs"
+  _KEYS+=" maxauthtries maxstartups passwordauthentication permitemptypasswords"
+  _KEYS+=" printmotd protocol subsystem tcpkeepalive usedns usepam x11forwarding"
+  _SSHD_MENDED=0
+  _SSHD_CHECKED=0
+  _SSHD_SAYS=""
+  ### The distribution's sshd -t refuses every file while this folder is
+  ### missing (ssh stopped since the last boot); the ssh init script makes it
+  ### the same way. BOA's own build keeps its folder in /var/lib/sshd.
+  [ -d /run/sshd ] || mkdir -m 0755 /run/sshd 2> /dev/null
+  while [ "${_TRY}" -lt 64 ]; do
+    _TRY=$(( _TRY + 1 ))
+    _RC=0
+    _SEEN=""
+    _SSHD_CHECKED=0
+    for _BIN in /usr/sbin/sshd /usr/local/sbin/sshd; do
+      [ -x "${_BIN}" ] || continue
+      _REAL="$(readlink -f "${_BIN}")"
+      case " ${_SEEN} " in
+        *" ${_REAL} "*) continue ;;
+      esac
+      _SEEN="${_SEEN} ${_REAL}"
+      _SSHD_CHECKED=$(( _SSHD_CHECKED + 1 ))
+      _OUT="$("${_BIN}" -t -f "${_CAND}" 2>&1)"
+      _RC=$?
+      if [ "${_RC}" -ne 0 ]; then
+        ### Warnings on old options come first; name the error itself.
+        _SSHD_SAYS="$(echo "${_OUT}" \
+          | grep -v -e 'Deprecated option' -e 'Unsupported option' | head -n 1)"
+        [ -n "${_SSHD_SAYS}" ] || _SSHD_SAYS="$(echo "${_OUT}" | head -n 1)"
+        _SSHD_SAYS="${_BIN} says: ${_SSHD_SAYS}"
+        break
+      fi
+    done
+    [ "${_RC}" -eq 0 ] && return 0
+    ### Only the Match block refusal, for a line of this copy itself.
+    _N="$(echo "${_OUT}" | sed -n "s|^${_CAND} line \([0-9][0-9]*\): Directive '[^']*' is not allowed within a Match block.*|\1|p" \
+      | head -n 1)"
+    [ -n "${_N}" ] || return 1
+    _M="$(awk '{ s = tolower($0); sub(/^[ \t]+/, "", s) }
+      s ~ /^match([ \t=]|$)/ { print NR; exit }' "${_CAND}")"
+    if [ -z "${_M}" ] || [ "${_N}" -le "${_M}" ]; then
+      return 1
+    fi
+    _K="$(awk -v n="${_N}" 'NR == n {
+      s = $0; sub(/^[ \t]+/, "", s); split(s, w, /[ \t=]+/); print tolower(w[1]); exit
+    }' "${_CAND}")"
+    case " ${_KEYS} " in
+      *" ${_K} "*) ;;
+      *) return 1 ;;
+    esac
+    if ! awk -v n="${_N}" 'NR != n' "${_CAND}" > "${_CAND}.mend" \
+      || ! mv -f "${_CAND}.mend" "${_CAND}"; then
+      rm -f "${_CAND}.mend"
+      return 1
+    fi
+    _SSHD_MENDED=$(( _SSHD_MENDED + 1 ))
+  done
+  return 1
+}
+
+###
+### Bring /etc/ssh/sshd_config to the global lines $2 (one per line), with
+### the global lines matching the awk regex $1 (may be empty) removed first;
+### see _sshd_global_lines. The copy is moved in only when every sshd on the
+### system accepts it, after _sshd_cand_mend dropped BOA's own lines that sshd
+### rejects inside a Match block. A copy equal to the file changes nothing.
+### With $3 YES, a "PermitRootLogin yes" line of a Match block becomes
+### prohibit-password; every other Match line stays. Returns 0 when the file
+### is current or was replaced, 1 when it was kept.
+###
+_sshd_cnf_global() {
+  local _DROP="$1" _PUT="$2" _FLOOR="${3:-NO}"
+  local _CNF="/etc/ssh/sshd_config"
+  local _CAND
+  [ -e "${_CNF}" ] || return 0
+  _CAND="$(mktemp /etc/ssh/.sshd_config.global.XXXXXX 2> /dev/null)"
+  if [ -z "${_CAND}" ]; then
+    _msg "ALRT: No temporary file next to ${_CNF}, it stays as it was"
+    return 1
+  fi
+  if ! _SSHD_DROP="${_DROP}" _SSHD_PUT="${_PUT}" _SSHD_ROOT_FLOOR="${_FLOOR}" \
+    _sshd_global_lines < "${_CNF}" > "${_CAND}"; then
+    rm -f "${_CAND}"
+    _msg "ALRT: A new copy of ${_CNF} could not be written, it stays as it was"
+    return 1
+  fi
+  if ! _sshd_cand_mend "${_CAND}"; then
+    rm -f "${_CAND}"
+    _msg "ALRT: sshd rejects the new ${_CNF}, it stays as it was"
+    _msg "ALRT: ${_SSHD_SAYS}"
+    return 1
+  fi
+  if cmp -s "${_CAND}" "${_CNF}"; then
+    rm -f "${_CAND}"
+    return 0
+  fi
+  if chmod --reference="${_CNF}" "${_CAND}" \
+    && chown --reference="${_CNF}" "${_CAND}" \
+    && mv -f "${_CAND}" "${_CNF}"; then
+    if [ "${_SSHD_MENDED}" -gt 0 ]; then
+      _msg "INFO: ${_SSHD_MENDED} BOA lines sshd rejects in a Match block left ${_CNF}"
+    fi
+    return 0
+  fi
+  rm -f "${_CAND}"
+  _msg "ALRT: A new copy of ${_CNF} could not be moved in, it stays as it was"
+  return 1
+}
+
+###
+### True when the sshd the init script starts takes /etc/ssh/sshd_config as
+### it stands (with /etc/default/ssh's options, read as that script reads
+### them), or when there is no such sshd to ask. A listener killed while
+### sshd refuses the file never comes back: the start after it exits on the
+### same file and only the sessions already open stay, while the listener
+### left running still serves the settings it read last.
+###
+_sshd_live_cnf_ok() {
+  [ -x "/usr/sbin/sshd" ] || return 0
+  [ -d /run/sshd ] || mkdir -m 0755 /run/sshd 2> /dev/null
+  # shellcheck disable=SC1091,SC2086 # SSHD_OPTS splits as the init script splits it
+  ( SSHD_OPTS=""
+    [ -r /etc/default/ssh ] && . /etc/default/ssh
+    /usr/sbin/sshd -t -f /etc/ssh/sshd_config ${SSHD_OPTS} ) > /dev/null 2>&1
+}
+
+###
+### The OpenSSH release of the sshd binary $1 as major * 100 + minor (9.2 is
+### 902), read from the first line of its -V answer that names it (an sshd
+### that predates -V names it in its usage, after an error line); nothing
+### when it cannot be read.
+###
+_sshd_release_num() {
+  "$1" -V 2>&1 | awk 'match($0, /^OpenSSH_[0-9]+\.[0-9]+/) {
+      split(substr($0, 9, RLENGTH - 8), v, ".")
+      printf "%d", v[1] * 100 + v[2]
+      exit
+    }'
+}
+
+###
+### True when the sshd process $1 was started with -r, alone or after other
+### options that take no value in the same word (-Dr, -rf <file>): it then
+### serves each connection itself and never starts /usr/sbin/sshd again.
+###
+_sshd_listener_norexec() {
+  tr '\0' ' ' 2> /dev/null < "/proc/$1/cmdline" | awk '{
+      for (i = 1; i <= NF; i++) if ($i ~ /^-[46DdeiqRrTtV]*r/) f = 1
+    } END { exit !f }'
+}
+
+###
+### True when a running sshd listener is no longer the binary /usr/sbin/sshd
+### leads to: a rebuild, or the first move to BOA's build, put another in its
+### place. While sshd refuses the file nothing can replace it, so the ALRT
+### names it.
+###
+_sshd_listener_stale() {
+  local _NOW _PID _EXE
+  _NOW="$(readlink -f /usr/sbin/sshd 2> /dev/null)"
+  [ -n "${_NOW}" ] || return 1
+  for _PID in $(pgrep -u root -U root -f '^(sshd: )?/usr/sbin/sshd( |$)' 2> /dev/null); do
+    _EXE="$(readlink "/proc/${_PID}/exe" 2> /dev/null)"
+    [ -n "${_EXE}" ] || continue
+    [ "${_EXE}" = "${_NOW}" ] || return 0
+  done
+  return 1
+}
+
+###
+### True when such a listener (above) serves no new connection at all: a
+### release before 9.8 starts /usr/sbin/sshd again with -R for each one
+### (unless it runs with -r), and a build of 9.8 or later there refuses -R.
+### On the first move to BOA's build from an older distro sshd that listener
+### also outlives every later "service ssh restart" of the pass, as the init
+### script finds it by the binary it no longer is. A release from 9.8 starts
+### the sshd-session found where it was built to look, which a rebuild of
+### BOA's own replaces with its new one; it is kept as any replaced build.
+###
+_sshd_listener_dead() {
+  local _NOW _NEW _PID _EXE _OLD
+  _NOW="$(readlink -f /usr/sbin/sshd 2> /dev/null)"
+  [ -n "${_NOW}" ] || return 1
+  _NEW="$(_sshd_release_num /usr/sbin/sshd)"
+  [ -n "${_NEW}" ] && [ "${_NEW}" -ge 908 ] || return 1
+  for _PID in $(pgrep -u root -U root -f '^(sshd: )?/usr/sbin/sshd( |$)' 2> /dev/null); do
+    _EXE="$(readlink "/proc/${_PID}/exe" 2> /dev/null)"
+    [ -n "${_EXE}" ] && [ "${_EXE}" != "${_NOW}" ] || continue
+    _sshd_listener_norexec "${_PID}" && continue
+    _OLD="$(_sshd_release_num "/proc/${_PID}/exe")"
+    [ -n "${_OLD}" ] && [ "${_OLD}" -lt 908 ] && return 0
+  done
+  return 1
+}
+
+###
+### Restart the sshd listener on /etc/ssh/sshd_config after the OpenSSH step
+### or the csf step. The file is mended first (_sshd_cnf_global with nothing
+### to drop or write drops only BOA's lines sshd refuses in a Match block).
+### The running listener is stopped when sshd takes the file it would start
+### on. On a file sshd refuses it is kept, as a listener stopped then never
+### comes back (the start after it exits on the same file), unless it is one
+### that serves no new connection (above): stopping that one lets a later
+### restart of the pass, or the next pass, start sshd once the file is fixed.
+###
+_sshd_listener_restart() {
+  _sshd_cnf_global "" ""
+  if _sshd_live_cnf_ok; then
+    pkill -9 -u root -U root -f '^(sshd: )?/usr/sbin/sshd( |$)' || true
+  elif _sshd_listener_dead; then
+    _msg "ALRT: sshd refuses /etc/ssh/sshd_config; the running sshd, an older build that cannot serve the one now in place, is stopped"
+    pkill -9 -u root -U root -f '^(sshd: )?/usr/sbin/sshd( |$)' || true
+  elif _sshd_listener_stale; then
+    _msg "ALRT: sshd refuses /etc/ssh/sshd_config; the running sshd, a replaced build, is not stopped"
+  else
+    _msg "ALRT: sshd refuses /etc/ssh/sshd_config, the running sshd is not stopped"
+  fi
+  _mrun "service ssh start"
+}
+
+###
+### Armour off puts back the sshd_config kept when it was switched on. That
+### copy can be older than the Port line the firewall pass wrote (an install
+### with armour on takes it before csf comes in), and csf lets only that port
+### in: the global Port lines in force go into the copy, so sshd stays on the
+### port it listens on. The copy is moved in only when every sshd takes it
+### (see _sshd_cand_mend); otherwise both files stay as they are and an ALRT:
+### line says why. Returns 0 when it was put back or there is none, 1 when
+### the armoured file stays.
+###
+_sshd_vanilla_restore() {
+  local _CNF="/etc/ssh/sshd_config"
+  local _VAN="/etc/ssh/.vanilla.sshd_config"
+  local _PORTS _CAND _RC=0
+  [ -e "${_VAN}" ] || return 0
+  _PORTS="$(awk '{ s = $0; sub(/^[ \t]+/, "", s) }
+    tolower(s) ~ /^match([ \t=]|$)/ { exit }
+    tolower(s) ~ /^port([ \t=]|$)/ { print s }' "${_CNF}" 2> /dev/null)"
+  _CAND="$(mktemp /etc/ssh/.sshd_config.vanilla.XXXXXX 2> /dev/null)"
+  if [ -z "${_CAND}" ]; then
+    _msg "ALRT: No temporary file next to ${_CNF}, the armoured one stays"
+    return 1
+  fi
+  if [ -n "${_PORTS}" ]; then
+    _SSHD_DROP="^[ \t]*[Pp][Oo][Rr][Tt]([ \t=]|$)" _SSHD_PUT="${_PORTS}" \
+      _sshd_global_lines < "${_VAN}" > "${_CAND}" || _RC=1
+  else
+    cat "${_VAN}" > "${_CAND}" || _RC=1
+  fi
+  if [ "${_RC}" -ne 0 ]; then
+    rm -f "${_CAND}"
+    _msg "ALRT: A copy of ${_VAN} could not be written, the armoured ${_CNF} stays"
+    return 1
+  fi
+  if ! _sshd_cand_mend "${_CAND}"; then
+    rm -f "${_CAND}"
+    _msg "ALRT: sshd rejects ${_VAN}, the armoured ${_CNF} stays"
+    _msg "ALRT: ${_SSHD_SAYS}"
+    return 1
+  fi
+  if chmod --reference="${_CNF}" "${_CAND}" \
+    && chown --reference="${_CNF}" "${_CAND}" \
+    && mv -f "${_CAND}" "${_CNF}"; then
+    rm -f "${_VAN}"
+    return 0
+  fi
+  rm -f "${_CAND}"
+  _msg "ALRT: ${_VAN} could not be moved in, the armoured ${_CNF} stays"
+  return 1
+}
+
+###
+### sshd keeps the first value it reads, and the Include line of the
+### distribution's sshd_config reads /etc/ssh/sshd_config.d/*.conf before
+### any line BOA writes there, so a drop-in a provider or cloud-init left
+### (PasswordAuthentication yes) beats BOA's own setting. BOA's drop-in,
+### 10-boa.conf, carries only what an operator switch or the hosted policy
+### makes stricter, and goes when none applies; a file named to sort before
+### it stays the operator's own. It is written only where the folder is
+### included in the global part. The previous copy is kept as a dotfile,
+### which the Include glob skips, and put back when sshd rejects the result.
+### Returns 0 when the drop-in is current or gone, 1 when sshd rejects the
+### new one or it cannot be written; the folder then stays as it was.
+###
+_sshd_dropin_enforce() {
+  local _CNF="/etc/ssh/sshd_config"
+  local _DIR="/etc/ssh/sshd_config.d"
+  local _OWN="/etc/ssh/sshd_config.d/10-boa.conf"
+  local _PREV="/etc/ssh/sshd_config.d/.10-boa.conf.prev"
+  local _NEW="/etc/ssh/sshd_config.d/.10-boa.conf.new"
+  local _WANT="" _BIN _REAL _SEEN="" _OUT _BAD=""
+  [ -e "${_CNF}" ] || return 0
+  _if_hosted_sys
+  if [ -e "/root/.ssh.auth.keys.only.cnf" ]; then
+    _WANT+="PasswordAuthentication no"$'\n'
+  fi
+  if [ "${_hostedSys}" = "YES" ] \
+    || [ -e "/root/.ssh.root.auth.keys.only.cnf" ]; then
+    _WANT+="PermitRootLogin prohibit-password"$'\n'
+  fi
+  if [ -n "${_WANT}" ] && ! awk '
+    { s = tolower($0); sub(/^[ \t]+/, "", s) }
+    s ~ /^match([ \t=]|$)/ { exit }
+    s ~ /^include[ \t=]/ && s ~ /sshd_config\.d\// { f = 1 }
+    END { exit !f }' "${_CNF}"; then
+    _WANT=""
+  fi
+  if [ -z "${_WANT}" ]; then
+    rm -f "${_OWN}" "${_PREV}" "${_NEW}"
+    return 0
+  fi
+  _WANT="# Written by BOA on every system pass: the settings an operator switch"$'\n'"# or the hosted policy makes stricter. Edits here do not last."$'\n'"${_WANT}"
+  if [ -e "${_OWN}" ] && [ "$(cat "${_OWN}")"$'\n' = "${_WANT}" ]; then
+    return 0
+  fi
+  [ -d "${_DIR}" ] || mkdir -m 0755 "${_DIR}" 2> /dev/null
+  rm -f "${_PREV}"
+  [ -e "${_OWN}" ] && cp -pf "${_OWN}" "${_PREV}"
+  if ! printf '%s' "${_WANT}" > "${_NEW}" \
+    || ! chmod 0644 "${_NEW}" \
+    || ! mv -f "${_NEW}" "${_OWN}"; then
+    rm -f "${_NEW}"
+    _msg "ALRT: ${_OWN} could not be written, it stays as it was"
+    return 1
+  fi
+  [ -d /run/sshd ] || mkdir -m 0755 /run/sshd 2> /dev/null
+  for _BIN in /usr/sbin/sshd /usr/local/sbin/sshd; do
+    [ -x "${_BIN}" ] || continue
+    _REAL="$(readlink -f "${_BIN}")"
+    case " ${_SEEN} " in
+      *" ${_REAL} "*) continue ;;
+    esac
+    _SEEN="${_SEEN} ${_REAL}"
+    if ! _OUT="$("${_BIN}" -t -f "${_CNF}" 2>&1)"; then
+      _BAD="${_BIN} says: $(echo "${_OUT}" \
+        | grep -v -e 'Deprecated option' -e 'Unsupported option' | head -n 1)"
+      break
+    fi
+  done
+  if [ -n "${_BAD}" ]; then
+    if [ -e "${_PREV}" ]; then
+      mv -f "${_PREV}" "${_OWN}"
+    else
+      rm -f "${_OWN}"
+    fi
+    _msg "ALRT: sshd rejects ${_OWN}, it stays as it was"
+    _msg "ALRT: ${_BAD}"
+    return 1
+  fi
+  rm -f "${_PREV}"
+  _msg "INFO: ${_OWN} holds the stricter sshd settings"
+  return 0
+}
+
 #
 # Fix locales.
 _locales_check_fix() {
@@ -2371,9 +2870,7 @@ _locales_check_fix() {
     if [[ "${_SSH_LC_TEST}" =~ "AcceptEnv LANG LC_" ]]; then
       _DO_NOTHING=YES
     else
-      sed -i "s/.*AcceptEnv.*//g" /etc/ssh/sshd_config
-      wait
-      echo "AcceptEnv LANG LC_*" >> /etc/ssh/sshd_config
+      _sshd_cnf_global "AcceptEnv" "AcceptEnv LANG LC_*"
     fi
   fi
   _LOC_TEST=$(locale 2>&1)
@@ -6828,8 +7325,7 @@ _sshd_install_src() {
       rm -f ${_OLD_SYSCONFDIR}/ssh*
       rm -f ${_OLD_SYSCONFDIR}/moduli*
     fi
-    pkill -9 -f '^(sshd: )?/usr/sbin/sshd( |$)' || true
-    _mrun "service ssh start"
+    _sshd_listener_restart
   fi
   _SSH_FORCE_REINSTALL=NO
 }
@@ -14364,8 +14860,8 @@ _pam_umask_check_fix() {
   fi
   _SFTP_UMASK_TEST=$(grep "sftp-server -u 0002" /etc/ssh/sshd_config 2>&1)
   if [[ ! "${_SFTP_UMASK_TEST}" =~ "sftp-server -u 0002" ]]; then
-    sed -i "s/^Subsystem.*//g" /etc/ssh/sshd_config
-    echo "Subsystem sftp /usr/lib/openssh/sftp-server -u 0002" >> /etc/ssh/sshd_config
+    _sshd_cnf_global "^Subsystem" \
+      "Subsystem sftp /usr/lib/openssh/sftp-server -u 0002"
     sed -i "/^$/d" /etc/ssh/sshd_config
     _mrun "service ssh restart"
   fi
@@ -14975,17 +15471,29 @@ _ssh_armour_lines() {
 ### Bring one OpenSSH config file to the armoured profile. Nothing happens
 ### when its managed lines already are the wanted block. Otherwise the
 ### candidate is the file without its managed lines plus the wanted block
-### (behind a Host * line in ssh_config), and it is moved in only when every
-### binary that reads the file accepts it: sshd -t -f for sshd_config, and
-### ssh -G -F for ssh_config with both the BOA-built and the distro client.
+### (above the first Match line in sshd_config, at the end behind a Host *
+### line in ssh_config), and it is moved in only when every
+### binary that reads the file accepts it: sshd -t -f for sshd_config, after
+### _sshd_cand_mend dropped an older pass's lines it rejects in a Match
+### block, and ssh -G -F for ssh_config with both the BOA-built and the
+### distro client. In sshd_config only the managed lines above the first
+### Match line count as what the file has.
 ### A rejected candidate leaves the file as it was.
 ### $1 = server or client, $2 = the file, $3 = marker, $4 = wanted block.
 ### Returns 0 when the file is current or was replaced, 1 when it was kept.
 ###
 _ssh_armour_rewrite() {
   local _MODE="$1" _CNF="$2" _MARK="$3" _WANT="$4"
-  local _HAVE _CAND _BINS _BIN _REAL _SEEN="" _OUT _RC
-  _HAVE="$(_ssh_armour_lines "${_MODE}" have "${_MARK}" < "${_CNF}")"
+  local _HAVE _CAND _BIN _REAL _SEEN="" _OUT _RC
+  if [ "${_MODE}" = "server" ]; then
+    ### Only the global part counts: an armour line an older pass appended
+    ### below an operator's trailing Match block is not in force.
+    _HAVE="$(awk '{ s = tolower($0); sub(/^[ \t]+/, "", s) }
+      s ~ /^match([ \t=]|$)/ { exit } { print }' "${_CNF}" \
+      | _ssh_armour_lines server have "${_MARK}")"
+  else
+    _HAVE="$(_ssh_armour_lines client have "${_MARK}" < "${_CNF}")"
+  fi
   if [ "${_HAVE}" = "${_WANT}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: ${_CNF} already carries the armoured profile"
@@ -14997,50 +15505,71 @@ _ssh_armour_rewrite() {
     _msg "ALRT: No temporary file next to ${_CNF}, it stays as it was"
     return 1
   fi
-  if ! {
-    _ssh_armour_lines "${_MODE}" keep "${_MARK}" < "${_CNF}" \
-      && { [ "${_MODE}" = "server" ] || echo "Host *"; } \
-      && printf '%s\n' "${_WANT}"
-  } > "${_CAND}"; then
+  if [ "${_MODE}" = "server" ]; then
+    ### Above an operator's Match block, where sshd reads them as global.
+    (
+      set -o pipefail
+      _ssh_armour_lines server keep "${_MARK}" < "${_CNF}" \
+        | _SSHD_DROP="" _SSHD_PUT="${_WANT}" _sshd_global_lines
+    ) > "${_CAND}"
+  else
+    {
+      _ssh_armour_lines client keep "${_MARK}" < "${_CNF}" \
+        && echo "Host *" \
+        && printf '%s\n' "${_WANT}"
+    } > "${_CAND}"
+  fi
+  if [ $? -ne 0 ]; then
     rm -f "${_CAND}"
     _msg "ALRT: The armoured copy of ${_CNF} could not be written, it stays as it was"
     return 1
   fi
   if [ "${_MODE}" = "server" ]; then
-    _BINS="/usr/sbin/sshd /usr/local/sbin/sshd"
-  else
-    _BINS="/usr/local/bin/ssh /usr/bin/ssh"
-  fi
-  for _BIN in ${_BINS}; do
-    [ -x "${_BIN}" ] || continue
-    _REAL="$(readlink -f "${_BIN}")"
-    case " ${_SEEN} " in
-      *" ${_REAL} "*) continue ;;
-    esac
-    _SEEN="${_SEEN} ${_REAL}"
-    if [ "${_MODE}" = "server" ]; then
-      _OUT="$("${_BIN}" -t -f "${_CAND}" 2>&1)"
-      _RC=$?
-    else
-      _OUT="$("${_BIN}" -G -F "${_CAND}" localhost 2>&1 > /dev/null)"
-      _RC=$?
+    ### Also drops an older pass's armour lines that sshd rejects in a
+    ### Match block, see _sshd_cand_mend.
+    _sshd_cand_mend "${_CAND}"
+    _RC=$?
+    if [ "${_SSHD_CHECKED}" -eq 0 ]; then
+      rm -f "${_CAND}"
+      _msg "ALRT: No binary to check the armoured ${_CNF}, it stays as it was"
+      return 1
     fi
     if [ "${_RC}" -ne 0 ]; then
       rm -f "${_CAND}"
-      _msg "ALRT: ${_BIN} rejects the armoured ${_CNF}, it stays as it was"
-      _msg "ALRT: ${_BIN} says: $(echo "${_OUT}" | head -n 1)"
+      _msg "ALRT: sshd rejects the armoured ${_CNF}, it stays as it was"
+      _msg "ALRT: ${_SSHD_SAYS}"
       return 1
     fi
-  done
-  if [ -z "${_SEEN}" ]; then
-    rm -f "${_CAND}"
-    _msg "ALRT: No binary to check the armoured ${_CNF}, it stays as it was"
-    return 1
+  else
+    for _BIN in /usr/local/bin/ssh /usr/bin/ssh; do
+      [ -x "${_BIN}" ] || continue
+      _REAL="$(readlink -f "${_BIN}")"
+      case " ${_SEEN} " in
+        *" ${_REAL} "*) continue ;;
+      esac
+      _SEEN="${_SEEN} ${_REAL}"
+      _OUT="$("${_BIN}" -G -F "${_CAND}" localhost 2>&1 > /dev/null)"
+      _RC=$?
+      if [ "${_RC}" -ne 0 ]; then
+        rm -f "${_CAND}"
+        _msg "ALRT: ${_BIN} rejects the armoured ${_CNF}, it stays as it was"
+        _msg "ALRT: ${_BIN} says: $(echo "${_OUT}" | head -n 1)"
+        return 1
+      fi
+    done
+    if [ -z "${_SEEN}" ]; then
+      rm -f "${_CAND}"
+      _msg "ALRT: No binary to check the armoured ${_CNF}, it stays as it was"
+      return 1
+    fi
   fi
   if chmod --reference="${_CNF}" "${_CAND}" \
     && chown --reference="${_CNF}" "${_CAND}" \
     && mv -f "${_CAND}" "${_CNF}"; then
     _msg "INFO: ${_CNF} now carries the armoured profile"
+    if [ "${_MODE}" = "server" ] && [ "${_SSHD_MENDED}" -gt 0 ]; then
+      _msg "INFO: ${_SSHD_MENDED} BOA lines sshd rejects in a Match block left ${_CNF}"
+    fi
     return 0
   fi
   rm -f "${_CAND}"
@@ -15133,9 +15662,7 @@ _sshd_armour() {
     fi
     if [ "${_SSH_ARMOUR}" = "NO" ] \
       || [ -z "${_SSH_ARMOUR}" ]; then
-      if [ -e "/etc/ssh/.vanilla.sshd_config" ]; then
-        mv -f /etc/ssh/.vanilla.sshd_config /etc/ssh/sshd_config
-      fi
+      _sshd_vanilla_restore
       if [ -e "/etc/ssh/.vanilla.ssh_config" ]; then
         mv -f /etc/ssh/.vanilla.ssh_config /etc/ssh/ssh_config
       fi
@@ -15398,27 +15925,10 @@ _initd_update() {
     cp -af ${_locCnf}/var/clean-boa-env /etc/init.d/clean-boa-env
     chmod 755 /etc/init.d/clean-boa-env &> /dev/null
     _mrun "update-rc.d clean-boa-env defaults"
-    _SSH_USEDNS_TEST=$(grep "UseDNS" /etc/ssh/sshd_config 2>&1)
-    _SSH_USEDNS_TEST=$(grep "UseDNS" /etc/ssh/sshd_config 2>&1)
-    if [[ "${_SSH_USEDNS_TEST}" =~ (^)"UseDNS no" ]]; then
-      _DO_NOTHING=YES
-    elif [[ "${_SSH_USEDNS_TEST}" =~ "UseDNS" ]]; then
-      sed -i "s/.*UseDNS.*/UseDNS no/g" /etc/ssh/sshd_config &> /dev/null
-      wait
-    else
-      echo >> /etc/ssh/sshd_config
-      echo "UseDNS no" >> /etc/ssh/sshd_config
-    fi
-    _SSH_USEPAM_TEST=$(grep "UsePAM" /etc/ssh/sshd_config 2>&1)
-    if [[ "${_SSH_USEPAM_TEST}" =~ (^)"UsePAM no" ]]; then
-      _DO_NOTHING=YES
-    elif [[ "${_SSH_USEPAM_TEST}" =~ "UsePAM" ]]; then
-      sed -i "s/.*UsePAM.*/UsePAM no/g" /etc/ssh/sshd_config &> /dev/null
-      wait
-    else
-      echo >> /etc/ssh/sshd_config
-      echo "UsePAM no" >> /etc/ssh/sshd_config
-    fi
+    ### Global lines only: a line of an operator's Match block, a comment
+    ### included, stays as it is, as on an upgrade.
+    _sshd_cnf_global "^.*(UseDNS|UsePAM)" "UseDNS no"$'\n'"UsePAM no"
+    _sshd_dropin_enforce
     _fix_root_locked_shadow
     _mrun "service ssh restart"
     _tune_memory_limits
@@ -15455,74 +15965,49 @@ _initd_update() {
       done
     fi
   else
+    ### Every pass writes these anew, above an operator's Match block.
+    _SSHD_PWD=yes
+    if [ -e "/root/.ssh.auth.keys.only.cnf" ]; then
+      _SSHD_PWD=no
+    fi
+    _SSHD_STRIP="^(.*(UseDNS|UsePAM|PrintMotd)|ClientAliveCountMax|ClientAliveInterval"
+    _SSHD_STRIP+="|IgnoreUserKnownHosts|PasswordAuthentication|TCPKeepAlive"
+    _SSHD_STRIP+="|PermitEmptyPasswords|KbdInteractiveAuthentication|MaxAuthTries"
+    _SSHD_STRIP+="|LoginGraceTime|MaxStartups|X11Forwarding|AllowTcpForwarding"
+    _SSHD_STRIP+="|AllowAgentForwarding|Subsystem)"
+    _SSHD_GLOBAL="IgnoreUserKnownHosts no"$'\n'
+    _SSHD_GLOBAL+="PasswordAuthentication ${_SSHD_PWD}"$'\n'
+    _SSHD_GLOBAL+="UseDNS no"$'\n'
+    _SSHD_GLOBAL+="UsePAM no"$'\n'
+    _SSHD_GLOBAL+="PrintMotd yes"$'\n'
+    _SSHD_GLOBAL+="ClientAliveInterval 300"$'\n'
+    _SSHD_GLOBAL+="ClientAliveCountMax 10000"$'\n'
+    _SSHD_GLOBAL+="TCPKeepAlive yes"$'\n'
+    _SSHD_GLOBAL+="PermitEmptyPasswords no"$'\n'
+    _SSHD_GLOBAL+="KbdInteractiveAuthentication no"$'\n'
+    _SSHD_GLOBAL+="MaxAuthTries 3"$'\n'
+    _SSHD_GLOBAL+="LoginGraceTime 30"$'\n'
+    _SSHD_GLOBAL+="MaxStartups 5:50:10"$'\n'
+    _SSHD_GLOBAL+="X11Forwarding no"$'\n'
+    _SSHD_GLOBAL+="AllowTcpForwarding local"$'\n'
+    _SSHD_GLOBAL+="AllowAgentForwarding no"$'\n'
+    _SSHD_GLOBAL+="Subsystem sftp /usr/lib/openssh/sftp-server -u 0002"
+    ### Root by key only joins them on a hosted box or with the root switch,
+    ### as a floor: a Match block's "PermitRootLogin yes" is raised to it, and
+    ### a stricter line of an operator's block (root kept out of every network
+    ### but one, say) stays as the operator wrote it.
+    _SSHD_FLOOR=NO
     _if_hosted_sys
     if [ "${_hostedSys}" = "YES" ] \
       || [ -e "/root/.ssh.root.auth.keys.only.cnf" ]; then
-      sed -i "s/^#PermitRootLogin.*/PermitRootLogin prohibit-password/g" \
-        /etc/ssh/sshd_config &> /dev/null
-      wait
-      sed -i "s/^PermitRootLogin.*/PermitRootLogin prohibit-password/g" \
-        /etc/ssh/sshd_config &> /dev/null
-      wait
+      _SSHD_STRIP+="|^#?PermitRootLogin"
+      _SSHD_GLOBAL+=$'\n'"PermitRootLogin prohibit-password"
+      _SSHD_FLOOR=YES
     fi
-    sed -i "s/.*UseDNS.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/.*UsePAM.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/.*PrintMotd.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^ClientAliveCountMax.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^ClientAliveInterval.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^IgnoreUserKnownHosts.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^PasswordAuthentication.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^TCPKeepAlive.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^PermitEmptyPasswords.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^KbdInteractiveAuthentication.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^MaxAuthTries.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^LoginGraceTime.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^MaxStartups.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^X11Forwarding.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^AllowTcpForwarding.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^AllowAgentForwarding.*//g" /etc/ssh/sshd_config &> /dev/null
-    wait
-    sed -i "s/^Subsystem.*//g" /etc/ssh/sshd_config
-    wait
-    echo >> /etc/ssh/sshd_config
-    echo "IgnoreUserKnownHosts no" >> /etc/ssh/sshd_config
-    if [ -e "/root/.ssh.auth.keys.only.cnf" ]; then
-      echo "PasswordAuthentication no" >> /etc/ssh/sshd_config
-    else
-      echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config
-    fi
-    echo "UseDNS no" >> /etc/ssh/sshd_config
-    echo "UsePAM no" >> /etc/ssh/sshd_config
-    echo "PrintMotd yes" >> /etc/ssh/sshd_config
-    echo "ClientAliveInterval 300" >> /etc/ssh/sshd_config
-    echo "ClientAliveCountMax 10000" >> /etc/ssh/sshd_config
-    echo "TCPKeepAlive yes" >> /etc/ssh/sshd_config
-    echo "PermitEmptyPasswords no" >> /etc/ssh/sshd_config
-    echo "KbdInteractiveAuthentication no" >> /etc/ssh/sshd_config
-    echo "MaxAuthTries 3" >> /etc/ssh/sshd_config
-    echo "LoginGraceTime 30" >> /etc/ssh/sshd_config
-    echo "MaxStartups 5:50:10" >> /etc/ssh/sshd_config
-    echo "X11Forwarding no" >> /etc/ssh/sshd_config
-    echo "AllowTcpForwarding local" >> /etc/ssh/sshd_config
-    echo "AllowAgentForwarding no" >> /etc/ssh/sshd_config
-    echo "Subsystem sftp /usr/lib/openssh/sftp-server -u 0002" >> /etc/ssh/sshd_config
+    _sshd_cnf_global "${_SSHD_STRIP}" "${_SSHD_GLOBAL}" "${_SSHD_FLOOR}"
     sed -i "/^$/d" /etc/ssh/sshd_config
     wait
+    _sshd_dropin_enforce
     _fix_root_locked_shadow
     _mrun "service ssh restart"
     _fix_on_upgrade

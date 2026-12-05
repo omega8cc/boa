@@ -329,16 +329,38 @@ _immutable_tool_to_switch /opt/local/bin/copydbackup _DISABLE_COPYDBACKUP
 
 #
 # Fix for Sequel (Pro/Ace/Ace fork) support
+### Global lines only: an operator's Match block (an sftp group's
+### "AllowTcpForwarding no") keeps its own line.
+_fwd_global() {
+  awk -v w="$1" '
+    { s = tolower($0); sub(/^[ \t]+/, "", s) }
+    s ~ /^match([ \t=]|$)/ { exit }
+    index($0, "AllowTcpForwarding " w) == 1 { f = 1 }
+    END { exit !f }' /etc/ssh/sshd_config
+}
 _fix_allow_tcp_forwarding() {
-  if grep -q "^AllowTcpForwarding no" /etc/ssh/sshd_config; then
+  local _c="/etc/ssh/sshd_config"
+  local _t
+  if [ -e "${_c}" ] && _fwd_global no; then
     echo "AllowTcpForwarding no detected, fixing to local"
-    sed -i "s/^AllowTcpForwarding no/AllowTcpForwarding local/g" /etc/ssh/sshd_config
-    wait
-    if grep -q "^AllowTcpForwarding local" /etc/ssh/sshd_config; then
+    _t="$(mktemp /etc/ssh/.sshd_config.fwd.XXXXXX 2> /dev/null)"
+    if [ -n "${_t}" ] \
+      && awk '
+        { s = tolower($0); sub(/^[ \t]+/, "", s) }
+        !m && s ~ /^match([ \t=]|$)/ { m = 1 }
+        !m && index($0, "AllowTcpForwarding no") == 1 {
+          $0 = "AllowTcpForwarding local" substr($0, 22)
+        }
+        { print }' "${_c}" > "${_t}" \
+      && chmod --reference="${_c}" "${_t}" \
+      && chown --reference="${_c}" "${_t}" \
+      && mv -f "${_t}" "${_c}" \
+      && _fwd_global local; then
       echo "AllowTcpForwarding set to local, reloading sshd"
       service ssh reload &> /dev/null
     else
-      echo "AllowTcpForwarding fix failed, please check /etc/ssh/sshd_config"
+      [ -n "${_t}" ] && rm -f "${_t}"
+      echo "AllowTcpForwarding fix failed, please check ${_c}"
     fi
   else
     echo "AllowTcpForwarding fix not needed"
