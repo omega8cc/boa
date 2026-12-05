@@ -217,8 +217,11 @@
       in /var/log/boa/boasign.log and still used; _BOA_SIGN_CHECK=YES in
       /root/.barracuda.cnf refuses it instead (BOA.sh.txt is not run, a
       tool keeps its working copy, an upgrade stops, a prebuilt package
-      gives way to a build from sources). Nothing changes until the
-      mirrors serve signed lists: boasign makes them away from the
+      gives way to a build from sources). The publisher's key list ships
+      as aegir/conf/var/boa-sign.keys, SHA-256
+      b402008fff2448725f03ceabe92d28ea93d18cf568265488073172ea3f720da0.
+      Until the mirrors serve signed lists, a server that has taken it
+      only logs that it has none: boasign makes them away from the
       mirror, and getboa publishes exactly the signed commit.
 
 @=> Improvements
