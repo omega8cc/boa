@@ -315,7 +315,10 @@
       site exports no longer lose a database's dump when its global read
       lock waits behind a long query past mydumper's 60 seconds: they run
       the dump once more under LOCK_ALL, with the same limits as MyQuick
-      and boa-dbctl, and the first run's own lines stay in the output.
+      and boa-dbctl. The nightly and cluster backups name such databases
+      once a run in their incident log and notice mail, and one whose
+      second run fails too keeps both runs' output in its .FAILED folder;
+      the exports print the first run's own lines.
 
     * The nightly sweep of freed user numbers no longer waits for good on
       a number an account took back for one of its own logins: the number
