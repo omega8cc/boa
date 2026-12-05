@@ -664,7 +664,8 @@ _notify_dump_failures() {
       echo
       echo "Their dumps are missing from ${_SAVELOCATION}. What the dump tool"
       echo "left behind is kept there in <name>.FAILED/ together with the tool's"
-      echo "own output (mydumper.log or mysqldump.log); every other database"
+      echo "own output (mydumper.log or mysqldump.log, and mydumper-run1.log"
+      echo "for a dump run again under table locks); every other database"
       echo "was archived as usual."
       echo
     fi
@@ -729,6 +730,31 @@ _notify_modes_left() {
   } | _backup_notice "Backup with stored objects under the dump's sql_mode on [${_hName}]" "in ${_SAVELOCATION}:${_MODES_LEFT_DBS}"
 }
 
+# A dump whose global read lock waited behind a long query past mydumper's
+# 60 s and that was whole only on its run under locks on its own tables
+# (LOCK_ALL) is archived; cron discards the run's INFO line, so it is
+# reported once per run on the same channel.
+_notify_lock_retried() {
+  [ -z "${_LOCK_RETRIED_DBS}" ] && return 0
+  local _d
+  {
+    echo "The database backup run on ${_hName} could not take mydumper's global"
+    echo "read lock for these database(s) behind a long query, and dumped each"
+    echo "once more under read locks on its own tables (LOCK_ALL):"
+    echo
+    for _d in ${_LOCK_RETRIED_DBS}; do
+      echo "  ${_d}"
+    done
+    echo
+    echo "Each second run finished whole. Its archive step, and any failure of"
+    echo "it, is reported as for every other database. Writes to each database"
+    echo "waited while its second run took the table locks, and where it holds"
+    echo "tables that are not transactional (MyISAM), until those were dumped."
+    echo "A query that runs for minutes at backup time meets the next run too."
+    echo
+  } | _backup_notice "Backup run again under table locks on [${_hName}]" "in ${_SAVELOCATION}:${_LOCK_RETRIED_DBS}"
+}
+
 _check_running() {
   # Bounded two ways, the shape the launcher and lib mirrors already use:
   # ~60s of CONSECUTIVE dead samples catches a database that is not coming
@@ -771,10 +797,12 @@ _check_running() {
         echo
       } | _backup_notice "Backup ABORTED on [${_hName}]: MySQLD did not become available" "down $(( _dead > 0 ? (_dead - 1) * 3 : 0 ))s, total wait $(( (_tot - 1) * 3 ))s; failed before that: ${_DUMP_FAILED_N:-0}${_DUMP_FAILED_DBS}"
       ### The databases already archived without their routines or events,
-      ### or under the dump's own sql_mode, are reported as a finished run
-      ### reports them (each notice is silent on an empty list).
+      ### under the dump's own sql_mode or only on a run again under table
+      ### locks are reported as a finished run reports them (each notice is
+      ### silent on an empty list).
       declare -F _notify_objects_left_out > /dev/null && _notify_objects_left_out
       declare -F _notify_modes_left > /dev/null && _notify_modes_left
+      declare -F _notify_lock_retried > /dev/null && _notify_lock_retried
       _remove_locks _check_running_timeout
       ### The run marker is read by the watchdogs as a live backup, so it
       ### must not outlive this exit -- but only when it is ours.
@@ -1241,8 +1269,9 @@ ENGINE NOT IN ('InnoDB')" 2> /dev/null)
   _mydumper_objects_opts
   _mydumper_lockwait_opts
   ### A first run stopped at the global read lock runs once more under
-  ### LOCK_ALL (_mydumper_lock_all_opts), --clear emptying what it left; its
-  ### lines go to this helper's output first, the only trace the loop keeps.
+  ### LOCK_ALL (_mydumper_lock_all_opts), --clear emptying what it left. The
+  ### loop discards this helper's output, so the first run's log is kept as
+  ### <db>.mydumper.run1.log and _MYDUMPER_LOCK_RETRIED tells the loop.
   _MYDUMPER_CLEAR=()
   _MYDUMPER_RUNS=0
   while :; do
@@ -1268,8 +1297,8 @@ ENGINE NOT IN ('InnoDB')" 2> /dev/null)
     _MYDUMPER_RC=$?
     if [[ "${_MYDUMPER_RUNS}" == "1" && "${_MYDUMPER_RC}" != "0" ]] \
       && _mydumper_lock_all_opts "${_SAVELOCATION}/${_DB}.mydumper.log" "${_MYDUMPER_MAJOR}"; then
-      awk '!/^\*\* Message: /' "${_SAVELOCATION}/${_DB}.mydumper.log"
-      echo "INFO: mydumper could not take the global read lock behind a long query; the dump of ${_DB} runs again under locks on its own tables"
+      mv -f "${_SAVELOCATION}/${_DB}.mydumper.log" "${_SAVELOCATION}/${_DB}.mydumper.run1.log"
+      _MYDUMPER_LOCK_RETRIED="YES"
       _MYDUMPER_LOCK_MODE="LOCK_ALL"
       _MYDUMPER_CLEAR=(--clear)
       continue
@@ -1291,12 +1320,13 @@ ENGINE NOT IN ('InnoDB')" 2> /dev/null)
     mv -f ${_SAVELOCATION}/${_DB} ${_SAVELOCATION}/${_DB}.FAILED 2>/dev/null
     mkdir -p "${_SAVELOCATION}/${_DB}.FAILED"
     mv -f "${_SAVELOCATION}/${_DB}.mydumper.log" "${_SAVELOCATION}/${_DB}.FAILED/mydumper.log" 2>/dev/null
+    mv -f "${_SAVELOCATION}/${_DB}.mydumper.run1.log" "${_SAVELOCATION}/${_DB}.FAILED/mydumper-run1.log" 2>/dev/null
     return 1
   fi
   if [ "${_MYDUMPER_RC}" -ne "0" ]; then
     _MYDUMPER_FLUSH_RETRIED="YES"
   fi
-  rm -f "${_SAVELOCATION}/${_DB}.mydumper.log"
+  rm -f "${_SAVELOCATION}/${_DB}.mydumper.log" "${_SAVELOCATION}/${_DB}.mydumper.run1.log"
   _mydumper_object_modes "${_DB}" "${_SAVELOCATION}/${_DB}" mysql -u root || _MYDUMPER_MODES_LEFT="YES"
   return 0
 }
@@ -1590,6 +1620,7 @@ _DUMP_FAILED_N=0
 _DUMP_FAILED_DBS=""
 _OBJECTS_LEFT_DBS=""
 _MODES_LEFT_DBS=""
+_LOCK_RETRIED_DBS=""
 for _DB in `mysql -e "show databases" -s | uniq | sort`; do
   if [ "${_DB}" != "Database" ] \
     && [ "${_DB}" != "information_schema" ] \
@@ -1669,6 +1700,7 @@ for _DB in `mysql -e "show databases" -s | uniq | sort`; do
     _MYSQLDUMP_LEFT_OUT=""
     _MYDUMPER_MODES_LEFT=""
     _MYDUMPER_FLUSH_RETRIED=""
+    _MYDUMPER_LOCK_RETRIED=""
     if [ "${_DB}" = "mysql" ]; then
       _backup_mysql_schema &> /dev/null || _DUMP_RC=1
     elif [ "${_MYQUICK_USE}" = "YES" ]; then
@@ -1682,6 +1714,10 @@ for _DB in `mysql -e "show databases" -s | uniq | sort`; do
       if [ -n "${_MYDUMPER_FLUSH_RETRIED}" ]; then
         echo "INFO: mydumper retried its table flush for ${_DB} behind a long query and exited 1; the dump is whole"
       fi
+      if [ -n "${_MYDUMPER_LOCK_RETRIED}" ]; then
+        echo "INFO: mydumper could not take the global read lock for ${_DB} behind a long query; the dump ran again under locks on its own tables and is whole"
+        _LOCK_RETRIED_DBS="${_LOCK_RETRIED_DBS} ${_DB}"
+      fi
       if [ -n "${_MYSQLDUMP_LEFT_OUT}" ]; then
         echo "WARN: ${_DB} was dumped without its ${_MYSQLDUMP_LEFT_OUT}: the dumping login could not read them"
         _OBJECTS_LEFT_DBS="${_OBJECTS_LEFT_DBS} ${_DB}:${_MYSQLDUMP_LEFT_OUT// and /+}"
@@ -1694,6 +1730,9 @@ for _DB in `mysql -e "show databases" -s | uniq | sort`; do
       _DUMP_FAILED_N=$(( ${_DUMP_FAILED_N:-0} + 1 ))
       _DUMP_FAILED_DBS="${_DUMP_FAILED_DBS} ${_DB}"
       echo "ALRT: Backup FAILED for ${_DB} -- this run's archive will not carry it"
+      if [ -n "${_MYDUMPER_LOCK_RETRIED}" ]; then
+        echo "ALRT: mydumper could not take the global read lock for ${_DB} behind a long query and its run under locks on its own tables failed too; both runs' output is in ${_DB}.FAILED/"
+      fi
     fi
     if [ "${_COMPRESS_EACH}" = "YES" ] && [ "${_DUMP_RC}" = "0" ] && [ "${_DB}" != "mysql" ]; then
       _compress_as_we_go "${_DB}" &> /dev/null
@@ -1760,6 +1799,7 @@ echo "INFO: Completing dbs backup compress on $(date)"
 _notify_dump_failures
 _notify_objects_left_out
 _notify_modes_left
+_notify_lock_retried
 
 echo "INFO: Starting dbs backup cleanup on $(date)"
 _DB_BACKUPS_TTL=${_DB_BACKUPS_TTL//[^0-9]/}
