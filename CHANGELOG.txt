@@ -311,6 +311,12 @@
       "Couldn't acquire global lock" line, only once, and never with
       0.19.3, which keeps those table locks to the end of the dump.
 
+    * The nightly and cluster database backups and the xoct and xcopy
+      site exports no longer lose a database's dump when its global read
+      lock waits behind a long query past mydumper's 60 seconds: they run
+      the dump once more under LOCK_ALL, with the same limits as MyQuick
+      and boa-dbctl, and the first run's own lines stay in the output.
+
     * The nightly sweep of freed user numbers no longer waits for good on
       a number an account took back for one of its own logins: the number
       leaves the list, with a line in the night's report. A listed number
