@@ -1029,8 +1029,10 @@ _boa_sign_prep() {
         && _bsig_floor lib raise
     elif ! declare -F _bsig_gate > /dev/null \
       || _bsig_gate tree "${_BSIG_TR}" aegir/tools/system/boasig.inc "${_c}" "${_BSIG_BASE}" "${_lr}"; then
+      # held to the floor only when a signed list was accepted: a gate that
+      # could check nothing (no key list, no usable OpenSSL) takes the copy
       if declare -F _bsig_floor > /dev/null && _bsig_enforced tree "${_BSIG_TR}" \
-        && ! _bsig_floor lib check; then
+        && [[ "${_BSIG_ST:-}" == "ok" ]] && ! _bsig_floor lib check; then
         _bsig_say "signature check change refused: the tree's signed list is older than the one the installed check came with"
         echo "OOPS: the new signature check comes with an older signed list; the installed one stays"
         # not kept: a conditional request would pin the refused copy

@@ -220,7 +220,7 @@ _bs_upload() {
 }
 
 _bs_tree() {
-  local _tree="$1" _ref="$2" _commit _d _out _pub _last _n
+  local _tree="$1" _ref="$2" _commit _d _out _pub _last _n _f
   [[ -d "${_BS_BOA_CLONE}/.git" ]] || [[ -f "${_BS_BOA_CLONE}/.git" ]] \
     || _die "no boa clone at ${_BS_BOA_CLONE}"
   [[ -n "${_ref}" ]] || _ref="refs/remotes/origin/5.x-${_tree}"
@@ -239,6 +239,11 @@ _bs_tree() {
   fi
   _d="${_BS_WORK}/tree-${_tree}"
   _bs_checkout "${_BS_BOA_CLONE}" "${_commit}" "${_d}" || _die "checkout of ${_commit:0:12} failed"
+  # a server's GNU sha256sum escapes a backslash or line break in a name and
+  # never matches the list; this Mac's sha256sum does not, so the form check
+  # below would pass such a name
+  _f="$(cd "${_d}" && find . \( -name '*\\*' -o -name "*"$'\n'"*" \) -print | head -n 1)"
+  [[ -z "${_f}" ]] || _die "${_tree}: a name with a backslash or line break cannot be signed, rename it: ${_f#./}"
   _out="${_BS_WORK}/out-${_tree}"
   mkdir -p "${_out}"
   _pub="$(_bs_epoch tree "${_tree}")"
@@ -266,6 +271,17 @@ _bs_clone_of() {
   return 1
 }
 
+# tar as the servers' GNU tar reads an archive: bsdtar (this Mac's) takes a
+# "._name" member as the attributes of "name" and neither lists nor unpacks
+# it, where GNU tar writes it as a file of its own
+_bs_tar() {
+  if tar --version 2>/dev/null | grep -q bsdtar; then
+    tar --options '!mac-ext' "$@"
+  else
+    tar "$@"
+  fi
+}
+
 # Check an archive's parts. Prints one line per finding; returns 1 on any
 # finding that stops the signing. Records each part's files for next time.
 _bs_parts_check() {
@@ -273,7 +289,7 @@ _bs_parts_check() {
   local _kind _fold _url _br _cmt _sdir _prev _pcmt _clone _co _want _have _deep _f _o
   rm -rf "${_x}"
   mkdir -p "${_x}/u"
-  tar -C "${_x}/u" -xzf "${_arc}" 2>/dev/null || { echo "STOP ${_key}: does not unpack"; return 1; }
+  _bs_tar -C "${_x}/u" -xzf "${_arc}" 2>/dev/null || { echo "STOP ${_key}: does not unpack"; return 1; }
   _pl="$(cd "${_x}/u" && find . -name .boa-parts -type f)"
   [[ -n "${_pl}" ]] || return 2
   [[ "$(printf '%s\n' "${_pl}" | wc -l | tr -d ' ')" == "1" ]] || { echo "STOP ${_key}: more than one .boa-parts"; return 1; }
@@ -281,13 +297,13 @@ _bs_parts_check() {
   # normalises names (this Mac's) unpacks two members onto one file, and a
   # member named twice leaves only its last copy, so the parts below would be
   # checked against files the servers never see.
-  _have="$(LC_ALL=C tar -tzf "${_arc}" 2>/dev/null | grep -v '/$' | grep -c .)"
+  _have="$(LC_ALL=C _bs_tar -tzf "${_arc}" 2>/dev/null | grep -v '/$' | grep -c .)"
   _want="$(cd "${_x}/u" && find . ! -type d | grep -c .)"
   if [[ "${_have}" != "${_want}" ]]; then
     echo "STOP ${_key}: ${_have} members but ${_want} files unpacked (names that differ only in case or form, or a member named twice)"
     return 1
   fi
-  _o="$(LC_ALL=C tar -tzf "${_arc}" 2>/dev/null | sed -e 's#^\./##' | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sort | uniq -d | head -n 1)"
+  _o="$(LC_ALL=C _bs_tar -tzf "${_arc}" 2>/dev/null | sed -e 's#^\./##' | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sort | uniq -d | head -n 1)"
   [[ -z "${_o}" ]] || { echo "STOP ${_key}: two members differ only in case or are named twice: ${_o}"; return 1; }
   _base="${_x}/u/${_pl#./}"
   _base="${_base%/.boa-parts}"
@@ -412,6 +428,10 @@ _bs_artifacts() {
   grep -Ev ' dev/[^/]+/boa\.(tar\.gz|stamp)$|\.manifest(\.ed25519|\.mldsa65)?$' "${_list}" \
     | LC_ALL=C sort -k 3 > "${_list}.s"
   _msg "artifacts: $(wc -l < "${_list}.s" | tr -d ' ') files listed"
+  # GNU sha256sum escapes a backslash in a name, so the master's own checksum
+  # of such a file never matches the one taken here
+  _p="$(grep -m 1 -F '\' "${_list}.s")"
+  [[ -z "${_p}" ]] || _die "artifacts: a name with a backslash cannot be signed, rename it: ${_p#* * }"
   # KEEP: the size and time it had at the last signing, so its signed hash
   # stays (a file swapped under the same size and time then fails on every
   # server, never passes); GET: new or changed, read and hashed here.

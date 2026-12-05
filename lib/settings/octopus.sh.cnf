@@ -1406,7 +1406,7 @@ _download_boa_code() {
   # that kept its tree) otherwise runs the old tree's code while logging the
   # new one -- measured 2026-09. The marker probe below cannot tell trees
   # apart, so decide here, before it. Same-tree reuse stays as designed.
-  local _stgTree="" _bxNew=""
+  local _stgTree="" _bxNew="" _bxOld=""
   if [ -n "${_tRee}" ] && [ -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     _stgTree=$(grep -m1 "^export _tRee=" /opt/tmp/boa/lib/functions/helper.sh.inc 2> /dev/null \
       | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' ')
@@ -1426,6 +1426,12 @@ _download_boa_code() {
     # nothing else an archive carries lands in /opt/tmp, where the panel
     # sources (make_local) are reused.
     _bxNew="/opt/tmp/.boa-unpack.$$"
+    # a run killed before its move leaves its folder; none is swept by
+    # the /opt/tmp/* purges, so each run takes those of runs that ended
+    for _bxOld in /opt/tmp/.boa-unpack.*; do
+      [ -d "${_bxOld}" ] || continue
+      kill -0 "${_bxOld##*.}" 2> /dev/null || rm -rf "${_bxOld}"
+    done
     rm -rf "${_bxNew}"
     mkdir -p "${_bxNew}"
     cd "${_bxNew}"

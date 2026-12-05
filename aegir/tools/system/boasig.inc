@@ -337,7 +337,8 @@ _bsig_lookup() {
 #   4 nothing to check (no key list pinned, or no usable OpenSSL)
 _bsig_check() {
   local _kind="$1" _tree="$2" _rel="$3" _f="$4" _base="$5" _lr="${6:-}" _exp _got
-  [[ -s "${_BSIG_DIR}/keys" ]] || return 4
+  # no key list: nothing checked, and no state an earlier list left behind
+  [[ -s "${_BSIG_DIR}/keys" ]] || { _BSIG_ST=nokeys; return 4; }
   _bsig_load "${_kind}" "${_tree}" "${_base}" "${_lr}"
   [[ "${_BSIG_ST}" == "nocheck" ]] && return 4
   [[ "${_BSIG_ST}" == "ok" ]] || return 3
