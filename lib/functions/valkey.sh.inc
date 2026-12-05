@@ -33,22 +33,44 @@ _disable_redis() {
 # or edited inside the real directory (_nginx_conf_put_here, nginx.sh.inc;
 # _sys_conf_cp_here and _sys_conf_sed_here, system.sh.inc).
 #
+# Each hosted account has a Valkey login of its own (valkeyacct, armed with
+# _VALKEY_ACCT_LOGINS=YES): the shared password is then root's alone.
+_valkey_acct_armed() {
+  [ -e "/data/conf/valkey/acct/armed" ]
+}
+# The account logins brought back in line after Valkey restarted or its
+# config was put again from the template: the users are set live again.
+_valkey_acct_resync() {
+  if [ -e "/opt/local/bin/valkeyacct" ]; then
+    bash /opt/local/bin/valkeyacct sync --quiet &> /dev/null
+  fi
+}
 # The password put as /data/conf/valkey/pass.inc, root's and 0644 (every
-# site reads it), as cp -af and a chmod 0644 put it.
+# site reads it), as cp -af and a chmod 0644 put it; 0600 where each account
+# has its own login.
 _valkey_conf_pass_inc() {
+  local _pMode=644
+  _valkey_acct_armed && _pMode=600
   mkdir -p /data/conf
   _acct_in_real_dir /data/conf mkdir -p ./valkey
   if ! _acct_in_real_dir /data/conf/valkey _nginx_conf_put_here \
-    /root/.valkey.pass.txt pass.inc 644; then
+    /root/.valkey.pass.txt pass.inc "${_pMode}"; then
     _msg "OOPS: /data/conf/valkey/pass.inc was not updated"
   fi
 }
 # ./$1 in the current (pinned) /data/conf or /data/conf/global, where it is
 # there, put again from its template with the password written in, unless
-# it holds the password already.
+# it holds the password already. Where each account has its own login, the
+# file every account reads holds the template's placeholder instead.
 _valkey_conf_pass_here() {
   [ -e "./${1}" ] || [ -L "./${1}" ] || return 0
   [ -n "${_RPASS}" ] || return 0
+  if _valkey_acct_armed; then
+    if _acct_read_here "${1}" | grep -qF -- "'${_RPASS}'"; then
+      _sys_conf_cp_here "${_locCnf}/global/${1}" "${1}"
+    fi
+    return 0
+  fi
   if _acct_read_here "${1}" | grep -qF -- "'${_RPASS}'"; then
     return 0
   fi
@@ -136,6 +158,7 @@ _forced_valkey_password_update() {
   fi
   if [ "${_FORCE_VALKEY_RESTART}" = "YES" ]; then
     _mrun "service valkey-server restart"
+    _valkey_acct_resync
   fi
 }
 #
@@ -417,6 +440,7 @@ _install_valkey_src() {
   touch ${_pthLog}/valkey-${_VALKEY_VRN}-${_xSrl}-${_X_VERSION}.log
   _disable_redis
   _mrun "service valkey-server restart"
+  _valkey_acct_resync
 }
 
 _valkey_install_upgrade() {

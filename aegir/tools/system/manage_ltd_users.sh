@@ -2747,7 +2747,9 @@ _find_fast_mirror_early() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && _USE_MIR="files.boa.io"
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || _USE_MIR="files.boa.io"
       else
         _USE_MIR="files.boa.io"
       fi
@@ -7453,6 +7455,18 @@ _ltd_hm_sock_ok() {
 }
 
 #
+# Pool file $1 (a new one, before it is compared with the live one) ends
+# with the include of the account's own Valkey login, as valkeyacct writes it,
+# while the box gives each account one and this account has it: the file it
+# leaves in place then matches, and no pass reloads the pool for nothing.
+_ltd_valkey_login_inc() {
+  [ -e "/data/conf/valkey/acct/armed" ] || return 0
+  [ -f "/data/conf/valkey/fpm/${_USER}.conf" ] || return 0
+  sed -i "\|^include = /data/conf/valkey/fpm/|d" "${1}" &> /dev/null
+  echo "include = /data/conf/valkey/fpm/${_USER}.con[f]" >> "${1}"
+}
+
+#
 # The control panel's own pool (_HM_FPM_POOL): oN.hm on the version
 # _HM_FPM_VERSION names (empty: the box's _PHP_FPM_VERSION; one not
 # installed falls back to the box default, then to the newest installed),
@@ -7568,6 +7582,7 @@ _ltd_hm_pool() {
     sed -i "/^php_admin_value\[newrelic\./d" "${_pNew}" &> /dev/null
     wait
   fi
+  _ltd_valkey_login_inc "${_pNew}"
   # the panel pool of another version goes: the version moved. Both
   # versions' pools listen on the same socket path, and a master refuses
   # one another master still answers on, so the move runs in order: the
@@ -8149,6 +8164,7 @@ _switch_php() {
             fi
 
             _switch_newrelic ${m} ${_POOL} 0 "${_pNew}"
+            _ltd_valkey_login_inc "${_pNew}"
 
             if [ -f "${_pFile}" ] && [ ! -L "${_pFile}" ] \
               && cmp -s -- "${_pNew}" "${_pFile}"; then

@@ -5636,13 +5636,17 @@ _instance_group_held() {
 # Each directory and regular file named (find -execdir, or in a pinned
 # directory) made root's, with the mode $1 for a directory (its set-ID bits
 # kept, as chmod 0755 keeps them) and $2 for a file, except xmass's two
-# records, which xmass writes 0600. An entry is checked by lstat before it is
+# records, which xmass writes 0600, and the account number records, which
+# their writers make root's alone (_acct_gone_write): the folder acct-uids
+# 0711 and every file in it 0600. An entry is checked by lstat before it is
 # opened, so a FIFO or a device is never opened, and is changed through its
 # own handle, never through a link. A hard-linked file is taken back too:
 # /data/conf is never an account's, so a file an account linked there is
 # made root's, as chown -R root:root made it.
 _CONF_ROOT_PL='use Fcntl;
+use Cwd;
 my ($dm, $fm) = (oct(shift @ARGV), oct(shift @ARGV));
+my $rec = ((getcwd() // q()) =~ m{/acct-uids\z});
 for my $f (@ARGV) {
   my @l = lstat($f);
   next unless @l && (-d _ || -f _);
@@ -5651,16 +5655,17 @@ for my $f (@ARGV) {
   if (@s && $s[0] == $l[0] && $s[1] == $l[1]) {
     if (-d _) {
       chown(0, 0, $h);
-      chmod($dm | ($s[2] & 06000), $h);
+      chmod(($f =~ m{(^|/)acct-uids\z} ? 0711 : $dm) | ($s[2] & 06000), $h);
     } elsif (-f _) {
       chown(0, 0, $h);
-      chmod($f =~ m{(^|/)xmass_(state|solr_used)\.cnf(\.tmp\.\d+)?$} ? 0600 : $fm, $h);
+      chmod($rec || $f =~ m{(^|/)xmass_(state|solr_used)\.cnf(\.tmp\.\d+)?$} ? 0600 : $fm, $h);
     }
   }
   close($h);
 }'
 # /data/conf (the current, pinned directory) and everything below it made
-# root's (_CONF_ROOT_PL): directories 0755, files 0644, the top 0711. Every
+# root's (_CONF_ROOT_PL): directories 0755, files 0644 (the records it
+# names kept root's alone), the top 0711. Every
 # site on the box loads its global includes from here and nothing an account
 # runs writes here, so it is never handed to an account.
 _satellite_conf_root_here() (
@@ -13174,4 +13179,88 @@ _satellite_child_b_redis_enable_finalize() {
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y &> /dev/null
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
   fi
+}
+
+#
+# _THIS_DB_TLS=YES: the account's links to its remote database server run
+# over TLS with the server's certificate checked. provision reads the two
+# files this writes (provision_db_tls_ca()); both are public, root's and 0644
+# in /data/conf, which every pool's open_basedir holds. The operator puts the
+# CA that signed the server's certificate at /root/.<user>.db-tls-ca.pem, and
+# that certificate must name the host in _THIS_DB_HOST. Armed only once a
+# probe proves it: the client checks the certificate before it logs in, so a
+# login that does not exist is answered 1045 (access denied) only over a
+# checked TLS link. A probe that fails, or a missing CA, leaves the account as
+# it was, armed or not, and says so. Any other value, or a database on this
+# box, takes both files away; a settings.php that still names the CA reads it
+# only while it is there. A change queues a Verify of every enabled site, so
+# their settings.php follow, and the queueing is tried again on each pass
+# until the frontend takes it.
+_satellite_db_tls() {
+  local _hf="/data/conf/${_USER}_db_tls_host.txt"
+  local _cf="/data/conf/${_USER}_db_tls_ca.pem"
+  local _src="/root/.${_USER}.db-tls-ca.pem"
+  local _pend="/etc/boa/control/${_USER}.db-tls-verify.pending"
+  local _before _after _out _n _mode=keep
+  local _hmDrush="${_DRUSHCMD:-drush8}"
+  _before="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
+  if [ "${_THIS_DB_TLS}" = "YES" ] && _satellite_db_head_remote; then
+    if [ ! -f "${_src}" ] || [ -L "${_src}" ]; then
+      _msg "ALRT: ${_USER}: _THIS_DB_TLS=YES but ${_src} is missing; its database link is left as it was"
+    else
+      _out=$(timeout 30 mysql --no-defaults --protocol=tcp \
+        --connect-timeout=10 --ssl-mode=VERIFY_IDENTITY --ssl-ca="${_src}" \
+        -h"${_THIS_DB_HOST}" -P"${_THIS_DB_PORT:-3306}" \
+        -u boa_tls_probe --password=boa_tls_probe -e "SELECT 1" 2>&1)
+      if [[ "${_out}" =~ "ERROR 1045" ]]; then
+        _mode=arm
+      else
+        _out=$(echo "${_out}" | grep -v "\[Warning\]" | head -n 1)
+        _msg "ALRT: ${_USER}: the certificate of ${_THIS_DB_HOST} does not check against ${_src}; its database link is left as it was: ${_out}"
+      fi
+    fi
+  else
+    _mode=off
+  fi
+  if [ "${_mode}" = "arm" ]; then
+    mkdir -p /data/conf
+    if cp -f "${_src}" "${_cf}.new" \
+      && chown root:root "${_cf}.new" && chmod 0644 "${_cf}.new" \
+      && printf '%s\n' "${_THIS_DB_HOST}" > "${_hf}.new" \
+      && chown root:root "${_hf}.new" && chmod 0644 "${_hf}.new" \
+      && mv -f "${_cf}.new" "${_cf}" \
+      && mv -f "${_hf}.new" "${_hf}"; then
+      :
+    else
+      _msg "ALRT: ${_USER}: could not write ${_cf} and ${_hf}; its database link is left as it was"
+      rm -f "${_cf}.new" "${_hf}.new"
+    fi
+  elif [ "${_mode}" = "off" ]; then
+    rm -f "${_cf}" "${_hf}"
+  fi
+  _after="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
+  if [ "${_before}" != "${_after}" ]; then
+    if [ -s "${_hf}" ]; then
+      _msg "INFO: ${_USER}: links to ${_THIS_DB_HOST} now run over TLS with its certificate checked"
+    else
+      _msg "INFO: ${_USER}: links to its database server no longer use the checked TLS"
+    fi
+    if ! { mkdir -p /etc/boa/control && date +%s > "${_pend}"; } 2> /dev/null; then
+      _msg "ALRT: ${_USER}: could not write ${_pend}; if the Verify below is not queued, Verify each site"
+    fi
+  elif [ ! -e "${_pend}" ]; then
+    return 0
+  fi
+  ### Queued, never run here; the queue runs them one at a time.
+  _n=$(su -s /bin/bash - ${_USER} -c "${_hmDrush} @hostmaster php-eval '\$n = 0; foreach (db_query(\"SELECT nid FROM {hosting_site} WHERE status = 1\") as \$o) { \$t = hosting_add_task(\$o->nid, \"verify\"); if (is_object(\$t) && !empty(\$t->nid)) { \$n++; } } print \"queued=\" . \$n;'" 2> /dev/null)
+  case "${_n}" in
+    *queued=*)
+      rm -f "${_pend}"
+      _n="${_n##*queued=}"
+      _msg "INFO: ${_USER}: queued a Verify for ${_n%%[^0-9]*} site(s) so their settings.php follow"
+      ;;
+    *)
+      _msg "ALRT: ${_USER}: the frontend did not answer; the next pass queues a Verify of each site again"
+      ;;
+  esac
 }

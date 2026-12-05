@@ -691,7 +691,10 @@ sub enter_real {
 
 # The account-relative target of a link in the account folder $dir: an
 # absolute target inside the account's own tree, or a relative one; either
-# with no dot part. undef for any other.
+# with no dot part, except that a relative one may begin with '../' parts.
+# Every caller has entered $dir by enter_real, so no part of it is a link and
+# each leading '..' is that folder's real parent; none may climb above the
+# account's own folder. undef for any other.
 sub link_rel {
   my ($dir, $t) = @_;
   return undef unless defined $t && length $t;
@@ -701,7 +704,12 @@ sub link_rel {
     return undef unless index($t, $base) == 0;
     $rel = substr($t, length $base);
   } else {
-    $rel = $dir eq '' ? $t : "$dir/$t";
+    my @up = grep { length } split m{/}, $dir;
+    while ($t =~ s{^\.\./}{}) {
+      return undef unless @up;
+      pop @up;
+    }
+    $rel = @up ? join('/', @up) . "/$t" : $t;
   }
   return rel_sane($rel, 1) ? $rel : undef;
 }
