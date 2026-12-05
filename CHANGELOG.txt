@@ -31,6 +31,19 @@
       main nginx config takes the list at the server's next Verify, and
       an nginx rebuilt on an older OpenSSL drops it before it starts.
 
+    * An account whose sites use a remote database server can now reach
+      it over TLS checked against that server's own certificate: set
+      _THIS_DB_TLS=YES in the account's octopus.cnf and place the CA that
+      signed the database server's certificate, which must name the
+      server's _THIS_DB_HOST, as /root/.oN.db-tls-ca.pem. The next
+      Octopus pass checks the link with that CA and the server's name
+      before it arms anything, then re-verifies the account's sites:
+      their settings.php, the backend's own connections, the mysql
+      client and mydumper and myloader use the checked link from then
+      on. Off by default; the link stays as it was unless the check
+      passes, and the pass says why. Sites served by PHP older than 7.2
+      keep the plain link, since those PHP versions cannot open TLS 1.2.
+
     * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
       CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
       of 2 December 2026, among them an SMS callback through which an
@@ -83,6 +96,17 @@
       OpenSSH before 6.5 and the JCraft releases of JSch. The ML-DSA host
       key is named only when the server's ssh-keygen can load it.
 
+    * SSH: /root/.ssh.auth.keys.only.cnf, /root/.ssh.root.auth.keys.only.cnf
+      and a hosted server's root rule now hold where a provider or
+      cloud-init left a file in /etc/ssh/sshd_config.d. sshd keeps the
+      first value it reads and reads that folder before the lines BOA
+      writes, so such a file's "PasswordAuthentication yes" left password
+      logins open with the keys-only switch on. BOA now writes its own
+      10-boa.conf there with only what a switch or the hosted rule makes
+      stricter, removes it when none applies, and keeps the previous one
+      when sshd refuses the result. A file an operator names to sort before
+      it still wins.
+
     * Ægir Provision: the Master's nginx config loads the server's own
       vhosts, the control panel's among them, before the hosted accounts'
       vhosts, so a hosted account's vhost that names one of the server's
@@ -110,6 +134,67 @@
       server is the Valkey store every hosted site reaches with one shared
       password, so another account's code could read it and sign in to the
       site as its admin. A CiviCRM site's link is kept the same way.
+
+    * valkeyacct, opt-in (_VALKEY_ACCT_LOGINS=YES): each Octopus account
+      and the master get a Valkey user that can use one database of their
+      own, so one account's PHP can no longer read or change the cache of
+      another account's sites. The login reaches the account's pools from
+      a file only root reads and its command line from a file its group
+      reads; the shared password becomes root's alone, and a site with no
+      login of its own uses its database cache. Needs the server's own
+      Valkey 9.1 or newer (a cluster member's arms too); where it cannot,
+      status says the way out: a barracuda pass, which builds 9.1 and puts
+      a remote _VALKEY_LISTEN_MODE back to SOCKET, or first
+      _VALKEY_MAJOR_RELEASE=9 where _CUSTOM_CONFIG_VALKEY=YES kept an older
+      Valkey. Root's cron keeps it current each minute. Arming
+      changes the shared password every account could read before (unless
+      /root/.valkey.no.new.password.cnf is there); a Valkey that does not
+      answer for a moment, or a BOA pass at work (one that started while the
+      tool waited for its lock included), leaves it armed and its password
+      change waiting; a PHP whose pools do not take the logins holds the
+      arming back; a rotated password, and one rotated again before that,
+      stays valid beside the new one until the pools have reloaded; switched
+      off, the logins go only once Valkey answers, and pool includes an
+      unarming could not remove go at the next sync; each account's
+      outage-flag folder is open only to a group of the account's own users
+      (_vk.<account>), so another account can no longer clear its flags, and
+      names the account and its users in a root file that is written from
+      inside the folder, never through a link put in its place; a PHP 5.6
+      site whose connection drops logs in again with the account's login,
+      never sending again a command that already went out; an account whose
+      group holds other users gets the pool login only; the account and
+      system passes keep the login in the pool files they write; no account
+      can turn on client-side caching or make another account's sites switch
+      Valkey off. It arms only once a barracuda pass has brought the sites'
+      Valkey includes that read the logins (and unarms where they are
+      older), and a full barracuda pass the master's Provision that purges
+      a site's cache with its own login. An account's older Provision, whose
+      purges would fail armed and leave a restored or moved site its old
+      cache, is named by status and in the log until its Octopus pass: the
+      account owns that copy, so it never holds back or undoes the arming.
+      The master's copy found older on an armed server is named the same
+      way, until a full barracuda pass. Warnings go to
+      /var/log/boa/valkeyacct.log. No password goes on a command line, where
+      /proc shows it.
+
+    * The Valkey monitor, the SQL probe and the barracuda pass's Valkey
+      memory tuning hand Valkey's shared password to valkey-cli in its
+      environment. Before, it went on the command line, where /proc showed
+      it to the adm group.
+
+    * xmass, opt-in (_XMASS_PQ_TUNNEL=YES on the source): a mirror's MySQL
+      replication runs inside an SSH forward the target keeps up, over a
+      hybrid post-quantum key exchange only (ML-KEM or sntrup761 with
+      X25519) and AES-256-GCM, with MySQL's own TLS and REQUIRE SSL still
+      inside it. MySQL offers only classical key exchanges to its TLS, and
+      no setting changes that, so a recorded stream could be read once
+      those break. The forward key opens the source's MySQL port and
+      nothing else, from the target's address only; a cron entry on the
+      target starts the forward again within a minute of a drop, and the
+      replica retries every 10 seconds meanwhile. A pair already syncing
+      moves onto it and back with no new init: xmass pq-tunnel <target-ip>
+      on|off. A cutover takes it away on both boxes; restore-target stops
+      the target's forward.
 
     * ngxstore, armed: an account's copies leave out any server name the
       server's own config holds (the control panel, the server's address,
@@ -168,6 +253,10 @@
       own (2.2.37); after the next Octopus upgrade the Upgrade Grav task
       brings an existing site to it.
 
+    * The Drupal 11.5 platform, built where a platform list names DE5, is
+      11.5.0-rc1, which carries the core security fixes of 18 and 25
+      November that 11.5.0-beta1 lacks.
+
     * BOA.sh.txt no longer puts the Upgrade's two fixed files into a
       control panel BOA-5.88.888 laid down: an Octopus upgrade to
       BOA-5.88.899 or later brings them. Its old log,
@@ -179,6 +268,29 @@
       2 or later; the terms of the branches are unchanged.
 
 @=> Important Fixes
+
+    * The nightly sweep of freed user numbers no longer waits for good on
+      a number an account took back for one of its own logins: the number
+      leaves the list, with a line in the night's report. A listed number
+      another user has (a package's service user, say) stays listed and is
+      named in an ALERT the first night, then in a plain line on the nights
+      after. Before, both waited on the list without a word.
+
+    * The records of numbers freed by removed account logins
+      (/data/conf/acct-uids) stay root's alone, the folder 0711 and its
+      files 0600, as BOA writes them. Every Octopus upgrade, and the
+      nightly permissions pass after a new release, set them to 0755 and
+      0644, so every user and site on the server could read them.
+
+    * ngxstore, armed: the store keeps the forms BOA's own writers use in
+      an account's nginx files (Let's Encrypt's certificate links, basic
+      auth, a move's proxies) and copies a file an operator writes by hand
+      (post.d's includes, a vhost named *--CDN, and what they include) as
+      written, but for a line that reaches root's files or another
+      account. Such a file may be a link to anywhere in the account's own
+      tree, by full path or by a relative one that climbs with ../ parts.
+      Before, the store kept an earlier copy of the former and refused
+      the latter.
 
     * Control panel: the owner of a Grav site can now sign in to its
       admin. The site's install and Reset login make a new admin password,
@@ -197,6 +309,65 @@
       and RSA host keys are never touched. The pass that first applies
       _SSH_ARMOUR=YES, which moves every host key aside and makes new
       Ed25519 and RSA keys, now makes a new ML-DSA key with them.
+
+    * SSH: a server whose sshd_config ends with a Match block keeps a
+      working sshd after an upgrade. BOA wrote its own settings at the end
+      of the file, so sshd read them as part of that block: most made the
+      file fail sshd's own check, and sshd would not have started at the
+      next boot, while the rest applied to the matched users only. Every
+      setting BOA writes, the _SSH_ARMOUR=YES lines among them, now goes
+      just above the first Match line, the Match blocks stay as they are,
+      and the file is replaced only once sshd reads the new copy without an
+      error. A file an older upgrade broke this way is mended: below the
+      first Match line, a line goes only when sshd refuses it there and its
+      setting is one BOA writes for the whole server.
+
+    * SSH: the install, the csf pass and autoupboa now change only the
+      global part of sshd_config, as the upgrade does. A new install turned
+      a commented UseDNS or UsePAM line inside an operator's Match block
+      into a setting sshd refuses there, so sshd would not start again; the
+      csf pass did the same with a commented Port or TCPKeepAlive line, and
+      its whole update was then refused, the new SSH port included; and
+      autoupboa turned an sftp group's own "AllowTcpForwarding no" into "local".
+
+    * SSH: an upgrade no longer leaves a server with no SSH listener while
+      its sshd_config is one sshd refuses, such as a file with a line an
+      older upgrade wrote inside a Match block. The OpenSSH step, and the
+      csf step when it installs or upgrades csf, stopped the running sshd
+      and could not start it again, so no new login was possible until a
+      later step of the same pass mended the file, and for good when it
+      could not. Both steps now first drop the lines BOA wrote that sshd
+      refuses inside a Match block, and stop the running sshd only once
+      sshd takes the file. When it still refuses the file, the running
+      sshd is kept and the pass ends with an ALRT naming it, also when the
+      running sshd is the build the pass just replaced. The one exception
+      is a replaced sshd older than OpenSSH 9.8 (the distro's on the first
+      move to BOA's build, or an older build of BOA's) under a build of
+      9.8 or later and not started with -r: it can take no new connection,
+      so it is stopped, and a later restart can start sshd once the file
+      is fixed. One started with -r serves each connection itself and is kept.
+
+    * SSH: the root rule of a hosted server and of
+      /root/.ssh.root.auth.keys.only.cnf is a floor for an operator's
+      Match blocks, not a rewrite of them. The upgrade rewrote every
+      PermitRootLogin line written at the start of a line, those of a
+      Match block too, so a block that kept root out of every address but
+      one network let root in by key from everywhere. Now a block's
+      "PermitRootLogin yes" becomes prohibit-password, quoted or not, and
+      a stricter line stays as the operator wrote it.
+
+    * SSH: turning _SSH_ARMOUR off keeps the SSH port. The sshd_config
+      kept when the armour went on predates a Port line written after it,
+      and came back without it, so sshd went back to port 22 at its next
+      start. It now comes back with the Port lines in force, and only once
+      sshd reads it without an error; a copy sshd refuses no longer
+      replaces a working file.
+
+    * A mirror pick that gets an empty or broken answer from the mirror
+      probe uses the default mirror, files.boa.io (for Devuan packages,
+      mirrors.dotsrc.org), as it already did when the probe itself was
+      broken. An older probe could answer nothing, and the tool then
+      fetched from addresses with no host name in them.
 
     * xtrim: a shrink no longer leaves the account's old control panel
       unstyled. Its files/ and private/ folders, links into the account's
