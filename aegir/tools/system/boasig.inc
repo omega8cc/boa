@@ -220,6 +220,7 @@ _bsig_accept() {
 # with an old copy.
 _bsig_fetch() {
   local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q
+  _BSIG_NEWCOPY=NO
   case "${_kind}" in
     tree) _rel="versions/${_tree}/boa.manifest" ;;
     artifacts) _rel="dev/artifacts.manifest" ;;
@@ -254,11 +255,28 @@ _bsig_fetch() {
     return 1
   fi
   [[ -s "${_c}.new" ]] || { rm -f "${_c}.new" "${_c}.new.ed25519" "${_c}.new.mldsa65"; return 1; }
+  # the copy it replaces waits as .prev until _bsig_settle
   for _x in "" .ed25519 .mldsa65; do
-    if [[ -e "${_c}.new${_x}" ]]; then
-      mv -f "${_c}.new${_x}" "${_c}${_x}"
-    else
+    rm -f "${_c}.prev${_x}"
+    [[ -e "${_c}${_x}" ]] && mv -f "${_c}${_x}" "${_c}.prev${_x}"
+    [[ -e "${_c}.new${_x}" ]] && mv -f "${_c}.new${_x}" "${_c}${_x}"
+  done
+  _BSIG_NEWCOPY=YES
+  return 0
+}
+
+# A copy just fetched that is not accepted ($2: 1 bad, 2 older) gives the
+# cache back to the copy it replaced, or to none, so the next run asks the
+# mirror again: kept, its time would answer every later request with a 304
+# and hold the server on it after the mirror is put right.
+_bsig_settle() {
+  local _c="$1" _rc="$2" _x
+  for _x in "" .ed25519 .mldsa65; do
+    if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]]; then
       rm -f "${_c}${_x}"
+      [[ -e "${_c}.prev${_x}" ]] && mv -f "${_c}.prev${_x}" "${_c}${_x}"
+    else
+      rm -f "${_c}.prev${_x}"
     fi
   done
   return 0
@@ -277,6 +295,7 @@ _bsig_load() {
   if _bsig_fetch "${_kind}" "${_tree}" "${_base}" "${_lr}" || [[ -s "${_BSIG_MF}" ]]; then
     _bsig_accept "${_BSIG_MF}" "${_kind}" "${_tree}"
     _rc=$?
+    [[ "${_BSIG_NEWCOPY:-NO}" == "YES" ]] && _bsig_settle "${_BSIG_MF}" "${_rc}"
     case "${_rc}" in
       0) _BSIG_ST=ok ;;
       2) _BSIG_ST=older ;;
