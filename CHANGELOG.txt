@@ -299,6 +299,15 @@
 
 @=> Important Fixes
 
+    * A MyQuick backup, or a boa-dbctl dump, no longer fails when its
+      global read lock waits behind a long query past mydumper's 60
+      seconds, which stopped an Octopus upgrade at its first site backup:
+      with mydumper 1.x the dump runs once more with
+      --sync-thread-lock-mode=LOCK_ALL, which locks only the dumped
+      database's own tables. It runs again only after mydumper's own
+      "Couldn't acquire global lock" line, only once, and never with
+      0.19.3, which keeps those table locks to the end of the dump.
+
     * The nightly sweep of freed user numbers no longer waits for good on
       a number an account took back for one of its own logins: the number
       leaves the list, with a line in the night's report. A listed number
