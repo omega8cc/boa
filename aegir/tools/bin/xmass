@@ -3504,6 +3504,7 @@ _XMASS_SOURCE_PROXIED=${_XMASS_SOURCE_PROXIED}
 _XMASS_PROXIED_AT=${_XMASS_PROXIED_AT}
 _XMASS_TARGET_ARMED=${_XMASS_TARGET_ARMED}
 _XMASS_FLIP_FIRST=${_XMASS_FLIP_FIRST}
+_XMASS_PQ_ON=${_XMASS_PQ_ON}
 _XMASS_STATE_V=3
 STATEEOF
   then
@@ -6288,6 +6289,8 @@ _xmass_detect_percona_version() {
     _XM_IO_FIELD="Replica_IO_Running"; _XM_SQL_FIELD="Replica_SQL_Running"
     _XM_LAG_FIELD="Seconds_Behind_Source"
     _XM_SSL="SOURCE_SSL"; _XM_SSL_FIELD="Source_SSL_Allowed"
+    _XM_PORT="SOURCE_PORT"; _XM_CRETRY="SOURCE_CONNECT_RETRY"; _XM_RCOUNT="SOURCE_RETRY_COUNT"
+    _XM_HOST_FIELD="Source_Host"; _XM_PORT_FIELD="Source_Port"
   else
     _XM_RESET_MASTER="RESET MASTER"
     _XM_CHANGE="CHANGE MASTER TO"
@@ -6299,6 +6302,8 @@ _xmass_detect_percona_version() {
     _XM_IO_FIELD="Slave_IO_Running"; _XM_SQL_FIELD="Slave_SQL_Running"
     _XM_LAG_FIELD="Seconds_Behind_Master"
     _XM_SSL="MASTER_SSL"; _XM_SSL_FIELD="Master_SSL_Allowed"
+    _XM_PORT="MASTER_PORT"; _XM_CRETRY="MASTER_CONNECT_RETRY"; _XM_RCOUNT="MASTER_RETRY_COUNT"
+    _XM_HOST_FIELD="Master_Host"; _XM_PORT_FIELD="Master_Port"
   fi
   # 8.0+ default the replication user to caching_sha2_password, which refuses
   # password auth over the plain (non-TLS) replication connection unless the
@@ -6851,8 +6856,11 @@ _xmass_binlog_plan() {
     # the days it runs with: they are not lowered under it without a pin.
     if [ "${_e}" = "source" ] && [ -z "${_pin}" ]; then
       _oth=""
+      # through the PQ tunnel the pair's replica reads from this box's loopback
       for _k in ${_rd}; do
-        [ "${_k}" = "${_tgt}" ] || _oth="${_oth} ${_k}"
+        [ "${_k}" = "${_tgt}" ] && continue
+        [ "${_XMASS_PQ_ON}" = "YES" ] && { [ "${_k}" = "127.0.0.1" ] || [ "${_k}" = "localhost" ]; } && continue
+        _oth="${_oth} ${_k}"
       done
       # no expiry, or one past a week, runs as the seven this tool writes
       [[ "${_now}" =~ ^[1-7]$ ]] || _now=7
@@ -7544,6 +7552,8 @@ _xmass_cmd_binlog_guard() {
       _dh="${_dh%:*}"
       _dh="${_dh#::ffff:}"
       [ -n "${_XMASS_TARGET_IP}" ] && [ "${_dh}" = "${_XMASS_TARGET_IP}" ] && _conn=YES
+      # the PQ tunnel's replica arrives from this box's loopback
+      [ "${_XMASS_PQ_ON}" = "YES" ] && { [ "${_dh}" = "127.0.0.1" ] || [ "${_dh}" = "localhost" ]; } && _conn=YES
     done <<< "$(_xmass_blg_q "SELECT HOST, STATE FROM information_schema.PROCESSLIST WHERE COMMAND LIKE 'Binlog Dump%'")"
     _floor="$(_xmass_blg_replica_floor "${_XMASS_TARGET_IP}" "${_b}")"
     if [ -n "${_floor}" ]; then
@@ -8044,7 +8054,8 @@ _xmass_trust_pair() {
     _alrt "trust-creators: this box's processlist cannot be read: not set on this box"
     return 0
   fi
-  _n=$(awk -F '\t' -v t="${_t}" '$5 ~ /^Binlog Dump/ {h = $3; sub(/:[0-9]+$/, "", h); sub(/^::ffff:/, "", h); if (h != t) n++} END {print n + 0}' <<< "${_pl}")
+  # through the PQ tunnel the pair's replica arrives from this box's loopback
+  _n=$(awk -F '\t' -v t="${_t}" -v pq="${_XMASS_PQ_ON}" '$5 ~ /^Binlog Dump/ {h = $3; sub(/:[0-9]+$/, "", h); sub(/^::ffff:/, "", h); if (pq == "YES" && (h == "127.0.0.1" || h == "localhost")) h = t; if (h != t) n++} END {print n + 0}' <<< "${_pl}")
   if [ "${_n}" != "0" ]; then
     _alrt "trust-creators: ${_n} replica(s) other than ${_t} read this box's binary log and their value"
     _alrt "  is not known here: not set on this box (set it by hand once every replica reads 1)"
@@ -8061,6 +8072,223 @@ _xmass_trust_pair() {
     fi
   fi
   return 0
+}
+
+###-------------PQ TUNNEL----------------###
+
+# MySQL's own TLS cannot agree a post-quantum key exchange: 8.0 and 8.4 fix
+# the groups in the server's code (P-256, P-384, P-521) with no setting, and
+# 5.7 runs TLS 1.2 only. A stream recorded now could be read once those
+# keys can be broken, and a mirror's stream carries every row of
+# production. With _XMASS_PQ_TUNNEL=YES in /root/.barracuda.cnf the replica
+# reaches this source through an SSH forward that the TARGET keeps up, with
+# MySQL's TLS and REQUIRE SSL still on inside it:
+#  - the target's own key (_XMASS_PQ_KEY there), which this box's
+#    authorized_keys lets open 127.0.0.1:<this MySQL's port> and nothing
+#    else (no shell, no other forward), from the target's address only;
+#  - this box's host keys pinned in a file of their own on the target;
+#  - hybrid post-quantum key exchanges only: no classical name is offered,
+#    so the forward never comes up on a classical one;
+#  - BOA's sshd allows local forwarding only (AllowTcpForwarding local),
+#    which is the direction used; no sshd setting changes.
+# The replica's source becomes 127.0.0.1:_XMASS_PQ_PORT on the target, and
+# its session arrives here from 127.0.0.1, the replication account's host
+# then. A one-line cron entry on the target starts the forward again within
+# a minute of a drop (flock holds one), and the replica retries every 10 s
+# with no count that ends. A cutover takes it away with the account.
+_XMASS_PQ_PORT=13306
+_XMASS_PQ_KEY=/root/.ssh/xmass_pq_tunnel
+_XMASS_PQ_KNOWN=/root/.ssh/xmass_pq_known_hosts
+_XMASS_PQ_CRON=/etc/cron.d/xmass-pq-tunnel
+_XMASS_PQ_LOCK=/run/xmass-pq-tunnel.lock
+_XMASS_PQ_LOG=/var/log/boa/xmass-pq-tunnel.log
+_XMASS_PQ_KEX="mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"
+# 256-bit keys only. AES-GCM first: on a CPU with AES instructions it moved a
+# 4 GiB stream in three quarters of the time ChaCha20 took, at half its CPU.
+_XMASS_PQ_CIPHERS="aes256-gcm@openssh.com,chacha20-poly1305@openssh.com"
+
+_xmass_pq_wanted() {
+  [ "${_XMASS_PQ_TUNNEL}" = "YES" ]
+}
+
+# The replication account's host: the target's address on a direct stream,
+# 127.0.0.1 through the forward.
+_xmass_repl_host() {
+  if [ "${_XMASS_PQ_ON}" = "YES" ]; then echo 127.0.0.1; else echo "${_tgt}"; fi
+}
+
+_xmass_pq_has_hybrid() {   # 1 = comma-separated key exchange names
+  case ",${1}," in
+    *,mlkem768x25519-sha256,*|*,sntrup761x25519-sha512,*|*,sntrup761x25519-sha512@openssh.com,*) return 0 ;;
+  esac
+  return 1
+}
+
+# The forward lines for target $1 out of root's authorized_keys: the file is
+# rewritten only when the copy is whole (its line count is the file's less
+# the lines taken out), so a full disk never leaves a cut-short key list.
+_xmass_pq_auth_strip() {   # 1 = target
+  local _ak=/root/.ssh/authorized_keys _tmp _all _hit _new
+  [ -f "${_ak}" ] || return 0
+  _hit=$(awk -v tag=" xmass-pq-tunnel ${1}" '{ l = $0; sub(/[ \t\r]+$/, "", l); if (length(l) >= length(tag) && substr(l, length(l) - length(tag) + 1) == tag) n++ } END { print n + 0 }' "${_ak}")
+  [ "${_hit}" = "0" ] && return 0
+  _tmp="${_ak}.xmass.$$"
+  _all=$(grep -ac '' "${_ak}")
+  awk -v tag=" xmass-pq-tunnel ${1}" '{ l = $0; sub(/[ \t\r]+$/, "", l); if (length(l) >= length(tag) && substr(l, length(l) - length(tag) + 1) == tag) next; print }' \
+    "${_ak}" > "${_tmp}" 2> /dev/null || { rm -f "${_tmp}"; return 1; }
+  _new=$(grep -ac '' "${_tmp}")
+  if [ "$(( _all - _hit ))" != "${_new}" ] || ! cat "${_tmp}" > "${_ak}"; then
+    rm -f "${_tmp}"
+    return 1
+  fi
+  rm -f "${_tmp}"
+  chmod 600 "${_ak}"
+  return 0
+}
+
+# Before anything changes: this sshd must allow local forwarding, a hybrid
+# exchange this sshd offers must be one the target's client knows, and the
+# port must be free on the target's loopback unless the forward already
+# holds it. The client is BOA's own OpenSSH where the target has it, else
+# the system's: a client refuses to start on a name it does not know, and
+# the system's on Debian 12 knows sntrup761x25519 but not mlkem768x25519.
+# Sets _XMASS_PQ_CLI (that client) and _XMASS_PQ_KX (the hybrids both ends
+# know, in _XMASS_PQ_KEX's order) for _xmass_pq_tunnel_up.
+_xmass_pq_gate() {   # 1 = target
+  local _t="${1}" _fw _kx _o _tk _tp _to _k
+  # OpenSSH 10 prints sshd -T keywords in their config spelling, older ones in
+  # lower case: compare in lower case.
+  _fw=$(sshd -T 2> /dev/null | awk 'tolower($1) == "allowtcpforwarding" { print tolower($2); exit }')
+  case "${_fw}" in
+    yes|all|local) ;;
+    *) _die "_XMASS_PQ_TUNNEL=YES: this box's sshd reads AllowTcpForwarding '${_fw:-unreadable}', which refuses" \
+            " the target's forward to MySQL here; nothing was changed" ;;
+  esac
+  _kx=$(sshd -T 2> /dev/null | awk 'tolower($1) == "kexalgorithms" { print $2; exit }')
+  _xmass_pq_has_hybrid "${_kx}" \
+    || _die "_XMASS_PQ_TUNNEL=YES: this box's sshd offers no hybrid post-quantum key exchange" \
+            " (${_kx:-unreadable}); nothing was changed"
+  _o=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" \
+    "c=/usr/local/bin/ssh; [ -x \$c ] || c=/usr/bin/ssh; echo XMPQ_CLI=\$c; echo XMPQ_KEX=\$(\$c -Q kex 2> /dev/null | tr '\n' ','); echo XMPQ_PORT=\$(ss -Hltn 'sport = :${_XMASS_PQ_PORT}' 2> /dev/null | wc -l); o=0; for p in \$(pgrep -x ssh); do grep -qa xmass_pq_tunnel /proc/\$p/cmdline 2> /dev/null && o=1; done; echo XMPQ_OURS=\$o" \
+    2> /dev/null)
+  _tk=$(sed -n 's/^XMPQ_KEX=//p' <<< "${_o}")
+  _tp=$(sed -n 's/^XMPQ_PORT=//p' <<< "${_o}")
+  _to=$(sed -n 's/^XMPQ_OURS=//p' <<< "${_o}")
+  _XMASS_PQ_CLI=$(sed -n 's/^XMPQ_CLI=//p' <<< "${_o}")
+  [ -n "${_tk}" ] || _die "_XMASS_PQ_TUNNEL=YES: the target ${_t} could not be read; nothing was changed"
+  case "${_XMASS_PQ_CLI}" in
+    /usr/local/bin/ssh|/usr/bin/ssh) ;;
+    *) _die "_XMASS_PQ_TUNNEL=YES: the target's ssh client could not be named; nothing was changed" ;;
+  esac
+  _XMASS_PQ_KX=""
+  for _k in ${_XMASS_PQ_KEX//,/ }; do
+    case ",${_tk%,}," in *",${_k},"*) ;; *) continue ;; esac
+    case ",${_kx}," in *",${_k},"*) ;; *) continue ;; esac
+    _XMASS_PQ_KX="${_XMASS_PQ_KX:+${_XMASS_PQ_KX},}${_k}"
+  done
+  [ -n "${_XMASS_PQ_KX}" ] \
+    || _die "_XMASS_PQ_TUNNEL=YES: no hybrid post-quantum key exchange is known to both this sshd and the target's" \
+            " ${_XMASS_PQ_CLI}; nothing was changed"
+  if [ "${_tp:-0}" != "0" ] && [ "${_to}" != "1" ]; then
+    _die "_XMASS_PQ_TUNNEL=YES: 127.0.0.1:${_XMASS_PQ_PORT} on the target is taken by another program; nothing was changed"
+  fi
+  _info "PQ tunnel: both ends can carry it (this sshd: forwarding ${_fw}; the target's ${_XMASS_PQ_CLI} with ${_XMASS_PQ_KX})"
+}
+
+# Everything _xmass_pq_tunnel_up laid, taken away; never dies. The cron entry
+# goes before the forward, so no minute starts it again.
+_xmass_pq_tunnel_down() {   # 1 = target
+  local _t="${1}" _o
+  _o=$(ssh -o ConnectTimeout=15 -o BatchMode=yes root@"${_t}" \
+    "rm -f ${_XMASS_PQ_CRON} ${_XMASS_PQ_KNOWN}; for p in \$(pgrep -x ssh); do grep -qa xmass_pq_tunnel /proc/\$p/cmdline 2> /dev/null && kill \$p; done; echo XMPQ_DOWN" \
+    2> /dev/null)
+  case "${_o}" in
+    *XMPQ_DOWN*) _info "PQ tunnel: the forward on ${_t} is stopped and its cron entry removed" ;;
+    *) _alrt "PQ tunnel: ${_t} could not be reached to stop the forward: remove ${_XMASS_PQ_CRON} there by hand" ;;
+  esac
+  _xmass_pq_auth_strip "${_t}" \
+    || _alrt "PQ tunnel: the forward key of ${_t} could not be taken out of /root/.ssh/authorized_keys here"
+  return 0
+}
+
+# The forward on target $1, laid and started, then proven end to end: this
+# MySQL must answer a ping through the target's loopback port. The ping's
+# login is refused by name, which MySQL does not count against 127.0.0.1;
+# a connection dropped inside the handshake would count toward
+# max_connect_errors, and the replica arrives from that host.
+_xmass_pq_tunnel_up() {   # 1 = target
+  local _t="${1}" _myp _pub _hk _ak=/root/.ssh/authorized_keys _cmd _o _ok=NO
+  # the client and the exchanges come from the gate, run here when it was not
+  [ -n "${_XMASS_PQ_CLI}" ] && [ -n "${_XMASS_PQ_KX}" ] || _xmass_pq_gate "${_t}"
+  _myp=$(mysql --defaults-file=/root/.my.cnf -sNe "SELECT @@port" 2> /dev/null)
+  [[ "${_myp}" =~ ^[0-9]+$ ]] || _die "PQ tunnel: this box's MySQL port could not be read; nothing was changed"
+  _pub=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" \
+    "[ -s ${_XMASS_PQ_KEY} ] || ssh-keygen -q -t ed25519 -N '' -C xmass-pq-tunnel -f ${_XMASS_PQ_KEY} < /dev/null > /dev/null 2>&1; cat ${_XMASS_PQ_KEY}.pub" \
+    2> /dev/null | awk '$1 ~ /^ssh-/ && NF >= 2 { print $1, $2; exit }')
+  [ -n "${_pub}" ] || _die "PQ tunnel: no forward key could be made or read on the target ${_t}"
+  _hk=$(for _l in /etc/ssh/ssh_host_*_key.pub; do
+          [ -s "${_l}" ] && awk -v h="${_XMASS_SRC_IP}" 'NF >= 2 { print h, $1, $2; exit }' "${_l}"
+        done)
+  [ -n "${_hk}" ] || _die "PQ tunnel: this box's SSH host keys could not be read"
+  _xmass_pq_auth_strip "${_t}" || _die "PQ tunnel: ${_ak} could not be rewritten; it was left as it was"
+  mkdir -p /root/.ssh
+  [ -s "${_ak}" ] && [ -n "$(tail -c 1 "${_ak}")" ] && echo >> "${_ak}"
+  printf '%s\n' "restrict,port-forwarding,permitopen=\"127.0.0.1:${_myp}\",from=\"${_t}\",command=\"/bin/false\" ${_pub} xmass-pq-tunnel ${_t}" \
+    >> "${_ak}" || _die "PQ tunnel: the forward key could not be added to ${_ak}"
+  chmod 600 "${_ak}"
+  _cmd="/usr/bin/flock -n ${_XMASS_PQ_LOCK} ${_XMASS_PQ_CLI} -N -F /dev/null -i ${_XMASS_PQ_KEY} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=${_XMASS_PQ_KNOWN} -o StrictHostKeyChecking=yes -o KexAlgorithms=${_XMASS_PQ_KX} -o Ciphers=${_XMASS_PQ_CIPHERS} -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -o LogLevel=ERROR -L 127.0.0.1:${_XMASS_PQ_PORT}:127.0.0.1:${_myp} root@${_XMASS_SRC_IP}"
+  # shellcheck disable=SC2087  # expanded here on purpose: the values are this box's
+  _o=$(ssh -o ConnectTimeout=15 -o BatchMode=yes root@"${_t}" bash -s 2> /dev/null <<PQEOF
+umask 077
+mkdir -p /root/.ssh /var/log/boa
+printf '%s\n' "${_hk}" > ${_XMASS_PQ_KNOWN}.new && mv -f ${_XMASS_PQ_KNOWN}.new ${_XMASS_PQ_KNOWN}
+umask 022
+{
+  echo "SHELL=/bin/bash"
+  echo "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  echo "# xmass: this replica's forward to its source ${_XMASS_SRC_IP} over a hybrid post-quantum key exchange; xmass removes it"
+  echo "* * * * * root ${_cmd} >> ${_XMASS_PQ_LOG} 2>&1"
+} > ${_XMASS_PQ_CRON}.new && mv -f ${_XMASS_PQ_CRON}.new ${_XMASS_PQ_CRON}
+for p in \$(pgrep -x ssh); do grep -qa xmass_pq_tunnel /proc/\$p/cmdline 2> /dev/null && kill \$p; done
+sleep 1
+setsid bash -c "${_cmd} >> ${_XMASS_PQ_LOG} 2>&1" < /dev/null > /dev/null 2>&1 &
+for i in \$(seq 1 30); do
+  if timeout 10 mysqladmin --no-defaults -h 127.0.0.1 -P ${_XMASS_PQ_PORT} -u xmass_pq_probe --connect-timeout=5 ping > /dev/null 2>&1; then
+    echo "XMPQ_UP \${i}"; exit 0
+  fi
+  sleep 1
+done
+echo "XMPQ_FAIL \$(tail -n 3 ${_XMASS_PQ_LOG} 2> /dev/null | tr '\n' ' ')"
+PQEOF
+)
+  case "${_o}" in
+    *XMPQ_UP*) _ok=YES ;;
+  esac
+  if [ "${_ok}" != "YES" ]; then
+    _xmass_pq_tunnel_down "${_t}"
+    _die "PQ tunnel: the forward on ${_t} did not reach this MySQL (${_o:-no answer}); it was taken away again"
+  fi
+  _info "PQ tunnel: up on ${_t}: 127.0.0.1:${_XMASS_PQ_PORT} there reaches this MySQL over a hybrid post-quantum key exchange"
+}
+
+# The target's own half taken away on the target itself (restore-target):
+# the cron entry first, then the forward, by pid. Quiet when none is here.
+_xmass_pq_tunnel_local_off() {
+  local _p _n=0
+  [ -e "${_XMASS_PQ_CRON}" ] && _n=1
+  rm -f "${_XMASS_PQ_CRON}" "${_XMASS_PQ_KNOWN}"
+  for _p in $(pgrep -x ssh); do
+    grep -qa xmass_pq_tunnel "/proc/${_p}/cmdline" 2> /dev/null && kill "${_p}" 2> /dev/null && _n=1
+  done
+  [ "${_n}" = "1" ] && _info "PQ tunnel: this replica's forward stopped and its cron entry removed"
+  return 0
+}
+
+# One line on the forward of target $1, for status: read-only.
+_xmass_pq_tunnel_state() {   # 1 = target
+  ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${1}" \
+    "c=no; [ -s ${_XMASS_PQ_CRON} ] && c=yes; n=0; for p in \$(pgrep -x ssh); do grep -qa xmass_pq_tunnel /proc/\$p/cmdline 2> /dev/null && n=\$((n + 1)); done; echo \"cron entry \${c}, forward processes \${n}, listening \$(ss -Hltn 'sport = :${_XMASS_PQ_PORT}' 2> /dev/null | wc -l)\"" \
+    2> /dev/null || echo "unreadable"
 }
 
 ###-------------REPLICATION USER---------###
@@ -8112,17 +8340,21 @@ _xmass_source_tls_ready() {
 # to THIS box and means nothing on the replica, which until now never
 # replayed them either (they sat inside the snapshot).
 _xmass_create_repl_user() {
-  local _require=""
+  local _require="" _rh
+  _rh=$(_xmass_repl_host)
   [ "$(_xmass_tls_mode)" = "TLS" ] && _require=" REQUIRE SSL"
-  _info "Creating replication user '${_REPL_USER}'@'${_tgt}' on source ($(_xmass_tls_mode)) ..."
+  _info "Creating replication user '${_REPL_USER}'@'${_rh}' on source ($(_xmass_tls_mode)) ..."
+  # Both hosts dropped: the account of the other transport must not stay
+  # behind with an old password.
   mysql --defaults-file=/root/.my.cnf <<SQLEOF
 SET SESSION sql_log_bin=0;
 DROP USER IF EXISTS '${_REPL_USER}'@'${_tgt}';
-CREATE USER '${_REPL_USER}'@'${_tgt}' IDENTIFIED BY '${_XMASS_REPL_PSWD}'${_require};
-GRANT REPLICATION SLAVE ON *.* TO '${_REPL_USER}'@'${_tgt}';
+DROP USER IF EXISTS '${_REPL_USER}'@'127.0.0.1';
+CREATE USER '${_REPL_USER}'@'${_rh}' IDENTIFIED BY '${_XMASS_REPL_PSWD}'${_require};
+GRANT REPLICATION SLAVE ON *.* TO '${_REPL_USER}'@'${_rh}';
 FLUSH PRIVILEGES;
 SQLEOF
-  _info "Replication user '${_REPL_USER}'@'${_tgt}' created: OK"
+  _info "Replication user '${_REPL_USER}'@'${_rh}' created: OK"
 }
 
 # One reading of the replication transport, shared by init's proof and the
@@ -8140,7 +8372,8 @@ SQLEOF
 _xmass_repl_tls_witness() {   # 1 = target ip; verdict in _XM_TLS_VERDICT, readings in _XM_TLS_*
   # Called as a plain command, never in $( ): the readings the die below
   # quotes are globals, and a subshell would leave every one of them '?'.
-  local _t="$1"
+  local _t="$1" _gh="$1"
+  [ "${_XMASS_PQ_ON}" = "YES" ] && _gh=127.0.0.1
   _XM_TLS_VERDICT=""; _XM_TLS_ALLOWED=""; _XM_TLS_CT=""; _XM_TLS_PS=""; _XM_TLS_GRANT=""; _XM_TLS_IO=""
   _XM_TLS_ALLOWED=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" \
     "mysql --defaults-file=/root/.my.cnf -e \"${_XM_SHOW_STATUS}\G\" 2>/dev/null \
@@ -8154,7 +8387,7 @@ _xmass_repl_tls_witness() {   # 1 = target ip; verdict in _XM_TLS_VERDICT, readi
   _XM_TLS_PS=$(mysql --defaults-file=/root/.my.cnf -sNe "SELECT @@performance_schema" 2>/dev/null)
   if [ "${_XM_TLS_ALLOWED}" = "Yes" ] && [ "${_XM_TLS_PS}" = "0" ]; then
     _XM_TLS_GRANT=$(mysql --defaults-file=/root/.my.cnf -sNe \
-      "SELECT ssl_type FROM mysql.user WHERE user='${_REPL_USER}' AND host='${_t}'" 2>/dev/null)
+      "SELECT ssl_type FROM mysql.user WHERE user='${_REPL_USER}' AND host='${_gh}'" 2>/dev/null)
     _XM_TLS_IO=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" \
       "mysql --defaults-file=/root/.my.cnf -e \"${_XM_SHOW_STATUS}\G\" 2>/dev/null \
        | grep '${_XM_IO_FIELD}:' | awk '{print \$2}'" 2>/dev/null)
@@ -8190,9 +8423,11 @@ _xmass_verify_replication_tls() {
 }
 
 _xmass_drop_repl_user() {
-  _info "Dropping replication user '${_REPL_USER}'@'${_tgt}' on source ..."
+  # Both hosts: the target's address (a direct stream) and 127.0.0.1 (the PQ
+  # tunnel's); on a box that never had the second it drops nothing.
+  _info "Dropping replication user '${_REPL_USER}'@'${_tgt}' (and @127.0.0.1) on source ..."
   mysql --defaults-file=/root/.my.cnf \
-    -e "DROP USER IF EXISTS '${_REPL_USER}'@'${_tgt}'; FLUSH PRIVILEGES;" \
+    -e "DROP USER IF EXISTS '${_REPL_USER}'@'${_tgt}'; DROP USER IF EXISTS '${_REPL_USER}'@'127.0.0.1'; FLUSH PRIVILEGES;" \
     2>/dev/null \
     || _alrt "Could not drop replication user (may already be gone)"
 }
@@ -9095,14 +9330,19 @@ _xmass_setup_slave() {
       || _alrt "could not set 5.7 parallel-apply on target (replica may lag single-threaded)"
   fi
 
-  local _XM_SSL_LINE=""
+  local _XM_SSL_LINE="" _XM_ADDR_LINE
   [ "$(_xmass_tls_mode)" = "TLS" ] && _XM_SSL_LINE="  ${_XM_SSL}=1,"
-  _info "Configuring replication slave on target ${_tgt} ($(_xmass_tls_mode)) ..."
+  _XM_ADDR_LINE="  ${_XM_HOST}='${_XMASS_SRC_IP}',"
+  # Through the PQ tunnel the source is the target's own loopback port, and
+  # the replica retries every 10 s with no end while the forward is rebuilt.
+  [ "${_XMASS_PQ_ON}" = "YES" ] \
+    && _XM_ADDR_LINE="  ${_XM_HOST}='127.0.0.1', ${_XM_PORT}=${_XMASS_PQ_PORT}, ${_XM_CRETRY}=10, ${_XM_RCOUNT}=86400,"
+  _info "Configuring replication slave on target ${_tgt} ($(_xmass_tls_mode)$([ "${_XMASS_PQ_ON}" = "YES" ] && echo ', PQ tunnel')) ..."
   ssh root@"${_tgt}" "mysql --defaults-file=/root/.my.cnf" <<SLAVEEOF
 ${_XM_RESET_MASTER};
 SET GLOBAL gtid_purged='${_gtid_set}';
 ${_XM_CHANGE}
-  ${_XM_HOST}='${_XMASS_SRC_IP}',
+${_XM_ADDR_LINE}
   ${_XM_USER}='${_REPL_USER}',
   ${_XM_PASSWORD}='${_XMASS_REPL_PSWD}',
 ${_XM_GET_PUBKEY}
@@ -17047,6 +17287,8 @@ _xmass_restore_target_finish() {
   local _stamp="$1" _pre="$2" _act="${5:-}" _sro _svc _waited _a _rt _p
   # the folder itself: /var/lib/mysql, or the one a link there names
   local _dd="${_pre%.xmass_pre_*}"
+  # no replica runs here from now on: a PQ forward to its source goes
+  _xmass_pq_tunnel_local_off
   # the parked directory is back in its place: the watchdog may start MySQL
   # on it again, and this run waits out a start it has begun
   rm -f /run/boa_sql_maintenance.pid
@@ -17870,6 +18112,12 @@ _xmass_init_unwind() {
   [ "${_XMASS_INIT_COMMITTED}" = "YES" ] || [ "${_XMASS_TGT_WAS_STANDBY}" = "YES" ] \
     || _xmass_rotation_hold_lift "init refused before the standby was built"
   _xmass_init_keepalive_stop
+  # A PQ forward this run laid for a pair it never committed goes with it;
+  # one the earlier pair already ran to this target stays for its replica.
+  if [ "${_XMASS_INIT_COMMITTED}" != "YES" ] && [ "${_XMASS_PQ_LAID}" = "YES" ] \
+    && ! { [ "${_XMASS_PQ_OLD}" = "YES" ] && [ "${_XMASS_PQ_OLD_TGT}" = "${_tgt}" ]; }; then
+    _xmass_pq_tunnel_down "${_tgt}"
+  fi
   # The watchdog mute must not survive the window on either end -- a
   # refused init leaves a NORMAL box, and the mute would otherwise sit
   # for its full 240-min expiry on the live source.
@@ -21847,6 +22095,10 @@ _xmass_cmd_init() {
   # a pass between the snapshot and the replica start would leave the
   # restored copy refusing the pair init carries there.
   _XMASS_INIT_RUN=YES
+  # An earlier pair's PQ tunnel, taken away once this init has committed
+  # (before that, a refusal leaves the earlier replica as it was).
+  _XMASS_PQ_OLD="${_XMASS_PQ_ON}"
+  _XMASS_PQ_OLD_TGT="${_XMASS_TARGET_IP}"
 
   _XMASS_TARGET_IP="${_tgt}"
   _XMASS_SRC_IP="${_MY_OWNIP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
@@ -21885,6 +22137,10 @@ _xmass_cmd_init() {
             " ${_XMASS_SRC_IP:-<source-ip>}' so it cannot come back;" \
             " (3) first contact needs the target's host key here —" \
             " 'ssh-keyscan -H ${_tgt} >> /root/.ssh/known_hosts'."
+
+  # _XMASS_PQ_TUNNEL=YES: both ends must be able to carry the forward,
+  # checked here where a refusal costs nothing.
+  _xmass_pq_wanted && _xmass_pq_gate "${_tgt}"
 
   # The datadir swap below is destructive; everything the target must already
   # have is gated HERE, where a refusal costs nothing: real account installs
@@ -22251,6 +22507,16 @@ REMOTE
   # Rotated HERE, behind every leg that can still refuse: a re-init against a
   # standby whose replica runs must not cut that replica's credentials and
   # then unwind "leaving the box as it was".
+  # The transport is chosen here too: the account's host follows it. A
+  # forward that does not come up takes itself away and refuses, still
+  # ahead of the swap.
+  if _xmass_pq_wanted; then
+    _XMASS_PQ_LAID=YES
+    _xmass_pq_tunnel_up "${_tgt}"
+    _XMASS_PQ_ON=YES
+  else
+    _XMASS_PQ_ON=""
+  fi
   _xmass_create_repl_user
   # Point of no return: the next step displaces the target's datadir, so
   # from here a refusal must KEEP the role pair (the gates protect the
@@ -22260,6 +22526,12 @@ REMOTE
   _XMASS_INIT_COMMITTED=YES
   ssh -o ConnectTimeout=10 root@"${_tgt}" \
     "grep -q '^init-committed' /root/.standby.cnf 2>/dev/null || echo 'init-committed $(date '+%Y-%m-%d')' >> /root/.standby.cnf; true" &> /dev/null
+  # The earlier pair's forward goes now: its replica is displaced by this
+  # one (another target), or this pair runs direct.
+  if [ "${_XMASS_PQ_OLD}" = "YES" ] && [ -n "${_XMASS_PQ_OLD_TGT}" ] \
+    && { [ "${_XMASS_PQ_OLD_TGT}" != "${_tgt}" ] || [ "${_XMASS_PQ_ON}" != "YES" ]; }; then
+    _xmass_pq_tunnel_down "${_XMASS_PQ_OLD_TGT}"
+  fi
   _xmass_init_inflight_touch
   _xmass_restore_backup
   _xmass_init_inflight_touch
@@ -22839,6 +23111,127 @@ _xmass_status_transport() {
     GRANT)   echo "TLS (${_XM_SSL_FIELD}=Yes, grant REQUIRE SSL enforced; performance_schema is OFF on the source)" ;;
     NONE)    echo "unknown (no replica session readable)" ;;
     *)       echo "PLAIN (${_XM_SSL_FIELD}=${_XM_TLS_ALLOWED:-?}, session ${_XM_TLS_CT:-none})" ;;
+  esac
+  [ "${_XMASS_PQ_ON}" = "YES" ] \
+    && echo "                     inside the PQ tunnel (hybrid post-quantum SSH forward): $(_xmass_pq_tunnel_state "${_XMASS_TARGET_IP}")"
+  return 0
+}
+
+# The running replica on target $1 pointed at host $2, port $3, with the
+# retry pair $4 $5; both threads must then run within a minute. 0 = they
+# do. The account, its password, TLS and auto-positioning stay as they are.
+_xmass_pq_point() {
+  local _t="$1" _i _io="" _sql=""
+  # shellcheck disable=SC2087  # the statements are written here, run there
+  ssh -o ConnectTimeout=15 -o BatchMode=yes root@"${_t}" "mysql --defaults-file=/root/.my.cnf" 2> /dev/null <<PQPEOF
+${_XM_STOP};
+${_XM_CHANGE} ${_XM_HOST}='${2}', ${_XM_PORT}=${3}, ${_XM_CRETRY}=${4}, ${_XM_RCOUNT}=${5};
+${_XM_START};
+PQPEOF
+  for _i in $(seq 1 12); do
+    sleep 5
+    read -r _io _sql <<< "$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" \
+      "mysql --defaults-file=/root/.my.cnf -e \"${_XM_SHOW_STATUS}\G\" 2>/dev/null \
+       | awk '\$1 == \"${_XM_IO_FIELD}:\" { io = \$2 } \$1 == \"${_XM_SQL_FIELD}:\" { sq = \$2 } END { print io, sq }'" 2> /dev/null)"
+    [ "${_io}" = "Yes" ] && [ "${_sql}" = "Yes" ] && return 0
+  done
+  _alrt "PQ tunnel: the replica on ${_t} at ${2}:${3}: IO=${_io:-?} SQL=${_sql:-?}"
+  return 1
+}
+
+# The replication account at host $1 with the pair's password, beside the
+# one already there, out of the binary log.
+_xmass_pq_repl_account() {
+  local _require=""
+  [ "$(_xmass_tls_mode)" = "TLS" ] && _require=" REQUIRE SSL"
+  mysql --defaults-file=/root/.my.cnf <<PQAEOF
+SET SESSION sql_log_bin=0;
+DROP USER IF EXISTS '${_REPL_USER}'@'${1}';
+CREATE USER '${_REPL_USER}'@'${1}' IDENTIFIED BY '${_XMASS_REPL_PSWD}'${_require};
+GRANT REPLICATION SLAVE ON *.* TO '${_REPL_USER}'@'${1}';
+FLUSH PRIVILEGES;
+PQAEOF
+}
+
+_xmass_pq_drop_account() {
+  mysql --defaults-file=/root/.my.cnf \
+    -e "SET SESSION sql_log_bin=0; DROP USER IF EXISTS '${_REPL_USER}'@'${1}'; FLUSH PRIVILEGES;" 2> /dev/null
+}
+
+# The stream is TLS again after a move (or PLAIN mode was chosen): 0 = yes.
+_xmass_pq_tls_ok() {
+  [ "$(_xmass_tls_mode)" = "PLAIN" ] && return 0
+  _xmass_repl_tls_witness "${_tgt}"
+  case "${_XM_TLS_VERDICT}" in SESSION|GRANT) return 0 ;; esac
+  return 1
+}
+
+# xmass pq-tunnel <target-ip> on|off|status: a running pair's replica moved
+# onto the PQ tunnel or off it with no new init (a mirror in service keeps
+# replicating; only its IO thread reconnects). 'on' needs
+# _XMASS_PQ_TUNNEL=YES and phase syncing; any step that fails puts the
+# replica back as it was. 'off' runs whatever the switch says.
+_xmass_cmd_pq_tunnel() {
+  local _act="$1" _myp _dflt
+  _xmass_load_state
+  _xmass_detect_percona_version
+  [ -n "${_XMASS_TARGET_IP}" ] && [ "${_XMASS_TARGET_IP}" = "${_tgt}" ] \
+    || _die "pq-tunnel: ${_tgt} is not this box's pair (the state names '${_XMASS_TARGET_IP:-none}')"
+  _myp=$(mysql --defaults-file=/root/.my.cnf -sNe "SELECT @@port" 2> /dev/null)
+  [[ "${_myp}" =~ ^[0-9]+$ ]] || _die "pq-tunnel: this box's MySQL port could not be read"
+  # the retry count MySQL starts a replica with: 10 on 8.4, 86400 before it
+  _dflt=86400
+  [ "${_XMASS_PERCONA_V}" = "8.4" ] && _dflt=10
+  case "${_act}" in
+    status)
+      echo "PQ tunnel for ${_tgt}: ${_XMASS_PQ_ON:-NO} (switch _XMASS_PQ_TUNNEL=${_XMASS_PQ_TUNNEL:-NO}); $(_xmass_pq_tunnel_state "${_tgt}")"
+      return 0
+    ;;
+    on)
+      _xmass_pq_wanted || _die "pq-tunnel on: set _XMASS_PQ_TUNNEL=YES in /root/.barracuda.cnf first; nothing was changed"
+      [ "${_XMASS_PHASE}" = "syncing" ] \
+        || _die "pq-tunnel on: the pair is at phase '${_XMASS_PHASE:-none}', not syncing; nothing was changed"
+      _xmass_pq_gate "${_tgt}"
+      _xmass_pq_tunnel_up "${_tgt}"
+      _xmass_pq_repl_account 127.0.0.1 \
+        || { _xmass_pq_tunnel_down "${_tgt}"; _die "pq-tunnel on: the account for 127.0.0.1 could not be made; the tunnel was taken away"; }
+      _XMASS_PQ_ON=YES
+      if _xmass_pq_point "${_tgt}" 127.0.0.1 "${_XMASS_PQ_PORT}" 10 86400 && _xmass_pq_tls_ok; then
+        _xmass_pq_drop_account "${_tgt}"
+        _xmass_save_state
+        _info "PQ tunnel: the replica on ${_tgt} reads this box through the tunnel; its direct account is dropped"
+        return 0
+      fi
+      _XMASS_PQ_ON=""
+      _xmass_pq_point "${_tgt}" "${_XMASS_SRC_IP}" "${_myp}" 60 "${_dflt}" \
+        || _alrt "pq-tunnel on: the replica did not come back direct either: read 'xmass status'"
+      _xmass_pq_drop_account 127.0.0.1
+      _xmass_pq_tunnel_down "${_tgt}"
+      _xmass_save_state
+      _die "pq-tunnel on: the replica did not run TLS through the tunnel; it was put back direct"
+    ;;
+    off)
+      if [ "${_XMASS_PQ_ON}" != "YES" ]; then
+        _info "PQ tunnel: not on for ${_tgt}; any leftover of it is taken away"
+        _xmass_pq_tunnel_down "${_tgt}"
+        return 0
+      fi
+      _xmass_pq_repl_account "${_tgt}" || _die "pq-tunnel off: the account for ${_tgt} could not be made; nothing else was changed"
+      _XMASS_PQ_ON=""
+      if _xmass_pq_point "${_tgt}" "${_XMASS_SRC_IP}" "${_myp}" 60 "${_dflt}" && _xmass_pq_tls_ok; then
+        _xmass_pq_drop_account 127.0.0.1
+        _xmass_pq_tunnel_down "${_tgt}"
+        _xmass_save_state
+        _info "PQ tunnel: the replica on ${_tgt} reads this box direct again; the tunnel is taken away"
+        return 0
+      fi
+      _XMASS_PQ_ON=YES
+      _xmass_pq_point "${_tgt}" 127.0.0.1 "${_XMASS_PQ_PORT}" 10 86400 \
+        || _alrt "pq-tunnel off: the replica did not come back through the tunnel either: read 'xmass status'"
+      _xmass_pq_drop_account "${_tgt}"
+      _die "pq-tunnel off: the replica did not run TLS direct; it was put back through the tunnel"
+    ;;
+    *) _die "Usage: xmass pq-tunnel <target-ip> on|off|status" ;;
   esac
 }
 
@@ -23616,6 +24009,9 @@ _xmass_cutover_finish() {
   # on every entry so a park upstream of it (the step-8 committed-promotion
   # park) still gets the grant dropped when the resumed run completes.
   _xmass_drop_repl_user
+  # With it the PQ tunnel's forward, on every entry the same way: the
+  # promoted target replicates no more.
+  [ "${_XMASS_PQ_ON}" = "YES" ] && _xmass_pq_tunnel_down "${_tgt}"
 
   # Step 11.5: unlock the promoted target's DB -- on every entry, like 11
   # and 12, so a parked resume never runs the rename against a read-only DB.
@@ -26299,7 +26695,7 @@ fi
 # harness read "another run holds it" as success.
 
 case "${_cmd}" in
-  pre-mig|prep-target|init|sync|cutover|reset-phase|post-mig|restore-solr|restore-target)
+  pre-mig|prep-target|init|sync|cutover|reset-phase|post-mig|restore-solr|restore-target|pq-tunnel)
     _take_verb_lock
   ;;
 esac
@@ -26461,6 +26857,13 @@ case "${_cmd}" in
     _check_root
     _xmass_cmd_status
   ;;
+  pq-tunnel)
+    _tgt="${1:-}"
+    [[ "${_tgt}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -n "${2:-}" ] \
+      || _die "Usage: xmass pq-tunnel <target-ip> on|off|status"
+    _check_root
+    _xmass_cmd_pq_tunnel "$2"
+  ;;
   cutover)
     _tgt="$1"
     shift 2>/dev/null || true
@@ -26607,6 +27010,9 @@ case "${_cmd}" in
     echo "                     needs when the log and the night dump would take its disk past its line,"
     echo "                     88% by default, within a day)"
     echo "Usage: xmass status  [target-ip]                      (run on source)"
+    echo "Usage: xmass pq-tunnel <target-ip> on|off|status      (run on source at phase syncing: the"
+    echo "                     replica moved onto the post-quantum SSH tunnel or off it, no new init;"
+    echo "                     'on' needs _XMASS_PQ_TUNNEL=YES in /root/.barracuda.cnf)"
     echo "Usage: xmass cutover <target-ip> [--proxy-mode=...] [--proxy-deadline=...] [--live]"
     echo "                     [admail=<address>]  (a test run: see the notes)"
     echo "Usage: xmass go-live <target-ip>                      (run on source after a test run's cutover:"
@@ -26653,6 +27059,10 @@ case "${_cmd}" in
     echo "    promoted mirror holds what its active held; post-mig names them. A box"
     echo "    that holds its clients' mail takes no real prep-target or cutover."
     echo "  - State is kept in ${_XMASS_STATE_FILE}"
+    echo "  - _XMASS_PQ_TUNNEL=YES in /root/.barracuda.cnf (NO by default): init carries"
+    echo "    the replication stream inside an SSH forward the target keeps up, over a"
+    echo "    hybrid post-quantum key exchange only, MySQL's own TLS still inside it;"
+    echo "    MySQL's TLS alone offers no such exchange. The cutover takes it away."
     echo "  - reset-phase is a recovery verb: a cutover that fails between the lag"
     echo "    wait and the panel rewire leaves phase=cutover, which every other"
     echo "    subcommand refuses. Only safe back to 'syncing' if the target was NOT"

@@ -365,9 +365,9 @@ if [ -e "/etc/valkey/valkey.conf" ]; then
   _VK_PSW=$(grep -m1 "^user default on >" /etc/valkey/valkey.conf 2>/dev/null \
     | sed "s/.*>//; s/ .*//")
   if [ -n "${_VK_PSW}" ]; then
-    _VK_INFO=$(timeout 5 valkey-cli -a "${_VK_PSW}" --no-auth-warning INFO 2>/dev/null)
+    _VK_INFO=$(REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli --no-auth-warning INFO 2>/dev/null)
     if [ -z "${_VK_INFO}" ] && [ -S "/run/valkey/valkey.sock" ]; then
-      _VK_INFO=$(timeout 5 valkey-cli -s /run/valkey/valkey.sock -a "${_VK_PSW}" --no-auth-warning INFO 2>/dev/null)
+      _VK_INFO=$(REDISCLI_AUTH="${_VK_PSW}" timeout 5 valkey-cli -s /run/valkey/valkey.sock --no-auth-warning INFO 2>/dev/null)
     fi
     _VK_USED=$(echo "${_VK_INFO}" | grep "^used_memory:" | cut -d: -f2 | tr -d "[:space:]\r")
     _VK_USED="${_VK_USED//[^0-9]/}"

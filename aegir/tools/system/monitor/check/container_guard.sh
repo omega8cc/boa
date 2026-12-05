@@ -1,9 +1,10 @@
 #!/bin/bash
 #
-# BOA service container watchdog — container_guard v1.3.
+# BOA service container watchdog — container_guard v1.4.
 #
 # Drupal 8+ compiles its service container once and keeps it in a cache; on
-# BOA that cache is Valkey (db 8), one hash per site and container under
+# BOA that cache is Valkey (db 8, or the account's own database where each
+# account has its own login), one hash per site and container under
 # <prefix>:container:service_container:..., whose "created" field is the time
 # it was written. When a site's code calls the kernel's invalidateContainer()
 # while it serves requests, the Redis module's deleteAll() writes the bin's
@@ -236,9 +237,15 @@ _mail_way() {
 # Valkey over its socket, or the default port when the box has no socket
 # (a box whose Valkey listens on another address is not read); the password
 # through the environment, never on the command line.
-_VK=("${_VK_CLI}" -n 8)
+_VK=("${_VK_CLI}")
 if [[ -S "${_VK_SOCK}" ]]; then
-  _VK=("${_VK_CLI}" -s "${_VK_SOCK}" -n 8)
+  _VK=("${_VK_CLI}" -s "${_VK_SOCK}")
+fi
+# The sites' databases: 8, and where each account has a Valkey login of its
+# own (valkeyacct), each account's database.
+_VK_DBS="8"
+if [[ -e "/data/conf/valkey/acct/armed" ]] && [[ -r "/root/.valkey.acct/logins" ]]; then
+  _VK_DBS="8 $(awk '$2 ~ /^[1-9][0-9]*$/ { print $2 }' /root/.valkey.acct/logins | sort -nu | tr '\n' ' ')"
 fi
 if [[ -r "${_VK_PASS}" ]]; then
   REDISCLI_AUTH="$(head -n 1 "${_VK_PASS}" 2> /dev/null | tr -d '\r\n')"
@@ -250,7 +257,8 @@ _CMDS="${_pthDat}/.cmds"
 _REPL="${_pthDat}/.replies"
 _NAMES="${_pthDat}/.names"
 _cleanup() {
-  rm -f "${_KEYS}" "${_CMDS}" "${_REPL}" "${_NAMES}" "${_STATE}.new" "${_SEEN}.new" "${_FOUND}.new"
+  rm -f "${_KEYS}" "${_CMDS}" "${_REPL}" "${_NAMES}" "${_STATE}.new" "${_SEEN}.new" "${_FOUND}.new" \
+    "${_KEYS}.db" "${_REPL}.db"
 }
 trap _cleanup EXIT
 
@@ -267,13 +275,6 @@ _unread() {
   fi
   exit 0
 }
-
-# Every container bin key in db 8, by SCAN (never KEYS): the containers and
-# the bins' stamps. A count of 1000 keeps each call short, so no request
-# waits behind it on a cache of millions of keys.
-if ! timeout 300 "${_VK[@]}" --scan --pattern '*:container:*' --count 1000 > "${_KEYS}" 2> /dev/null; then
-  _unread "the scan failed"
-fi
 
 # The keys read, in one order for the reads and the judgement: a container
 # (C) or a bin's stamp (S), each under a prefix of letters, digits and
@@ -300,28 +301,36 @@ function kind(k,   i) {
 # fewer lines (a lost connection writes to stderr and still exits 0) or as
 # errors from the server itself (no password, loading, no free client):
 # either way nothing is judged. A WRONGTYPE error belongs to one key and only
-# that key is left out.
-LC_ALL=C awk "${_KEYS_AWK}"'
-  { t = kind($0) }
-  t == "C" { print "HGET \047" $0 "\047 created" }
-  t == "S" { print "GET \047" $0 "\047" }' "${_KEYS}" > "${_CMDS}"
-if [[ -s "${_CMDS}" ]]; then
-  timeout 300 "${_VK[@]}" --csv 2> /dev/null < "${_CMDS}" | cut -c1-80 > "${_REPL}"
-  _rd=("${PIPESTATUS[@]}")
-  if [[ "${_rd[0]}" -ne 0 ]] || [[ "${_rd[1]}" -ne 0 ]]; then
-    _unread "the reads ended with status ${_rd[0]}"
+# that key is left out. Each database's keys and replies are added to the
+# run's, in one order.
+: > "${_KEYS}"
+: > "${_REPL}"
+for _vkDb in ${_VK_DBS}; do
+  if ! timeout 300 "${_VK[@]}" -n "${_vkDb}" --scan --pattern '*:container:*' --count 1000 > "${_KEYS}.db" 2> /dev/null; then
+    _unread "the scan failed"
   fi
-  _nRepl=$(( $(wc -l < "${_REPL}") ))
-  _nCmds=$(( $(wc -l < "${_CMDS}") ))
-  if [[ "${_nRepl}" -ne "${_nCmds}" ]]; then
-    _unread "${_nRepl} replies to ${_nCmds} reads"
+  LC_ALL=C awk "${_KEYS_AWK}"'
+    { t = kind($0) }
+    t == "C" { print "HGET \047" $0 "\047 created" }
+    t == "S" { print "GET \047" $0 "\047" }' "${_KEYS}.db" > "${_CMDS}"
+  if [[ -s "${_CMDS}" ]]; then
+    timeout 300 "${_VK[@]}" -n "${_vkDb}" --csv 2> /dev/null < "${_CMDS}" | cut -c1-80 > "${_REPL}.db"
+    _rd=("${PIPESTATUS[@]}")
+    if [[ "${_rd[0]}" -ne 0 ]] || [[ "${_rd[1]}" -ne 0 ]]; then
+      _unread "the reads ended with status ${_rd[0]}"
+    fi
+    _nRepl=$(( $(wc -l < "${_REPL}.db") ))
+    _nCmds=$(( $(wc -l < "${_CMDS}") ))
+    if [[ "${_nRepl}" -ne "${_nCmds}" ]]; then
+      _unread "${_nRepl} replies to ${_nCmds} reads"
+    fi
+    if grep '^ERROR,' "${_REPL}.db" | grep -qv '^ERROR,"WRONGTYPE '; then
+      _unread "the server answered $(grep '^ERROR,' "${_REPL}.db" | grep -v '^ERROR,"WRONGTYPE ' | head -n 1 | tr -cd '[:print:]' | cut -c1-60)"
+    fi
+    cat "${_REPL}.db" >> "${_REPL}"
   fi
-  if grep '^ERROR,' "${_REPL}" | grep -qv '^ERROR,"WRONGTYPE '; then
-    _unread "the server answered $(grep '^ERROR,' "${_REPL}" | grep -v '^ERROR,"WRONGTYPE ' | head -n 1 | tr -cd '[:print:]' | cut -c1-60)"
-  fi
-else
-  : > "${_REPL}"
-fi
+  cat "${_KEYS}.db" >> "${_KEYS}"
+done
 
 # The vhost names of every account, for a key that names no site: the
 # prefix starts with md5 of the name without www.

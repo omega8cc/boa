@@ -1010,7 +1010,9 @@ _find_fast_mirror_cnf() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         export _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && export _USE_MIR="files.boa.io"
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || export _USE_MIR="files.boa.io"
       else
         export _USE_MIR="files.boa.io"
       fi
@@ -1459,3 +1461,30 @@ _download_helpers_libs() {
   mkdir -p ${_SRCDIR}
   cd ${_SRCDIR}
 }
+
+
+###----------------------------------------###
+### REMOTE DATABASE TLS                    ###
+###----------------------------------------###
+###
+### Only for an account in remote database
+### mode (a literal _THIS_DB_HOST). With YES,
+### every octopus pass of the account checks
+### the database server's certificate against
+### /root/.<user>.db-tls-ca.pem, the CA that
+### signed it, and the certificate must name
+### the host in _THIS_DB_HOST. Once it checks,
+### the sites' PHP 7.2 and later, the backend
+### and its dump tools reach the server over
+### TLS with that check, and a
+### server whose certificate does not check is
+### refused instead of reached in plain text.
+### When it does not check, the pass says so in
+### an ALRT line, ends WITH ERRORS and changes
+### nothing. Its key
+### exchange stays classical: MySQL offers no
+### post-quantum one. Any other value, or a
+### local database, takes it away again. Each
+### change queues a Verify of every site.
+###
+_THIS_DB_TLS=NO
