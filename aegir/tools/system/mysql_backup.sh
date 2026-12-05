@@ -1079,6 +1079,29 @@ _mydumper_lockwait_opts() {
   _MYDUMPER_LOCKWAIT=(--defaults-extra-file="${_f}")
   return 0
 }
+### mydumper's monitor kills a FLUSH TABLES WITH READ LOCK that still waits
+### 60 s (--ftwrl-max-wait-time) after it first saw a flush, and the run
+### stops with "Couldn't acquire global lock": a query running long anywhere
+### on a busy box holds the flush that long. Waiting longer is no fix (a
+### pending flush stalls every new query on the tables it waits for). One run
+### again with LOCK_ALL syncs the threads with LOCK TABLES ... READ on the
+### dumped database's own tables instead, which a query elsewhere does not
+### hold up. The 1.x line releases those locks once every thread holds its
+### snapshot (with only transactional tables); 0.19.3 keeps them to the end
+### of the dump, every write to the site waiting, so it gets nothing. Returns
+### 0 when the run's output in file $1 says the global read lock failed and
+### mydumper major version $2 (1 and later) lists the option; sets
+### _MYDUMPER_LOCK_ALL to it.
+_mydumper_lock_all_opts() {
+  local _log="${1}" _mj="${2}"
+  _MYDUMPER_LOCK_ALL=()
+  [[ -n "${_log}" && -f "${_log}" && ! -L "${_log}" ]] || return 1
+  [[ "${_mj}" =~ ^[0-9]+$ ]] && (( 10#${_mj} >= 1 )) || return 1
+  grep -q -E "^[[:space:]]*[*][*] [(]mydumper:[0-9]+[)]: CRITICAL [*][*]: ([0-9:.]+: )?Couldn't acquire global lock" "${_log}" || return 1
+  mydumper --help 2>&1 | grep -qE -- '^[[:space:]]+--sync-thread-lock-mode([[:space:]]|=|$)' || return 1
+  _MYDUMPER_LOCK_ALL=(--sync-thread-lock-mode=LOCK_ALL)
+  return 0
+}
 
 ### mydumper writes every trigger, routine and event of a database under one
 ### file-wide sql_mode, so an object made under another one (Drupal's own
@@ -1217,24 +1240,42 @@ ENGINE NOT IN ('InnoDB')" 2> /dev/null)
   esac
   _mydumper_objects_opts
   _mydumper_lockwait_opts
-  ### _MYDUMPER_TRX_OPT and _MYDUMPER_ROWS_OPT unquoted by design: empty must expand to no argument.
-  _mydumper_session . - mydumper \
-    --defaults-file=/root/.my.cnf \
-    "${_MYDUMPER_LOCKWAIT[@]}" \
-    --database=${_DB} \
-    --host=localhost \
-    --port=3306 \
-    --outputdir=${_SAVELOCATION}/${_DB}/ \
-    ${_MYDUMPER_ROWS_OPT} \
-    "${_MYDUMPER_OBJECTS[@]}" \
-    --build-empty-files \
-    --threads=4 \
-    --long-query-guard=900 \
-    --sync-thread-lock-mode=${_MYDUMPER_LOCK_MODE} \
-    "${_MYDUMPER_BACKUP_LOCKS[@]}" \
-    ${_MYDUMPER_TRX_OPT} \
-    --verbose=3 &> "${_SAVELOCATION}/${_DB}.mydumper.log"
-  _MYDUMPER_RC=$?
+  ### A first run stopped at the global read lock runs once more under
+  ### LOCK_ALL (_mydumper_lock_all_opts), --clear emptying what it left; its
+  ### lines go to this helper's output first, the only trace the loop keeps.
+  _MYDUMPER_CLEAR=()
+  _MYDUMPER_RUNS=0
+  while :; do
+    _MYDUMPER_RUNS=$(( _MYDUMPER_RUNS + 1 ))
+    ### _MYDUMPER_TRX_OPT and _MYDUMPER_ROWS_OPT unquoted by design: empty must expand to no argument.
+    _mydumper_session . - mydumper \
+      --defaults-file=/root/.my.cnf \
+      "${_MYDUMPER_LOCKWAIT[@]}" \
+      --database=${_DB} \
+      --host=localhost \
+      --port=3306 \
+      --outputdir=${_SAVELOCATION}/${_DB}/ \
+      ${_MYDUMPER_ROWS_OPT} \
+      "${_MYDUMPER_OBJECTS[@]}" \
+      --build-empty-files \
+      --threads=4 \
+      --long-query-guard=900 \
+      --sync-thread-lock-mode=${_MYDUMPER_LOCK_MODE} \
+      "${_MYDUMPER_BACKUP_LOCKS[@]}" \
+      "${_MYDUMPER_CLEAR[@]}" \
+      ${_MYDUMPER_TRX_OPT} \
+      --verbose=3 &> "${_SAVELOCATION}/${_DB}.mydumper.log"
+    _MYDUMPER_RC=$?
+    if [[ "${_MYDUMPER_RUNS}" == "1" && "${_MYDUMPER_RC}" != "0" ]] \
+      && _mydumper_lock_all_opts "${_SAVELOCATION}/${_DB}.mydumper.log" "${_MYDUMPER_MAJOR}"; then
+      awk '!/^\*\* Message: /' "${_SAVELOCATION}/${_DB}.mydumper.log"
+      echo "INFO: mydumper could not take the global read lock behind a long query; the dump of ${_DB} runs again under locks on its own tables"
+      _MYDUMPER_LOCK_MODE="LOCK_ALL"
+      _MYDUMPER_CLEAR=(--clear)
+      continue
+    fi
+    break
+  done
   ### mydumper renames metadata into place at the end of its run, so a
   ### missing marker means the run never got there (a crash, a kill, a
   ### failed lock) and a non-zero exit means it logged an error on the way,
