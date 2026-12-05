@@ -235,6 +235,21 @@
       open in it. Text in the light mode is darker, for a contrast that
       reads well on a dimmed screen.
 
+    * Valkey has one memory limit for the whole server, so one account's
+      large cache could push the other accounts' keys out. valkeyacct
+      share now says how much of Valkey's memory each account's database
+      holds (where valkeyacct is not armed, the server's totals only), and
+      every five minutes the sync writes that to
+      /var/log/boa/valkey-share.txt (root's only). With
+      _VALKEY_ACCT_CAP=YES in /root/.barracuda.cnf on an armed server,
+      once Valkey is 90% full, the account over its share
+      (_VALKEY_ACCT_SHARE, 50 percent of maxmemory by default) whose
+      emptying frees the most has its own database emptied, one account a
+      run. Its lock and invalidation keys are kept, as BOA's own recovery
+      of a site's cache keeps them, and the log says so. Off by default;
+      valkeyacct share --apply does the same by hand, and valkeyacct
+      share alone only reports.
+
 @=> Changes and Upgrades
 
     * Let's Encrypt certificates are renewed once a third of their own

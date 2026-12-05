@@ -446,14 +446,38 @@ _VALKEY_MAJOR_RELEASE=9
 ### own database only; its pools and command
 ### line get that login, and the shared password
 ### becomes root's alone. Needs this server's own
-### Valkey 9.1 or newer (not a remote one, not a
-### cluster member). Root's cron brings it in
-### line each minute; NO takes it all away again
-### at the next minute. See valkeyacct status.
+### Valkey 9.1 or newer (not a remote one).
+### Root's cron brings it in line each minute;
+### NO takes it all away again at the next
+### minute. See valkeyacct status.
 ###
 ###   _VALKEY_ACCT_LOGINS=YES
 ###
 _VALKEY_ACCT_LOGINS=NO
+###
+### Valkey's memory limit stays one for the
+### whole server, so one account's large cache
+### evicts the others' keys, and its keys with
+### no expiry are never evicted at all. Every
+### five minutes valkeyacct writes each
+### account's keys and bytes to
+### /var/log/boa/valkey-share.txt. With
+### _VALKEY_ACCT_CAP=YES, on a server armed
+### above and at least 90% full, the account
+### over _VALKEY_ACCT_SHARE percent of
+### maxmemory (10 to 100, default 50) whose
+### emptying frees the most has its own
+### database emptied but its lock and
+### invalidation keys, and the log says so.
+### One a run. A server with one large site that
+### should keep its cache raises the share.
+### See valkeyacct share.
+###
+###   _VALKEY_ACCT_CAP=YES
+###   _VALKEY_ACCT_SHARE=50
+###
+_VALKEY_ACCT_CAP=NO
+_VALKEY_ACCT_SHARE=50
 
 
 ###----------------------------------------###
