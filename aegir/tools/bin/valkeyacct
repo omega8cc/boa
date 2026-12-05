@@ -1,0 +1,1132 @@
+#!/bin/bash
+###
+### valkeyacct -- each hosted account its own Valkey login and database
+###
+### Every site of the server otherwise shares one Valkey login and one
+### database, so the PHP of one account can read, change and delete the cache
+### of every other account's sites, which unserialize what they read. Armed,
+### each Octopus account (and the master, aegir) gets a Valkey user that can
+### use its own database only, and the shared password becomes root's alone.
+###
+###   valkeyacct sync [--quiet]   bring the logins in line with the setting:
+###                               armed, every account has its user, its
+###                               database, its login files and its pools'
+###                               include; not armed, all of it goes
+###   valkeyacct rotate [<account>]
+###                               a new password for one account or all; the
+###                               old one works until the pools have reloaded
+###   valkeyacct status           what is armed and who has which database
+###
+### Armed when /root/.barracuda.cnf sets _VALKEY_ACCT_LOGINS=YES, on a server
+### whose own Valkey 9.1 or newer serves its sites (not a remote one; a
+### cluster member's is its own). Root's cron runs sync once a minute; while
+### a barracuda or octopus pass runs, the pool files wait for the next run
+### after it.
+###
+### What it keeps:
+###   /root/.valkey.acct/logins        <account> <database> <password>, root's
+###   /etc/valkey/valkey-acct-users.conf
+###                                    the users, their passwords as SHA-256
+###   /data/conf/valkey/acct/<account>.inc
+###                                    the login for the account's command
+###                                    line, root's, read by its group
+###   /data/conf/valkey/fpm/<account>.conf
+###                                    the login for its pools, root's only,
+###                                    included by each of its pool files
+###   /data/conf/valkey/acct/armed     PHP's sign that the logins are in use
+###   /var/tmp/fpm/valkey.<account>    the account's own outage flags
+###   /root/.valkey.acct/old.<account> the hash of an old password, valid
+###                                    until the account's pools reloaded
+###   /root/.valkey.acct/shared.changed
+###                                    the shared password changed since arming
+###   /var/log/boa/valkeyacct.log      what went wrong, with the time
+###
+### Arming changes the shared password (the default user's): every account
+### could read the old one. A Valkey that does not answer for a while (a
+### restart, a busy server, a barracuda or octopus pass) changes nothing; the
+### switch, a remote Valkey, one older than 9.1, sites' Valkey
+### includes older than the logins (a barracuda pass brings them) unarms. The
+### master's Provision that purges with the shared password (a full barracuda
+### pass brings the new one) holds back arming, and once armed is only named
+### (as aegir); an account's (its octopus pass brings the new one) is only
+### named, since the account owns its copy and an old one fails only its own
+### sites' cache purges. Status and the log name each. Only an account whose
+### group is its own (no other user in it) gets the command-line login; its
+### pools get theirs either way.
+###
+export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+export SHELL=/bin/bash
+# the test switches never reach a run that sudo started
+[ -n "${SUDO_UID:-}${SUDO_USER:-}" ] && unset VKA_TEST && export VKA_TEST
+[ "${VKA_TEST}" = "1" ] && [ -n "${VKA_PATH}" ] && export PATH="${VKA_PATH}:${PATH}"
+
+_VKA_QUIET=NO
+_msg() { [ "${_VKA_QUIET}" = "YES" ] || echo "valkeyacct: $*"; }
+_info() { [ "${_VKA_QUIET}" = "YES" ] || echo "valkeyacct: INFO: $*"; }
+_alrt() {
+  echo "valkeyacct: WARNING: $*" >&2
+  if [ -n "${_VKA_LOGF:-}" ] && [ -d "${_VKA_LOGF%/*}" ]; then
+    echo "$(date '+%F %T') WARNING: $*" >> "${_VKA_LOGF}" 2> /dev/null
+  fi
+  return 0
+}
+_die() { echo "valkeyacct: ERROR: $*" >&2; exit 2; }
+
+[ "$(id -u)" = "0" ] || [ "${VKA_TEST}" = "1" ] || _die "run as root"
+
+_VKA_CNF="/root/.barracuda.cnf"
+_VKA_STATE_DIR="/root/.valkey.acct"
+_VKA_DIR="/data/conf/valkey"
+_VKA_VCONF="/etc/valkey/valkey.conf"
+_VKA_USERS="/etc/valkey/valkey-acct-users.conf"
+_VKA_SOCK="/run/valkey/valkey.sock"
+_VKA_PASSF="/root/.valkey.pass.txt"
+_VKA_DISK="/data/disk"
+_VKA_MASTER="/var/aegir"
+_VKA_FLAGS="/var/tmp/fpm"
+_VKA_GLOBAL="/data/conf/global"
+_VKA_POOLS="/opt"
+_VKA_LOCK="/run/valkeyacct.lock"
+_VKA_RUNS="/run/boa_run.pid /run/octopus_install_run.pid"
+_VKA_OWNER_VK="valkey:valkey"
+_VKA_LOGF="/var/log/boa/valkeyacct.log"
+_VKA_KEEPPASS="/root/.valkey.no.new.password.cnf"
+_VKA_GRACE=3
+_VKA_RUID=0
+_VKA_ROWN="root:root"
+_VKA_TOWN=""
+if [ "${VKA_TEST}" = "1" ]; then
+  _VKA_CNF="${VKA_CNF:-${_VKA_CNF}}"
+  _VKA_STATE_DIR="${VKA_STATE_DIR:-${_VKA_STATE_DIR}}"
+  _VKA_DIR="${VKA_DIR:-${_VKA_DIR}}"
+  _VKA_VCONF="${VKA_VCONF:-${_VKA_VCONF}}"
+  _VKA_USERS="${VKA_USERS:-${_VKA_USERS}}"
+  _VKA_SOCK="${VKA_SOCK:-${_VKA_SOCK}}"
+  _VKA_PASSF="${VKA_PASSF:-${_VKA_PASSF}}"
+  _VKA_DISK="${VKA_DISK:-${_VKA_DISK}}"
+  _VKA_MASTER="${VKA_MASTER:-${_VKA_MASTER}}"
+  _VKA_FLAGS="${VKA_FLAGS:-${_VKA_FLAGS}}"
+  _VKA_GLOBAL="${VKA_GLOBAL:-${_VKA_GLOBAL}}"
+  _VKA_POOLS="${VKA_POOLS:-${_VKA_POOLS}}"
+  _VKA_LOCK="${VKA_LOCK:-${_VKA_LOCK}}"
+  _VKA_RUNS="${VKA_RUNS-${_VKA_RUNS}}"
+  _VKA_OWNER_VK="${VKA_OWNER_VK:-${_VKA_OWNER_VK}}"
+  _VKA_LOGF="${VKA_LOG-}"
+  _VKA_KEEPPASS="${VKA_KEEPPASS-}"
+  _VKA_GRACE=0
+  # a sandbox run by an ordinary user: its own uid and group stand for root's
+  _VKA_RUID="${VKA_RUID:-${_VKA_RUID}}"
+  _VKA_ROWN="${VKA_ROWN:-${_VKA_ROWN}}"
+  _VKA_TOWN="${VKA_ROWN:-}"
+fi
+_VKA_STATE="${_VKA_STATE_DIR}/logins"
+_VKA_ACCT="${_VKA_DIR}/acct"
+_VKA_FPM="${_VKA_DIR}/fpm"
+_VKA_ARMED="${_VKA_ACCT}/armed"
+_VKA_CHANGED="${_VKA_STATE_DIR}/shared.changed"
+# a glob, so a missing file never stops the server from starting
+_VKA_INCL="include ${_VKA_USERS%.conf}.con[f]"
+_VKA_INCL_NOTE="# Each hosted account's own login (valkeyacct)"
+# database 8 stays the shared one, 0 the shared leases
+_VKA_FIRST_DB=9
+_VKA_DATABASES=1024
+# its own database, its keys and the read-only INFO; no command that reaches
+# the server, other databases, other clients or the scripts of all of them;
+# no client-side caching either, whose invalidations name keys changed in
+# every database
+_VKA_KEYS='~* resetchannels'
+_VKA_CMDS='+@all -@admin -@dangerous +keys +info +flushdb -function -script|flush -client|tracking -client|caching'
+_VKA_NAME_RE='^[a-z0-9][a-z0-9_-]{0,31}$'
+
+declare -A _VKA_DB=()
+declare -A _VKA_PASS=()
+declare -A _VKA_WANT=()
+declare -A _VKA_RELOAD=()
+# the PHP versions whose pools did not take the change (test or reload failed)
+_VKA_POOLS_FAILED=""
+# the gid of the flag directory group of the account at hand (_vka_flaggrp)
+_VKA_FGID=""
+
+# A value from root's cnf: its last assignment, quotes taken off.
+_vka_cnf() {
+  sed -n "s/^[[:space:]]*${1}=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*$/\1/p" \
+    "${_VKA_CNF}" 2> /dev/null | tail -n 1
+}
+
+_vka_switch_on() {
+  [ "$(_vka_cnf _VALKEY_ACCT_LOGINS)" = "YES" ]
+}
+
+# valkey-cli as the shared (default) user, over the socket when it is there.
+_vka_cli() {
+  local _p
+  _p="$(head -n 1 "${_VKA_PASSF}" 2> /dev/null | tr -d '\r\n')"
+  if [ -S "${_VKA_SOCK}" ]; then
+    REDISCLI_AUTH="${_p}" valkey-cli --no-auth-warning -s "${_VKA_SOCK}" "$@"
+  else
+    REDISCLI_AUTH="${_p}" valkey-cli --no-auth-warning -h 127.0.0.1 -p 6379 "$@"
+  fi
+}
+
+# The accounts: the master (aegir) where it is there, and each Octopus
+# account with its cnf and its user. One with no group of its own still gets
+# its pools' login; _vka_group_own decides its command line's.
+_vka_accounts() {
+  local _d _a
+  if [ -d "${_VKA_MASTER}" ] && getent group aegir > /dev/null 2>&1; then
+    echo "aegir"
+  fi
+  for _d in "${_VKA_DISK}"/*; do
+    [ -d "${_d}" ] && [ ! -L "${_d}" ] || continue
+    _a="${_d##*/}"
+    [[ "${_a}" =~ ${_VKA_NAME_RE} ]] || continue
+    [ "${_a}" = "aegir" ] && continue
+    [ -e "/root/.${_a}.octopus.cnf" ] || [ "${VKA_TEST}" = "1" ] || continue
+    getent passwd "${_a}" > /dev/null 2>&1 || continue
+    echo "${_a}"
+  done
+}
+
+# The first of the Valkey includes a barracuda pass deploys that reads no
+# account login, or nothing. Only a pass brings new ones, and the tool comes
+# by itself first: armed on the old ones, every site would lose its cache,
+# the shared password taken out of them and pass.inc made root's.
+_vka_readers_old() {
+  grep -qF '_valkey_flag_owner_ok(' "${_VKA_GLOBAL}/global-if-valkey.inc" 2> /dev/null \
+    || { echo "global-if-valkey.inc"; return 0; }
+  grep -qF 'isset($valkey_db)' "${_VKA_GLOBAL}/global-valkey.inc" 2> /dev/null \
+    || { echo "global-valkey.inc"; return 0; }
+  if [ -e "${_VKA_GLOBAL}/global-bd-valkey.inc" ]; then
+    grep -qF 'isset($valkey_db)' "${_VKA_GLOBAL}/global-bd-valkey.inc" 2> /dev/null \
+      || { echo "global-bd-valkey.inc"; return 0; }
+  fi
+  [ -s "${_VKA_GLOBAL}/global-valkey-client.inc" ] || echo "global-valkey-client.inc"
+  return 0
+}
+
+# Provision's site file, platform/provision_drupal.drush.inc, of the copy
+# under $1 (the master's /var/aegir or an account's /data/disk/<account>):
+# read inside its real directory only, every name below $1 a real directory
+# and the file itself never a link, never blocked on a FIFO, at most 4 MiB.
+# An account owns its .drush and can put a link or a FIFO at any name there.
+_vka_prov_read() {
+  local _base _want
+  _base="$(cd -P -- "${1}" 2> /dev/null && /bin/pwd -P)" || return 0
+  _want="${_base}/.drush/sys/provision/platform"
+  ( cd -P -- "${_want}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] \
+    && timeout 10 dd if=./provision_drupal.drush.inc iflag=nofollow,nonblock,fullblock \
+      bs=4194304 count=1 status=none 2> /dev/null )
+  return 0
+}
+
+# Whether the copy under $1 purges a site's cache with the shared password:
+# it holds Provision's site file and that file reads no account login. Armed,
+# that password is root's alone, so such a purge fails and a restored or
+# moved site keeps its old cache. No copy purges nothing.
+_vka_prov_is_old() {
+  [ -e "${1}/.drush/sys/provision/platform/provision_drupal.drush.inc" ] \
+    || [ -L "${1}/.drush/sys/provision/platform/provision_drupal.drush.inc" ] \
+    || return 1
+  _vka_prov_read "${1}" | grep -qF '/data/conf/valkey/acct/armed' && return 1
+  return 0
+}
+
+# The accounts whose Provision purges with the shared password, one a line,
+# and first, on an armed server, aegir for the master's own copy (unarmed,
+# that copy is a reason it cannot arm). An account owns its copy, so this
+# only warns: an account that keeps an old copy fails its own sites' purges,
+# never the server's arming. An account whose sites are served elsewhere
+# (log/proxied.pid) gets no pass and is left out. Its Octopus pass brings the
+# copy that takes the account's own login, a full barracuda pass the master's.
+_vka_prov_old_accounts() {
+  local _a
+  if [ -e "${_VKA_ARMED}" ] && [ -d "${_VKA_MASTER}" ] \
+    && _vka_prov_is_old "${_VKA_MASTER}"; then
+    echo "aegir"
+  fi
+  for _a in $(_vka_accounts); do
+    [ "${_a}" = "aegir" ] && continue
+    [ -e "${_VKA_DISK}/${_a}/log/proxied.pid" ] && continue
+    _vka_prov_is_old "${_VKA_DISK}/${_a}" && echo "${_a}"
+  done
+  return 0
+}
+
+# Accounts whose Provision is still old, said once each time the list
+# changes (kept in provision.old), so the minute's sync does not repeat it.
+_vka_prov_warn() {
+  local _old _was _f="${_VKA_STATE_DIR}/provision.old"
+  _old="$(_vka_prov_old_accounts | tr '\n' ' ')"
+  _old="${_old% }"
+  _was="$(cat "${_f}" 2> /dev/null)"
+  [ "${_old}" = "${_was}" ] && return 0
+  if [ -n "${_old}" ]; then
+    _alrt "Provision of ${_old// /, } purges with the shared password: their sites' cache purges fail until each one's pass brings the new one (a full barracuda pass for aegir, an octopus pass for an account)"
+    ( umask 077; echo "${_old}" > "${_f}" ) 2> /dev/null
+  else
+    rm -f "${_f}"
+  fi
+  return 0
+}
+
+# Why this server cannot arm, or nothing: its own Valkey 9.1 or newer, up,
+# answering the shared login, configured here, its sites' Valkey includes new
+# enough to read the logins and, before it arms, the master's Provision new
+# enough to purge with its own login. A cluster member (/data/conf/clstr.cnf)
+# arms like any other: the file only changes the cache bins, its Valkey is the
+# local one. Status 3 when the reason may pass by itself: no answer (a
+# restart, a busy server, a shared password changed ahead of the restart that
+# loads it).
+_vka_cannot() {
+  local _v _maj _min _mode _try _old
+  _mode="$(_vka_cnf _VALKEY_LISTEN_MODE)"
+  case "${_mode}" in
+    ""|SOCKET|PORT|127.0.0.1) ;;
+    *) echo "Valkey is remote (_VALKEY_LISTEN_MODE=${_mode}): a barracuda pass puts SOCKET back"; return 0 ;;
+  esac
+  _old="$(_vka_readers_old)"
+  if [ -n "${_old}" ]; then
+    echo "${_VKA_GLOBAL}/${_old} reads no account login: a barracuda pass brings the new one"
+    return 0
+  fi
+  # the master's own copy (aegir's, no account's) holds back arming; once
+  # armed, no Provision copy takes it back
+  if [ ! -e "${_VKA_ARMED}" ] && [ -d "${_VKA_MASTER}" ] \
+    && _vka_prov_is_old "${_VKA_MASTER}"; then
+    echo "the master's Provision purges with the shared password: a full barracuda pass brings the new one"
+    return 0
+  fi
+  [ -s "${_VKA_VCONF}" ] || { echo "no ${_VKA_VCONF}"; return 0; }
+  [ -s "${_VKA_PASSF}" ] || { echo "no ${_VKA_PASSF}"; return 0; }
+  command -v valkey-cli > /dev/null 2>&1 || { echo "no valkey-cli"; return 0; }
+  for _try in 1 2 3; do
+    _v="$(_vka_cli INFO server 2> /dev/null | tr -d '\r' \
+      | sed -n 's/^valkey_version:\([0-9][0-9.]*\).*/\1/p')"
+    [ -n "${_v}" ] && break
+    [ "${_try}" = "3" ] || sleep "${_VKA_GRACE}"
+  done
+  [ -n "${_v}" ] || { echo "Valkey does not answer"; return 3; }
+  _maj="${_v%%.*}"
+  _min="${_v#*.}"
+  _min="${_min%%.*}"
+  if [ "${_maj}" -lt 9 ] || { [ "${_maj}" -eq 9 ] && [ "${_min}" -lt 1 ]; }; then
+    if [ "$(_vka_cnf _CUSTOM_CONFIG_VALKEY)" = "YES" ] \
+      && [ "$(_vka_cnf _VALKEY_MAJOR_RELEASE)" != "9" ]; then
+      echo "Valkey ${_v} has no per-database rule (9.1 or newer has): set _VALKEY_MAJOR_RELEASE=9, then a barracuda pass builds it"
+    else
+      echo "Valkey ${_v} has no per-database rule (9.1 or newer has): a barracuda pass builds it"
+    fi
+  fi
+  return 0
+}
+
+# Whether the group named after account $1 is its own, as Octopus judges a
+# group held (_instance_group_held): there, listing no member but the
+# account's own identities (<account>, <account>.<anything>), and the primary
+# group of no other user. Only then may it read the command-line login.
+_vka_group_own() {
+  local _a="${1}" _g _gid _m
+  _g="$(getent group "${_a}" 2> /dev/null | head -n 1)"
+  [ -n "${_g}" ] || return 1
+  _gid="$(echo "${_g}" | cut -d: -f3)"
+  [[ "${_gid}" =~ ^[0-9]+$ ]] || return 1
+  for _m in $(echo "${_g}" | cut -d: -f4 | tr ',' ' '); do
+    [ "${_m}" = "${_a}" ] && continue
+    [ "${_m#"${_a}".}" != "${_m}" ] && continue
+    return 1
+  done
+  ! getent passwd | awk -F: -v g="${_gid}" -v u="${_a}" \
+    '$4 == g && $1 != u && index($1, u ".") != 1 { f = 1 } END { exit !f }'
+}
+
+_vka_newpass() {
+  local _p=""
+  while [ "${#_p}" -lt 48 ]; do
+    _p="${_p}$(head -c 96 /dev/urandom | tr -dc 'A-Za-z0-9')"
+  done
+  echo "${_p:0:48}"
+}
+
+_vka_sha() {
+  printf '%s' "${1}" | sha256sum | cut -d' ' -f1
+}
+
+_vka_state_load() {
+  local _a _d _p
+  _VKA_DB=()
+  _VKA_PASS=()
+  [ -f "${_VKA_STATE}" ] || return 0
+  while read -r _a _d _p; do
+    [[ "${_a}" =~ ${_VKA_NAME_RE} ]] || continue
+    [[ "${_d}" =~ ^[1-9][0-9]{0,4}$ ]] || continue
+    [[ "${_p}" =~ ^[A-Za-z0-9]{16,128}$ ]] || continue
+    _VKA_DB["${_a}"]="${_d}"
+    _VKA_PASS["${_a}"]="${_p}"
+  done < "${_VKA_STATE}"
+}
+
+_vka_state_save() {
+  local _a _t
+  mkdir -p "${_VKA_STATE_DIR}" && chmod 700 "${_VKA_STATE_DIR}" || return 1
+  _t="$(mktemp "${_VKA_STATE_DIR}/.logins.XXXXXX")" || return 1
+  for _a in "${!_VKA_DB[@]}"; do
+    echo "${_a} ${_VKA_DB[${_a}]} ${_VKA_PASS[${_a}]}"
+  done | sort > "${_t}"
+  chmod 600 "${_t}" && mv -f -T "${_t}" "${_VKA_STATE}"
+}
+
+# The lowest database no account holds.
+_vka_free_db() {
+  local _n="${_VKA_FIRST_DB}"
+  local _a _used
+  while :; do
+    _used=NO
+    for _a in "${!_VKA_DB[@]}"; do
+      [ "${_VKA_DB[${_a}]}" = "${_n}" ] && _used=YES && break
+    done
+    [ "${_used}" = "NO" ] && break
+    _n=$(( _n + 1 ))
+  done
+  echo "${_n}"
+}
+
+# $2 put as file $1 when it or its owner ($3) or mode ($4) differs: made
+# aside in its own directory and renamed over it. 0 when it changed.
+_vka_put() {
+  local _f="${1}" _c="${2}" _o="${3}" _m="${4}"
+  local _t
+  [ -n "${_VKA_TOWN}" ] && _o="${_VKA_TOWN}"
+  if [ -f "${_f}" ] && [ ! -L "${_f}" ] \
+    && [ "$(cat "${_f}" 2> /dev/null)" = "${_c}" ] \
+    && [ "$(stat -c '%U:%G %a' "${_f}")" = "${_o} ${_m}" ]; then
+    return 1
+  fi
+  _t="$(mktemp "$(dirname "${_f}")/.vka.XXXXXX")" || return 1
+  printf '%s\n' "${_c}" > "${_t}"
+  if chown "${_o}" "${_t}" && chmod "${_m}" "${_t}" && mv -f -T "${_t}" "${_f}"; then
+    return 0
+  fi
+  rm -f -- "${_t}"
+  _alrt "${_f} was not written"
+  return 1
+}
+
+# A root-owned real directory $1, mode $2 (made when it is not there).
+_vka_dir() {
+  if [ -L "${1}" ] || { [ -e "${1}" ] && [ ! -d "${1}" ]; }; then
+    _alrt "${1} is not a directory: left as it is"
+    return 1
+  fi
+  [ -d "${1}" ] || mkdir -p "${1}" || return 1
+  chown "${_VKA_ROWN}" "${1}" && chmod "${2}" "${1}"
+}
+
+# Valkey has room for database $1: databases raised in its config and the
+# server restarted when it has not (a cache: it comes back empty).
+_vka_room() {
+  local _have
+  _have="$(_vka_cli CONFIG GET databases 2> /dev/null | tr -d '\r' | sed -n 2p)"
+  [[ "${_have}" =~ ^[0-9]+$ ]] || return 1
+  [ "${1}" -lt "${_have}" ] && return 0
+  if grep -q "^databases " "${_VKA_VCONF}"; then
+    sed -i "s/^databases .*/databases ${_VKA_DATABASES}/" "${_VKA_VCONF}"
+  else
+    echo "databases ${_VKA_DATABASES}" >> "${_VKA_VCONF}"
+  fi
+  _info "Valkey restarted for ${_VKA_DATABASES} databases"
+  service valkey-server restart > /dev/null 2>&1 9>&-
+  sleep 2
+  _have="$(_vka_cli CONFIG GET databases 2> /dev/null | tr -d '\r' | sed -n 2p)"
+  [[ "${_have}" =~ ^[0-9]+$ ]] && [ "${1}" -lt "${_have}" ]
+}
+
+# The hashes of account $1's old passwords, while old.<account> keeps them
+# (one a line): valid beside the new one until the account's pools have all
+# reloaded. A second rotation before that adds the one it replaces, which
+# the pools that did reload use.
+_vka_old() {
+  local _h _o=""
+  [ -f "${_VKA_STATE_DIR}/old.${1}" ] || return 0
+  while IFS= read -r _h; do
+    [[ "${_h}" =~ ^[0-9a-f]{64}$ ]] && _o="${_o} #${_h}"
+  done < "${_VKA_STATE_DIR}/old.${1}"
+  [ -n "${_o}" ] && echo "${_o# }"
+  return 0
+}
+
+# The users file, its include in valkey.conf, and every user set live.
+_vka_users() {
+  local _a _c="" _u _sha _old
+  for _a in $(printf '%s\n' "${!_VKA_DB[@]}" | sort); do
+    _sha="$(_vka_sha "${_VKA_PASS[${_a}]}")"
+    _old="$(_vka_old "${_a}")"
+    _c="${_c}user acct.${_a} reset on #${_sha}${_old:+ ${_old}} ${_VKA_KEYS} db=${_VKA_DB[${_a}]} ${_VKA_CMDS}"$'\n'
+  done
+  _vka_put "${_VKA_USERS}" "${_c%$'\n'}" "${_VKA_OWNER_VK}" 600 || true
+  if ! grep -qxF "${_VKA_INCL}" "${_VKA_VCONF}"; then
+    # no blank line of its own: not armed again, valkey.conf is as it was
+    [ -n "$(tail -c 1 "${_VKA_VCONF}")" ] && echo >> "${_VKA_VCONF}"
+    printf '%s\n%s\n' "${_VKA_INCL_NOTE}" "${_VKA_INCL}" >> "${_VKA_VCONF}"
+  fi
+  for _a in "${!_VKA_DB[@]}"; do
+    _sha="$(_vka_sha "${_VKA_PASS[${_a}]}")"
+    _old="$(_vka_old "${_a}")"
+    # shellcheck disable=SC2086
+    _u="$(_vka_cli ACL SETUSER "acct.${_a}" reset on "#${_sha}" ${_old} '~*' resetchannels \
+      "db=${_VKA_DB[${_a}]}" ${_VKA_CMDS} 2>&1 | tr -d '\r')"
+    [ "${_u}" = "OK" ] || _alrt "ACL SETUSER acct.${_a}: ${_u}"
+  done
+}
+
+# Each flag directory group whose account has no login (gone, or all of them
+# when not armed): its directory, when it still carries the group, handed
+# back to root's group as before (0777, from inside once its real path and
+# owner say it is root's own), then the group deleted, so a later group of
+# that number gets no directory.
+_vka_flaggrp_gone() {
+  local _g _a _gid _l
+  for _g in $(getent group 2> /dev/null | cut -d: -f1 | grep '^_vk\.'); do
+    _a="${_g#_vk.}"
+    [[ "${_a}" =~ ${_VKA_NAME_RE} ]] || continue
+    [ -n "${_VKA_WANT[${_a}]:-}" ] && continue
+    _l="$(getent group "${_g}")" || continue
+    _gid="${_l#*:*:}"
+    _gid="${_gid%%:*}"
+    [[ "${_gid}" =~ ^[0-9]+$ ]] || continue
+    if [ -d "${_VKA_FLAGS}" ] && [ ! -L "${_VKA_FLAGS}" ] \
+      && [ "$(stat -c '%u' "${_VKA_FLAGS}")" = "${_VKA_RUID}" ]; then
+      (
+        cd -P -- "${_VKA_FLAGS}" && _top="$(/bin/pwd -P)" || exit 1
+        cd -P -- "./valkey.${_a}" 2> /dev/null \
+          && [ "$(/bin/pwd -P)" = "${_top%/}/valkey.${_a}" ] \
+          && [ "$(stat -c '%u %g' .)" = "${_VKA_RUID} ${_gid}" ] || exit 0
+        chgrp "${_VKA_ROWN#*:}" . && chmod 0777 .
+      ) || continue
+    fi
+    if groupdel "${_g}" > /dev/null 2>&1; then
+      _info "account ${_a}: group ${_g} removed"
+    else
+      _alrt "account ${_a}: group ${_g} not removed"
+    fi
+  done
+}
+
+# Accounts that are gone: their users deleted, their databases emptied.
+_vka_drop_gone() {
+  local _u _a _d
+  for _u in $(_vka_cli ACL USERS 2> /dev/null | tr -d '\r' | grep '^acct\.'); do
+    _a="${_u#acct.}"
+    [ -n "${_VKA_WANT[${_a}]:-}" ] && continue
+    _vka_cli ACL DELUSER "${_u}" > /dev/null 2>&1
+    _info "login ${_u} removed"
+  done
+  for _a in "${!_VKA_DB[@]}"; do
+    [ -n "${_VKA_WANT[${_a}]:-}" ] && continue
+    _d="${_VKA_DB[${_a}]}"
+    _vka_cli -n "${_d}" FLUSHDB > /dev/null 2>&1
+    rm -f -- "${_VKA_ACCT}/${_a}.inc" "${_VKA_FPM}/${_a}.conf" "${_VKA_STATE_DIR}/old.${_a}" \
+      "${_VKA_STATE_DIR}/grp.${_a}"
+    unset "_VKA_DB[${_a}]" "_VKA_PASS[${_a}]"
+    _info "account ${_a} gone: its database ${_d} emptied"
+  done
+  _vka_flaggrp_gone
+}
+
+# The account a pool file serves: the master (aegir) for its www<NN> pools,
+# else the account it is named after (<account>, <account>.<NN> or
+# <account>.hm).
+_vka_pool_owner() {
+  local _n="${1}"
+  if [[ "${_n}" =~ ^www[0-9]+$ ]]; then
+    echo "aegir"
+  elif [[ "${_n}" =~ ^([a-z0-9][a-z0-9_-]{0,31})(\.(hm|[0-9]+))?$ ]]; then
+    echo "${BASH_REMATCH[1]}"
+  fi
+}
+
+# Every pool file gets the include of its account's login when $1 is YES and
+# the account has one, and loses it otherwise. Each PHP whose pool files
+# changed, or whose accounts' logins did, is tested and reloaded; when its
+# test fails, its pool files are put back as they were.
+_vka_pools() {
+  local _arm="${1}"
+  local _pf _n _a _v _line _want _t _b _e
+  local -A _vers=()
+  local -a _done=()
+  for _pf in "${_VKA_POOLS}"/php[0-9]*/etc/pool.d/*.conf; do
+    [ -f "${_pf}" ] && [ ! -L "${_pf}" ] || continue
+    _n="${_pf##*/}"
+    _n="${_n%.conf}"
+    _a="$(_vka_pool_owner "${_n}")"
+    [ -n "${_a}" ] || continue
+    _v="${_pf#"${_VKA_POOLS}"/php}"
+    _v="${_v%%/*}"
+    _line="include = ${_VKA_FPM}/${_a}.con[f]"
+    _want=NO
+    [ "${_arm}" = "YES" ] && [ -n "${_VKA_DB[${_a}]:-}" ] && _want=YES
+    if [ "${_want}" = "YES" ] && grep -qxF "${_line}" "${_pf}"; then
+      [ -n "${_VKA_RELOAD[${_a}]:-}" ] && _vers["${_v}"]=1
+      continue
+    fi
+    if [ "${_want}" = "NO" ] && ! grep -q "^include = ${_VKA_FPM}/" "${_pf}"; then
+      continue
+    fi
+    _b="$(mktemp "${_pf%/*}/.vka.XXXXXX")" || continue
+    _t="$(mktemp "${_pf%/*}/.vka.XXXXXX")" || { rm -f -- "${_b}"; continue; }
+    cp -p "${_pf}" "${_b}" && cp -p "${_pf}" "${_t}" \
+      && sed -i "\|^include = ${_VKA_FPM}/|d" "${_t}" || { rm -f -- "${_b}" "${_t}"; continue; }
+    [ "${_want}" = "YES" ] && printf '%s\n' "${_line}" >> "${_t}"
+    if mv -f -T "${_t}" "${_pf}"; then
+      _done+=("${_v} ${_pf} ${_b}")
+      _vers["${_v}"]=1
+    else
+      rm -f -- "${_b}" "${_t}"
+    fi
+  done
+  for _v in "${!_vers[@]}"; do
+    if [ -x "${_VKA_POOLS}/php${_v}/sbin/php-fpm" ] \
+      && ! "${_VKA_POOLS}/php${_v}/sbin/php-fpm" -t \
+        --fpm-config "${_VKA_POOLS}/php${_v}/etc/php${_v}-fpm.conf" \
+        -c "${_VKA_POOLS}/php${_v}/etc/php${_v}.ini" > /dev/null 2>&1; then
+      for _e in "${_done[@]}"; do
+        set -- ${_e}
+        [ "${1}" = "${_v}" ] && mv -f -T "${3}" "${2}"
+      done
+      _alrt "php${_v}: FPM config test failed with the change to the login includes: pool files put back"
+      _VKA_POOLS_FAILED="${_VKA_POOLS_FAILED} ${_v}"
+      continue
+    fi
+    if [ -e "/etc/init.d/php${_v}-fpm" ] \
+      && ! service "php${_v}-fpm" reload > /dev/null 2>&1 9>&-; then
+      _alrt "php${_v}: FPM did not reload for the account logins"
+      _VKA_POOLS_FAILED="${_VKA_POOLS_FAILED} ${_v}"
+      continue
+    fi
+    _info "php${_v}: pools reloaded for the account logins"
+  done
+  for _e in "${_done[@]}"; do
+    set -- ${_e}
+    rm -f -- "${3}"
+  done
+}
+
+# The uids of account $1's own users (<account>, <account>.<anything>, and
+# for the master its www<NN> pools), one line, sorted.
+_vka_owner_uids() {
+  getent passwd | awk -F: -v u="${1}" \
+    '$1 == u || index($1, u ".") == 1 || (u == "aegir" && $1 ~ /^www[0-9]+$/) { print $3 }' \
+    | grep -E '^[0-9]+$' | sort -n -u | tr '\n' ' ' | sed 's/ $//'
+}
+
+# The names of the same users, comma-separated, sorted.
+_vka_owner_names() {
+  getent passwd | awk -F: -v u="${1}" \
+    '$1 == u || index($1, u ".") == 1 || (u == "aegir" && $1 ~ /^www[0-9]+$/) { print $1 }' \
+    | grep -E '^[a-z0-9][a-z0-9._-]*$' | LC_ALL=C sort -u | tr '\n' ',' | sed 's/,$//'
+}
+
+# The group of account $1's flag directory: _vk.<account>, a name no account
+# carries (an account's starts with a letter or digit), made when it is
+# missing, its members exactly the account's own users. A change of them
+# reloads the account's pools (a worker takes its groups as it starts), at
+# the first run that may.
+# _VKA_FGID: the group's gid, or empty when there is none to use (the
+# directory then stays open to every user, as before the group).
+_vka_flaggrp() {
+  local _a="${1}" _g="_vk.${1}" _m _have _l
+  _VKA_FGID=""
+  if [ "${#_g}" -gt 32 ]; then
+    _alrt "account ${_a}: no group ${_g} (over 32 characters): its flag directory stays open to every user"
+    return 1
+  fi
+  _m="$(_vka_owner_names "${_a}")"
+  [ -n "${_m}" ] || return 1
+  if ! getent group "${_g}" > /dev/null 2>&1 \
+    && ! groupadd --system "${_g}" > /dev/null 2>&1; then
+    _alrt "account ${_a}: group ${_g} not made: its flag directory stays open to every user"
+    return 1
+  fi
+  _l="$(getent group "${_g}")" || return 1
+  _have="$(printf '%s\n' "${_l##*:}" | tr ',' '\n' | sed '/^$/d' | LC_ALL=C sort -u | tr '\n' ',' | sed 's/,$//')"
+  if [ "${_have}" != "${_m}" ]; then
+    if ! gpasswd -M "${_m}" "${_g}" > /dev/null 2>&1; then
+      _alrt "account ${_a}: group ${_g} not set to its users: its flag directory stays open to every user"
+      return 1
+    fi
+    # kept until the pools reloaded (a pass at work holds them back)
+    : > "${_VKA_STATE_DIR}/grp.${_a}"
+    _VKA_RELOAD["${_a}"]=1
+    _info "account ${_a}: its flag directory's group ${_g} holds ${_m}"
+    _l="$(getent group "${_g}")" || return 1
+  fi
+  _l="${_l#*:*:}"
+  _l="${_l%%:*}"
+  [[ "${_l}" =~ ^[0-9]+$ ]] || return 1
+  _VKA_FGID="${_l}"
+}
+
+# The account's own outage-flag directory, made as root makes the shared one
+# (php.sh): inside root's sticky /var/tmp/fpm, never through a link. Mode
+# 0770 with the group of the account's own users (_vka_flaggrp), so each of
+# them can make, replace and remove the flag and the windows there and no
+# other account can; not sticky, as the account's users differ (its pools,
+# its command line, its .ftp login). Where it has no such group, 0777 as
+# before. Its owners file, root's, names the account and the users PHP takes
+# a flag or window from, so one moved in from another account's directory
+# counts for none. Changed only from inside the directory, once its real path
+# and owner say it is root's own: a name another user can set is never
+# followed.
+_vka_flagdir() {
+  local _a="${1}" _uids _c
+  _uids="$(_vka_owner_uids "${_a}")"
+  _c="${_a}${_uids:+ ${_uids}}"
+  _vka_flaggrp "${_a}" || _VKA_FGID=""
+  [ -d "${_VKA_FLAGS}" ] && [ ! -L "${_VKA_FLAGS}" ] \
+    && [ "$(stat -c '%u' "${_VKA_FLAGS}")" = "${_VKA_RUID}" ] || return 0
+  (
+    cd -P -- "${_VKA_FLAGS}" && [ "$(stat -c '%u' .)" = "${_VKA_RUID}" ] || exit 1
+    _top="$(/bin/pwd -P)" || exit 1
+    if [ -L "./valkey.${_a}" ] || { [ -e "./valkey.${_a}" ] && [ ! -d "./valkey.${_a}" ]; } \
+      || { [ -d "./valkey.${_a}" ] && [ "$(stat -c '%u' "./valkey.${_a}")" != "${_VKA_RUID}" ]; }; then
+      _old="$(mktemp -d ./.valkey.old.XXXXXXXX)" || exit 1
+      mv -T -- "./valkey.${_a}" "${_old}/v"
+      rm -rf --one-file-system -- "${_old}"
+    fi
+    [ -e "./valkey.${_a}" ] || [ -L "./valkey.${_a}" ] \
+      || mkdir -m 0777 "./valkey.${_a}" || exit 1
+    cd -P -- "./valkey.${_a}" && [ "$(/bin/pwd -P)" = "${_top%/}/valkey.${_a}" ] \
+      && [ "$(stat -c '%u' .)" = "${_VKA_RUID}" ] || exit 1
+    if [ -n "${_VKA_FGID}" ]; then
+      if [ "$(stat -c '%g %a' .)" != "${_VKA_FGID} 770" ]; then
+        chgrp "${_VKA_FGID}" . && chmod 0770 .
+      fi
+    elif [ "$(stat -c '%G %a' .)" != "${_VKA_ROWN#*:} 777" ]; then
+      chgrp "${_VKA_ROWN#*:}" . && chmod 0777 .
+    fi
+    if [ -f ./owners ] && [ ! -L ./owners ] \
+      && [ "$(stat -c '%u %a' ./owners)" = "${_VKA_RUID} 644" ] \
+      && [ "$(cat ./owners 2> /dev/null)" = "${_c}" ]; then
+      exit 0
+    fi
+    perl -e 'use Fcntl;
+      my ($c) = @ARGV;
+      my $t = "./.owners." . $$ . "." . int(rand(1e9));
+      sysopen(my $h, $t, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or exit 1;
+      (print $h "$c\n") && chmod(0644, $h) && close($h) or do { unlink($t); exit 1 };
+      rename($t, "./owners") or do { unlink($t); exit 1 };' "${_c}"
+  )
+}
+
+# The shared password out of (YES) the files every account reads, pass.inc
+# root's alone; or pass.inc readable again (NO), where PHP reads it first.
+# The global includes keep the placeholder their templates carry; a barracuda
+# pass writes the password in again only when not armed.
+_vka_shared() {
+  local _p _f _t _d
+  _p="$(head -n 1 "${_VKA_PASSF}" 2> /dev/null | tr -d '\r\n')"
+  if [ "${1}" != "YES" ]; then
+    if [ -f "${_VKA_DIR}/pass.inc" ] && [ ! -L "${_VKA_DIR}/pass.inc" ]; then
+      chown "${_VKA_ROWN}" "${_VKA_DIR}/pass.inc" && chmod 644 "${_VKA_DIR}/pass.inc"
+    fi
+    return 0
+  fi
+  if [ -f "${_VKA_DIR}/pass.inc" ] && [ ! -L "${_VKA_DIR}/pass.inc" ]; then
+    chown "${_VKA_ROWN}" "${_VKA_DIR}/pass.inc" && chmod 600 "${_VKA_DIR}/pass.inc"
+  fi
+  [ -n "${_p}" ] && [ "${_p}" != "isfoobared" ] || return 0
+  for _f in "${_VKA_GLOBAL}/global-if-valkey.inc" "${_VKA_GLOBAL}/global-valkey.inc" \
+    "${_VKA_GLOBAL%/*}/global.inc"; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    # the password reaches grep on a pipe: a command line shows in /proc
+    grep -qF -f <(printf "'%s'\n" "${_p}") -- "${_f}" || continue
+    _d="$(dirname "${_f}")"
+    if [ -L "${_d}" ] || [ "$(stat -c '%u' "${_d}")" != "${_VKA_RUID}" ] \
+      || [ "$(stat -c '%u' "${_f}")" != "${_VKA_RUID}" ]; then
+      _alrt "${_f} is not root's: the shared password is still in it"
+      continue
+    fi
+    _t="$(mktemp "${_d}/.vka.XXXXXX")" || continue
+    if cp -p "${_f}" "${_t}" \
+      && P="${_p}" perl -pi -e 's/\x27\Q$ENV{P}\E\x27/\x27isfoobared\x27/g' "${_t}" \
+      && mv -f -T "${_t}" "${_f}"; then
+      _info "shared password taken out of ${_f}"
+    else
+      rm -f -- "${_t}"
+      _alrt "${_f}: the shared password is still in it"
+    fi
+  done
+}
+
+# The old passwords kept for the accounts whose pools just reloaded go, once
+# every PHP took the change and the old workers had a moment to finish.
+_vka_old_done() {
+  local _a _gone=NO
+  [ -z "${_VKA_POOLS_FAILED}" ] || return 0
+  for _a in "${!_VKA_RELOAD[@]}"; do
+    rm -f -- "${_VKA_STATE_DIR}/grp.${_a}"
+    [ -f "${_VKA_STATE_DIR}/old.${_a}" ] || continue
+    rm -f -- "${_VKA_STATE_DIR}/old.${_a}"
+    _gone=YES
+  done
+  [ "${_gone}" = "YES" ] || return 0
+  sleep "${_VKA_GRACE}"
+  _vka_users
+}
+
+# Valkey's own config given $1 as the default user's password, the line a
+# barracuda pass writes, the file kept (its owner, mode and inode).
+_vka_conf_default() {
+  local _t
+  _t="$(mktemp "${_VKA_VCONF%/*}/.vka.XXXXXX")" || return 1
+  if N="${1}" perl -pe 's/^user default on .*/user default on >$ENV{N} allcommands allkeys/' \
+      "${_VKA_VCONF}" > "${_t}" \
+    && [ "$(grep -cxF -f <(printf 'user default on >%s allcommands allkeys\n' "${1}") "${_t}")" = "1" ] \
+    && cat "${_t}" > "${_VKA_VCONF}"; then
+    rm -f -- "${_t}"
+    return 0
+  fi
+  rm -f -- "${_t}"
+  return 1
+}
+
+# A new shared password, which every account could read until it armed: set
+# live beside the old one, written where root's tools and Valkey's own config
+# read it (as a barracuda pass writes it), then the old one taken away and
+# every connection made with it closed. Nothing changes when a step fails.
+_vka_new_shared() {
+  local _old _new _osha _nsha _r
+  _old="$(head -n 1 "${_VKA_PASSF}" 2> /dev/null | tr -d '\r\n')"
+  [ -n "${_old}" ] || return 1
+  _new="$(_vka_newpass)"
+  _osha="$(_vka_sha "${_old}")"
+  _nsha="$(_vka_sha "${_new}")"
+  _r="$(_vka_cli ACL SETUSER default "#${_nsha}" 2>&1 | tr -d '\r')"
+  if [ "${_r}" != "OK" ]; then
+    _alrt "the shared password was not changed: ACL SETUSER default: ${_r}"
+    return 1
+  fi
+  if ! _vka_conf_default "${_new}"; then
+    _vka_cli ACL SETUSER default "!${_nsha}" > /dev/null 2>&1
+    _alrt "the shared password was not changed: ${_VKA_VCONF} was not written"
+    return 1
+  fi
+  if ! _vka_put "${_VKA_PASSF}" "${_new}" "root:root" 600 \
+    && [ "$(head -n 1 "${_VKA_PASSF}" 2> /dev/null)" != "${_new}" ]; then
+    _vka_conf_default "${_old}"
+    _vka_cli ACL SETUSER default "!${_nsha}" > /dev/null 2>&1
+    _alrt "the shared password was not changed: ${_VKA_PASSF} was not written"
+    return 1
+  fi
+  if [ -f "${_VKA_DIR}/pass.inc" ] && [ ! -L "${_VKA_DIR}/pass.inc" ]; then
+    _vka_put "${_VKA_DIR}/pass.inc" "${_new}" "${_VKA_ROWN}" 600 || true
+  fi
+  _r="$(_vka_cli ACL SETUSER default "!${_osha}" 2>&1 | tr -d '\r')"
+  [ "${_r}" = "OK" ] || _alrt "the old shared password still works: ACL SETUSER default: ${_r}"
+  _vka_cli CLIENT KILL USER default > /dev/null 2>&1
+  _info "the shared password changed: the one every account could read works no more"
+  return 0
+}
+
+_vka_arm() {
+  local _a _top=0
+  _vka_state_load
+  for _a in $(_vka_accounts); do
+    _VKA_WANT["${_a}"]=1
+    if [ -z "${_VKA_DB[${_a}]:-}" ]; then
+      _VKA_DB["${_a}"]="$(_vka_free_db)"
+      _VKA_PASS["${_a}"]="$(_vka_newpass)"
+      _VKA_RELOAD["${_a}"]=1
+      _info "account ${_a}: login acct.${_a}, database ${_VKA_DB[${_a}]}"
+    fi
+  done
+  _vka_drop_gone
+  for _a in "${!_VKA_DB[@]}"; do
+    [ "${_VKA_DB[${_a}]}" -gt "${_top}" ] && _top="${_VKA_DB[${_a}]}"
+  done
+  if ! _vka_room "${_top}"; then
+    _alrt "Valkey has no database ${_top}: not armed"
+    return 1
+  fi
+  # a new database starts empty: no keys of an earlier holder
+  for _a in "${!_VKA_RELOAD[@]}"; do
+    _vka_cli -n "${_VKA_DB[${_a}]}" FLUSHDB > /dev/null 2>&1
+  done
+  if ! _vka_state_save; then
+    _alrt "${_VKA_STATE} was not saved: not armed"
+    return 1
+  fi
+  # an old password still kept: its pools have not reloaded yet
+  for _a in "${!_VKA_DB[@]}"; do
+    [ -f "${_VKA_STATE_DIR}/old.${_a}" ] && _VKA_RELOAD["${_a}"]=1
+    [ -f "${_VKA_STATE_DIR}/grp.${_a}" ] && _VKA_RELOAD["${_a}"]=1
+  done
+  _vka_users
+  _vka_dir "${_VKA_DIR}" 755 && _vka_dir "${_VKA_ACCT}" 711 \
+    && _vka_dir "${_VKA_FPM}" 700 || return 1
+  for _a in "${!_VKA_DB[@]}"; do
+    if _vka_group_own "${_a}"; then
+      _vka_put "${_VKA_ACCT}/${_a}.inc" "acct.${_a} ${_VKA_DB[${_a}]} ${_VKA_PASS[${_a}]}" \
+        "root:${_a}" 640 || true
+    elif [ -e "${_VKA_ACCT}/${_a}.inc" ] || [ -L "${_VKA_ACCT}/${_a}.inc" ]; then
+      rm -f -- "${_VKA_ACCT}/${_a}.inc"
+      _alrt "account ${_a}: its group is not its own: no command-line login"
+    fi
+    if _vka_put "${_VKA_FPM}/${_a}.conf" \
+      "env[BOA_VALKEY_USER] = acct.${_a}"$'\n'"env[BOA_VALKEY_DB] = ${_VKA_DB[${_a}]}"$'\n'"env[BOA_VALKEY_PASS] = ${_VKA_PASS[${_a}]}" \
+      "${_VKA_ROWN}" 600; then
+      _VKA_RELOAD["${_a}"]=1
+    fi
+    _vka_flagdir "${_a}"
+  done
+  # until the pools have their logins, the sites stay on the shared one
+  [ "${_VKA_SKIP_POOLS}" = "YES" ] && [ ! -e "${_VKA_ARMED}" ] && return 0
+  if [ "${_VKA_SKIP_POOLS}" != "YES" ]; then
+    _vka_pools YES
+    _vka_old_done
+  fi
+  if [ ! -e "${_VKA_ARMED}" ]; then
+    # a PHP whose pools have no login would have no cache at all
+    if [ -n "${_VKA_POOLS_FAILED}" ]; then
+      _alrt "not armed: php${_VKA_POOLS_FAILED# } did not take the logins"
+      return 1
+    fi
+    rm -f -- "${_VKA_CHANGED}"
+    : > "${_VKA_ARMED}" && chmod 644 "${_VKA_ARMED}"
+    # what the shared login cached is read no more
+    _vka_cli -n 8 FLUSHDB > /dev/null 2>&1
+    _info "armed: each account uses its own login"
+  fi
+  _vka_shared YES
+  # a pass writes the shared password itself: the change waits for its end
+  if [ ! -e "${_VKA_CHANGED}" ] && [ "${_VKA_SKIP_POOLS}" != "YES" ]; then
+    if [ -n "${_VKA_KEEPPASS}" ] && [ -e "${_VKA_KEEPPASS}" ]; then
+      _alrt "the shared password stays as it was (${_VKA_KEEPPASS}): every account could read it"
+      echo kept > "${_VKA_CHANGED}"
+    elif _vka_new_shared; then
+      echo changed > "${_VKA_CHANGED}"
+    fi
+  fi
+  return 0
+}
+
+# Whether a pool file still includes an account login (an unarming whose
+# FPM test failed put it back), so the next sync takes it out.
+_vka_pool_incl() {
+  grep -lqs "^include = ${_VKA_FPM}/" "${_VKA_POOLS}"/php[0-9]*/etc/pool.d/*.conf
+}
+
+# Whether Valkey answers the shared login, three tries a grace apart.
+_vka_up() {
+  local _try
+  for _try in 1 2 3; do
+    [ "$(_vka_cli PING 2> /dev/null | tr -d '\r')" = "PONG" ] && return 0
+    [ "${_try}" = "3" ] || sleep "${_VKA_GRACE}"
+  done
+  return 1
+}
+
+# Each account's owners file taken out of its flag directory, from inside
+# the directory once its real path and owner say it is root's own.
+_vka_owners_drop() {
+  local _d _a
+  [ -d "${_VKA_FLAGS}" ] && [ ! -L "${_VKA_FLAGS}" ] \
+    && [ "$(stat -c '%u' "${_VKA_FLAGS}")" = "${_VKA_RUID}" ] || return 0
+  for _d in "${_VKA_FLAGS}"/valkey.*; do
+    _a="${_d##*/valkey.}"
+    [[ "${_a}" =~ ${_VKA_NAME_RE} ]] || continue
+    (
+      cd -P -- "${_VKA_FLAGS}" && _top="$(/bin/pwd -P)" || exit 1
+      cd -P -- "./valkey.${_a}" 2> /dev/null \
+        && [ "$(/bin/pwd -P)" = "${_top%/}/valkey.${_a}" ] \
+        && [ "$(stat -c '%u' .)" = "${_VKA_RUID}" ] || exit 0
+      rm -f -- ./owners
+    )
+  done
+}
+
+_vka_unarm() {
+  local _u _a
+  [ -e "${_VKA_ARMED}" ] || [ -s "${_VKA_STATE}" ] || [ -e "${_VKA_USERS}" ] \
+    || _vka_pool_incl || return 0
+  _vka_state_load
+  _vka_shared NO
+  # armed again, the shared password changes again
+  rm -f -- "${_VKA_CHANGED}"
+  if [ -e "${_VKA_ARMED}" ]; then
+    rm -f -- "${_VKA_ARMED}"
+    _vka_cli -n 8 FLUSHDB > /dev/null 2>&1
+    _info "not armed: every site uses the shared login again"
+  fi
+  [ "${_VKA_SKIP_POOLS}" = "YES" ] && return 0
+  _vka_pools NO
+  for _u in $(_vka_cli ACL USERS 2> /dev/null | tr -d '\r' | grep '^acct\.'); do
+    _vka_cli ACL DELUSER "${_u}" > /dev/null 2>&1
+  done
+  for _a in "${!_VKA_DB[@]}"; do
+    _vka_cli -n "${_VKA_DB[${_a}]}" FLUSHDB > /dev/null 2>&1
+  done
+  grep -vxF -e "${_VKA_INCL_NOTE}" -e "${_VKA_INCL}" "${_VKA_VCONF}" > "${_VKA_VCONF}.vka" \
+    && cat "${_VKA_VCONF}.vka" > "${_VKA_VCONF}"
+  rm -f -- "${_VKA_VCONF}.vka" "${_VKA_USERS}" "${_VKA_STATE}" "${_VKA_STATE_DIR}"/old.* \
+    "${_VKA_STATE_DIR}"/grp.* "${_VKA_STATE_DIR}/provision.old"
+  rm -rf --one-file-system -- "${_VKA_ACCT}" "${_VKA_FPM}"
+  _vka_owners_drop
+  _vka_flaggrp_gone
+  _info "account logins removed"
+}
+
+_vka_sync() {
+  local _why _rc
+  if _vka_switch_on; then
+    _why="$(_vka_cannot)"
+    _rc=$?
+    # a Valkey that may come back, or a pass at work: left as it is, the
+    # shared password root's alone while armed
+    if [ -n "${_why}" ] \
+      && { [ "${_rc}" = "3" ] || [ "${_VKA_SKIP_POOLS}" = "YES" ]; }; then
+      if [ -e "${_VKA_ARMED}" ]; then
+        _vka_shared YES
+        _msg "armed, left as it is: ${_why}"
+      else
+        _msg "not armed: ${_why}"
+      fi
+      return 0
+    fi
+    if [ -n "${_why}" ]; then
+      if [ -e "${_VKA_ARMED}" ]; then
+        _vka_unarm
+        _alrt "unarmed: ${_why}"
+      fi
+      _msg "not armed: ${_why}"
+      return 0
+    fi
+    _vka_arm || return 1
+    [ -e "${_VKA_ARMED}" ] && _vka_prov_warn
+    return 0
+  else
+    # the users go only with a Valkey that answers, so none stays live
+    # after its record is gone; the sites get the shared login at once
+    if { [ -e "${_VKA_ARMED}" ] || [ -s "${_VKA_STATE}" ]; } && ! _vka_up; then
+      _vka_shared NO
+      _msg "switched off, Valkey does not answer: the account logins go once it does"
+      return 0
+    fi
+    _vka_unarm
+  fi
+}
+
+# A new password for $1 (or every account). The old one stays valid beside it
+# (old.<account>) until the account's pools have reloaded with the new one,
+# here or in a later sync when the reload fails or this run stops first; one
+# kept from an earlier rotation stays beside it, as some pools may still use
+# it and others the one this rotation replaces.
+_vka_rotate() {
+  local _only="${1}" _a _sha
+  local -A _rot=()
+  [ -e "${_VKA_ARMED}" ] || _die "not armed"
+  [ "${_VKA_SKIP_POOLS}" = "YES" ] && _die "a barracuda or octopus pass runs: rotate after it"
+  _vka_state_load
+  for _a in "${!_VKA_DB[@]}"; do
+    [ -z "${_only}" ] || [ "${_only}" = "${_a}" ] || continue
+    _rot["${_a}"]=1
+  done
+  [ "${#_rot[@]}" -gt 0 ] || _die "no such account: ${_only}"
+  for _a in "${!_rot[@]}"; do
+    _sha="$(_vka_sha "${_VKA_PASS[${_a}]}")"
+    if ! grep -qxF "${_sha}" "${_VKA_STATE_DIR}/old.${_a}" 2> /dev/null; then
+      ( umask 077; echo "${_sha}" >> "${_VKA_STATE_DIR}/old.${_a}" ) \
+        && chmod 600 "${_VKA_STATE_DIR}/old.${_a}" \
+        || _die "${_VKA_STATE_DIR}/old.${_a} was not written"
+    fi
+    _VKA_PASS["${_a}"]="$(_vka_newpass)"
+    _VKA_RELOAD["${_a}"]=1
+  done
+  _vka_state_save || _die "${_VKA_STATE} was not saved"
+  _vka_users
+  for _a in "${!_rot[@]}"; do
+    if _vka_group_own "${_a}"; then
+      _vka_put "${_VKA_ACCT}/${_a}.inc" "acct.${_a} ${_VKA_DB[${_a}]} ${_VKA_PASS[${_a}]}" \
+        "root:${_a}" 640 || true
+    fi
+    _vka_put "${_VKA_FPM}/${_a}.conf" \
+      "env[BOA_VALKEY_USER] = acct.${_a}"$'\n'"env[BOA_VALKEY_DB] = ${_VKA_DB[${_a}]}"$'\n'"env[BOA_VALKEY_PASS] = ${_VKA_PASS[${_a}]}" \
+      "${_VKA_ROWN}" 600 || true
+  done
+  _vka_pools YES
+  if [ -n "${_VKA_POOLS_FAILED}" ]; then
+    _alrt "php${_VKA_POOLS_FAILED# }: not reloaded: the old passwords stay valid until a sync reloads them"
+  fi
+  # the old workers finish what they serve, then the old passwords go
+  _vka_old_done
+  for _a in "${!_rot[@]}"; do
+    _info "account ${_a}: new password"
+  done
+}
+
+_vka_status() {
+  local _a _why _live _more
+  if _vka_switch_on; then
+    echo "switch: _VALKEY_ACCT_LOGINS=YES"
+  else
+    echo "switch: off"
+  fi
+  _why="$(_vka_cannot)"
+  [ -n "${_why}" ] && echo "server: cannot arm: ${_why}"
+  if [ -e "${_VKA_ARMED}" ]; then
+    echo "state: armed"
+  else
+    echo "state: not armed"
+  fi
+  for _a in $(_vka_prov_old_accounts); do
+    if [ "${_a}" = "aegir" ]; then
+      echo "aegir: the master's Provision purges with the shared password, failing armed: a full barracuda pass brings the new one"
+    else
+      echo "${_a}: Provision purges with the shared password, failing once armed: its octopus pass brings the new one"
+    fi
+  done
+  _live="$(_vka_cli ACL USERS 2> /dev/null | tr -d '\r')"
+  _vka_state_load
+  for _a in $(printf '%s\n' "${!_VKA_DB[@]}" | sort); do
+    _more=""
+    _vka_group_own "${_a}" || _more="${_more}, group not its own: no command-line login"
+    [ -f "${_VKA_STATE_DIR}/old.${_a}" ] && _more="${_more}, old password kept until its pools reload"
+    if printf '%s\n' "${_live}" | grep -qxF "acct.${_a}"; then
+      printf '%-24s database %-5s login live%s\n' "${_a}" "${_VKA_DB[${_a}]}" "${_more}"
+    else
+      printf '%-24s database %-5s login missing%s\n' "${_a}" "${_VKA_DB[${_a}]}" "${_more}"
+    fi
+  done
+}
+
+_vka_main() {
+  local _cmd="${1:-}" _arg="" _r
+  [ $# -gt 0 ] && shift
+  while [ $# -gt 0 ]; do
+    case "${1}" in
+      --quiet) _VKA_QUIET=YES ;;
+      -*) _die "unknown option ${1}" ;;
+      *) _arg="${1}" ;;
+    esac
+    shift
+  done
+  case "${_cmd}" in
+    sync|rotate|status) ;;
+    *) echo "usage: valkeyacct sync [--quiet] | rotate [<account>] | status" >&2; exit 2 ;;
+  esac
+  exec 9> "${_VKA_LOCK}"
+  flock -w 120 9 || _die "another valkeyacct runs"
+  # a pass rewrites pools, restarts PHP and writes the shared password: the
+  # pool files and the password change wait for it; read after the lock, so a
+  # pass started during the wait counts
+  _VKA_SKIP_POOLS=NO
+  for _r in ${_VKA_RUNS}; do
+    [ -e "${_r}" ] && _VKA_SKIP_POOLS=YES
+  done
+  case "${_cmd}" in
+    sync) _vka_sync ;;
+    rotate) _vka_rotate "${_arg}" ;;
+    status) _vka_status ;;
+  esac
+}
+
+_vka_main "$@"
