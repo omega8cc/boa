@@ -1021,17 +1021,31 @@ _boa_sign_prep() {
   _c="/root/.boa-sign/cache/boasig.inc-${_BSIG_TR}"
   if _boa_sign_get aegir/tools/system/boasig.inc "${_c}" "${_lr}" \
     && [[ "$(head -n 1 "${_c}")" == "#!/bin/bash" ]] \
-    && tail -c 4096 "${_c}" | grep -q '^_bsig_keys_take()' \
-    && ! cmp -s "${_c}" "${_lib}"; then
-    if ! declare -F _bsig_gate > /dev/null \
+    && tail -c 4096 "${_c}" | grep -q '^_bsig_keys_take()'; then
+    if cmp -s "${_c}" "${_lib}"; then
+      # the floor a later copy is held to (_bsig_floor)
+      declare -F _bsig_floor > /dev/null \
+        && _bsig_check tree "${_BSIG_TR}" aegir/tools/system/boasig.inc "${_lib}" "${_BSIG_BASE}" "${_lr}" \
+        && _bsig_floor lib raise
+    elif ! declare -F _bsig_gate > /dev/null \
       || _bsig_gate tree "${_BSIG_TR}" aegir/tools/system/boasig.inc "${_c}" "${_BSIG_BASE}" "${_lr}"; then
-      cp -f "${_c}" "${_lib}.new.$$" && chmod 600 "${_lib}.new.$$" \
-        && mv -f "${_lib}.new.$$" "${_lib}"
-      rm -f "${_lib}.new.$$"
-      # shellcheck disable=SC1090
-      source "${_lib}"
+      if declare -F _bsig_floor > /dev/null && _bsig_enforced tree "${_BSIG_TR}" \
+        && ! _bsig_floor lib check; then
+        _bsig_say "signature check change refused: the tree's signed list is older than the one the installed check came with"
+        echo "OOPS: the new signature check comes with an older signed list; the installed one stays"
+        # not kept: a conditional request would pin the refused copy
+        rm -f "${_c}"
+      else
+        cp -f "${_c}" "${_lib}.new.$$" && chmod 600 "${_lib}.new.$$" \
+          && mv -f "${_lib}.new.$$" "${_lib}"
+        rm -f "${_lib}.new.$$"
+        # shellcheck disable=SC1090
+        source "${_lib}"
+        declare -F _bsig_floor > /dev/null && _bsig_floor lib raise
+      fi
     else
       echo "OOPS: the new signature check is not the signed copy; the installed one stays"
+      rm -f "${_c}"
     fi
   fi
   declare -F _bsig_keys_take > /dev/null || return 0
@@ -1039,7 +1053,7 @@ _boa_sign_prep() {
   _c="/root/.boa-sign/cache/keys-${_BSIG_TR}"
   if _boa_sign_get aegir/conf/var/boa-sign.keys "${_c}" "${_lr}" \
     && [[ "$(head -n 1 "${_c}")" == "BOA-SIGN-KEYS 1" ]]; then
-    _bsig_keys_take "${_c}" "${_BSIG_TR}" "${_BSIG_BASE}" "${_lr}"
+    _bsig_keys_take "${_c}" "${_BSIG_TR}" "${_BSIG_BASE}" "${_lr}" || rm -f "${_c}"
   fi
   return 0
 }
@@ -3067,7 +3081,7 @@ _update_agents() {
   # missing or moved config can never take the publisher off a mirror
   # master.
   if [ -e "/root/.cf-purge.cnf" ]; then
-    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f98 --guard /local/bin/getboa
+    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f97 --guard /local/bin/getboa
   fi
 
   if [ -e "/root/.remote_backups/schedule/backup_schedule.txt" ]; then
@@ -6556,7 +6570,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/synproxy_status "${_urlHmr}/${_tBn}/synproxy_status" f99 --guard /local/bin/synproxy_status
     _fetch_versioned ${_optBin}/webserver "${_urlHmr}/${_tBn}/webserver" f91 --guard /local/bin/webserver
     _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f88 --guard /local/bin/xcopy
-    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f62 --guard /local/bin/xmass
+    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f61 --guard /local/bin/xmass
     _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f61 --guard /local/bin/xoct
     _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f09 --guard /local/bin/xtrim
     # The migration-proxy trust and realip tools ride here with xoct and xmass,

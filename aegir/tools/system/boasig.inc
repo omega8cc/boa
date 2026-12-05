@@ -231,7 +231,8 @@ _bsig_fetch() {
   rm -f "${_c}.new" "${_c}.new.ed25519" "${_c}.new.mldsa65"
   if [[ -n "${_lr}" ]] && [[ -s "${_lr}/${_rel}" ]]; then
     for _x in "" .ed25519 .mldsa65; do
-      cp -f "${_lr}/${_rel}${_x}" "${_c}.new${_x}" 2>/dev/null
+      # with its own time, which a later conditional request sends
+      cp -pf "${_lr}/${_rel}${_x}" "${_c}.new${_x}" 2>/dev/null
     done
   elif [[ -n "${_base}" ]]; then
     _q="?r=$(date +%s)"
@@ -400,6 +401,11 @@ _bsig_tree_entries() {
     find . -type l -print | while IFS= read -r _p; do
       printf '%s %s\n' "$(_bsig_entry_hash "${_p}")" "${_p#./}"
     done
+    # a device node, FIFO or socket is never a signed entry: listed so that it
+    # differs from every list, never passed over
+    find . ! -type f ! -type l ! -type d -print | while IFS= read -r _p; do
+      printf '%064d x %s\n' 0 "${_p#./}"
+    done
   ) | LC_ALL=C sort -k 3
 }
 
@@ -413,6 +419,32 @@ _bsig_tree_diff() {
   diff "${_want}" "${_have}" | grep -E '^[<>] ' | cut -c 3- \
     | awk '{ print substr($0, 68) }' | LC_ALL=C sort -u
   rm -f "${_have}" "${_want}"
+}
+
+# A file every tree shares (the key list, this lib) is taken from a tree's
+# signed list only when that list is not older than the one the copy held came
+# with: the rollback records are per tree, so a tree this server never used
+# could otherwise bring an older signed copy back. Reads the published time of
+# the list _bsig_check last loaded (_BSIG_MF).
+#   _bsig_floor <keys|lib> <check|raise>
+_bsig_floor() {
+  local _f="${_BSIG_DIR}/state/$1.floor" _pub _old
+  [[ "${_BSIG_ST:-}" == "ok" ]] || return 1
+  _pub="$(_bsig_head "${_BSIG_MF}" published 2>/dev/null)"
+  [[ "${_pub}" =~ ^[0-9]+$ ]] || return 1
+  _old="$(head -n 1 "${_f}" 2>/dev/null)"
+  case "$2" in
+    check)
+      [[ "${_old}" =~ ^[0-9]+$ ]] && [[ "${_pub}" -lt "${_old}" ]] && return 1
+      return 0 ;;
+    raise)
+      if ! [[ "${_old}" =~ ^[0-9]+$ ]] || [[ "${_pub}" -gt "${_old}" ]]; then
+        mkdir -p "${_BSIG_DIR}/state" 2>/dev/null
+        printf '%s\n' "${_pub}" > "${_f}.$$" 2>/dev/null && mv -f "${_f}.$$" "${_f}" 2>/dev/null
+      fi
+      return 0 ;;
+  esac
+  return 1
 }
 
 # Check a whole unpacked tree (the boa.tar.gz staging tree) against the tree
@@ -469,15 +501,26 @@ _bsig_keys_take() {
     cp -f "${_new}" "${_BSIG_DIR}/keys.$$" && mv -f "${_BSIG_DIR}/keys.$$" "${_BSIG_DIR}/keys" || return 1
     _bsig_reset
     _bsig_say "key list pinned on first sight: sets ${_sets}"
+    _bsig_check tree "${_tree}" aegir/conf/var/boa-sign.keys "${_new}" "${_base}" "${_lr}" \
+      && _bsig_floor keys raise
     return 0
   fi
-  cmp -s "${_new}" "${_BSIG_DIR}/keys" && return 0
-  if _bsig_check tree "${_tree}" aegir/conf/var/boa-sign.keys "${_new}" "${_base}" "${_lr}"; then
-    cp -f "${_new}" "${_BSIG_DIR}/keys.$$" && mv -f "${_BSIG_DIR}/keys.$$" "${_BSIG_DIR}/keys" || return 1
-    _bsig_say "key list replaced, signed by set ${_BSIG_SET}: sets now ${_sets}"
-    _bsig_reset
+  if ! _bsig_check tree "${_tree}" aegir/conf/var/boa-sign.keys "${_new}" "${_base}" "${_lr}"; then
+    cmp -s "${_new}" "${_BSIG_DIR}/keys" && return 0
+    _bsig_say "key list change refused: the tree's copy is not one a held key signed"
+    return 1
+  fi
+  if cmp -s "${_new}" "${_BSIG_DIR}/keys"; then
+    _bsig_floor keys raise
     return 0
   fi
-  _bsig_say "key list change refused: the tree's copy is not one a held key signed"
-  return 1
+  if ! _bsig_floor keys check; then
+    _bsig_say "key list change refused: the tree's signed list is older than the one the held key list came with"
+    return 1
+  fi
+  cp -f "${_new}" "${_BSIG_DIR}/keys.$$" && mv -f "${_BSIG_DIR}/keys.$$" "${_BSIG_DIR}/keys" || return 1
+  _bsig_say "key list replaced, signed by set ${_BSIG_SET}: sets now ${_sets}"
+  _bsig_floor keys raise
+  _bsig_reset
+  return 0
 }

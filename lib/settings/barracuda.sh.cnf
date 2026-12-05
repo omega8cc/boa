@@ -2519,7 +2519,7 @@ _download_boa_code() {
   # that kept its tree) otherwise runs the old tree's code while logging the
   # new one -- measured 2026-09. The marker probe below cannot tell trees
   # apart, so decide here, before it. Same-tree reuse stays as designed.
-  local _stgTree=""
+  local _stgTree="" _bxNew=""
   if [ -n "${_tRee}" ] && [ -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     _stgTree=$(grep -m1 "^export _tRee=" /opt/tmp/boa/lib/functions/helper.sh.inc 2> /dev/null \
       | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' ')
@@ -2535,17 +2535,25 @@ _download_boa_code() {
     || [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.dist" ] \
     || [ ! -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     rm -rf /opt/tmp/boa
-    mkdir -p /opt/tmp
-    cd /opt/tmp
+    # Unpacked in a folder of its own, and only boa/ is moved in place:
+    # nothing else an archive carries lands in /opt/tmp, where the panel
+    # sources (make_local) are reused.
+    _bxNew="/opt/tmp/.boa-unpack.$$"
+    rm -rf "${_bxNew}"
+    mkdir -p "${_bxNew}"
+    cd "${_bxNew}"
     _get_dev_ext "boa.tar.gz"
+    cd /opt/tmp
     # This tree is created entirely by this run, so assert the ownership
     # rather than inheriting whatever uids the archive happened to carry.
-    [ -d "/opt/tmp/boa" ] && chown -R root:root /opt/tmp/boa &> /dev/null
-    if ! _boa_sign_tree /opt/tmp/boa; then
-      rm -rf /opt/tmp/boa
+    [ -d "${_bxNew}/boa" ] && chown -R root:root "${_bxNew}/boa" &> /dev/null
+    if ! _boa_sign_tree "${_bxNew}/boa"; then
+      rm -rf "${_bxNew}"
       echo "ALRT: the boa tree fetched is not the signed one (/var/log/boa/boasign.log); stopped"
       _clean_pid_exit _boa_tree_unsigned
     fi
+    [ -d "${_bxNew}/boa" ] && mv -f "${_bxNew}/boa" /opt/tmp/boa
+    rm -rf "${_bxNew}"
   fi
   # Restore ownership rather than discarding the tree. Octopus batch upgrades
   # walk many instances against one fetched tree and must not re-fetch between
@@ -2724,4 +2732,7 @@ _XMASS_PQ_TUNNEL=NO
 ###
 ###   _BOA_SIGN_CHECK=YES
 ###
-_BOA_SIGN_CHECK=REPORT
+### Not set here: the check reads it from
+### /root/.barracuda.cnf itself, also on the
+### steps that run before that file is read.
+###

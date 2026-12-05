@@ -21294,7 +21294,8 @@ _xmass_log_since() {
 # $2: the sizes of mirror.incident.log and clear.hold.incident.log before the
 # pass, then the tools. Prints HOLDER and the holder a held wait named there
 # (clear.sh's own words), or the PHP version swap's marker while it lives;
-# NOBOASH when the mirror served no usable BOA.sh.txt (the window also holds
+# NOBOASH when the mirror served no usable BOA.sh.txt, or none that is the
+# signed copy (the window also holds
 # the self-update the wait waited for, so the callers say it as a fact, never
 # as the cause of a tool not fetched); FAILS
 # with the failed fetches of the tools passes in the window, the last one's
@@ -21315,7 +21316,7 @@ _xmass_refresh_facts() {
   fi
   [ -n "${_h}" ] && printf 'HOLDER\t%s\n' "${_h}"
   _xmass_log_since /var/log/boa/mirror.incident.log "${_ms}" | awk '
-    /served no usable BOA\.sh\.txt/ { nb = 1 }
+    /served no usable BOA\.sh\.txt|no signed BOA\.sh\.txt for the / { nb = 1 }
     /OOPS: [0-9]+ fetch\(es\) failed in the tools pass / {
       n = $0; sub(/.*OOPS: /, "", n); sub(/ .*/, "", n); s += n
       l = $0; sub(/.*\(last: /, "", l); sub(/, [^ ]*\)$/, "", l)

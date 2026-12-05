@@ -244,6 +244,8 @@ _bs_tree() {
   _pub="$(_bs_epoch tree "${_tree}")"
   { _bs_header tree "${_tree}" "${_commit}" "${_pub}"; _bsig_tree_entries "${_d}"; } > "${_out}/boa.manifest"
   [[ -z "$(_bsig_tree_diff "${_d}" "${_out}/boa.manifest")" ]] || _die "${_tree}: the manifest does not read back"
+  _bsig_form_ok "${_out}/boa.manifest" tree "${_tree}" \
+    || _die "${_tree}: a file's name or type cannot be signed (a backslash or line break in a name, a device node or FIFO)"
   _msg "${_tree}: $(awk 'f { n++ } $0 == "--" { f = 1 } END { print n + 0 }' "${_out}/boa.manifest") files"
   _bs_yes "Sign the ${_tree} tree at ${_commit:0:12}?" || _die "not signed"
   _bs_sign "${_out}/boa.manifest"
@@ -275,8 +277,29 @@ _bs_parts_check() {
   _pl="$(cd "${_x}/u" && find . -name .boa-parts -type f)"
   [[ -n "${_pl}" ]] || return 2
   [[ "$(printf '%s\n' "${_pl}" | wc -l | tr -d ' ')" == "1" ]] || { echo "STOP ${_key}: more than one .boa-parts"; return 1; }
+  # Every member must land as itself: a filesystem that folds case or
+  # normalises names (this Mac's) unpacks two members onto one file, and a
+  # member named twice leaves only its last copy, so the parts below would be
+  # checked against files the servers never see.
+  _have="$(LC_ALL=C tar -tzf "${_arc}" 2>/dev/null | grep -v '/$' | grep -c .)"
+  _want="$(cd "${_x}/u" && find . ! -type d | grep -c .)"
+  if [[ "${_have}" != "${_want}" ]]; then
+    echo "STOP ${_key}: ${_have} members but ${_want} files unpacked (names that differ only in case or form, or a member named twice)"
+    return 1
+  fi
+  _o="$(LC_ALL=C tar -tzf "${_arc}" 2>/dev/null | sed -e 's#^\./##' | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sort | uniq -d | head -n 1)"
+  [[ -z "${_o}" ]] || { echo "STOP ${_key}: two members differ only in case or are named twice: ${_o}"; return 1; }
   _base="${_x}/u/${_pl#./}"
   _base="${_base%/.boa-parts}"
+  # members beside the part list's folder are in no part: none may be there
+  _deep="$(dirname "${_pl}")"
+  if [[ "${_deep}" != "." ]]; then
+    case "${_deep}" in
+      *[][*?\\]*) echo "STOP ${_key}: the part list's folder ${_deep#./} has a pattern character"; return 1 ;;
+    esac
+    _o="$(cd "${_x}/u" && find . ! -type d ! -path "${_deep}/*" | grep -c .)"
+    [[ "${_o}" == "0" ]] || { echo "STOP ${_key}: ${_o} member(s) outside ${_deep#./}, the part list's folder"; return 1; }
+  fi
   [[ "$(head -n 1 "${_base}/.boa-parts")" == "BOA-PARTS 1" ]] || { echo "STOP ${_key}: .boa-parts is not a part list"; return 1; }
   _ent="${_x}/all"
   ( cd "${_base}" && _bsig_tree_entries . ) | grep -v ' \.boa-parts$' > "${_ent}"
@@ -347,6 +370,32 @@ _bs_parts_commit() {
   done
 }
 
+# The bytes read from _BS_FETCH must be the master's own: a mirror behind the
+# master with a file of the same size would otherwise have its old bytes signed
+# under the master's size and time, and kept at every later signing. $1 holds
+# "<sha256> <path>" for each file read this run.
+_bs_master_bytes() {
+  local _got="$1" _m="${_BS_WORK}/got.master" _p
+  [[ -s "${_got}" ]] || return 0
+  cut -d' ' -f2- "${_got}" > "${_got}.p"
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    ( cd "${_BS_WEBROOT}" && while IFS= read -r _p; do
+        printf '%s %s\n' "$(_bsig_sha256 "${_p}")" "${_p}"
+      done ) < "${_got}.p" > "${_m}"
+  else
+    ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && tr '\\n' '\\0' | xargs -0 sha256sum --" < "${_got}.p" \
+      | sed -e 's/^\([0-9a-f]\{64\}\)  /\1 /' > "${_m}"
+    [[ "${PIPESTATUS[0]}" == "0" ]] \
+      || _die "artifacts: the master's checksums could not be read on ${_BS_MASTER}"
+  fi
+  LC_ALL=C sort "${_got}" > "${_got}.s"
+  LC_ALL=C sort "${_m}" > "${_m}.s"
+  if ! cmp -s "${_got}.s" "${_m}.s"; then
+    LC_ALL=C comm -3 "${_got}.s" "${_m}.s" | awk '{ sub(/^\t/, ""); print "DIFFERS  " substr($0, 66) }' | LC_ALL=C sort -u
+    _die "artifacts: what ${_BS_FETCH} served is not the master's bytes (not caught up yet?); nothing signed"
+  fi
+}
+
 _bs_artifacts() {
   local _list="${_BS_WORK}/listing" _idx="${_BS_STATE}/artifacts.index" _new="${_BS_WORK}/index.new"
   local _out="${_BS_WORK}/out-artifacts" _act _sz _mt _h _p _f _rc _pub _chg=0 _whole=""
@@ -377,6 +426,7 @@ _bs_artifacts() {
     }
   ' "${_idx}" "${_list}.s" > "${_BS_WORK}/plan"
   : > "${_new}"
+  : > "${_BS_WORK}/got"
   mkdir -p "${_BS_WORK}/dl"
   _f="${_BS_WORK}/dl/f"
   while read -r _act _sz _mt _h _p; do
@@ -401,7 +451,9 @@ _bs_artifacts() {
     _h="$(_bsig_sha256 "${_f}")" || _die "artifacts: cannot hash ${_p}"
     _chg=$(( _chg + 1 ))
     echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_new}"
+    echo "${_h} ${_p}" >> "${_BS_WORK}/got"
   done < "${_BS_WORK}/plan"
+  _bs_master_bytes "${_BS_WORK}/got"
   awk '{ print substr($0, length($1) + length($2) + length($3) + 4) }' "${_idx}" | LC_ALL=C sort > "${_BS_WORK}/old.p"
   awk '{ print substr($0, length($1) + length($2) + length($3) + 4) }' "${_new}" | LC_ALL=C sort > "${_BS_WORK}/new.p"
   LC_ALL=C comm -23 "${_BS_WORK}/old.p" "${_BS_WORK}/new.p" | sed 's/^/GONE     /'

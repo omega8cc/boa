@@ -111,6 +111,32 @@ _usage() {
   exit 1
 }
 
+# Is an upload of the signed set $1 (a tree, or artifacts) here or under way?
+# boasign swaps the folder in with two renames, so for a moment only its old
+# or its new copy has the name.
+_sign_present() {
+  [[ -d "${_SIGN_IN}/$1" ]] || [[ -d "${_SIGN_IN}/$1.old" ]] || [[ -d "${_SIGN_IN}/.up.$1" ]]
+}
+
+# A copy of the signed set $1 (file name $2) in getboa's own folder, so the
+# check and the publish read one set even while boasign swaps a new one in.
+# Prints the copied manifest's path; 1 while a swap is under way, or when no
+# manifest was uploaded.
+_sign_snap() {
+  local _w="$1" _n="$2" _s="${_TMP_DIR}/sign-$1" _i _x
+  rm -rf "${_s}"
+  mkdir -p "${_s}" || return 1
+  _i="$(ls -di "${_SIGN_IN}/${_w}" 2> /dev/null | awk '{ print $1 }')"
+  [[ -n "${_i}" ]] || return 1
+  [[ -s "${_SIGN_IN}/${_w}/${_n}" ]] || return 1
+  for _x in "" .ed25519 .mldsa65; do
+    [[ -e "${_SIGN_IN}/${_w}/${_n}${_x}" ]] || continue
+    cp -f "${_SIGN_IN}/${_w}/${_n}${_x}" "${_s}/${_n}${_x}" || return 1
+  done
+  [[ "$(ls -di "${_SIGN_IN}/${_w}" 2> /dev/null | awk '{ print $1 }')" == "${_i}" ]] || return 1
+  echo "${_s}/${_n}"
+}
+
 # Check a signed manifest ($1, kind $2, tree $3) with the key list this
 # server holds, in a check folder of getboa's own, and print "<published>
 # <commit>" (commit "-" for the artifact list). 0 good and newer than the one
@@ -188,10 +214,10 @@ _sign_versions_tree() {
 
 # A newer signed artifact list goes out as dev/artifacts.manifest.
 _sign_artifacts() {
-  local _m="${_SIGN_IN}/artifacts/artifacts.manifest" _got _rc
-  [[ -d "${_SIGN_IN}/artifacts" ]] || return 0
-  if [[ ! -s "${_m}" ]]; then
-    echo "INFO: no signed artifact list uploaded; nothing new published for it"
+  local _m _got _rc
+  _sign_present artifacts || return 0
+  if ! _m="$(_sign_snap artifacts artifacts.manifest)"; then
+    echo "INFO: no complete signed artifact list uploaded (or one is being swapped in); nothing new published for it"
     return 0
   fi
   _got="$(_sign_check "${_m}" artifacts all)"
@@ -220,10 +246,9 @@ _fetch_tree() {
   local _sm="" _got="" _rc=0 _commit="" _diff=""
 
   # signed mode: the commit the newest signed manifest names, or nothing
-  if [[ -d "${_SIGN_IN}/${_tree}" ]]; then
-    _sm="${_SIGN_IN}/${_tree}/boa.manifest"
-    if [[ ! -s "${_sm}" ]]; then
-      echo "INFO: ${_tree} is signed but no signed manifest is uploaded; nothing new published for it"
+  if _sign_present "${_tree}"; then
+    if ! _sm="$(_sign_snap "${_tree}" boa.manifest)"; then
+      echo "INFO: ${_tree} is signed but no complete signed manifest is uploaded (or one is being swapped in); nothing new published for it"
       return 2
     fi
     _got="$(_sign_check "${_sm}" tree "${_tree}")"
@@ -345,6 +370,19 @@ _cf_origin_fresh() {
     if [[ -z "${_cl}" ]] || [[ "${_cl}" != "${!_var}" ]]; then
       return 1
     fi
+  done
+  # the signed lists published this run (an artifacts-only run has no
+  # tarball to wait for): a new list is often the old one's size, so its
+  # Last-Modified must not be older than the copy put in place here
+  for _tree in "${_PURGE_EXTRA[@]}"; do
+    _url="https://${_host}/${_tree}?getboa=${_RUN_STAMP}-${_round}"
+    _var="$(curl -sSI --max-time 30 -A iCab "${_url}" 2>/dev/null | tr -d '\r')"
+    _cl="$(echo "${_var}" | grep -i '^content-length:' | awk '{print $2}' | head -1)"
+    [[ -n "${_cl}" ]] && [[ "${_cl}" == "$( { wc -c < "${_WEB_ROOT}/${_tree}"; } 2>/dev/null | tr -d ' ')" ]] || return 1
+    _cl="$(echo "${_var}" | grep -i '^last-modified:' | cut -d' ' -f2- | head -1)"
+    _cl="$(date -u -d "${_cl}" +%s 2>/dev/null)"
+    [[ "${_cl}" =~ ^[0-9]+$ ]] || return 1
+    [[ "${_cl}" -ge "$(stat -c %Y "${_WEB_ROOT}/${_tree}" 2>/dev/null || echo 0)" ]] || return 1
   done
   return 0
 }
