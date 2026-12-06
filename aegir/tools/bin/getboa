@@ -31,7 +31,10 @@
 ### fires only once the origin's Content-Length matches the tarball just
 ### built, within a bounded wait. A zone whose cache key ignores query
 ### strings defeats the probe -- that surfaces as the bounded wait
-### expiring loudly, never as a silent success.
+### expiring loudly, never as a silent success. An answer with no
+### Content-Length (the origin compresses it for Cloudflare, which inflates
+### it again for a client that did not ask) is judged by its bytes, read
+### the same way, and so is every signed list.
 ###
 ### Purge config: /root/.cf-purge.cnf (root-only, mode x00), sourced:
 ###   _CF_API_TOKEN="..."     # API token: Zone:Read + Zone:Cache Purge
@@ -52,7 +55,8 @@
 ### named by absolute path under the webroot or relative to it. Freshness
 ### is judged on the local file's size and, where the origin's
 ### Last-Modified parses, on its not being older than the local file -- a
-### sidecar never changes size, so the size alone says nothing for it. The
+### sidecar never changes size, so the size alone says nothing for it. An
+### answer with no Content-Length is judged by its bytes. The
 ### verb takes its own lock: it never waits on, or cleans up after, a
 ### publish running beside it.
 ###
@@ -353,6 +357,18 @@ _cf_zone_id() {
   echo "${_resp}" | grep -o '"id":"[0-9a-f]\{32\}"' | head -1 | cut -d'"' -f4
 }
 
+# Does <url> serve exactly the bytes of <local file>? Read whole, for an
+# answer with no Content-Length (an origin that compresses it for
+# Cloudflare) and for the signed lists. A failed or empty read never
+# matches.
+_cf_served_same() {
+  local _url="$1" _file="$2" _want="" _got=""
+  [[ -s "${_file}" ]] || return 1
+  _want="$( { sha256sum < "${_file}"; } 2>/dev/null | cut -d' ' -f1)"
+  _got="$(curl -sS -f --max-time 120 -A iCab "${_url}" 2>/dev/null | sha256sum | cut -d' ' -f1)"
+  [[ "${_want}" =~ ^[0-9a-f]{64}$ ]] && [[ "${_got}" == "${_want}" ]]
+}
+
 # Does this host's ORIGIN already serve the tarballs published this run?
 # Probed through Cloudflare with a per-round cache-busting query -- a new
 # query string is a new cache key, so CF forwards to the origin -- and
@@ -367,22 +383,18 @@ _cf_origin_fresh() {
     _url="https://${_host}/dev/${_tree}/boa.tar.gz?getboa=${_RUN_STAMP}-${_round}"
     _cl="$(curl -sSI --max-time 30 -A iCab "${_url}" 2>/dev/null \
       | tr -d '\r' | grep -i '^content-length:' | awk '{print $2}' | head -1)"
-    if [[ -z "${_cl}" ]] || [[ "${_cl}" != "${!_var}" ]]; then
+    if [[ -z "${_cl}" ]]; then
+      _cf_served_same "${_url}" "${_DEV_DIR}/${_tree}/boa.tar.gz" || return 1
+    elif [[ "${_cl}" != "${!_var}" ]]; then
       return 1
     fi
   done
   # the signed lists published this run (an artifacts-only run has no
-  # tarball to wait for): a new list is often the old one's size, so its
-  # Last-Modified must not be older than the copy put in place here
+  # tarball to wait for): a new list is often the old one's size, so it
+  # is compared byte for byte with the copy put in place here
   for _tree in "${_PURGE_EXTRA[@]}"; do
     _url="https://${_host}/${_tree}?getboa=${_RUN_STAMP}-${_round}"
-    _var="$(curl -sSI --max-time 30 -A iCab "${_url}" 2>/dev/null | tr -d '\r')"
-    _cl="$(echo "${_var}" | grep -i '^content-length:' | awk '{print $2}' | head -1)"
-    [[ -n "${_cl}" ]] && [[ "${_cl}" == "$( { wc -c < "${_WEB_ROOT}/${_tree}"; } 2>/dev/null | tr -d ' ')" ]] || return 1
-    _cl="$(echo "${_var}" | grep -i '^last-modified:' | cut -d' ' -f2- | head -1)"
-    _cl="$(date -u -d "${_cl}" +%s 2>/dev/null)"
-    [[ "${_cl}" =~ ^[0-9]+$ ]] || return 1
-    [[ "${_cl}" -ge "$(stat -c %Y "${_WEB_ROOT}/${_tree}" 2>/dev/null || echo 0)" ]] || return 1
+    _cf_served_same "${_url}" "${_WEB_ROOT}/${_tree}" || return 1
   done
   return 0
 }
@@ -458,7 +470,8 @@ _cf_purge_published() {
 # the origin's Last-Modified parses (GNU date; an origin that pulled the
 # file without preserving times shows its pull time, which is later, so
 # "not older" holds for both kinds). A failed parse leaves the size alone
-# to decide, as it does for the tarballs.
+# to decide, as it does for the tarballs. An answer with no Content-Length
+# is compared byte for byte instead.
 _cf_paths_fresh() {
   local _host="$1"
   local _round="$2"
@@ -467,7 +480,11 @@ _cf_paths_fresh() {
     _url="https://${_host}/${_PURGE_PATHS[${_i}]}?getboa=${_RUN_STAMP}-${_round}"
     _hdr="$(curl -sSI --max-time 30 -A iCab "${_url}" 2>/dev/null | tr -d '\r')"
     _cl="$(echo "${_hdr}" | grep -i '^content-length:' | awk '{print $2}' | head -1)"
-    if [[ -z "${_cl}" ]] || [[ "${_cl}" != "${_PURGE_SIZES[${_i}]}" ]]; then
+    if [[ -z "${_cl}" ]]; then
+      _cf_served_same "${_url}" "${_WEB_ROOT}/${_PURGE_PATHS[${_i}]}" || return 1
+      continue
+    fi
+    if [[ "${_cl}" != "${_PURGE_SIZES[${_i}]}" ]]; then
       return 1
     fi
     _lm="$(echo "${_hdr}" | grep -i '^last-modified:' | cut -d' ' -f2- | head -1)"
