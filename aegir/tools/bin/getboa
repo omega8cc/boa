@@ -70,9 +70,13 @@
 ### with no newer signed manifest publishes nothing new for that tree and
 ### says so. A signed artifact list in /var/lib/boasign/incoming/artifacts
 ### goes out as dev/artifacts.manifest. The signatures are checked with the
-### key list this server holds (/root/.boa-sign/keys). A tree with no
-### incoming folder is published as before, from its branch head, until
-### its first signed publish: from then on its published manifest
+### key list this server holds (/root/.boa-sign/keys). A master that holds
+### no key list or no check (/root/.boa-sign/boasig.inc) takes them as a
+### server does on first sight: from the boa tree it serves, the set's own
+### tree first (versions/<tree>/boa), else from the 5.x-dev head of the
+### repo; never from an upload, which is what they are to check. A tree
+### with no incoming folder is published as before, from its branch head,
+### until its first signed publish: from then on its published manifest
 ### (versions/<tree>/boa.manifest) keeps it signed, and a run with no
 ### folder publishes nothing new for it. The
 ### uploads and the state stay under /var/lib: every barracuda and octopus
@@ -151,6 +155,87 @@ _sign_snap() {
   echo "${_s}/${_n}"
 }
 
+# Does the boa tree $1 hold, in the shape a server takes them, what this
+# master lacks: the signature check, the key list, or both?
+_sign_first_ok() {
+  if [[ ! -s "${_SIGN_LIB}" ]]; then
+    [[ -s "$1/aegir/tools/system/boasig.inc" ]] \
+      && [[ "$(head -n 1 "$1/aegir/tools/system/boasig.inc")" == "#!/bin/bash" ]] \
+      && tail -c 4096 "$1/aegir/tools/system/boasig.inc" | grep -q '^_bsig_keys_take()' || return 1
+  fi
+  if [[ ! -s "${_SIGN_KEYS}" ]]; then
+    [[ -s "$1/aegir/conf/var/boa-sign.keys" ]] \
+      && [[ "$(head -n 1 "$1/aegir/conf/var/boa-sign.keys")" == "BOA-SIGN-KEYS 1" ]] || return 1
+  fi
+  return 0
+}
+
+# The key list and the signature check this master lacks (a new master, or
+# one whose /root/.boa-sign was lost), taken the way a server takes them on
+# first sight: from the boa tree this master already serves, the set's own
+# tree first (versions/<tree>/boa), else from the 5.x-dev head of _GIT_URL.
+# Never from an uploaded set or the commit it names: those are what the list
+# is to check. Says what it took on stderr (stdout is _sign_check's answer).
+# 0 both in place, 1 not, with an OOPS line that names the way out.
+_sign_first_sight() {
+  local _kind="$1" _tree="$2" _t _src="" _from="" _lr="" _st="" _w="${_TMP_DIR}/first-sight"
+  local _way="copy aegir/conf/var/boa-sign.keys of a BOA tree you checked to ${_SIGN_KEYS} and its aegir/tools/system/boasig.inc to ${_SIGN_LIB}, both mode 600"
+  if [[ "${_SIGN_KEYS##*/}" != "keys" ]]; then
+    echo "OOPS: ${_kind} ${_tree} is signed, but ${_SIGN_KEYS} is missing here and is not a key list a check reads (its name must be keys)" >&2
+    return 1
+  fi
+  for _t in "${_tree}" dev lts pro; do
+    [[ -d "${_VER_DIR}/${_t}/boa" ]] && _sign_first_ok "${_VER_DIR}/${_t}/boa" || continue
+    _src="${_VER_DIR}/${_t}/boa"
+    _from="${_src}"
+    _lr="${_WEB_ROOT}"
+    _st="${_t}"
+    break
+  done
+  if [[ -z "${_src}" ]]; then
+    rm -rf "${_w}"
+    if mkdir -p "${_w}" \
+      && git clone --quiet --depth 1 --branch 5.x-dev "${_GIT_URL}" "${_w}/boa" 2> /dev/null \
+      && _sign_first_ok "${_w}/boa"; then
+      _src="${_w}/boa"
+      _from="the 5.x-dev head of ${_GIT_URL}"
+      _st=dev
+    fi
+  fi
+  if [[ -z "${_src}" ]]; then
+    rm -rf "${_w}"
+    echo "OOPS: ${_kind} ${_tree} is signed, but this master holds no key list or signature check, and neither ${_VER_DIR}/<tree>/boa nor the 5.x-dev head of ${_GIT_URL} holds them: ${_way}" >&2
+    return 1
+  fi
+  if [[ ! -s "${_SIGN_LIB}" ]]; then
+    if ! { mkdir -p "${_SIGN_LIB%/*}" && chmod 700 "${_SIGN_LIB%/*}" \
+      && cp -f "${_src}/aegir/tools/system/boasig.inc" "${_SIGN_LIB}.new.$$" \
+      && chmod 600 "${_SIGN_LIB}.new.$$" && mv -f "${_SIGN_LIB}.new.$$" "${_SIGN_LIB}"; }; then
+      rm -rf "${_SIGN_LIB}.new.$$" "${_w}"
+      echo "OOPS: ${_SIGN_LIB} could not be written" >&2
+      return 1
+    fi
+    echo "INFO: this master held no signature check: ${_SIGN_LIB} installed from ${_from}" >&2
+  fi
+  if [[ ! -s "${_SIGN_KEYS}" ]]; then
+    mkdir -p "${_SIGN_ST}" && chmod 700 "${_SIGN_ST}"
+    # shellcheck disable=SC1090
+    if ! ( _BSIG_DIR="${_SIGN_KEYS%/*}"
+      _BSIG_LOG="${_SIGN_ST}/check.log"
+      _BOA_SIGN_CHECK=REPORT
+      source "${_SIGN_LIB}" || exit 1
+      _bsig_keys_take "${_src}/aegir/conf/var/boa-sign.keys" "${_st}" "" "${_lr}" ) \
+      || [[ ! -s "${_SIGN_KEYS}" ]]; then
+      rm -rf "${_w}"
+      echo "OOPS: the key list in ${_from} was refused (${_SIGN_ST}/check.log says why): ${_way}" >&2
+      return 1
+    fi
+    echo "INFO: this master held no key list: ${_SIGN_KEYS} pinned on first sight from ${_from}" >&2
+  fi
+  rm -rf "${_w}"
+  return 0
+}
+
 # Check a signed manifest ($1, kind $2, tree $3) with the key list this
 # server holds, in a check folder of getboa's own, and print "<published>
 # <commit>" (commit "-" for the artifact list). 0 good and newer than the one
@@ -158,8 +243,7 @@ _sign_snap() {
 _sign_check() {
   local _m="$1" _kind="$2" _tree="$3" _out _pub _last
   if [[ ! -s "${_SIGN_LIB}" ]] || [[ ! -s "${_SIGN_KEYS}" ]]; then
-    echo "OOPS: ${_kind} ${_tree} is signed, but ${_SIGN_LIB} or ${_SIGN_KEYS} is missing here" >&2
-    return 1
+    _sign_first_sight "${_kind}" "${_tree}" || return 1
   fi
   mkdir -p "${_SIGN_ST}/check" && chmod 700 "${_SIGN_ST}" \
     && cp -f "${_SIGN_KEYS}" "${_SIGN_ST}/check/keys" || return 1
