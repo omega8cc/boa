@@ -527,9 +527,9 @@ _cf_purge_host() {
 
 # Purge every mirror host, each only once its origin serves the new bytes
 # (see the header). This automates the manual publish procedure: wait for
-# the mirrors' rsync (every ~5 minutes), only then purge. The 15-minute
-# bound covers three rsync cycles; hosts whose origin never freshens
-# within it fail the run loudly.
+# the mirrors' own pull from their cron (every few minutes), only then purge.
+# The 15-minute bound covers several pull cycles; hosts whose origin never
+# freshens within it fail the run loudly.
 _cf_purge_published() {
   local _pending=("${_CF_HOSTS_ARR[@]}")
   local _next=() _host=""

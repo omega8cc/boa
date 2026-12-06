@@ -3102,7 +3102,7 @@ _update_agents() {
   # pkgbuild beside it: the panel and backend package builder, run on the
   # master by the publisher's signing tool.
   if [ -e "/root/.cf-purge.cnf" ]; then
-    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f99 --guard /local/bin/getboa
+    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f98 --guard /local/bin/getboa
     _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f02 --guard /local/bin/pkgbuild
   fi
 
