@@ -31,7 +31,10 @@
 ### master over ssh (_BS_PUBLISH=NO leaves that to a getboa run there).
 ### A changed file the mirror does not serve yet is waited for, up to
 ### _BS_WAIT seconds, since the mirror pulls from the master on its own.
-### Once the list is published, every file that changed under a name signed
+### A run that stops before its signing keeps the hashes of the files it read
+### (~/.boasign/state/artifacts.pending): the next run reads again only what
+### changed since or was never read, and checks those hashes against the
+### master's bytes as it checks its own reads. Once the list is published, every file that changed under a name signed
 ### before is purged from the cache (getboa purge), or the edges would serve
 ### its old bytes against the new list until they expire. That runs only while
 ### the master's webroot holds the list just signed, also after a getboa run
@@ -457,6 +460,17 @@ _bs_parts_commit() {
   done
 }
 
+# Drop every path listed in $1 from the reads an earlier run kept: a hash
+# the master's bytes do not match is read again on the next run, or that run
+# would stop on it again.
+_bs_pending_drop() {
+  local _pend="${_BS_STATE}/artifacts.pending"
+  [[ -s "${_pend}" ]] || return 0
+  awk 'FILENAME == ARGV[1] { x[$0] = 1; next }
+    !(substr($0, length($1) + length($2) + length($3) + 4) in x)' "$1" "${_pend}" > "${_pend}.new" \
+    && mv -f "${_pend}.new" "${_pend}"
+}
+
 # The bytes read from _BS_FETCH must be the master's own: a mirror behind the
 # master with a file of the same size would otherwise have its old bytes signed
 # under the master's size and time, and kept at every later signing. $1 holds
@@ -478,7 +492,9 @@ _bs_master_bytes() {
   LC_ALL=C sort "${_got}" > "${_got}.s"
   LC_ALL=C sort "${_m}" > "${_m}.s"
   if ! cmp -s "${_got}.s" "${_m}.s"; then
-    LC_ALL=C comm -3 "${_got}.s" "${_m}.s" | awk '{ sub(/^\t/, ""); print "DIFFERS  " substr($0, 66) }' | LC_ALL=C sort -u
+    LC_ALL=C comm -3 "${_got}.s" "${_m}.s" | awk '{ sub(/^\t/, ""); print substr($0, 66) }' | LC_ALL=C sort -u > "${_got}.differs"
+    sed 's/^/DIFFERS  /' "${_got}.differs"
+    _bs_pending_drop "${_got}.differs"
     _die "artifacts: what ${_BS_FETCH} served is not the master's bytes (not caught up yet?); nothing signed"
   fi
 }
@@ -524,6 +540,7 @@ _bs_fetch_listed() {
 _bs_artifacts() {
   local _list="${_BS_WORK}/listing" _idx="${_BS_STATE}/artifacts.index" _new="${_BS_WORK}/index.new"
   local _out="${_BS_WORK}/out-artifacts" _act _sz _mt _h _p _f _rc _pub _chg=0 _whole=""
+  local _pend="${_BS_STATE}/artifacts.pending" _k _had=0
   [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}"
   _msg "artifacts: listing ${_BS_WEBROOT}/{dev,core,distro} on ${_BS_MASTER}"
   if [[ "${_BS_MASTER}" == local:* ]]; then
@@ -551,17 +568,29 @@ _bs_artifacts() {
   fi
   # KEEP: the size and time it had at the last signing, so its signed hash
   # stays (a file swapped under the same size and time then fails on every
-  # server, never passes); GET: new or changed, read and hashed here.
-  touch "${_idx}"
+  # server, never passes); HAVE: new or changed, read and hashed by a run
+  # that stopped before its signing, at the size and time listed now; GET:
+  # new or changed, read and hashed here.
+  touch "${_idx}" "${_pend}"
   awk '
     FILENAME == ARGV[1] { k = substr($0, length($1) + length($2) + length($3) + 4); o[k] = $1 " " $2 " " $3; next }
+    FILENAME == ARGV[2] {
+      if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || length($3) != 64 || $3 ~ /[^0-9a-f]/) next
+      k = substr($0, length($1) + length($2) + length($3) + 4); d[k] = $1 " " $2 " " $3; next
+    }
     {
       t = $2; sub(/\.[0-9]*$/, "", t)
       p = substr($0, length($1) + length($2) + 3)
       if (p in o) { split(o[p], a, " "); if (a[1] == $1 && a[2] == t) { print "KEEP", $1, t, a[3], p; next } }
-      print "GET", $1, t, ((p in o) ? "changed" : "new"), p
+      w = ((p in o) ? "changed" : "new")
+      if (p in d) { split(d[p], b, " "); if (b[1] == $1 && b[2] == t) { print "HAVE", $1, t, w ":" b[3], p; next } }
+      print "GET", $1, t, w, p
     }
-  ' "${_idx}" "${_list}.s" > "${_BS_WORK}/plan"
+  ' "${_idx}" "${_pend}" "${_list}.s" > "${_BS_WORK}/plan"
+  # the kept reads still listed as they were; this run adds its own as it goes
+  awk '$1 == "HAVE" { h = $4; sub(/^[a-z]*:/, "", h); print $2, $3, h, substr($0, length($1) + length($2) + length($3) + length($4) + 5) }' \
+    "${_BS_WORK}/plan" > "${_pend}.new" && mv -f "${_pend}.new" "${_pend}" \
+    || _die "artifacts: cannot write ${_pend}"
   : > "${_new}"
   : > "${_BS_WORK}/got"
   : > "${_BS_WORK}/changed"
@@ -572,20 +601,32 @@ _bs_artifacts() {
       echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_new}"
       continue
     fi
-    printf '%-8s %s\n' "$(echo "${_h}" | tr '[:lower:]' '[:upper:]')" "${_p}"
-    [[ "${_h}" == "changed" ]] && echo "${_p}" >> "${_BS_WORK}/changed"
-    rm -f "${_f}"
-    _bs_fetch_listed "${_p}" "${_sz}" "${_f}" \
-      || _die "artifacts: ${_BS_FETCH} did not serve ${_p} at the size the master lists within ${_BS_WAIT}s; nothing signed"
-    case "${_p}" in
-      dev/*/make_local.tar.gz|dev/*/backend.tar.gz)
-        _bs_parts_check "${_f}" "${_p}"
-        _rc=$?
-        [[ "${_rc}" == "1" ]] && _die "artifacts: ${_p} fails its part check (above); nothing signed"
-        [[ "${_rc}" == "2" ]] && _whole="${_whole} ${_p}"
-        ;;
-    esac
-    _h="$(_bsig_sha256 "${_f}")" || _die "artifacts: cannot hash ${_p}"
+    _k="${_h%%:*}"
+    printf '%-8s %s\n' "$(echo "${_k}" | tr '[:lower:]' '[:upper:]')" "${_p}"
+    [[ "${_k}" == "changed" ]] && echo "${_p}" >> "${_BS_WORK}/changed"
+    if [[ "${_act}" == "HAVE" ]]; then
+      _h="${_h#*:}"
+      _had=$(( _had + 1 ))
+    else
+      rm -f "${_f}"
+      _bs_fetch_listed "${_p}" "${_sz}" "${_f}" \
+        || _die "artifacts: ${_BS_FETCH} did not serve ${_p} at the size the master lists within ${_BS_WAIT}s; nothing signed"
+      case "${_p}" in
+        dev/*/make_local.tar.gz|dev/*/backend.tar.gz)
+          _bs_parts_check "${_f}" "${_p}"
+          _rc=$?
+          [[ "${_rc}" == "1" ]] && _die "artifacts: ${_p} fails its part check (above); nothing signed"
+          [[ "${_rc}" == "2" ]] && _whole="${_whole} ${_p}"
+          ;;
+      esac
+      _h="$(_bsig_sha256 "${_f}")" || _die "artifacts: cannot hash ${_p}"
+      # an archive the part check reads is never kept: its part records are
+      # written only while it is read
+      case "${_p}" in
+        dev/*/make_local.tar.gz|dev/*/backend.tar.gz) ;;
+        *) echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_pend}" ;;
+      esac
+    fi
     _chg=$(( _chg + 1 ))
     echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_new}"
     echo "${_h} ${_p}" >> "${_BS_WORK}/got"
@@ -596,6 +637,8 @@ _bs_artifacts() {
   LC_ALL=C comm -23 "${_BS_WORK}/old.p" "${_BS_WORK}/new.p" | sed 's/^/GONE     /'
   [[ -n "${_whole}" ]] && _alrt "signed as whole files, resting on the builder's word (no .boa-parts):${_whole}"
   _msg "artifacts: ${_chg} new or changed of $(wc -l < "${_new}" | tr -d ' ')"
+  [[ "${_had}" == "0" ]] \
+    || _msg "artifacts: ${_had} of them read by an earlier run that stopped before its signing, held to the master's bytes again"
   mkdir -p "${_out}"
   _pub="$(_bs_epoch artifacts all)"
   { _bs_header artifacts all "" "${_pub}"
@@ -605,6 +648,7 @@ _bs_artifacts() {
   _bs_sign "${_out}/artifacts.manifest"
   _bs_upload artifacts "${_out}"
   mv -f "${_new}" "${_idx}"
+  rm -f "${_pend}"
   echo "${_pub}" > "${_BS_STATE}/artifacts-all.published"
   _bs_parts_commit
 }
