@@ -46,6 +46,19 @@
       then each .dhp file and Pure-FTPd's dhparams file once no config
       or template on the server names it.
 
+    * APT keeps checking signatures when its daily strict update fails.
+      Before, any failure, a source that did not answer or answered 404
+      and a Release signed by an unknown key or by none included, turned
+      AllowInsecureRepositories and AllowUnauthenticated on in
+      /etc/apt/apt.conf.d/99ignorestrict for a day, and BOA's installs
+      then took packages from lists nothing had verified. Nothing turns
+      them on now and a pair left from before is removed; lists apt
+      stored without a verified signature are dropped on every run; a
+      source refused on its signature is named on the run's output, in
+      /var/log/boa/apt-trust.incident.log and in one mail. A missing
+      distro keyring is installed from the verified lists still in place,
+      or from the distro sources alone for that one install.
+
     * Web TLS offers every hybrid post-quantum key exchange first where
       nginx is built with OpenSSL 3.5 or later: a client that lists
       X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
