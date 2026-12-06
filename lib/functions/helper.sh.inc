@@ -1234,14 +1234,16 @@ _extract_archive() {
 # else is not covered. The check is the lib BOA.sh.txt keeps at /root/.boa-sign
 # (_BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default: check and log
 # only). 1: refused, the file removed. Kept in step with the barracuda.sh.cnf
-# and octopus.sh.cnf copies, which run as root only: run as another user (a
-# platform build's account phase), a file under dev/, core/ or distro/ is
-# checked against the copy root handed over (_boa_sign_hand), and what fails
-# is written to ${_BSIG_ACCT_REPORT} for root to log.
+# and octopus.sh.cnf copies, which run as root only: run as another user, only
+# a platform build's account phase checks (AegirSetupC sets
+# _BSIG_ACCT_REPORT there), a file under dev/, core/ or distro/ against what
+# root handed over for that phase alone (_boa_sign_hand), and what fails is
+# written to ${_BSIG_ACCT_REPORT} for root to log.
 _boa_sign_dl() {
   local _u="${1%\?*}" _b _p _k _t
   [ -s "$2" ] || return 0
   if [ "$(id -u)" != "0" ]; then
+    [ -n "${_BSIG_ACCT_REPORT:-}" ] || return 0
     [[ "${_u}" =~ ^https?://[^/]+/((dev|core|distro)/.+)$ ]] || return 0
     _p="${BASH_REMATCH[1]}"
     [ -s "/var/lib/boasign/account/boasig.inc" ] || return 0
@@ -1285,10 +1287,22 @@ _boa_sign_dl() {
 # this server accepts, with the check and its mode, goes where that user can
 # read it and not change it, /var/lib/boasign/account (boasig.inc's
 # _bsig_hand); after it, what the phase found is logged as root's own checks
-# are (_bsig_hand_back). $1 the account.
+# are (_bsig_hand_back). A hand-over serves that one phase: it goes when the
+# phase ends, and one an interrupted build left goes before the next build,
+# whatever else that build lacks. $1 the account.
+_boa_sign_unhand() {
+  if [ ! -L "/var/lib/boasign" ] && [ ! -L "/var/lib/boasign/account" ]; then
+    rm -f /var/lib/boasign/account/state /var/lib/boasign/account/artifacts.manifest \
+      /var/lib/boasign/account/boasig.inc
+  fi
+  return 0
+}
+
 _boa_sign_hand() {
-  [ -s "/root/.boa-sign/boasig.inc" ] && [ -n "${_USE_MIR}" ] && [ -n "${1}" ] || return 0
+  [ -n "${1}" ] || return 0
   rm -f "/opt/tmp/state/${1}/boasign.report"
+  _boa_sign_unhand
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -n "${_USE_MIR}" ] || return 0
   [ -L "/var/lib/boasign" ] && return 0
   [ -d "/var/lib/boasign" ] || mkdir -m 0755 /var/lib/boasign 2> /dev/null || return 0
   # shellcheck disable=SC1091
@@ -1299,11 +1313,15 @@ _boa_sign_hand() {
 }
 
 _boa_sign_hand_back() {
-  [ -s "/root/.boa-sign/boasig.inc" ] && [ -n "${1}" ] || return 0
-  # shellcheck disable=SC1091
-  ( source /root/.boa-sign/boasig.inc || exit 0
-    declare -F _bsig_hand_back > /dev/null || exit 0
-    _bsig_hand_back /var/lib/boasign/account "/opt/tmp/state/${1}/boasign.report" "${1}" ) > /dev/null 2>&1
+  [ -n "${1}" ] || return 0
+  if [ -s "/root/.boa-sign/boasig.inc" ]; then
+    # shellcheck disable=SC1091
+    ( source /root/.boa-sign/boasig.inc || exit 0
+      declare -F _bsig_hand_back > /dev/null || exit 0
+      _bsig_hand_back /var/lib/boasign/account "/opt/tmp/state/${1}/boasign.report" "${1}" ) > /dev/null 2>&1
+  fi
+  rm -f "/opt/tmp/state/${1}/boasign.report"
+  _boa_sign_unhand
   return 0
 }
 

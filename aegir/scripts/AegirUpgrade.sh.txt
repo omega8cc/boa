@@ -45,6 +45,9 @@ _bldPth="/opt/tmp/boa"
 # and owns this dir to aegir before the su.
 _stateDir="/opt/tmp/state/aegir"
 mkdir -p "${_stateDir}" 2> /dev/null
+# The downloads this upgrade finds not the signed copy, for root to log
+# after it (_boa_sign_dl, _boa_sign_hand_back)
+export _BSIG_ACCT_REPORT="${_stateDir}/boasign.report"
 _filIncB="barracuda.sh.cnf"
 _hndIncB="${_filIncB}.AegirUpgrade"
 _libFnc="${_bldPth}/lib/functions"

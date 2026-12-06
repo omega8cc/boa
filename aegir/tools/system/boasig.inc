@@ -402,18 +402,40 @@ _bsig_notice() {
   return 0
 }
 
+# Where the marks of failing files are kept: those of root's own checks, or,
+# for what a platform build's account phase found, the account's ($1) apart.
+#   _bsig_miss_dir [account]
+_bsig_miss_dir() {
+  local _a
+  if [[ -z "${1:-}" ]]; then
+    printf '%s' "${_BSIG_DIR}/state/miss"
+    return 0
+  fi
+  _a="$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"
+  [[ "${_a}" == .* ]] && _a="_${_a}"
+  printf '%s' "${_BSIG_DIR}/state/miss/account/${_a}"
+}
+
+# A file's mark, by what it was checked against.
+#   _bsig_miss_key <tree|artifacts> <tree|all> <path in manifest>
+_bsig_miss_key() {
+  printf '%s' "$1-$2-$3" | tr -c 'A-Za-z0-9._-' '_'
+}
+
 # What a check of one file found ($4, a _bsig_check status), told: a match
 # clears the file's mark; a failure is logged and marked, and one that lasts
 # past _BSIG_LAG_MIN goes to the incident log and the operator. $5 YES when
-# the file is refused; $6, if given, says where it was checked. 0 use the
-# file, 1 refuse it.
-#   _bsig_tell <tree|artifacts> <tree|all> <path in manifest> <status> <YES|NO> [where]
+# the file is refused; $6, if given, says where it was checked; $7, if given,
+# is the account whose platform build checked it, whose marks and notices
+# are its own, never root's. 0 use the file, 1 refuse it.
+#   _bsig_tell <tree|artifacts> <tree|all> <path in manifest> <status> <YES|NO> [where] [account]
 _bsig_tell() {
   local _kind="$1" _tree="$2" _rel="$3" _rc="$4" _ref="${5:-NO}" _at=""
-  local _what="" _mk _key _cls
+  local _what="" _mk _md _cls _nk="$1-$2"
   [[ -n "${6:-}" ]] && _at=" (${6})"
-  _key="$(printf '%s' "${_kind}-${_tree}-${_rel}" | tr -c 'A-Za-z0-9._-' '_')"
-  _mk="${_BSIG_DIR}/state/miss/${_key}"
+  _md="$(_bsig_miss_dir "${7:-}")"
+  [[ -n "${7:-}" ]] && _nk="account-${_md##*/}-${_nk}"
+  _mk="${_md}/$(_bsig_miss_key "${_kind}" "${_tree}" "${_rel}")"
   case "${_rc}" in
     0) rm -f "${_mk}" "${_mk}.told" 2>/dev/null; return 0 ;;
     4) return 0 ;;
@@ -424,7 +446,7 @@ _bsig_tell() {
   # a missing list counts once it is refused: before the ratchet every server
   # has none, and says so in its log only
   if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]] || [[ "${_ref}" == "YES" ]]; then
-    mkdir -p "${_BSIG_DIR}/state/miss" 2>/dev/null
+    mkdir -p "${_md}" 2>/dev/null
     [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
     if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]]; then
       if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
@@ -432,8 +454,8 @@ _bsig_tell() {
           >> "${_BSIG_INCIDENT}"
         touch "${_mk}.told" 2>/dev/null
       fi
-      _bsig_notice "${_kind}-${_tree}-${_cls}" "${_ref}" \
-        "${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes"
+      _bsig_notice "${_nk}-${_cls}" "${_ref}" \
+        "${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes${_at}"
     fi
   fi
   if [[ "${_ref}" == "YES" ]]; then
@@ -549,13 +571,21 @@ _bsig_held() {
 # After the account phase: its report (_bsig_held), in a folder its user
 # owns, read without following a link or waiting on a pipe, 64 KiB at most;
 # only lines of the report's own form are taken, each told as root's own
-# check would tell it, marked with the account's name ($3). The report goes.
+# check would tell it, named with the account ($3), whose marks and notices
+# are its own. A mark of the account's for a file this build did not find
+# failing goes: a short mirror lag one build saw never reads as a lasting one
+# on a later build. With nothing handed over, or NO, no line is taken. The
+# report goes.
 #   _bsig_hand_back <dir> <report> <account>
 _bsig_hand_back() {
-  local _h="$1" _rep="$2" _who="$3" _m _e _st _l _w _cls _rel _rc _ref
-  [[ -e "${_rep}" ]] || [[ -L "${_rep}" ]] || return 0
+  local _h="$1" _rep="$2" _who="$3" _m="" _e="" _st="" _l _w _cls _rel _rc _ref _md _f _keep="|" _src
+  [[ -n "${_who}" ]] || return 0
+  _md="$(_bsig_miss_dir "${_who}")"
   read -r _m _e _st 2>/dev/null < "${_h}/state"
   _BSIG_ST="${_st:-none}"
+  [[ -e "${_rep}" ]] || [[ -L "${_rep}" ]] || _rep=""
+  _src="${_rep}"
+  [[ -n "${_m}" ]] && [[ "${_m}" != "NO" ]] || _src=""
   while IFS= read -r _l; do
     [[ "${_l}" =~ ^(report|REFUSED)\ (differs|unlisted|nolist)\ ((dev|core|distro)/[A-Za-z0-9._+/-]+)$ ]] || continue
     _w="${BASH_REMATCH[1]}"
@@ -570,10 +600,18 @@ _bsig_hand_back() {
     # refused only where root's own hand-over said so, whatever a line says
     _ref=NO
     [[ "${_w}" == "REFUSED" ]] && [[ "${_e}" == "YES" ]] && _ref=YES
-    _bsig_tell artifacts all "${_rel}" "${_rc}" "${_ref}" "account phase of ${_who}"
-  done < <(perl -e 'use Fcntl; sysopen(my $f, $ARGV[0], O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 0; -f $f or exit 0; sysread($f, my $b, 65536); print $b' "${_rep}" 2>/dev/null \
+    _keep="${_keep}$(_bsig_miss_key artifacts all "${_rel}")|"
+    _bsig_tell artifacts all "${_rel}" "${_rc}" "${_ref}" "account phase of ${_who}" "${_who}"
+  done < <(perl -e 'use Fcntl; sysopen(my $f, $ARGV[0], O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 0; -f $f or exit 0; sysread($f, my $b, 65536); print $b' "${_src}" 2>/dev/null \
     | LC_ALL=C sort -u | head -n 200)
-  rm -f "${_rep}"
+  [[ -n "${_rep}" ]] && rm -f "${_rep}"
+  if [[ -d "${_md}" ]] && [[ ! -L "${_md}" ]]; then
+    for _f in "${_md}"/*; do
+      [[ -f "${_f}" ]] || continue
+      _l="${_f##*/}"
+      [[ "${_keep}" == *"|${_l%.told}|"* ]] || rm -f "${_f}"
+    done
+  fi
   return 0
 }
 

@@ -7649,6 +7649,7 @@ _satellite_run_child_b() {
     chown root:${_USRG} /data/u &> /dev/null
     chmod 0771 /data/u &> /dev/null
     _satellite_init_own_login
+    _boa_sign_hand "${_USER}"
     if [ "${_SAT_RDB_BORN}" = "YES" ]; then
       su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupB} ${_USER} own-login"
     else
@@ -7656,6 +7657,7 @@ _satellite_run_child_b() {
       su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupB} ${_USER}"
     fi
     wait
+    _boa_sign_hand_back "${_USER}"
     if [ "${_SAT_RDB_BORN}" = "YES" ]; then
       _satellite_init_own_login_end
     else
@@ -7800,8 +7802,10 @@ _satellite_run_child_b() {
       fi
       chown root:${_USRG} /data/u &> /dev/null
       chmod 0771 /data/u &> /dev/null
+      _boa_sign_hand "${_USER}"
       su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupB} ${_USER}"
       wait
+      _boa_sign_hand_back "${_USER}"
       _T_N=$(
         _acct_in_real_dir "${_ROOT}/tools/drush" \
           _satellite_reown_own_here "${_USER}:${_ACCG:-users}"

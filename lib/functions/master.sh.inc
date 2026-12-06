@@ -1889,8 +1889,10 @@ _aegir_master_upgrade() {
     ### (global-main.inc): deploy it before the Master's own migrate, so the
     ### first upgrade that brings it holds the Master too. Deployed again below.
     _global_inc_conf_update
+    _boa_sign_hand aegir
     su -s /bin/bash - aegir -c "/bin/bash ${AegirUpgrade} aegir"
     wait
+    _boa_sign_hand_back aegir
     ###
 
     if [ -e "/opt/tmp/state/aegir/status-AegirUpgrade-FAIL" ] \
