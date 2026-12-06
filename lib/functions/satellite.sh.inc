@@ -13249,6 +13249,49 @@ _satellite_child_b_redis_enable_finalize() {
 }
 
 #
+# The account's sites served by PHP-FPM below 7.2, "<site> <N.N>" a line:
+# that PHP cannot open TLS to a server that allows only TLS 1.2 and later, so
+# their settings.php leaves the link plain. The version is the one nginx
+# gives the site, as the ltd worker judges it: its own include, else the last
+# platform rule holding its root, else the account's default include. The
+# root is the vhost's, or the alias's for a disabled site, whose vhost has
+# none of its own. The control panel has a pool of its own.
+_satellite_db_tls_old_php() {
+  local _inc="${_ROOT}/config/server_master/nginx/post.d"
+  local _vh="${_ROOT}/config/server_master/nginx/vhost.d"
+  local _al="${_ROOT}/.drush"
+  local _sed='s/.*user_socket "[^"]*\.\([0-9][0-9]\)".*/\1/p'
+  local _dv _rules _f _s _r _v _rr _rv
+  _dv=$(_acct_read_in "${_inc}" fpm_include_default.inc | sed -n "${_sed}" | head -n 1)
+  [ -n "${_dv}" ] || _dv="${_PHP_FPM_VERSION//[^0-9]/}"
+  _rules=$(_acct_read_in "${_inc}" fpm_include_platform.inc \
+    | sed -n 's/^# rule \(\/[A-Za-z0-9._\/-]*\) \([5-9][0-9]\)$/\1 \2/p' | head -n 1500)
+  while IFS= read -r _f; do
+    _s="${_f#./}"
+    [[ "${_s}" =~ ^[a-z0-9.-]+$ ]] && [ "${_s}" != "${_DOMAIN}" ] || continue
+    _v=$(_acct_read_in "${_inc}" "fpm_include_site_${_s}.inc" | sed -n "${_sed}" | head -n 1)
+    if [ -z "${_v}" ] && [ -n "${_rules}" ]; then
+      _r=$(_acct_read_in "${_vh}" "${_s}" \
+        | sed -n 's/^[[:space:]]*root[[:space:]]\{1,\}\([^;[:space:]]\{1,\}\);.*/\1/p' | head -n 1)
+      if [ -z "${_r}" ] || [ "${_r}" = "/var/www/nginx-default" ]; then
+        _r=$(_acct_read_in "${_al}" "${_s}.alias.drushrc.php" \
+          | sed -n "s/.*'root' => '\([^']*\)'.*/\1/p" | head -n 1)
+      fi
+      while read -r _rr _rv; do
+        [ -n "${_r}" ] && [ -n "${_rr}" ] || continue
+        if [ "${_r}" = "${_rr}" ] || [[ "${_r}" == "${_rr}/"* ]]; then
+          _v="${_rv}"
+        fi
+      done <<< "${_rules}"
+    fi
+    [ -n "${_v}" ] || _v="${_dv}"
+    if [[ "${_v}" =~ ^[5-9][0-9]$ ]] && [ "${_v}" -lt 72 ]; then
+      printf '%s %s.%s\n' "${_s}" "${_v:0:1}" "${_v:1}"
+    fi
+  done < <(_acct_in_real_dir "${_vh}" find . -maxdepth 1 -type f 2> /dev/null | sort | head -n 5000)
+}
+
+#
 # _THIS_DB_TLS=YES: the account's links to its remote database server run
 # over TLS with the server's certificate checked. provision reads the two
 # files this writes (provision_db_tls_ca()); both are public, root's and 0644
@@ -13262,13 +13305,15 @@ _satellite_child_b_redis_enable_finalize() {
 # box, takes both files away; a settings.php that still names the CA reads it
 # only while it is there. A change queues a Verify of every enabled site, so
 # their settings.php follow, and the queueing is tried again on each pass
-# until the frontend takes it.
+# until the frontend takes it. A disabled site takes no Verify; its Enable
+# writes its settings.php again when it names another CA. While armed, each
+# pass names the sites whose PHP leaves them on the plain link.
 _satellite_db_tls() {
   local _hf="/data/conf/${_USER}_db_tls_host.txt"
   local _cf="/data/conf/${_USER}_db_tls_ca.pem"
   local _src="/root/.${_USER}.db-tls-ca.pem"
   local _pend="/etc/boa/control/${_USER}.db-tls-verify.pending"
-  local _before _after _out _n _mode=keep
+  local _before _after _out _n _old _mode=keep
   local _hmDrush="${_DRUSHCMD:-drush8}"
   _before="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
   if [ "${_THIS_DB_TLS}" = "YES" ] && _satellite_db_head_remote; then
@@ -13306,6 +13351,15 @@ _satellite_db_tls() {
     rm -f "${_cf}" "${_hf}"
   fi
   _after="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
+  if [ -s "${_hf}" ]; then
+    _old=$(_satellite_db_tls_old_php)
+    if [ -n "${_old}" ]; then
+      _n=$(printf '%s\n' "${_old}" | wc -l)
+      _old=$(printf '%s\n' "${_old}" | head -n 20 | sed 's/^\([^ ]*\) \(.*\)$/\1 (\2)/' | paste -sd ' ' -)
+      [ "${_n}" -gt 20 ] && _old="${_old} and $(( _n - 20 )) more"
+      _msg "INFO: ${_USER}: ${_n} site(s) stay on a plain link to ${_THIS_DB_HOST}, their PHP is below 7.2: ${_old}"
+    fi
+  fi
   if [ "${_before}" != "${_after}" ]; then
     if [ -s "${_hf}" ]; then
       _msg "INFO: ${_USER}: links to ${_THIS_DB_HOST} now run over TLS with its certificate checked"
