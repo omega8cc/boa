@@ -405,7 +405,11 @@ _bs_parts_check() {
       _bs_checkout "${_clone}" "${_cmt}" "${_co}" || { echo "STOP ${_key}: part ${_fold}: checkout failed"; _bad=1; continue; }
       _want="${_x}/want"
       _bsig_tree_entries "${_co}" > "${_want}"
-      echo "MOVED ${_key}: part ${_fold} now ${_cmt:0:12} (${_br}), was ${_pcmt:0:12}"
+      if [[ -n "${_pcmt}" ]]; then
+        echo "MOVED ${_key}: part ${_fold} now ${_cmt:0:12} (${_br}), was ${_pcmt:0:12}"
+      else
+        echo "MOVED ${_key}: part ${_fold} now ${_cmt:0:12} (${_br}), first check of this part"
+      fi
     fi
     _o="$(diff "${_want}" "${_x}/have" | grep -E '^[<>] ' | cut -c 3- | awk '{ print substr($0, 68) }' | sort -u | head -n 10)"
     if [[ -n "${_o}" ]]; then
