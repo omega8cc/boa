@@ -2454,10 +2454,15 @@ _satellite_cnf() {
         else
           echo "${_seedLine}" >> ${_octCnf}
         fi
-        # this run reads the switch from the variable, not from the file
-        if [ "${_seedKey}" = "_INSTANCE_GROUP" ]; then
-          _INSTANCE_GROUP=$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')
-        fi
+        # this run reads these from the variables, not from the file: the
+        # switch, and the database server the install builds the account
+        # on, or the INIT built it on this box and its first upgrade then
+        # synced the account to the seeded server
+        case "${_seedKey}" in
+          _INSTANCE_GROUP|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+            printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')"
+            ;;
+        esac
       done <<< "${_octSeed}"
     fi
   else
