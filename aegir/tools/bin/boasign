@@ -31,6 +31,9 @@
 ### master over ssh (_BS_PUBLISH=NO leaves that to a getboa run there).
 ### A changed file the mirror does not serve yet is waited for, up to
 ### _BS_WAIT seconds, since the mirror pulls from the master on its own.
+### Once the list is published, every file that changed under a name signed
+### before is purged from the cache (getboa purge), or the edges would serve
+### its old bytes against the new list until they expire.
 ###
 ### backend and make_local build that archive on the master first (pkgbuild
 ### there, its options passed on: --branch, --keep, --put), place it into
@@ -558,6 +561,7 @@ _bs_artifacts() {
   ' "${_idx}" "${_list}.s" > "${_BS_WORK}/plan"
   : > "${_new}"
   : > "${_BS_WORK}/got"
+  : > "${_BS_WORK}/changed"
   mkdir -p "${_BS_WORK}/dl"
   _f="${_BS_WORK}/dl/f"
   while read -r _act _sz _mt _h _p; do
@@ -566,6 +570,7 @@ _bs_artifacts() {
       continue
     fi
     printf '%-8s %s\n' "$(echo "${_h}" | tr '[:lower:]' '[:upper:]')" "${_p}"
+    [[ "${_h}" == "changed" ]] && echo "${_p}" >> "${_BS_WORK}/changed"
     rm -f "${_f}"
     _bs_fetch_listed "${_p}" "${_sz}" "${_f}" \
       || _die "artifacts: ${_BS_FETCH} did not serve ${_p} at the size the master lists within ${_BS_WAIT}s; nothing signed"
@@ -621,9 +626,32 @@ _bs_publish() {
 _bs_purge() {
   [[ "$#" -gt 0 ]] || return 0
   [[ "${_BS_PUBLISH}" == "YES" ]] || return 0
-  [[ "${_BS_MASTER}" == local:* ]] && return 0
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    _msg "purge: no getboa for a local master, not sent: $*"
+    return 0
+  fi
   _msg "purge: $*"
   ssh "${_BS_MASTER}" "${_BS_GETBOA} purge $*" || _die "getboa purge failed on ${_BS_MASTER}"
+}
+
+# After the artifact list is published: purge the artifacts that changed
+# under a name signed before, with the paths given. An edge keeps the old
+# bytes of such a file for its whole max-age while the new list names the
+# new ones, so every server refuses it until then; a new name has no old
+# bytes cached. getboa purges plain names only: any other is named here.
+_bs_purge_changed() {
+  local _p _odd="" _ok=()
+  while IFS= read -r _p; do
+    [[ -n "${_p}" ]] || continue
+    if [[ "${_p}" =~ ^[A-Za-z0-9][A-Za-z0-9._+/-]*$ ]] && [[ "${_p}" != *..* ]] && [[ "${_p}" != *//* ]]; then
+      _ok+=("${_p}")
+    else
+      _odd="${_odd} $(printf '%q' "${_p}")"
+    fi
+  done < <( { cat "${_BS_WORK}/changed" 2>/dev/null; [[ "$#" -gt 0 ]] && printf '%s\n' "$@"; } | LC_ALL=C sort -u )
+  [[ -n "${_odd}" ]] && _alrt "not purged, getboa purges plain names only (edges serve the old bytes until they expire):${_odd}"
+  [[ "${#_ok[@]}" -gt 0 ]] && _bs_purge "${_ok[@]}"
+  return 0
 }
 
 # Wait up to _BS_WAIT seconds until _BS_FETCH serves the file $1 with the
@@ -669,7 +697,7 @@ _bs_pkg() {
   [[ "${#_paths[@]}" -gt 0 ]] || _die "pkgbuild placed nothing; nothing signed"
   _bs_artifacts
   _bs_publish artifacts
-  _bs_purge "${_paths[@]}"
+  _bs_purge_changed "${_paths[@]}"
 }
 
 _bs_howto() {
@@ -727,6 +755,7 @@ _bs_main() {
       _bs_tree "$1" "$2"
       _bs_artifacts
       _bs_publish "$1"
+      _bs_purge_changed
       ;;
     all)
       _bs_init
@@ -735,11 +764,13 @@ _bs_main() {
       done
       _bs_artifacts
       _bs_publish all
+      _bs_purge_changed
       ;;
     artifacts)
       _bs_init
       _bs_artifacts
       _bs_publish artifacts
+      _bs_purge_changed
       ;;
     backend|make_local)
       _bs_init
