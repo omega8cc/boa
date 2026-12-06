@@ -1592,6 +1592,34 @@ _get_dev_ext() {
 }
 
 #
+# The backend a phase installs, fetched, checked and unpacked before the
+# phase moves the working one aside (AegirUpgrade, AegirSetupB): a download
+# that fails, or that the signed list refuses, then stops the phase with the
+# working backend in place. $1 is the phase user's home, which only that
+# user can write; the stage is a folder of its own there, outside .drush,
+# so no Drush run meanwhile finds its command files. 0 with _BE_STAGE
+# naming the stage when it holds a backend; 1 with the stage gone.
+_backend_stage() {
+  local _s
+  _BE_STAGE=""
+  [ -n "${1}" ] && [ -d "${1}" ] || return 1
+  # a stage a stopped phase left; a live phase's is never this old
+  find "${1}" -mindepth 1 -maxdepth 1 -name ".backend.new.*" -mmin +60 \
+    -exec rm -rf -- {} + &> /dev/null
+  _s="${1}/.backend.new.$$"
+  rm -rf -- "${_s}"
+  mkdir -m 0700 -- "${_s}" || return 1
+  if ( cd -- "${_s}" && _get_dev_ext "backend.tar.gz" ) \
+    && [ -e "${_s}/backend/sys/provision/provision.inc" ] \
+    && [ -d "${_s}/backend/xts" ] && [ -d "${_s}/backend/usr" ]; then
+    _BE_STAGE="${_s}"
+    return 0
+  fi
+  rm -rf -- "${_s}"
+  return 1
+}
+
+#
 # Download and extract from dev/static.
 _get_dev_stc() {
   if [ ! -z "${1}" ]; then

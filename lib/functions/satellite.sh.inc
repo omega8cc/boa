@@ -11987,6 +11987,25 @@ _satellite_child_b_install_drush() {
   cd "${_ROOT}/tools/drush/" || return 1
 }
 
+# The new backend, fetched and checked before the Drush step and the
+# extension cleanup touch the working one: a download that fails, or that the
+# signed list refuses, stops the phase here with the account's backend as it
+# was.
+_satellite_child_b_backend_fetch() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _satellite_child_b_backend_fetch"
+    _debug_proc
+  fi
+  [ "${_DL_MODE}" = "BATCH" ] || return 0
+  if ! _backend_stage "${_ROOT}"; then
+    _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
+    _msg "${_STATUS} B: FATAL ERROR: The account keeps the backend it has"
+    _msg "${_STATUS} B: FATAL ERROR: Aborting AegirSetupB installer NOW!"
+    touch "/opt/tmp/state/${_USER}/status-AegirSetupB-FAIL"
+    exit 1
+  fi
+}
+
 _satellite_child_b_drush_xts_cleanup() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_drush_xts_cleanup"
@@ -12042,9 +12061,23 @@ _satellite_child_b_drush_xts_install() {
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "${_STATUS} B: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
     fi
+    # the stage _satellite_child_b_backend_fetch made, or a new one should it
+    # be gone: nothing is removed before a checked backend is at hand
+    if [ -z "${_BE_STAGE}" ] \
+      || [ ! -e "${_BE_STAGE}/backend/sys/provision/provision.inc" ]; then
+      if ! _backend_stage "${_ROOT}"; then
+        _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
+        _msg "${_STATUS} B: FATAL ERROR: Aborting AegirSetupB installer NOW!"
+        touch "/opt/tmp/state/${_USER}/status-AegirSetupB-FAIL"
+        exit 1
+      fi
+    fi
     rm -rf ${_ROOT}/.drush/{sys,xts,usr}
     rm -rf ${_ROOT}/.drush/{provision,drush_make}
-    _get_dev_ext "backend.tar.gz"
+    rm -rf ${_ROOT}/.drush/backend
+    mv -f "${_BE_STAGE}/backend" ${_ROOT}/.drush/backend
+    rm -rf -- "${_BE_STAGE}"
+    _BE_STAGE=""
     mv -f ${_ROOT}/.drush/backend/sys ${_ROOT}/.drush/
     mv -f ${_ROOT}/.drush/backend/xts ${_ROOT}/.drush/
     mv -f ${_ROOT}/.drush/backend/usr ${_ROOT}/.drush/

@@ -247,6 +247,7 @@ fi
 ### Run all child B procedures
 ###
 _satellite_child_b_prepare_dirs_permissions
+_satellite_child_b_backend_fetch
 _satellite_child_b_install_drush
 _satellite_child_b_drush_xts_cleanup
 _satellite_child_b_drush_xts_install

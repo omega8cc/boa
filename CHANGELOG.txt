@@ -336,8 +336,7 @@
       fix), and an old link with a slash after a file, such as
       /index.php/de/, redirects again instead of failing with an empty 500
       under the open_basedir limit BOA's PHP runs with (2.2.40). After the
-      next Octopus upgrade the Upgrade Grav task brings an existing site to
-      it.
+      next Octopus upgrade the Upgrade Grav task brings an existing site to it.
 
     * The Drupal 11.5 platform, built where a platform list names DE5, is
       11.5.0-rc1, which carries the core security fixes of 18 and 25
@@ -354,6 +353,13 @@
       2 or later; the terms of the branches are unchanged.
 
 @=> Important Fixes
+
+    * A control panel or account upgrade no longer leaves the panel or
+      the account without its Drush extensions when the backend package
+      cannot be had: the package is now fetched, checked against the
+      signed list and unpacked before the working extensions are moved
+      aside, and a download that fails, or that the signed list refuses
+      where refusal is on, stops the upgrade with the extensions as they were.
 
     * A control panel move that met a load peak no longer leaves the
       panel's alias on the new root, where no copy of the panel is, which
