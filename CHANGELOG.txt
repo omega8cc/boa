@@ -276,6 +276,12 @@
       fingerprint BOA pins, and then that key alone. Report mode, the
       default, still only logs.
 
+    * perftest no longer downloads an ioping binary from a third-party
+      site (over plain HTTP when its HTTPS failed) and runs it: ioping
+      comes from the distribution's package alone, which Daedalus and
+      Excalibur both carry, and when apt cannot install it perftest says
+      so in one line and skips the ioping checks.
+
 @=> Improvements
 
     * The control panel and backend packages (make_local.tar.gz,
