@@ -23,6 +23,14 @@
 
 @=> Security
 
+    * An account's known hosts take the ed25519 and RSA host keys of
+      Bitbucket, git.drupal.org, GitHub and GitLab, and Codebase's RSA
+      key, only when each key's fingerprint is the one the service
+      publishes; a key that differs is refused and named in the pass
+      output. Existing accounts get them once, on their next Octopus
+      pass, and no line already there is changed. The blind RSA-only scan
+      of nine names is gone, with the four of them that answer no SSH.
+
     * The self-signed certificates BOA makes, the default one nginx
       serves where no site name matches and Pure-FTPd's, are ECDSA P-384
       for 825 days with the host name in subjectAltName and serverAuth,
