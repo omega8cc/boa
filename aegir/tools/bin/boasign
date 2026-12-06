@@ -61,6 +61,7 @@
 ###   _BS_CLONES=~/projects                  where the panel and backend
 ###                                          clones live (<repo>-private, or
 ###                                          <repo>), or _BS_CLONE_<repo>=dir
+###                                          (a - in <repo> written as _)
 ###   _BS_MASTER=                            ssh destination of the master
 ###   _BS_WEBROOT=/var/www/static            its webroot
 ###   _BS_FETCH=https://files.aegir.cc       where changed artifacts are read
@@ -323,12 +324,15 @@ _bs_tree() {
   echo "${_pub}" > "${_BS_STATE}/tree-${_tree}.published"
 }
 
-# The local clone of a part's repo, by its URL's last path element.
+# The local clone of a part's repo, by its URL's last path element. The
+# setting's name writes each sign a shell name cannot hold (a hyphen) as _:
+# bash 4 and later refuse such a name in an indirect read, which failed the
+# whole lookup, the clones beside it included.
 _bs_clone_of() {
   local _url="$1" _n _v _d
   _n="${_url##*/}"
   _n="${_n%.git}"
-  _v="_BS_CLONE_${_n}"
+  _v="_BS_CLONE_${_n//[!A-Za-z0-9_]/_}"
   for _d in "${!_v:-}" "${_BS_CLONES}/${_n}-private" "${_BS_CLONES}/${_n}"; do
     [[ -n "${_d}" ]] && [[ -e "${_d}/.git" ]] && { echo "${_d}"; return 0; }
   done
