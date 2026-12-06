@@ -62,16 +62,19 @@
 ###
 ### Signed publishing. Once boasign, the signing tool on the publisher's
 ### own machine, has uploaded a signed tree manifest into
-### /var/opt/boasign/incoming/<tree>, that tree is published only from the
+### /var/lib/boasign/incoming/<tree>, that tree is published only from the
 ### commit the newest signed manifest names, never the branch head: the
 ### clone is checked against the manifest before anything is published, the
 ### same clone also becomes versions/<tree>/boa (the job of the master's
 ### get-boa-<tree> until then), and the manifest goes out beside it. A run
 ### with no newer signed manifest publishes nothing new for that tree and
-### says so. A signed artifact list in /var/opt/boasign/incoming/artifacts
+### says so. A signed artifact list in /var/lib/boasign/incoming/artifacts
 ### goes out as dev/artifacts.manifest. The signatures are checked with the
 ### key list this server holds (/root/.boa-sign/keys). A tree with no
-### incoming folder is published as before, from its branch head.
+### incoming folder is published as before, from its branch head. The
+### uploads and the state stay under /var/lib: every barracuda and octopus
+### pass empties /var/opt, which would drop both. boasign reads _SIGN_IN
+### from this file to learn where to upload.
 ###
 ### Usage: getboa {dev|lts|pro|all|artifacts}
 ###        getboa purge <file> [<file> ...]
@@ -95,8 +98,8 @@ _CF_CNF="/root/.cf-purge.cnf"
 _CF_API="https://api.cloudflare.com/client/v4"
 _CF_MIRROR_HOSTS_DEFAULT="files.boa.io files.o8.io files.host8.biz files.aegir.biz files.aoboshi.com"
 # Signed publishing (see the header)
-_SIGN_IN="/var/opt/boasign/incoming"
-_SIGN_ST="/var/opt/boasign/state"
+_SIGN_IN="/var/lib/boasign/incoming"
+_SIGN_ST="/var/lib/boasign/state"
 _SIGN_LIB="/root/.boa-sign/boasig.inc"
 _SIGN_KEYS="/root/.boa-sign/keys"
 _VER_DIR="${_WEB_ROOT}/versions"

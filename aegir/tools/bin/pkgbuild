@@ -19,9 +19,10 @@
 ###                https URL, holding one top folder (a new contrib release)
 ###
 ### Each tree's file is replaced in one rename; the copy it replaces is kept
-### in /var/opt/pkgbuild/prev (the last ten), and "restore" puts the newest
-### back. Every placed file is printed as "BUILT <sha256> <path>", the line
-### boasign reads to wait for the mirror before it signs.
+### in /var/lib/pkgbuild/prev (the last ten), and "restore" puts the newest
+### back. Never under /var/opt: every barracuda and octopus pass empties it.
+### Every placed file is printed as "BUILT <sha256> <path>", the line boasign
+### reads to wait for the mirror before it signs.
 ###
 ### Usage: pkgbuild {backend|make_local} [--branch <dev|lts|pro>]
 ###          [--keep <part>[,<part>...]] [--put <folder>=<source>]...
@@ -40,7 +41,7 @@ export LC_ALL=C
 _PB_WEBROOT="${_PB_WEBROOT:-/var/www/static}"
 _PB_GIT="${_PB_GIT:-https://github.com/omega8cc}"
 _PB_URL="${_PB_URL:-https://files.aegir.cc}"
-_PB_VAR="${_PB_VAR:-/var/opt/pkgbuild}"
+_PB_VAR="${_PB_VAR:-/var/lib/pkgbuild}"
 _PB_LOCK="${_PB_LOCK:-/var/run/pkgbuild.lock}"
 _PB_KEEP_PREV=10
 

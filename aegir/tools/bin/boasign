@@ -74,7 +74,8 @@ _BS_PUBLISH="YES"
 _BS_WAIT=900
 _BS_GETBOA="/opt/local/bin/getboa"
 _BS_PKGBUILD="/opt/local/bin/pkgbuild"
-_BS_INCOMING="/var/opt/boasign/incoming"
+# read from the master's getboa (_bs_incoming), never set here
+_BS_INCOMING=""
 # commit lists print to the terminal, never into a pager waiting for a key
 export GIT_PAGER=cat
 # shellcheck disable=SC1090
@@ -240,6 +241,18 @@ _bs_tar_out() {
   fi
 }
 
+# The folder the master's getboa reads uploads from: its own _SIGN_IN line,
+# so the upload lands where the getboa installed there looks, whichever
+# release it is.
+_bs_incoming() {
+  local _d
+  [[ -n "${_BS_INCOMING}" ]] && return 0
+  _d="$(ssh "${_BS_MASTER}" "sed -n 's/^_SIGN_IN=\"\\(.*\\)\"\$/\\1/p' ${_BS_GETBOA}" | head -n 1)"
+  [[ "${_d}" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "${_d}" != *..* ]] \
+    || _die "cannot read the upload folder (_SIGN_IN) from ${_BS_GETBOA} on ${_BS_MASTER}"
+  _BS_INCOMING="${_d}"
+}
+
 _bs_upload() {
   local _what="$1" _dir="$2" _ld
   [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}"
@@ -252,6 +265,7 @@ _bs_upload() {
     _info "${_what}: signed manifest is in ${_BS_MASTER#local:}/${_what}"
     return 0
   fi
+  _bs_incoming
   # no extended attributes in the pax headers (com.apple.provenance and the
   # like): the master's GNU tar warns on each unknown keyword
   _bs_tar_out -C "${_dir}" -cf - . \
