@@ -50,11 +50,14 @@
 ### A tree is signed at its public branch as fetched at the start of the run,
 ### never at an older copy the clone fetched before. dev first brings public
 ### 5.x-dev up to the working branch (_BS_SYNC_REMOTE, _BS_SYNC_BRANCH): when
-### that holds commits public lacks, public is fast-forwarded to it just
-### before the tree is signed, so syncing and publishing are one step and one
-### answer. Anything but a fast-forward stops the run with nothing pushed or
-### signed; a public branch already ahead is signed as it is. A commit-ish
-### named on the command line is signed as it is, with no fetch or push.
+### that holds commits public lacks, they are listed, and public is
+### fast-forwarded to it once the tree is signed and before the list is
+### uploaded, so syncing and publishing are one step and one answer, given at
+### the terminal. Anything but a fast-forward stops the run with nothing pushed
+### or signed; a public branch already ahead is signed as it is. all reads the
+### three public branches before its first answer. A commit-ish named on the
+### command line is signed as it is, with no fetch or push, and named when the
+### clone's copy of its public branch lacks it.
 ###
 ### Usage: boasign {dev|lts|pro|all} [<commit-ish>]
 ###        boasign artifacts
@@ -69,7 +72,8 @@
 ###                                          public repo (each run fetches it)
 ###   _BS_SYNC=YES                           dev: push the working branch's
 ###                                          new commits to public 5.x-dev
-###                                          first (NO signs public as is)
+###                                          once signed (NO signs public
+###                                          as it is)
 ###   _BS_SYNC_REMOTE=omm                    the working branch's remote in
 ###   _BS_SYNC_BRANCH=private-dev            that clone, and its name
 ###   _BS_CLONES=~/projects                 where the panel and backend
@@ -111,8 +115,8 @@ _BS_KEYS="${_BS_HOME}/keys"
 _BS_STATE="${_BS_HOME}/state"
 _BS_WORK=""
 _BS_PASS_OK=NO
-# dev: the commit public 5.x-dev is fast-forwarded to before signing, and how
-# many commits that adds (_bs_sync_plan)
+# dev: the commit public 5.x-dev is fast-forwarded to once the tree is signed,
+# and how many commits that adds (_bs_sync_plan)
 _BS_PUSH=""
 _BS_PUSH_N=0
 
@@ -280,7 +284,7 @@ _bs_incoming() {
   [[ -n "${_BS_INCOMING}" ]] && return 0
   _d="$(ssh "${_BS_MASTER}" "sed -n 's/^_SIGN_IN=\"\\(.*\\)\"\$/\\1/p' ${_BS_GETBOA}" | head -n 1)"
   [[ "${_d}" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "${_d}" != *..* ]] \
-    || _die "cannot read the upload folder (_SIGN_IN) from ${_BS_GETBOA} on ${_BS_MASTER}"
+    || _die "cannot read the upload folder (_SIGN_IN) from ${_BS_GETBOA} on ${_BS_MASTER}${1:+; $1}"
   _BS_INCOMING="${_d}"
 }
 
@@ -311,16 +315,17 @@ _bs_upload() {
 _bs_fetch_ref() {
   local _remote="$1" _branch="$2" _i
   for _i in 1 2 3; do
-    git -C "${_BS_BOA_CLONE}" fetch -q "${_remote}" \
+    git -C "${_BS_BOA_CLONE}" fetch -q --no-write-fetch-head "${_remote}" \
       "+refs/heads/${_branch}:refs/remotes/${_remote}/${_branch}" && return 0
     [[ "${_i}" -lt 3 ]] && sleep 2
   done
   return 1
 }
 
-# dev: what the working branch holds that public 5.x-dev does not. Sets
-# _BS_PUSH to the commit public is fast-forwarded to before signing; nothing
-# is pushed here, and anything but a fast-forward stops the run.
+# dev: what the working branch holds that public 5.x-dev does not, listed.
+# Sets _BS_PUSH to the commit public is fast-forwarded to once the tree is
+# signed; nothing is pushed here, and anything but a fast-forward stops the
+# run.
 _bs_sync_plan() {
   local _pub _src _n _wb="${_BS_SYNC_REMOTE} ${_BS_SYNC_BRANCH}"
   _BS_PUSH=""
@@ -335,7 +340,9 @@ _bs_sync_plan() {
     _msg "dev: public 5.x-dev already holds ${_wb} (${_pub:0:12})"
   elif git -C "${_BS_BOA_CLONE}" merge-base --is-ancestor "${_pub}" "${_src}"; then
     _n="$(git -C "${_BS_BOA_CLONE}" rev-list --count "${_pub}..${_src}")"
-    _msg "dev: ${_wb} is ${_n} commit(s) ahead of public 5.x-dev (${_pub:0:12}); they are pushed before signing"
+    _msg "dev: ${_wb} is ${_n} commit(s) ahead of public 5.x-dev (${_pub:0:12}); they are pushed once the tree is signed:"
+    git -C "${_BS_BOA_CLONE}" log --format='  %h %an %s' -n 30 "${_pub}..${_src}"
+    [[ "${_n}" -le 30 ]] || _msg "  and $(( _n - 30 )) older"
     _BS_PUSH="${_src}"
     _BS_PUSH_N="${_n}"
   elif git -C "${_BS_BOA_CLONE}" merge-base --is-ancestor "${_src}" "${_pub}"; then
@@ -351,23 +358,38 @@ _bs_sync_plan() {
 # push; one public refuses stops the run before the list leaves this Mac.
 _bs_push() {
   local _c="$1" _now
-  git -C "${_BS_BOA_CLONE}" push -q origin "${_c}:refs/heads/5.x-dev" \
-    || _die "public 5.x-dev refused the push of ${_c:0:12}; nothing published (it moved since this run read it, or the push needs a credential)"
+  git -C "${_BS_BOA_CLONE}" push -q --no-follow-tags origin "${_c}:refs/heads/5.x-dev" \
+    || _die "the push of ${_c:0:12} to public 5.x-dev failed; nothing uploaded (public moved since this run read it, a credential or the clone's pre-push hook refused it, or the connection dropped: read public 5.x-dev before running again)"
   _bs_fetch_ref origin 5.x-dev \
-    || _die "public 5.x-dev could not be read back after the push; nothing published, run again"
+    || _die "public 5.x-dev could not be read back after the push; nothing uploaded, run again"
   _now="$(git -C "${_BS_BOA_CLONE}" rev-parse --verify -q "refs/remotes/origin/5.x-dev^{commit}")"
   [[ "${_now}" == "${_c}" ]] \
-    || _die "public 5.x-dev reads ${_now:0:12} after the push, not ${_c:0:12}; nothing published"
+    || _die "public 5.x-dev reads ${_now:0:12} after the push, not ${_c:0:12}; nothing uploaded"
   _info "dev: public 5.x-dev is at ${_c:0:12}"
 }
 
-_bs_tree() {
-  local _tree="$1" _ref="$2" _commit _d _out _pub _last _n _f _q
+_bs_clone_ok() {
   [[ -d "${_BS_BOA_CLONE}/.git" ]] || [[ -f "${_BS_BOA_CLONE}/.git" ]] \
     || _die "no boa clone at ${_BS_BOA_CLONE}"
+}
+
+# A planned push stops here, before the tree is read, unless the list can
+# follow it: the master named and its upload folder read. Public is moved only
+# by an answer given at the terminal; _BS_ASSUME_YES alone never moves it.
+_bs_push_ready() {
+  [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}; nothing pushed or signed"
+  [[ "${_BS_MASTER}" == local:* ]] || _bs_incoming "nothing pushed or signed"
+  [[ "${_BS_ASSUME_YES:-NO}" != "YES" ]] || [[ "${_BS_ASSUME_PUSH:-NO}" == "YES" ]] \
+    || _die "dev: a push to public 5.x-dev is answered at the terminal, not by _BS_ASSUME_YES (_BS_ASSUME_PUSH=YES answers it); nothing pushed or signed"
+}
+
+_bs_tree() {
+  local _tree="$1" _ref="$2" _commit _d _out _pub _last _n _f _q _named=YES
+  _bs_clone_ok
   _BS_PUSH=""
   _BS_PUSH_N=0
   if [[ -z "${_ref}" ]]; then
+    _named=NO
     # the public branch as it is now: a copy fetched hours ago would sign
     # the tree as it was then, with nothing to say it was old
     _bs_fetch_ref origin "5.x-${_tree}" \
@@ -375,12 +397,21 @@ _bs_tree() {
     _ref="refs/remotes/origin/5.x-${_tree}"
     if [[ "${_tree}" == "dev" ]] && [[ "${_BS_SYNC}" == "YES" ]]; then
       _bs_sync_plan
-      [[ -z "${_BS_PUSH}" ]] || _ref="${_BS_PUSH}"
+      if [[ -n "${_BS_PUSH}" ]]; then
+        _bs_push_ready
+        _ref="${_BS_PUSH}"
+      fi
     fi
   fi
   _commit="$(git -C "${_BS_BOA_CLONE}" rev-parse --verify -q "${_ref}^{commit}")" \
     || _die "${_ref} is not a commit in ${_BS_BOA_CLONE}"
   _msg "${_tree}: commit ${_commit:0:12} $(git -C "${_BS_BOA_CLONE}" log -1 --format='%ci %s' "${_commit}")"
+  # getboa takes the signed commit from public: a named one public lacks is
+  # signed all the same, and said so
+  if [[ "${_named}" == "YES" ]] \
+    && ! git -C "${_BS_BOA_CLONE}" merge-base --is-ancestor "${_commit}" "refs/remotes/origin/5.x-${_tree}" 2> /dev/null; then
+    _alrt "${_tree}: ${_commit:0:12} is not on the clone's copy of public 5.x-${_tree}; getboa fetches the signed commit from public, so it must be there before getboa runs"
+  fi
   _last="$(cat "${_BS_STATE}/tree-${_tree}.commit" 2>/dev/null)"
   if [[ -n "${_last}" ]] && [[ "${_last}" != "${_commit}" ]]; then
     _n="$(git -C "${_BS_BOA_CLONE}" rev-list --count "${_last}..${_commit}" 2>/dev/null)"
@@ -963,6 +994,13 @@ _bs_main() {
       ;;
     all)
       _bs_init
+      _bs_clone_ok
+      # a public branch that cannot be read stops the run before dev is
+      # pushed or any tree signed
+      for _t in dev lts pro; do
+        _bs_fetch_ref origin "5.x-${_t}" \
+          || _die "fetch of origin 5.x-${_t} into ${_BS_BOA_CLONE} failed; nothing pushed or signed"
+      done
       for _t in dev lts pro; do
         _bs_tree "${_t}" ""
       done
