@@ -64,6 +64,15 @@
       such as 3.7.11 on Daedalus, keeps its own list, since it stops on
       an empty one; a value already set in main.cf is never changed.
 
+    * Encrypted off-site backups name their cipher and key derivation
+      instead of taking each server's GnuPG defaults: backboa,
+      duobackboa, multiback and mybackup pass --cipher-algo=AES256 and
+      --s2k-digest-algo=SHA512 to gpg through duplicity, so every new
+      volume is AES-256 with a SHA-512 passphrase digest on every
+      server. Daedalus's GnuPG wrote AES-256 with a SHA-1 digest before.
+      Archives made before restore as they did: gpg reads the settings
+      from each file.
+
     * An account whose sites use a remote database server can now reach
       it over TLS checked against that server's own certificate: set
       _THIS_DB_TLS=YES in the account's octopus.cnf and place the CA that
