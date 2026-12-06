@@ -42,7 +42,13 @@
       client and mydumper and myloader use the checked link from then
       on. Off by default; the link stays as it was unless the check
       passes, and the pass says why. Sites served by PHP older than 7.2
-      keep the plain link, since those PHP versions cannot open TLS 1.2.
+      keep the plain link, since those PHP versions cannot open TLS 1.2,
+      and while the link is armed each pass names them with their PHP
+      version. A site that was disabled while the link was armed or
+      disarmed gets its settings.php written again when it is enabled.
+      A new account seeded as /root/.oN.octopus.cnf with _THIS_DB_HOST
+      (and _THIS_DB_PORT, _THIS_DB_TLS) is installed on that database
+      server from its first pass, its panel's database included.
 
     * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
       CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
