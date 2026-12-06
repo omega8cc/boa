@@ -23,13 +23,16 @@
 #           tree has verified on this server (the ratchet): from then on a
 #           missing manifest fails like a wrong one
 # Nothing is checked until a key list is pinned at /root/.boa-sign/keys.
-# Log: /var/log/boa/boasign.log.
+# Log: /var/log/boa/boasign.log. A mismatch that lasts, and a refused upgrade
+# tree, are also mailed to _MY_EMAIL, at most once a day for each kind
+# (_bsig_notice).
 
 _BSIG_DIR="${_BSIG_DIR:-/root/.boa-sign}"
 _BSIG_LOG="${_BSIG_LOG:-/var/log/boa/boasign.log}"
 # A mismatch is first read as a mirror not caught up with a publish; one that
 # lasts this long is also written to the incident log.
 _BSIG_LAG_MIN="${_BSIG_LAG_MIN:-60}"
+_BSIG_INCIDENT="${_BSIG_INCIDENT:-/var/log/boa/mirror.incident.log}"
 # The mode: the caller's, else the last line of /root/.barracuda.cnf that
 # sets it; anything but NO, REPORT or YES reads as REPORT.
 if [[ -z "${_BOA_SIGN_CHECK:-}" ]]; then
@@ -355,10 +358,52 @@ _bsig_enforced() {
   [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] && [[ -e "${_BSIG_DIR}/state/$1-$2.seen" ]]
 }
 
+# A setting of /root/.barracuda.cnf ($1), as its last line setting it says.
+_bsig_cnf() {
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=[\"']?([^\"'[:space:]]*).*/\2/p" \
+    "${_BSIG_CNF:-/root/.barracuda.cnf}" 2>/dev/null | tail -n 1
+}
+
+# Mail the operator (_MY_EMAIL) what a check found, the way BOA's incident
+# mails go (_INCIDENT_REPORT: OFF or NO sends nothing, CRIT a refusal only):
+# at most once a day for each kind, tree and failure ($1, a name), a refusal
+# apart from a report, never once a tick. $2 YES when the file or tree was
+# refused, $3 what was found.
+_bsig_notice() {
+  local _k="$1" _ref="$2" _m="$3" _to _ir _st="${_BSIG_DIR}/state/notice" _h _s _do
+  _to="${_MY_EMAIL:-$(_bsig_cnf _MY_EMAIL)}"
+  [[ "${_to}" =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] || return 0
+  _ir="${_INCIDENT_REPORT:-$(_bsig_cnf _INCIDENT_REPORT)}"
+  case "$(printf '%s' "${_ir}" | tr '[:lower:]' '[:upper:]')" in
+    OFF|NO) return 0 ;;
+    CRIT) [[ "${_ref}" == "YES" ]] || return 0 ;;
+  esac
+  command -v s-nail > /dev/null 2>&1 || return 0
+  _k="$(printf '%s' "${_k}" | tr -c 'A-Za-z0-9._-' '_')"
+  [[ "${_ref}" == "YES" ]] && _k="${_k}.refused"
+  mkdir -p "${_st}" 2>/dev/null || return 0
+  [[ -n "$(find "${_st}/${_k}" -mmin -1440 2>/dev/null)" ]] && return 0
+  touch "${_st}/${_k}" 2>/dev/null || return 0
+  _h="$(hostname -f 2>/dev/null)"
+  [[ -n "${_h}" ]] || _h="$(uname -n)"
+  if [[ "${_ref}" == "YES" ]]; then
+    _s="BOA download refused on [${_h}]: not the signed one"
+    _do="Refused: this server keeps the copy it has and tries again on its next run."
+  else
+    _s="BOA download not the signed one on [${_h}]"
+    _do="Reported only (_BOA_SIGN_CHECK=${_BOA_SIGN_CHECK:-REPORT}): the download was used as it came."
+  fi
+  printf '%s\n' "$(date) on ${_h}: ${_m}." "${_do}" \
+    "Log: ${_BSIG_LOG}; a mismatch that lasts is also in ${_BSIG_INCIDENT}." \
+    "This notice is sent at most once a day for each kind of mismatch; the log names every file." \
+    | s-nail -s "${_s}" "${_to}" > /dev/null 2>&1
+  return 0
+}
+
 # The download gate: 0 use the file, 1 refuse it. Logs what fails.
 #   _bsig_gate <tree|artifacts> <tree|all> <path in manifest> <file> <https://mirror> [local webroot]
 _bsig_gate() {
-  local _kind="$1" _tree="$2" _rel="$3" _rc _what="" _mk _key
+  local _kind="$1" _tree="$2" _rel="$3" _rc _what="" _mk _key _cls _ref=NO
   [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]] && return 0
   _bsig_check "$@"
   _rc=$?
@@ -367,21 +412,27 @@ _bsig_gate() {
   case "${_rc}" in
     0) rm -f "${_mk}" "${_mk}.told" 2>/dev/null; return 0 ;;
     4) return 0 ;;
-    1) _what="differs from the signed list" ;;
-    2) _what="is not in the signed list" ;;
-    *) _what="has no accepted signed list (${_BSIG_ST})" ;;
+    1) _what="differs from the signed list"; _cls=differs ;;
+    2) _what="is not in the signed list"; _cls=unlisted ;;
+    *) _what="has no accepted signed list (${_BSIG_ST})"; _cls=nolist ;;
   esac
-  if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]]; then
+  _bsig_enforced "${_kind}" "${_tree}" && _ref=YES
+  # a missing list counts once it is refused: before the ratchet every server
+  # has none, and says so in its log only
+  if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]] || [[ "${_ref}" == "YES" ]]; then
     mkdir -p "${_BSIG_DIR}/state/miss" 2>/dev/null
     [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
-    if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]] \
-      && [[ ! -e "${_mk}.told" ]] && [[ -d "/var/log/boa" ]]; then
-      echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes" \
-        >> /var/log/boa/mirror.incident.log
-      touch "${_mk}.told" 2>/dev/null
+    if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]]; then
+      if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
+        echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes" \
+          >> "${_BSIG_INCIDENT}"
+        touch "${_mk}.told" 2>/dev/null
+      fi
+      _bsig_notice "${_kind}-${_tree}-${_cls}" "${_ref}" \
+        "${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes"
     fi
   fi
-  if _bsig_enforced "${_kind}" "${_tree}"; then
+  if [[ "${_ref}" == "YES" ]]; then
     _bsig_say "REFUSED ${_kind} ${_tree} ${_rel}: ${_what}"
     return 1
   fi
@@ -475,10 +526,16 @@ _bsig_tree_check() {
     fi
   fi
   [[ -z "${_what}" ]] && return 0
+  # an upgrade checks its tree once, so a refusal, or a tree that differs from
+  # an accepted list, is mailed at once; a missing list before the ratchet is
+  # only logged, as every server has none until its tree is published signed
   if _bsig_enforced tree "${_tree}"; then
+    _bsig_notice "tree-${_tree}-unpacked" YES "the ${_tree} tree an upgrade unpacked ${_what}"
     _bsig_say "REFUSED tree ${_tree} ${_d}: ${_what}"
     return 1
   fi
+  [[ "${_BSIG_ST}" == "ok" ]] \
+    && _bsig_notice "tree-${_tree}-unpacked" NO "the ${_tree} tree an upgrade unpacked ${_what}"
   _bsig_say "report tree ${_tree} ${_d}: ${_what}"
   return 0
 }
