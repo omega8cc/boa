@@ -33,7 +33,10 @@
 ### _BS_WAIT seconds, since the mirror pulls from the master on its own.
 ### Once the list is published, every file that changed under a name signed
 ### before is purged from the cache (getboa purge), or the edges would serve
-### its old bytes against the new list until they expire.
+### its old bytes against the new list until they expire. That runs only while
+### the master's webroot holds the list just signed, also after a getboa run
+### that failed once it had published it; a name left unpurged is printed
+### with the getboa purge command to run for it.
 ###
 ### backend and make_local build that archive on the master first (pkgbuild
 ### there, its options passed on: --branch, --keep, --put), place it into
@@ -606,7 +609,9 @@ _bs_artifacts() {
   _bs_parts_commit
 }
 
-# Publish what was signed: getboa <what> on the master.
+# Publish what was signed: getboa <what> on the master. 1 when getboa
+# failed, which can be after it published the artifact list (its own purge
+# wait, a tree it refused).
 _bs_publish() {
   local _what="$1"
   if [[ "${_BS_PUBLISH}" != "YES" ]]; then
@@ -618,7 +623,10 @@ _bs_publish() {
     return 0
   fi
   _msg "publish: getboa ${_what} on ${_BS_MASTER}"
-  ssh "${_BS_MASTER}" "${_BS_GETBOA} ${_what}" || _die "getboa ${_what} failed on ${_BS_MASTER}"
+  if ! ssh "${_BS_MASTER}" "${_BS_GETBOA} ${_what}"; then
+    _alrt "getboa ${_what} failed on ${_BS_MASTER} (its output above)"
+    return 1
+  fi
   _info "published: ${_what}"
 }
 
@@ -631,16 +639,32 @@ _bs_purge() {
     return 0
   fi
   _msg "purge: $*"
-  ssh "${_BS_MASTER}" "${_BS_GETBOA} purge $*" || _die "getboa purge failed on ${_BS_MASTER}"
+  ssh "${_BS_MASTER}" "${_BS_GETBOA} purge $*" \
+    || _die "getboa purge failed on ${_BS_MASTER}; run there: ${_BS_GETBOA} purge $*"
+}
+
+# Of the plain names given, print those the master can purge now, one a
+# line: none unless its webroot holds the artifact list this run signed (a
+# purge before the list is out makes the edges serve new bytes against the
+# old list), then each that is a file there and not a link (getboa purge
+# refuses any other, and with it the whole call). 2: not the signed list.
+_bs_purgeable() {
+  local _want _r
+  _want="$(_bsig_sha256 "${_BS_WORK}/out-artifacts/artifacts.manifest")" || return 1
+  _r="$(ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && sha256sum dev/artifacts.manifest 2>/dev/null && for _p in $*; do [ -f \"\${_p}\" ] && [ ! -L \"\${_p}\" ] && echo \"\${_p}\"; done; true")" \
+    || return 1
+  [[ "$(printf '%s\n' "${_r}" | head -n 1 | cut -c1-64)" == "${_want}" ]] || return 2
+  printf '%s\n' "${_r}" | sed 1d
 }
 
 # After the artifact list is published: purge the artifacts that changed
 # under a name signed before, with the paths given. An edge keeps the old
 # bytes of such a file for its whole max-age while the new list names the
 # new ones, so every server refuses it until then; a new name has no old
-# bytes cached. getboa purges plain names only: any other is named here.
+# bytes cached. getboa purges plain names only: any other is named here,
+# and so is every name left unpurged, with the command that purges it.
 _bs_purge_changed() {
-  local _p _odd="" _ok=()
+  local _p _odd="" _ok=() _got="" _rc _go=() _left=""
   while IFS= read -r _p; do
     [[ -n "${_p}" ]] || continue
     if [[ "${_p}" =~ ^[A-Za-z0-9][A-Za-z0-9._+/-]*$ ]] && [[ "${_p}" != *..* ]] && [[ "${_p}" != *//* ]]; then
@@ -650,8 +674,46 @@ _bs_purge_changed() {
     fi
   done < <( { cat "${_BS_WORK}/changed" 2>/dev/null; [[ "$#" -gt 0 ]] && printf '%s\n' "$@"; } | LC_ALL=C sort -u )
   [[ -n "${_odd}" ]] && _alrt "not purged, getboa purges plain names only (edges serve the old bytes until they expire):${_odd}"
-  [[ "${#_ok[@]}" -gt 0 ]] && _bs_purge "${_ok[@]}"
+  [[ "${#_ok[@]}" -gt 0 ]] || return 0
+  if [[ "${_BS_PUBLISH}" != "YES" ]]; then
+    _alrt "not purged: once getboa has published the artifact list, run on the master: ${_BS_GETBOA} purge ${_ok[*]}"
+    return 0
+  fi
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    _bs_purge "${_ok[@]}"
+    return 0
+  fi
+  _got="$(_bs_purgeable "${_ok[@]}")"
+  _rc=$?
+  if [[ "${_rc}" == "2" ]]; then
+    _alrt "not purged, ${_BS_MASTER} does not hold the artifact list signed now: once getboa has published it, run there: ${_BS_GETBOA} purge ${_ok[*]}"
+    return 0
+  fi
+  if [[ "${_rc}" != "0" ]]; then
+    _alrt "not purged, ${_BS_MASTER} could not be read: once it serves the new artifact list, run there: ${_BS_GETBOA} purge ${_ok[*]}"
+    return 0
+  fi
+  for _p in "${_ok[@]}"; do
+    if printf '%s\n' "${_got}" | grep -qxF -- "${_p}"; then
+      _go+=("${_p}")
+    else
+      _left="${_left} ${_p}"
+    fi
+  done
+  [[ -n "${_left}" ]] && _alrt "not purged, not a file of its own on ${_BS_MASTER} (getboa purges no link):${_left}"
+  [[ "${#_go[@]}" -gt 0 ]] && _bs_purge "${_go[@]}"
   return 0
+}
+
+# Publish $1, then purge the changed artifacts and the paths after $1 once
+# the master holds the new list, also when getboa failed after publishing
+# it; then fail as getboa did.
+_bs_publish_purge() {
+  local _what="$1" _rc=0
+  shift
+  _bs_publish "${_what}" || _rc=1
+  _bs_purge_changed "$@"
+  [[ "${_rc}" == "0" ]] || _die "getboa ${_what} failed on ${_BS_MASTER}"
 }
 
 # Wait up to _BS_WAIT seconds until _BS_FETCH serves the file $1 with the
@@ -696,8 +758,7 @@ _bs_pkg() {
   done < <(grep '^BUILT ' "${_out}")
   [[ "${#_paths[@]}" -gt 0 ]] || _die "pkgbuild placed nothing; nothing signed"
   _bs_artifacts
-  _bs_publish artifacts
-  _bs_purge_changed "${_paths[@]}"
+  _bs_publish_purge artifacts "${_paths[@]}"
 }
 
 _bs_howto() {
@@ -754,8 +815,7 @@ _bs_main() {
       _bs_init
       _bs_tree "$1" "$2"
       _bs_artifacts
-      _bs_publish "$1"
-      _bs_purge_changed
+      _bs_publish_purge "$1"
       ;;
     all)
       _bs_init
@@ -763,14 +823,12 @@ _bs_main() {
         _bs_tree "${_t}" ""
       done
       _bs_artifacts
-      _bs_publish all
-      _bs_purge_changed
+      _bs_publish_purge all
       ;;
     artifacts)
       _bs_init
       _bs_artifacts
-      _bs_publish artifacts
-      _bs_purge_changed
+      _bs_publish_purge artifacts
       ;;
     backend|make_local)
       _bs_init
