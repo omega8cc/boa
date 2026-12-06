@@ -23,6 +23,21 @@
 
 @=> Security
 
+    * The self-signed certificates BOA makes, the default one nginx
+      serves where no site name matches and Pure-FTPd's, are ECDSA P-384
+      for 825 days with the host name in subjectAltName and serverAuth,
+      as Apple's clients require of every TLS server certificate. A new
+      one is made when the old one is missing or ends within 30 days, so
+      the RSA ones in place stay until then; Pure-FTPd's is made again on
+      every build, as before. A site's placeholder key before its Let's
+      Encrypt certificate is P-384 too.
+
+    * No more Diffie-Hellman parameter files: no DHE suite is left in the
+      TLS 1.2 list, and Pure-FTPd takes its parameters from OpenSSL. The
+      nightly removes every ssl_dhparam line from the configs BOA writes,
+      then each .dhp file and Pure-FTPd's dhparams file once no config
+      or template on the server names it.
+
     * Web TLS offers every hybrid post-quantum key exchange first where
       nginx is built with OpenSSL 3.5 or later: a client that lists
       X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,

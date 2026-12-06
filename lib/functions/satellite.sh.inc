@@ -11310,24 +11310,8 @@ _satellite_letsencrypt_vhost_sync() {
     sed -i "s/ssl_certificate_key .*/ssl_certificate_key          ${_keyPath};/g" ${_Ssl}
     wait
   fi
-  _dhpWildPath="/etc/ssl/private/nginx-wild-ssl.dhp"
-  if [ -e "/etc/ssl/private/4096.dhp" ]; then
-    _dhpPath="/etc/ssl/private/4096.dhp"
-    _DIFF_T=$(diff -w -B ${_dhpPath} ${_dhpWildPath} 2>&1)
-    if [ ! -z "${_DIFF_T}" ]; then
-      cp -af ${_dhpPath} ${_dhpWildPath}
-    fi
-  elif [ -e "/etc/ssl/private/${_DOMAIN}.dhp" ]; then
-    _dhpPath="/etc/ssl/private/${_DOMAIN}.dhp"
-  elif [ -e "${_dhpWildPath}" ]; then
-    _dhpPath="${_dhpWildPath}"
-  fi
-  if [ -e "${_dhpPath}" ]; then
-    _dhpPath=${_dhpPath//\//\\\/}
-    sed -i "s/ssl_dhparam .*/ssl_dhparam                  ${_dhpPath};/g" ${_Ssl}
-  else
-    sed -i "s/.*ssl_dhparam .*//g" ${_Ssl}
-  fi
+  ### No DH parameters: no DHE suite is left in the TLS 1.2 list.
+  sed -i "/^[[:space:]]*ssl_dhparam[[:space:]]/d" ${_Ssl}
   ### Mirror xoct's KTLS opt-out strip here, at the tar-delivered layer:
   ### the fetched xoct can lag this lib, and a stale copy would regenerate
   ### the front with KTLS against the opt-out, re-triggering the update

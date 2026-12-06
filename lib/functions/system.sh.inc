@@ -15187,29 +15187,25 @@ _if_install_ftpd() {
       # _mrun's own bash -c would not have the helper
       _mrun_here _sys_user_add high useradd -r -d /var/ftp -s /sbin/nologin -m ftp
     fi
+    ### Pure-FTPd takes its DH parameters from OpenSSL itself and reads no
+    ### file for them. Its certificate is made again on every build and when
+    ### it ends within 30 days.
     if [ ! -e "/etc/ssl/private/pure-ftpd.pem" ] \
       || [ ! -e "/usr/local/sbin/pure-ftpd" ] \
       || [ ! -e "${_pthLog}/pure-ftpd-build-${_PURE_FTPD_VRN}-${_xSrl}-${_X_VERSION}.log" ] \
-      || [ ! -e "/etc/ssl/private/pure-ftpd-dhparams.pem" ] \
+      || ! openssl x509 -in /etc/ssl/private/pure-ftpd.pem -noout -checkend 2592000 &> /dev/null \
       || [ "${_FULL_FORCE_REINSTALL}" = "YES" ]; then
       sed -i "/^$/d" /etc/ld.so.conf.d/libc.conf &> /dev/null
-      if [ ! -e "/etc/ssl/private/pure-ftpd-dhparams.pem" ]; then
-        if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "INFO: Generating DH parameters, 2048 bit..."
-        fi
-        _mrun "openssl dhparam -out /etc/ssl/private/pure-ftpd-dhparams.pem 2048"
-        wait
-      fi
       if [ ! -e "/usr/local/sbin/pure-config.pl" ]; then
         echo "/bin/false" >> /etc/shells
         echo "/bin/true" >> /etc/shells
       fi
       mkdir -p /etc/ssl/private/
-      rm -f /etc/ssl/private/pure-ftpd.pem
       rm -f /usr/local/sbin/pure-ftpd
-      openssl req -x509 -nodes -sha256 -days 7300 -newkey rsa:2048 \
-        -keyout /etc/ssl/private/pure-ftpd.pem \
-        -out /etc/ssl/private/pure-ftpd.pem -batch &> /dev/null
+      _ftpCertHost="${_THISHOST:-$(uname -n)}"
+      _selfsigned_cert_make /etc/ssl/private/pure-ftpd.pem /etc/ssl/private/pure-ftpd.pem \
+        "/CN=${_ftpCertHost}" "DNS:${_ftpCertHost}" \
+        || _msg "ALRT: The Pure-FTPd certificate could not be made, the old one stays"
       chmod 600 /etc/ssl/private/pure-ftpd.pem &> /dev/null
       # Prebuilt package path (_USE_PREBUILT_PKGS): replaces only the source
       # fetch + compile; the certs above and the config/PAM/restart tail

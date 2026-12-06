@@ -8086,18 +8086,11 @@ _sub_ssl_gen() {
         wait
       fi
       ###
+      ### No DH parameters: no DHE suite is left in the TLS 1.2 list, and a
+      ### template copy older than this tool may still carry the line.
       if [ -e "${_Ssl}" ]; then
-        _sslFile="/etc/ssl/private/${_domain_name}.dhp"
-        if [ ! -e "${_sslFile}" ]; then
-          echo "We will generate .dhp file now, please wait..."
-          openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-        else
-          _PFS_TEST=$(grep "DH PARAMETERS" ${_sslFile} 2>&1)
-          if [[ ! "${_PFS_TEST}" =~ "DH PARAMETERS" ]]; then
-            echo "We will generate .dhp file now, please wait..."
-            openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-          fi
-        fi
+        sed -i "/^[[:space:]]*ssl_dhparam[[:space:]]/d" ${_Ssl}
+        wait
       fi
       ###
       ### Say "created" only when it is there -- the same guard as the plain
