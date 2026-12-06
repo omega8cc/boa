@@ -995,6 +995,24 @@ _boa_sign_get() {
   [[ -s "${_c}" ]]
 }
 
+# A body that is not what was asked for (a mirror's placeholder page) is not
+# kept: its date would go with every later request, and a copy older than it
+# would never come.
+_boa_sign_shape() {
+  local _f="$1"
+  case "$2" in
+    lib)
+      [[ "$(head -n 1 "${_f}")" == "#!/bin/bash" ]] \
+        && tail -c 4096 "${_f}" | grep -q '^_bsig_keys_take()' && return 0
+      ;;
+    keys)
+      [[ "$(head -n 1 "${_f}")" == "BOA-SIGN-KEYS 1" ]] && return 0
+      ;;
+  esac
+  rm -f "${_f}"
+  return 1
+}
+
 #
 # Set up the check once a run, from the tree ${_urlHmr} names. The installed
 # lib is read first, so a new lib goes in only when the one this box already
@@ -1020,8 +1038,7 @@ _boa_sign_prep() {
   [[ -s "${_lib}" ]] && source "${_lib}"
   _c="/root/.boa-sign/cache/boasig.inc-${_BSIG_TR}"
   if _boa_sign_get aegir/tools/system/boasig.inc "${_c}" "${_lr}" \
-    && [[ "$(head -n 1 "${_c}")" == "#!/bin/bash" ]] \
-    && tail -c 4096 "${_c}" | grep -q '^_bsig_keys_take()'; then
+    && _boa_sign_shape "${_c}" lib; then
     if cmp -s "${_c}" "${_lib}"; then
       # the floor a later copy is held to (_bsig_floor)
       declare -F _bsig_floor > /dev/null \
@@ -1054,7 +1071,7 @@ _boa_sign_prep() {
   [[ "${_BOA_SIGN_CHECK}" == "NO" ]] && return 0
   _c="/root/.boa-sign/cache/keys-${_BSIG_TR}"
   if _boa_sign_get aegir/conf/var/boa-sign.keys "${_c}" "${_lr}" \
-    && [[ "$(head -n 1 "${_c}")" == "BOA-SIGN-KEYS 1" ]]; then
+    && _boa_sign_shape "${_c}" keys; then
     _bsig_keys_take "${_c}" "${_BSIG_TR}" "${_BSIG_BASE}" "${_lr}" || rm -f "${_c}"
   fi
   return 0
