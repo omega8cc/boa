@@ -331,12 +331,13 @@
       entry whose body includes the Form plugin's default data templates
       renders again with the Twig sandbox on (2.2.36), and a signed-in user
       stays signed in on a site that keeps its accounts in a folder of its
-      own (2.2.37). Twig in page content can no longer read a page's raw
-      source (2.2.38, a security fix), and an old link with a slash after
-      a file, such as /index.php/de/, redirects again instead of failing
-      with an empty 500 under the open_basedir limit BOA's PHP runs with
-      (2.2.40). After the next Octopus upgrade the Upgrade Grav task brings
-      an existing site to it.
+      own (2.2.37). With the Twig sandbox on, the default, Twig in page
+      content can no longer read a page's raw source (2.2.38, a security
+      fix), and an old link with a slash after a file, such as
+      /index.php/de/, redirects again instead of failing with an empty 500
+      under the open_basedir limit BOA's PHP runs with (2.2.40). After the
+      next Octopus upgrade the Upgrade Grav task brings an existing site to
+      it.
 
     * The Drupal 11.5 platform, built where a platform list names DE5, is
       11.5.0-rc1, which carries the core security fixes of 18 and 25
