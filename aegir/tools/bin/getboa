@@ -71,7 +71,10 @@
 ### says so. A signed artifact list in /var/lib/boasign/incoming/artifacts
 ### goes out as dev/artifacts.manifest. The signatures are checked with the
 ### key list this server holds (/root/.boa-sign/keys). A tree with no
-### incoming folder is published as before, from its branch head. The
+### incoming folder is published as before, from its branch head, until
+### its first signed publish: from then on its published manifest
+### (versions/<tree>/boa.manifest) keeps it signed, and a run with no
+### folder publishes nothing new for it. The
 ### uploads and the state stay under /var/lib: every barracuda and octopus
 ### pass empties /var/opt, which would drop both. boasign reads _SIGN_IN
 ### from this file to learn where to upload.
@@ -118,11 +121,15 @@ _usage() {
   exit 1
 }
 
-# Is an upload of the signed set $1 (a tree, or artifacts) here or under way?
-# boasign swaps the folder in with two renames, so for a moment only its old
-# or its new copy has the name.
+# Is the set $1 (a tree, or artifacts) signed: an upload here or under way,
+# or, for a tree, its signed manifest already published? boasign swaps the
+# folder in with two renames, so for a moment only its old or its new copy
+# has the name. A tree once published signed stays signed when the folder
+# is gone (a wiped or new upload folder): nothing new goes out for it until
+# the next upload, never its unsigned branch head.
 _sign_present() {
-  [[ -d "${_SIGN_IN}/$1" ]] || [[ -d "${_SIGN_IN}/$1.old" ]] || [[ -d "${_SIGN_IN}/.up.$1" ]]
+  [[ -d "${_SIGN_IN}/$1" ]] || [[ -d "${_SIGN_IN}/$1.old" ]] || [[ -d "${_SIGN_IN}/.up.$1" ]] \
+    || { [[ "$1" != "artifacts" ]] && [[ -s "${_VER_DIR}/$1/boa.manifest" ]]; }
 }
 
 # A copy of the signed set $1 (file name $2) in getboa's own folder, so the
