@@ -2387,6 +2387,7 @@ EOFMYSQL
     # TTL would let a tenant race the admin to redeem it as Hostmaster.
     chmod 0600 /var/log/boa/aegir_install.log
 
+    _boa_sign_hand aegir
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       su -s /bin/bash - aegir -c "/bin/bash ${AegirSetupM} ${_THIS_FRONT} \
         --http_service_type='nginx' \
@@ -2401,6 +2402,7 @@ EOFMYSQL
       >/var/log/boa/aegir_install.log 2>&1
     fi
     wait
+    _boa_sign_hand_back aegir
 
     _php_cli_local_dirs_update
 

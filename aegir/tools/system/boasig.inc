@@ -539,7 +539,8 @@ _bsig_hand() {
 # A download in the account phase, checked as _bsig_gate would check it as
 # root, against what root handed over (_bsig_hand). A file that fails is said
 # on stdout and written, one line "<report|REFUSED> <differs|unlisted|nolist>
-# <path>", to <report> for root to log after the build (_bsig_hand_back).
+# <path>", to <report> for root to log after the build (_bsig_hand_back); one
+# that matches is written "ok match <path>", so root can clear its mark.
 #   _bsig_held <dir> <path in the artifact list> <file> [report]
 #   0 use the file, 1 refuse it
 _bsig_held() {
@@ -560,7 +561,10 @@ _bsig_held() {
     bad|older|none) _cls=nolist ;;
     *) return 0 ;;
   esac
-  [[ -z "${_cls}" ]] && return 0
+  if [[ -z "${_cls}" ]]; then
+    [[ -n "${_rep}" ]] && printf 'ok match %s\n' "${_rel}" >> "${_rep}" 2>/dev/null
+    return 0
+  fi
   [[ "${_enf}" == "YES" ]] && _w=REFUSED
   echo "BOASIG: ${_w} ${_cls} ${_rel}"
   [[ -n "${_rep}" ]] && printf '%s %s %s\n' "${_w}" "${_cls}" "${_rel}" >> "${_rep}" 2>/dev/null
@@ -569,24 +573,30 @@ _bsig_held() {
 }
 
 # After the account phase: its report (_bsig_held), in a folder its user
-# owns, read without following a link or waiting on a pipe, 64 KiB at most;
-# only lines of the report's own form are taken, each told as root's own
-# check would tell it, named with the account ($3), whose marks and notices
-# are its own. A mark of the account's for a file this build did not find
-# failing goes: a short mirror lag one build saw never reads as a lasting one
-# on a later build. With nothing handed over, or NO, no line is taken. The
-# report goes.
+# owns, read without following a link or waiting on a pipe, 64 KiB at most,
+# failures first; only lines of the report's own form are taken, each told as
+# root's own check would tell it, named with the account ($3), whose marks
+# and notices are its own. A match clears the account's mark of that file
+# unless the same phase also found it failing: a short mirror lag one build
+# saw never reads as a lasting one on a later build, and one phase never
+# clears what another phase of the same account found. With nothing handed
+# over, or NO, no line is taken. The report goes. With no account named,
+# nothing is done.
 #   _bsig_hand_back <dir> <report> <account>
 _bsig_hand_back() {
-  local _h="$1" _rep="$2" _who="$3" _m="" _e="" _st="" _l _w _cls _rel _rc _ref _md _f _keep="|" _src
+  local _h="$1" _rep="$2" _who="$3" _m="" _e="" _st="" _l _w _cls _rel _rc _ref _src
+  local _fail="|" _ok=()
   [[ -n "${_who}" ]] || return 0
-  _md="$(_bsig_miss_dir "${_who}")"
   read -r _m _e _st 2>/dev/null < "${_h}/state"
   _BSIG_ST="${_st:-none}"
   [[ -e "${_rep}" ]] || [[ -L "${_rep}" ]] || _rep=""
   _src="${_rep}"
   [[ -n "${_m}" ]] && [[ "${_m}" != "NO" ]] || _src=""
   while IFS= read -r _l; do
+    if [[ "${_l}" =~ ^ok\ match\ ((dev|core|distro)/[A-Za-z0-9._+/-]+)$ ]]; then
+      [[ "${BASH_REMATCH[1]}" == *..* ]] || _ok+=("${BASH_REMATCH[1]}")
+      continue
+    fi
     [[ "${_l}" =~ ^(report|REFUSED)\ (differs|unlisted|nolist)\ ((dev|core|distro)/[A-Za-z0-9._+/-]+)$ ]] || continue
     _w="${BASH_REMATCH[1]}"
     _cls="${BASH_REMATCH[2]}"
@@ -600,18 +610,16 @@ _bsig_hand_back() {
     # refused only where root's own hand-over said so, whatever a line says
     _ref=NO
     [[ "${_w}" == "REFUSED" ]] && [[ "${_e}" == "YES" ]] && _ref=YES
-    _keep="${_keep}$(_bsig_miss_key artifacts all "${_rel}")|"
+    _fail="${_fail}${_rel}|"
     _bsig_tell artifacts all "${_rel}" "${_rc}" "${_ref}" "account phase of ${_who}" "${_who}"
   done < <(perl -e 'use Fcntl; sysopen(my $f, $ARGV[0], O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 0; -f $f or exit 0; sysread($f, my $b, 65536); print $b' "${_src}" 2>/dev/null \
-    | LC_ALL=C sort -u | head -n 200)
+    | LC_ALL=C sort -u | awk '/^ok / { o[n++] = $0; next } { print } END { for (i = 0; i < n; i++) print o[i] }' \
+    | head -n 400)
+  for _rel in ${_ok[@]+"${_ok[@]}"}; do
+    [[ "${_fail}" == *"|${_rel}|"* ]] && continue
+    _bsig_tell artifacts all "${_rel}" 0 NO "account phase of ${_who}" "${_who}"
+  done
   [[ -n "${_rep}" ]] && rm -f "${_rep}"
-  if [[ -d "${_md}" ]] && [[ ! -L "${_md}" ]]; then
-    for _f in "${_md}"/*; do
-      [[ -f "${_f}" ]] || continue
-      _l="${_f##*/}"
-      [[ "${_keep}" == *"|${_l%.told}|"* ]] || rm -f "${_f}"
-    done
-  fi
   return 0
 }
 

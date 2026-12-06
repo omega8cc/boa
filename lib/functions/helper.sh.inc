@@ -1235,10 +1235,10 @@ _extract_archive() {
 # (_BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default: check and log
 # only). 1: refused, the file removed. Kept in step with the barracuda.sh.cnf
 # and octopus.sh.cnf copies, which run as root only: run as another user, only
-# a platform build's account phase checks (AegirSetupC sets
-# _BSIG_ACCT_REPORT there), a file under dev/, core/ or distro/ against what
-# root handed over for that phase alone (_boa_sign_hand), and what fails is
-# written to ${_BSIG_ACCT_REPORT} for root to log.
+# a phase root hands over checks (AegirSetupM, AegirUpgrade, AegirSetupB and
+# AegirSetupC set _BSIG_ACCT_REPORT), a file under dev/, core/ or distro/
+# against what root handed over for that phase alone (_boa_sign_hand), and
+# how each fared is written to ${_BSIG_ACCT_REPORT} for root to read.
 _boa_sign_dl() {
   local _u="${1%\?*}" _b _p _k _t
   [ -s "$2" ] || return 0
@@ -1282,14 +1282,15 @@ _boa_sign_dl() {
 }
 
 #
-# Signed downloads in a platform build's account phase, which runs as the
-# account's user and cannot read /root/.boa-sign: before it, the artifact list
-# this server accepts, with the check and its mode, goes where that user can
-# read it and not change it, /var/lib/boasign/account (boasig.inc's
-# _bsig_hand); after it, what the phase found is logged as root's own checks
-# are (_bsig_hand_back). A hand-over serves that one phase: it goes when the
-# phase ends, and one an interrupted build left goes before the next build,
-# whatever else that build lacks. $1 the account.
+# Signed downloads in a phase run as another user, which cannot read
+# /root/.boa-sign (a platform build's account phase, the account's Drush and
+# backend step, the master panel's install and upgrade as aegir): before it,
+# the artifact list this server accepts, with the check and its mode, goes
+# where that user can read it and not change it, /var/lib/boasign/account
+# (boasig.inc's _bsig_hand); after it, what the phase found is logged as
+# root's own checks are (_bsig_hand_back). A hand-over serves that one phase:
+# it goes when the phase ends, and one an interrupted build left goes before
+# the next build, whatever else that build lacks. $1 the account.
 _boa_sign_unhand() {
   if [ ! -L "/var/lib/boasign" ] && [ ! -L "/var/lib/boasign/account" ]; then
     rm -f /var/lib/boasign/account/state /var/lib/boasign/account/artifacts.manifest \

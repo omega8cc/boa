@@ -62,7 +62,7 @@ export _tRee=dev
 ###
 _stateDir="/opt/tmp/state/${1}"
 mkdir -p "${_stateDir}" 2> /dev/null
-# The downloads this phase finds not the signed copy, for root to log
+# Each download this phase checks and how it fared, for root to read
 # after it (_boa_sign_dl, _boa_sign_hand_back)
 export _BSIG_ACCT_REPORT="${_stateDir}/boasign.report"
 
