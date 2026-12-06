@@ -798,8 +798,10 @@ fi
 # The box tells the mirror its BOA release and OS release, and nothing else,
 # as the User-Agent of one HEAD request: what decides when a legacy OS can be
 # dropped. It lives only in the mirrors' rotated access logs. Opt out with
-# _VERSION_REPORT=NO in /root/.barracuda.cnf.
-if [ -d "/data/u" ] && [ "${_VERSION_REPORT}" != "NO" ]; then
+# _VERSION_REPORT=NO in /root/.barracuda.cnf. A tick whose self-update was
+# held picked no mirror and sends none: a URL with no host waits on a lookup
+# of its first path word.
+if [ -d "/data/u" ] && [ "${_VERSION_REPORT}" != "NO" ] && [ -n "${_USE_MIR}" ]; then
   _checkVn=$(/opt/local/bin/boa version 2>/dev/null | grep -o "BOA-[^ ]*" | head -1)
   if [ -z "${_checkVn}" ] && [ -e "/var/log/barracuda_log.txt" ]; then
     _checkVn=$(tail --lines=1 /var/log/barracuda_log.txt | grep -o "BOA-[^ ]*" | head -1)
