@@ -245,6 +245,21 @@
       only logs that it has none: boasign makes them away from the
       mirror, and getboa publishes exactly the signed commit.
 
+    * Signed downloads now also cover what a platform build fetches as
+      the account's own user, which cannot read the server's check under
+      /root: before that step root hands it the artifact list it accepts
+      and the check, readable and not writable, and after it logs what
+      the step found as its own, naming the account. Also checked now:
+      the curl, Python and GoAccess sources and GoAccess's referrer spam
+      list, the clean-boa-env init script the OS upgrade tools install,
+      websh where the shell account pass replaces it, the release stamps
+      a platform build reads, the ProxySQL monitor scripts, and the newer
+      launcher barracuda replaces itself with. The New Relic and
+      NodeSource apt keys, which come from the vendors and which no list
+      of ours covers, are taken only when they hold the key whose full
+      fingerprint BOA pins, and then that key alone. Report mode, the
+      default, still only logs.
+
 @=> Improvements
 
     * The control panel and backend packages (make_local.tar.gz,

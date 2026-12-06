@@ -448,6 +448,22 @@ _find_fast_mirror_early() {
   _urlHmr="https://${_USE_MIR}/versions/${_tRee}/boa/aegir"
 }
 
+#
+# Signed downloads: is $2, fetched from the URL $1, the signed copy? The
+# check is the one BOA.sh.txt keeps at /root/.boa-sign (_bsig_url in
+# boasig.inc; _BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default:
+# check and log only). 1: refused, and the file is removed.
+_boa_sign_dl() {
+  [ -s "${2}" ] && [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_url > /dev/null || exit 0
+    _bsig_url "${1}" "${2}" ) && return 0
+  rm -f "${2}"
+  echo "OOPS: ${1%%\?*} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
 _if_reinstall_curl_src() {
   _CURL_VRN=8.23.0
   if ! command -v lsb_release &> /dev/null; then
@@ -483,7 +499,9 @@ _if_reinstall_curl_src() {
       rm -rf /var/opt/curl*
       cd /var/opt
       wget ${_wgetGet} https://files.boa.io/dev/src/curl-${_CURL_VRN}.tar.gz &> /dev/null
-      tar --no-same-owner -xzf curl-${_CURL_VRN}.tar.gz &> /dev/null
+      _boa_sign_dl "https://files.boa.io/dev/src/curl-${_CURL_VRN}.tar.gz" \
+        "curl-${_CURL_VRN}.tar.gz" \
+        && tar --no-same-owner -xzf curl-${_CURL_VRN}.tar.gz &> /dev/null
       if [ -e "/root/.install.modern.openssl.cnf" ] \
         && [ -x "/usr/local/ssl3/bin/openssl" ]; then
         _SSL_BINARY=/usr/local/ssl3/bin/openssl

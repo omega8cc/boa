@@ -1234,10 +1234,28 @@ _extract_archive() {
 # else is not covered. The check is the lib BOA.sh.txt keeps at /root/.boa-sign
 # (_BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default: check and log
 # only). 1: refused, the file removed. Kept in step with the barracuda.sh.cnf
-# and octopus.sh.cnf copies.
+# and octopus.sh.cnf copies, which run as root only: run as another user (a
+# platform build's account phase), a file under dev/, core/ or distro/ is
+# checked against the copy root handed over (_boa_sign_hand), and what fails
+# is written to ${_BSIG_ACCT_REPORT} for root to log.
 _boa_sign_dl() {
   local _u="${1%\?*}" _b _p _k _t
-  [ -s "/root/.boa-sign/boasig.inc" ] && [ -s "$2" ] || return 0
+  [ -s "$2" ] || return 0
+  if [ "$(id -u)" != "0" ]; then
+    [[ "${_u}" =~ ^https?://[^/]+/((dev|core|distro)/.+)$ ]] || return 0
+    _p="${BASH_REMATCH[1]}"
+    [ -s "/var/lib/boasign/account/boasig.inc" ] || return 0
+    # shellcheck disable=SC1091
+    if ( source /var/lib/boasign/account/boasig.inc 2> /dev/null || exit 0
+      declare -F _bsig_held > /dev/null || exit 0
+      _bsig_held /var/lib/boasign/account "${_p}" "$2" "${_BSIG_ACCT_REPORT:-}" ); then
+      return 0
+    fi
+    rm -f "$2"
+    _msg "OOPS: ${_p} is not the signed copy; not used"
+    return 1
+  fi
+  [ -s "/root/.boa-sign/boasig.inc" ] || return 0
   [[ "${_u}" =~ ^(https?://[^/]+)/(.+)$ ]] || return 0
   _b="${BASH_REMATCH[1]}"
   _p="${BASH_REMATCH[2]}"
@@ -1259,6 +1277,65 @@ _boa_sign_dl() {
   rm -f "$2"
   _msg "OOPS: ${_p} is not the signed copy; not used (/var/log/boa/boasign.log)"
   return 1
+}
+
+#
+# Signed downloads in a platform build's account phase, which runs as the
+# account's user and cannot read /root/.boa-sign: before it, the artifact list
+# this server accepts, with the check and its mode, goes where that user can
+# read it and not change it, /var/lib/boasign/account (boasig.inc's
+# _bsig_hand); after it, what the phase found is logged as root's own checks
+# are (_bsig_hand_back). $1 the account.
+_boa_sign_hand() {
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -n "${_USE_MIR}" ] && [ -n "${1}" ] || return 0
+  rm -f "/opt/tmp/state/${1}/boasign.report"
+  [ -L "/var/lib/boasign" ] && return 0
+  [ -d "/var/lib/boasign" ] || mkdir -m 0755 /var/lib/boasign 2> /dev/null || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_hand > /dev/null || exit 0
+    _bsig_hand /var/lib/boasign/account "https://${_USE_MIR}" ) > /dev/null 2>&1
+  return 0
+}
+
+_boa_sign_hand_back() {
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -n "${1}" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_hand_back > /dev/null || exit 0
+    _bsig_hand_back /var/lib/boasign/account "/opt/tmp/state/${1}/boasign.report" "${1}" ) > /dev/null 2>&1
+  return 0
+}
+
+#
+# An apt key fetched from its vendor's own address, which no signed list of
+# ours can vouch for: $2 (armoured or binary) becomes the keyring $3 only when
+# it holds the key whose full fingerprint is $4, and then with that key
+# alone, so a key added beside it is never trusted. $1 the gpg to use. 1: not
+# the known key, $3 left as it was.
+_apt_key_pinned() {
+  local _gpg="${1}" _src="${2}" _dst="${3}" _fpr="${4}" _gh _got _rc=1
+  [ -s "${_src}" ] && [ -n "${_fpr}" ] || return 1
+  _gh="$(mktemp -d /tmp/boa-aptkey-XXXXXX 2> /dev/null)" || return 1
+  if ${_gpg} --homedir "${_gh}" --batch --quiet --no-autostart \
+      --import "${_src}" > /dev/null 2>&1 \
+    && ${_gpg} --homedir "${_gh}" --batch --quiet --no-autostart \
+      --export "${_fpr}" > "${_gh}/key.gpg" 2> /dev/null \
+    && [ -s "${_gh}/key.gpg" ]; then
+    _got="$(${_gpg} --homedir "${_gh}" --batch --no-autostart --with-colons \
+      --import-options show-only --import "${_gh}/key.gpg" 2> /dev/null \
+      | awk -F: '$1 == "pub" { p = 1; next } p && $1 == "fpr" { print $10; p = 0 }')"
+    if [ "${_got}" = "${_fpr}" ] \
+      && cp -f "${_gh}/key.gpg" "${_dst}.boa-new" 2> /dev/null \
+      && chmod 0644 "${_dst}.boa-new" \
+      && mv -f "${_dst}.boa-new" "${_dst}"; then
+      _rc=0
+    fi
+  fi
+  rm -f "${_dst}.boa-new"
+  gpgconf --homedir "${_gh}" --kill all > /dev/null 2>&1
+  rm -rf "${_gh}"
+  return "${_rc}"
 }
 
 #

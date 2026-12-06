@@ -89,6 +89,9 @@ if [ "${_PHASE}" = "shared" ]; then
 else
   _stateDir="/opt/tmp/state/${1}"
   _sigF="${_stateDir}/status-AegirSetupC"
+  # The downloads this phase finds not the signed copy, for root to log
+  # after it (_boa_sign_dl, _boa_sign_hand_back)
+  export _BSIG_ACCT_REPORT="${_stateDir}/boasign.report"
 fi
 mkdir -p "${_stateDir}" 2> /dev/null
 
@@ -528,6 +531,11 @@ _get_core_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      # the signed copy only (_boa_sign_dl; REPORT, the default, logs only)
+      if ! _boa_sign_dl "https://${_USE_MIR}/core/$1" "$1"; then
+        _GET_FAILS=$(( ${_GET_FAILS:-0} + 1 ))
+        return 1
+      fi
       _tb_capture "https://${_USE_MIR}/core/$1" "$1" bytes
       # _extract_archive reports the extractor's own status: a failed unpack
       # counts as a failed fetch, and the directory it made (the archive's
@@ -584,6 +592,11 @@ _get_distro_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      # the signed copy only, as in _get_core_ext
+      if ! _boa_sign_dl "https://${_USE_MIR}/distro/$1" "$1"; then
+        _GET_FAILS=$(( ${_GET_FAILS:-0} + 1 ))
+        return 1
+      fi
       _tb_capture "https://${_USE_MIR}/distro/$1" "$1" bytes
       # _extract_archive reports the extractor's own status: a failed unpack
       # counts as a failed fetch, and the directory it made (the archive's
@@ -870,6 +883,8 @@ _tb_stage() {
     rm -f "${_tgz}"
     return 1
   fi
+  # the signed copy only, as in _get_core_ext; a refused one is a failed fetch
+  _boa_sign_dl "${2}" "${_tgz}" || return 1
   _tb_capture "${2}" "${_tgz}"
   mkdir -p "${_new}"
   if ! tar --no-same-owner -xzf "${_tgz}" -C "${_new}" &> /dev/null; then

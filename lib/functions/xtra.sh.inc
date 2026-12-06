@@ -647,14 +647,15 @@ _if_install_bind() {
 }
 
 #
-# Keep the NodeSource apt source and key for one Node major. The key must
-# carry the known NodeSource fingerprint; no downloaded script runs as root.
+# Keep the NodeSource apt source and key for one Node major. The keyring holds
+# the known NodeSource key alone (_apt_key_pinned); no downloaded script runs
+# as root.
 _node_source_setup() {
   local _nMaj="${1}"
   local _nKey="/etc/apt/keyrings/nodesource.gpg"
   local _nUrl="https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
   local _nFpr="6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
-  local _nArch _nGpg _tmpRaw _tmpKey _fpAvail
+  local _nArch _nGpg _tmpRaw
   _nArch="$(dpkg --print-architecture 2>/dev/null)"
   if [ "${_nArch}" != "amd64" ] && [ "${_nArch}" != "arm64" ]; then
     _msg "WARN: NodeSource has no Node packages for ${_nArch}"
@@ -670,21 +671,14 @@ _node_source_setup() {
     return 1
   fi
   _tmpRaw=$(mktemp /tmp/nodesource-key-XXXXXX.raw)
-  _tmpKey=$(mktemp /tmp/nodesource-key-XXXXXX.gpg)
   curl ${_crlGet} "${_nUrl}" -o "${_tmpRaw}"
-  if grep -q "BEGIN PGP PUBLIC KEY BLOCK" "${_tmpRaw}" 2>/dev/null; then
-    ${_nGpg} --yes --dearmor -o "${_tmpKey}" 2>/dev/null < "${_tmpRaw}"
-  fi
-  _fpAvail=$(${_nGpg} --with-colons --import-options show-only \
-    --import "${_tmpKey}" 2>/dev/null | awk -F: '/^fpr/{print $10}')
-  if ! printf "%s\n" "${_fpAvail}" | grep -qx "${_nFpr}"; then
+  mkdir -p /etc/apt/keyrings
+  # The known key alone: a key added beside it in the file is left out
+  if ! _apt_key_pinned "${_nGpg}" "${_tmpRaw}" "${_nKey}" "${_nFpr}"; then
     _msg "WARN: NodeSource key not fetched or not the known key"
-    rm -f "${_tmpRaw}" "${_tmpKey}"
+    rm -f "${_tmpRaw}"
     return 1
   fi
-  mkdir -p /etc/apt/keyrings
-  mv -f "${_tmpKey}" "${_nKey}"
-  chmod 0644 "${_nKey}"
   rm -f "${_tmpRaw}"
   rm -f /etc/apt/sources.list.d/nodesource.list
   rm -f /usr/share/keyrings/nodesource.gpg

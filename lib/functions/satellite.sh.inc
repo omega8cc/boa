@@ -44,6 +44,23 @@ _get_core_ext() {
   fi
 }
 
+# The first line of a version stamp on the mirror ($1, its path under the
+# webroot: core/backdrop.txt), once the stamp is the signed copy: it names
+# the release a platform build fetches, so a stamp a mirror changed could
+# hold a server on an older one. Nothing when it is not there or refused
+# (the caller then takes its fallback).
+_satellite_stamp() {
+  local _sT
+  _sT="$(mktemp /opt/tmp/.boa-stamp.XXXXXX 2> /dev/null)" || return 0
+  if curl ${_crlGet} "https://${_USE_MIR}/${1}" -o "${_sT}" 2> /dev/null \
+    && { ! declare -F _boa_sign_dl > /dev/null \
+      || _boa_sign_dl "https://${_USE_MIR}/${1}" "${_sT}" >&2; }; then
+    head -n 1 "${_sT}" 2> /dev/null
+  fi
+  rm -f "${_sT}"
+  return 0
+}
+
 # The first entry of the tree $1, $1 itself included, that is a link, is
 # not root's or is writable by its group or others, found without following
 # a link; nothing when every entry is root's alone or $1 is not there. The
@@ -165,7 +182,7 @@ _stage_grav_releases() {
   fi
   # A missing or malformed stamp (a mirror can answer a missing path with a
   # page) takes the fallback.
-  _gVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/grav.txt" 2>/dev/null \
+  _gVrn=$(_satellite_stamp core/grav.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_gVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _gVrn="${_GRAV_V_FALLBACK}"
   _gZip="grav-admin-v${_gVrn}.zip"
@@ -7987,8 +8004,10 @@ _satellite_run_child_c() {
     cd ${_ROOT}
     _AegirSetupC="${_bldPth}/aegir/scripts/AegirSetupC.sh.txt"
     _satellite_build_shared
+    _boa_sign_hand "${_USER}"
     su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupC} ${_USER}"
     wait
+    _boa_sign_hand_back "${_USER}"
     if [ -e "/opt/tmp/state/${_USER}/status-AegirSetupC-FAIL" ] \
       || [ ! -e "/opt/tmp/state/${_USER}/status-AegirSetupC-OK" ]; then
       _msg "${_STATUS} A: FATAL ERROR: AegirSetupC installer failed"
@@ -8013,8 +8032,10 @@ _satellite_run_child_c() {
         cd ${_ROOT}
         _AegirSetupC="${_bldPth}/aegir/scripts/AegirSetupC.sh.txt"
         _satellite_build_shared
+        _boa_sign_hand "${_USER}"
         su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupC} ${_USER}"
         wait
+        _boa_sign_hand_back "${_USER}"
         if [ -e "/opt/tmp/state/${_USER}/status-AegirSetupC-FAIL" ] \
           || [ ! -e "/opt/tmp/state/${_USER}/status-AegirSetupC-OK" ]; then
           _msg "${_STATUS} A: FATAL ERROR: AegirSetupC installer failed"
@@ -9450,7 +9471,7 @@ _satellite_make() {
   # the platform build fetches the matching versioned backdrop-<ver>.tar.gz.
   # A missing or malformed stamp (a mirror can answer a missing path with a
   # page, which tr would turn into a long run of digits) takes the fallback.
-  _bdrVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/backdrop.txt" 2>/dev/null \
+  _bdrVrn=$(_satellite_stamp core/backdrop.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_bdrVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _bdrVrn="${_BACKDROP_V_FALLBACK}"
   echo "export _BACKDROP_V=\"${_bdrVrn}\""                   >> ${_writeTo}
@@ -9470,7 +9491,7 @@ _satellite_make() {
   # (a <civicrm>-<backdrop> pair), never one from it and one from backdrop.txt,
   # which moves on its own. A missing or malformed stamp (a mirror can answer a
   # missing path with a page) takes the fallback pair whole.
-  _bdcVrn=$(curl ${_crlGet} "https://${_USE_MIR}/distro/civicrm_backdrop.txt" 2>/dev/null \
+  _bdcVrn=$(_satellite_stamp distro/civicrm_backdrop.txt \
     | head -n 1 | tr -cd '0-9.-')
   [[ "${_bdcVrn}" =~ ^[0-9]+(\.[0-9]+)+-[0-9]+(\.[0-9]+)+$ ]] || _bdcVrn="${_BDC_V_FALLBACK}"
   echo "export _BDC_V=\"${_bdcVrn%-*}\""                     >> ${_writeTo}
@@ -9481,7 +9502,7 @@ _satellite_make() {
   # (fallback: _GRAV_V_FALLBACK); the platform build fetches the matching
   # versioned grav-<ver>.tar.gz.
   # A missing or malformed stamp takes the fallback, as for Backdrop above.
-  _gravVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/grav.txt" 2>/dev/null \
+  _gravVrn=$(_satellite_stamp core/grav.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_gravVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _gravVrn="${_GRAV_V_FALLBACK}"
   echo "export _GRAV_V=\"${_gravVrn}\""                      >> ${_writeTo}
@@ -9501,7 +9522,7 @@ _satellite_make() {
   # textpattern.txt is published LAST by staticbuild, so a version resolved
   # here always has its artefacts already on the mirror.
   # A missing or malformed stamp takes the fallback, as for Backdrop above.
-  _txpVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/textpattern.txt" 2>/dev/null \
+  _txpVrn=$(_satellite_stamp core/textpattern.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_txpVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _txpVrn="${_TXP_V_FALLBACK}"
   echo "export _TXP_V=\"${_txpVrn}\""                        >> ${_writeTo}

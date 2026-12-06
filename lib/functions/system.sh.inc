@@ -10418,6 +10418,7 @@ _if_proxysql_update() {
           rm -f ${_pNm}
         fi
         _tBn="tools/bin"
+        _tURL=""
         # Prefer the copy already shipped in the extracted batch tree;
         # the mirror fetch is the fallback when the tree is not available
         if [ -e "${_bldPth}/aegir/${_tBn}/proxysql_node_monitor" ] \
@@ -10442,6 +10443,10 @@ _if_proxysql_update() {
           rm -f ${_pNm}
           _msg "WARN: ProxySQL Node Monitor not fetched from ${_urlHmr}"
         fi
+        ### A copy from the mirror is checked against the tree's signed list
+        if [ -n "${_tURL}" ] && [ -e "${_pNm}" ] && declare -F _boa_sign_dl > /dev/null; then
+          _boa_sign_dl "${_tURL}" "${_pNm}"
+        fi
         ls -la ${_pNm}
         if [ -e "${_pNm}" ]; then
           chmod 755 ${_pNm}
@@ -10453,6 +10458,7 @@ _if_proxysql_update() {
           rm -f ${_pGc}
         fi
         _tBn="tools/bin"
+        _tURL=""
         # Prefer the copy already shipped in the extracted batch tree;
         # the mirror fetch is the fallback when the tree is not available
         if [ -e "${_bldPth}/aegir/${_tBn}/proxysql_galera_checker" ] \
@@ -10475,6 +10481,10 @@ _if_proxysql_update() {
         if [ -e "${_pGc}" ] && ! grep -q Maestro "${_pGc}"; then
           rm -f ${_pGc}
           _msg "WARN: ProxySQL Galera Checker not fetched from ${_urlHmr}"
+        fi
+        ### A copy from the mirror is checked against the tree's signed list
+        if [ -n "${_tURL}" ] && [ -e "${_pGc}" ] && declare -F _boa_sign_dl > /dev/null; then
+          _boa_sign_dl "${_tURL}" "${_pGc}"
         fi
         ls -la ${_pGc}
 

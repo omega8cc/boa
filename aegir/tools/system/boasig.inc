@@ -6,7 +6,9 @@
 # barracuda and octopus libs, getboa on the mirror master and boasign on the
 # signing Mac (so it stays bash 3.2 and BSD-tool clean, and leaves regex
 # intervals to grep: a server's awk is mawk). A server keeps it at
-# /root/.boa-sign/boasig.inc, installed by the same fetch as its tools.
+# /root/.boa-sign/boasig.inc, installed by the same fetch as its tools; a
+# platform build's account phase, which cannot read /root, checks with the
+# copy root hands it (_bsig_hand).
 #
 # What is signed: versions/<tree>/boa.manifest lists every file of the boa
 # tree at one commit; dev/artifacts.manifest lists every file a server
@@ -400,13 +402,16 @@ _bsig_notice() {
   return 0
 }
 
-# The download gate: 0 use the file, 1 refuse it. Logs what fails.
-#   _bsig_gate <tree|artifacts> <tree|all> <path in manifest> <file> <https://mirror> [local webroot]
-_bsig_gate() {
-  local _kind="$1" _tree="$2" _rel="$3" _rc _what="" _mk _key _cls _ref=NO
-  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]] && return 0
-  _bsig_check "$@"
-  _rc=$?
+# What a check of one file found ($4, a _bsig_check status), told: a match
+# clears the file's mark; a failure is logged and marked, and one that lasts
+# past _BSIG_LAG_MIN goes to the incident log and the operator. $5 YES when
+# the file is refused; $6, if given, says where it was checked. 0 use the
+# file, 1 refuse it.
+#   _bsig_tell <tree|artifacts> <tree|all> <path in manifest> <status> <YES|NO> [where]
+_bsig_tell() {
+  local _kind="$1" _tree="$2" _rel="$3" _rc="$4" _ref="${5:-NO}" _at=""
+  local _what="" _mk _key _cls
+  [[ -n "${6:-}" ]] && _at=" (${6})"
   _key="$(printf '%s' "${_kind}-${_tree}-${_rel}" | tr -c 'A-Za-z0-9._-' '_')"
   _mk="${_BSIG_DIR}/state/miss/${_key}"
   case "${_rc}" in
@@ -414,9 +419,8 @@ _bsig_gate() {
     4) return 0 ;;
     1) _what="differs from the signed list"; _cls=differs ;;
     2) _what="is not in the signed list"; _cls=unlisted ;;
-    *) _what="has no accepted signed list (${_BSIG_ST})"; _cls=nolist ;;
+    *) _what="has no accepted signed list (${_BSIG_ST:-none})"; _cls=nolist ;;
   esac
-  _bsig_enforced "${_kind}" "${_tree}" && _ref=YES
   # a missing list counts once it is refused: before the ratchet every server
   # has none, and says so in its log only
   if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]] || [[ "${_ref}" == "YES" ]]; then
@@ -424,7 +428,7 @@ _bsig_gate() {
     [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
     if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]]; then
       if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
-        echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes" \
+        echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes${_at}" \
           >> "${_BSIG_INCIDENT}"
         touch "${_mk}.told" 2>/dev/null
       fi
@@ -433,10 +437,143 @@ _bsig_gate() {
     fi
   fi
   if [[ "${_ref}" == "YES" ]]; then
-    _bsig_say "REFUSED ${_kind} ${_tree} ${_rel}: ${_what}"
+    _bsig_say "REFUSED ${_kind} ${_tree} ${_rel}: ${_what}${_at}"
     return 1
   fi
-  _bsig_say "report ${_kind} ${_tree} ${_rel}: ${_what}"
+  _bsig_say "report ${_kind} ${_tree} ${_rel}: ${_what}${_at}"
+  return 0
+}
+
+# The download gate: 0 use the file, 1 refuse it. Logs what fails.
+#   _bsig_gate <tree|artifacts> <tree|all> <path in manifest> <file> <https://mirror> [local webroot]
+_bsig_gate() {
+  local _rc _ref=NO
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]] && return 0
+  _bsig_check "$@"
+  _rc=$?
+  if [[ "${_rc}" != "0" ]] && [[ "${_rc}" != "4" ]]; then
+    _bsig_enforced "$1" "$2" && _ref=YES
+  fi
+  _bsig_tell "$1" "$2" "$3" "${_rc}" "${_ref}"
+}
+
+# A download by its URL: a file of a versions/<tree>/boa tree against that
+# tree's list, one under dev/, core/ or distro/ against the artifact list;
+# any other is not covered and passes. Same answer as _bsig_gate.
+#   _bsig_url <https://mirror/path> <file> [local webroot]
+_bsig_url() {
+  local _u="${1%%\?*}" _b _p
+  [[ "${_u}" =~ ^(https?://[^/]+)/(.+)$ ]] || return 0
+  _b="${BASH_REMATCH[1]}"
+  _p="${BASH_REMATCH[2]}"
+  if [[ "${_p}" =~ ^versions/([^/]+)/boa/(.+)$ ]]; then
+    _bsig_gate tree "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$2" "${_b}" "${3:-}"
+  elif [[ "${_p}" =~ ^(dev|core|distro)/ ]]; then
+    _bsig_gate artifacts all "${_p}" "$2" "${_b}" "${3:-}"
+  else
+    return 0
+  fi
+}
+
+# The account phase of a platform build runs as the account's own user, who
+# cannot read this server's check under /root. Before it, root hands over
+# what that phase checks with: the artifact list root accepts, a copy of this
+# lib and one line, "<_BOA_SIGN_CHECK> <refused YES|NO> <list state>", all
+# root's and readable, in <dir> (_bsig_held reads them).
+#   _bsig_hand <dir> <https://mirror> [local webroot]
+_bsig_hand() {
+  local _h="$1" _base="$2" _lr="${3:-}" _st _enf=NO _lib="${BASH_SOURCE[0]}"
+  [[ -L "${_h}" ]] && return 1
+  mkdir -p "${_h}" 2>/dev/null && chmod 755 "${_h}" 2>/dev/null || return 1
+  if [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]]; then
+    _st=off
+  elif [[ ! -s "${_BSIG_DIR}/keys" ]]; then
+    _st=nokeys
+  else
+    _bsig_load artifacts all "${_base}" "${_lr}"
+    _st="${_BSIG_ST}"
+    _bsig_enforced artifacts all && _enf=YES
+  fi
+  if [[ "${_st}" == "ok" ]] \
+    && cp -f "${_BSIG_MF}" "${_h}/artifacts.manifest.$$" 2>/dev/null \
+    && chmod 644 "${_h}/artifacts.manifest.$$" \
+    && mv -f "${_h}/artifacts.manifest.$$" "${_h}/artifacts.manifest"; then
+    :
+  else
+    rm -f "${_h}/artifacts.manifest.$$" "${_h}/artifacts.manifest"
+    # a copy root could not write is no mirror's doing: nothing to check with
+    [[ "${_st}" == "ok" ]] && _st=nocheck
+  fi
+  if [[ -s "${_lib}" ]] && cp -f "${_lib}" "${_h}/boasig.inc.$$" 2>/dev/null; then
+    chmod 644 "${_h}/boasig.inc.$$" && mv -f "${_h}/boasig.inc.$$" "${_h}/boasig.inc"
+  fi
+  rm -f "${_h}/boasig.inc.$$"
+  printf '%s %s %s\n' "${_BOA_SIGN_CHECK:-REPORT}" "${_enf}" "${_st}" > "${_h}/state.$$" \
+    && chmod 644 "${_h}/state.$$" && mv -f "${_h}/state.$$" "${_h}/state"
+  rm -f "${_h}/state.$$"
+  return 0
+}
+
+# A download in the account phase, checked as _bsig_gate would check it as
+# root, against what root handed over (_bsig_hand). A file that fails is said
+# on stdout and written, one line "<report|REFUSED> <differs|unlisted|nolist>
+# <path>", to <report> for root to log after the build (_bsig_hand_back).
+#   _bsig_held <dir> <path in the artifact list> <file> [report]
+#   0 use the file, 1 refuse it
+_bsig_held() {
+  local _h="$1" _rel="$2" _f="$3" _rep="${4:-}" _mode _enf _st _exp _got _cls="" _w=report
+  read -r _mode _enf _st 2>/dev/null < "${_h}/state" || return 0
+  [[ "${_mode}" == "NO" ]] && return 0
+  case "${_st}" in
+    ok)
+      [[ -r "${_h}/artifacts.manifest" ]] || return 0
+      _exp="$(_bsig_lookup "${_h}/artifacts.manifest" "${_rel}")"
+      if [[ -z "${_exp}" ]]; then
+        _cls=unlisted
+      else
+        _got="$(_bsig_entry_hash "${_f}")"
+        [[ "${_got}" == "${_exp}" ]] || _cls=differs
+      fi
+      ;;
+    bad|older|none) _cls=nolist ;;
+    *) return 0 ;;
+  esac
+  [[ -z "${_cls}" ]] && return 0
+  [[ "${_enf}" == "YES" ]] && _w=REFUSED
+  echo "BOASIG: ${_w} ${_cls} ${_rel}"
+  [[ -n "${_rep}" ]] && printf '%s %s %s\n' "${_w}" "${_cls}" "${_rel}" >> "${_rep}" 2>/dev/null
+  [[ "${_w}" == "REFUSED" ]] && return 1
+  return 0
+}
+
+# After the account phase: its report (_bsig_held), in a folder its user
+# owns, read without following a link or waiting on a pipe, 64 KiB at most;
+# only lines of the report's own form are taken, each told as root's own
+# check would tell it, marked with the account's name ($3). The report goes.
+#   _bsig_hand_back <dir> <report> <account>
+_bsig_hand_back() {
+  local _h="$1" _rep="$2" _who="$3" _m _e _st _l _w _cls _rel _rc _ref
+  [[ -e "${_rep}" ]] || [[ -L "${_rep}" ]] || return 0
+  read -r _m _e _st 2>/dev/null < "${_h}/state"
+  _BSIG_ST="${_st:-none}"
+  while IFS= read -r _l; do
+    [[ "${_l}" =~ ^(report|REFUSED)\ (differs|unlisted|nolist)\ ((dev|core|distro)/[A-Za-z0-9._+/-]+)$ ]] || continue
+    _w="${BASH_REMATCH[1]}"
+    _cls="${BASH_REMATCH[2]}"
+    _rel="${BASH_REMATCH[3]}"
+    [[ "${_rel}" == *..* ]] && continue
+    case "${_cls}" in
+      differs) _rc=1 ;;
+      unlisted) _rc=2 ;;
+      *) _rc=3 ;;
+    esac
+    # refused only where root's own hand-over said so, whatever a line says
+    _ref=NO
+    [[ "${_w}" == "REFUSED" ]] && [[ "${_e}" == "YES" ]] && _ref=YES
+    _bsig_tell artifacts all "${_rel}" "${_rc}" "${_ref}" "account phase of ${_who}"
+  done < <(perl -e 'use Fcntl; sysopen(my $f, $ARGV[0], O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 0; -f $f or exit 0; sysread($f, my $b, 65536); print $b' "${_rep}" 2>/dev/null \
+    | LC_ALL=C sort -u | head -n 200)
+  rm -f "${_rep}"
   return 0
 }
 
