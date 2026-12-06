@@ -46,6 +46,16 @@
       main nginx config takes the list at the server's next Verify, and
       an nginx rebuilt on an older OpenSSL drops it before it starts.
 
+    * Mail between servers gets the hybrid post-quantum key exchange
+      X25519MLKEM768 where Postfix and OpenSSL allow it: on Postfix
+      3.6.17, 3.7.13, 3.8.8, 3.9.2, 3.10 or later, Barracuda empties
+      tls_eecdh_auto_curves and tls_ffdhe_auto_groups, so OpenSSL picks
+      the groups, both when the server receives and when it sends. With
+      OpenSSL 3.5 a peer that offers the hybrid gets it and a classical
+      peer still gets X25519 with no extra round trip. An older Postfix,
+      such as 3.7.11 on Daedalus, keeps its own list, since it stops on
+      an empty one; a value already set in main.cf is never changed.
+
     * An account whose sites use a remote database server can now reach
       it over TLS checked against that server's own certificate: set
       _THIS_DB_TLS=YES in the account's octopus.cnf and place the CA that
