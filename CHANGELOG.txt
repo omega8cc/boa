@@ -1,423 +1,489 @@
 ###
-### In development - changes since BOA-5.88.899
+### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
+### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
+### Enjoy the silence of the Sphinx
+### 219 commits since BOA-5.88.899
 ###
 
-@=> New Features
+@=> Sphinx Edition
 
-    * Build newer version, and the build an Upgrade or Upgrade all sites
-      makes first, can build a platform the control panel built from a
-      published package again from its own composer.lock for the account's
-      main login: its permission, build platform_successor from lock, is
-      granted to the main login roles (admin, aegir account manager), not
-      to the client, site operator or platform manager roles.
-
-    * A Composer project an account built in its shell and added to the
-      panel by its path can be built again from its own composer.lock by
-      Build newer version, or by the build an Upgrade makes first, with
-      every step run as the account's shell login and never as its backend
-      user: BOA's new /opt/local/bin/boa-ftp-build, which the backend user
-      may start as that login through one sudo line per account. Off until
-      armed: BOA writes those lines only while /root/.allow.shell.build.cnf
-      is there, and no role of an account's logins holds the permission
-      "build shell-built platform_successor".
+  The Sphinx sat at the gate of Thebes and let nobody through who could not
+  answer her. This release puts her question to everything that enters or
+  leaves a BOA server. Between 3 and 7 December the keys, ciphers and
+  protocols a server uses were read one by one against a plain threat,
+  traffic recorded today and decrypted once a quantum computer breaks
+  today's key exchange, and what could be changed without waiting for
+  anybody else ships here. Web TLS, which had one hybrid post-quantum key
+  exchange, now serves every hybrid its OpenSSL knows; SSH keeps OpenSSH's
+  own hybrid; mail between servers and a mirror's database replication can
+  gain one; and what a server downloads from the BOA mirrors is checked
+  against a list signed with Ed25519 and ML-DSA-65. On the way TLS 1.2 keeps
+  only forward-secret suites, the Diffie-Hellman parameter files go, a mail
+  relay has to prove its name before it is given a login, and a failed
+  package update no longer switches APT's signature checks off. Beside the
+  cryptography, an account's main login can build a platform again from its
+  own composer.lock, the control panel has light and dark modes, and
+  CiviCRM, OpenFed, Grav and Textpattern take security releases. Most of it
+  asks for nothing: no switch to set, nothing new on the screen, hence the
+  silence. The release is cut on 7 December 2026, nineteen years to the day
+  after Ægir's first commit.
 
 @=> Security
 
-    * Postfix sends the login set in _SMTP_RELAY_USER and _SMTP_RELAY_PASS
-      only to a relay whose certificate a CA in the system's bundle signed
-      for the relay's name (smtp_tls_security_level secure, smtp_tls_CAfile
-      the system's bundle where no CA file is set), not to any server that
-      offers TLS. Mail to a relay that fails the check waits in the queue.
-      _SMTP_RELAY_VERIFY=NO keeps the old level, encrypt, for a relay whose
-      certificate cannot pass.
+    * Web TLS serves every hybrid post-quantum key exchange its OpenSSL
+      knows, where nginx is built with OpenSSL 3.5 or a later 3.x: a client
+      that lists X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768
+      gets one, over HTTPS and HTTP/3. Before, X25519MLKEM768 was the one
+      hybrid served, the two NIST-curve hybrids were refused and a client
+      that sent a classical key share kept it.
 
-    * An account's known hosts take the ed25519 and RSA host keys of
-      Bitbucket, git.drupal.org, GitHub and GitLab, and Codebase's RSA
-      key, only when each key's fingerprint is the one the service
-      publishes; a key that differs is refused and named in the pass
-      output. Existing accounts get them once, on their next Octopus
-      pass, and no line already there is changed. The blind RSA-only scan
-      of nine names is gone, with the four of them that answer no SSH.
+    * The hybrid list reaches the main nginx config at the server's next
+      Verify, and an nginx rebuilt on an older OpenSSL drops the line before
+      it starts.
 
-    * The self-signed certificates BOA makes, the default one nginx
-      serves where no site name matches and Pure-FTPd's, are ECDSA P-384
-      for 825 days with the host name in subjectAltName and serverAuth,
-      as Apple's clients require of every TLS server certificate. A new
-      one is made when the old one is missing or ends within 30 days, so
-      the RSA ones in place stay until then; Pure-FTPd's is made again on
-      every build, as before. A site's placeholder key before its Let's
-      Encrypt certificate is P-384 too.
+    * Signed BOA downloads: every server checks what it downloads from the
+      BOA mirrors against a list of the published files signed with Ed25519
+      and ML-DSA-65: BOA.sh.txt, every tool it fetches, the BOA tree an
+      upgrade unpacks, and the prebuilt packages, sources and patches under
+      dev/. Ed25519 alone is checked only where no OpenSSL on the server
+      knows ML-DSA-65.
+
+    * Signed downloads run in report mode by default: a file that is not the
+      signed one is logged in /var/log/boa/boasign.log and still used.
+      _BOA_SIGN_CHECK=YES in /root/.barracuda.cnf refuses it instead, once a
+      signed list of its kind has verified on the server: BOA.sh.txt is not
+      run, a tool keeps its working copy, an upgrade stops, and a prebuilt
+      package gives way to a build from sources.
+
+    * A server pins the publisher's key list the first time it sees it, from
+      the tree's own aegir/conf/var/boa-sign.keys (SHA-256
+      b402008fff2448725f03ceabe92d28ea93d18cf568265488073172ea3f720da0), and
+      replaces it only with a list one of its held keys signed; a signed
+      list older than the last one it accepted is refused.
+
+    * A signed-download mismatch older than 60 minutes, a signed list gone
+      missing after one was accepted, and an upgrade tree that fails the
+      check are mailed to _MY_EMAIL, once a day for each kind (none with
+      _INCIDENT_REPORT=OFF).
+
+    * Signed downloads also cover what a platform build fetches as the
+      account's own user, which cannot read the server's check under /root:
+      root hands that step the artifact list it accepts and the check,
+      readable and not writable, and afterwards logs what the step found as
+      its own, naming the account.
+
+    * Also checked against the signed lists: the curl, Python and GoAccess
+      sources and GoAccess's referrer spam list, the clean-boa-env init
+      script the OS upgrade tools install, websh where the shell account
+      pass replaces it, the release stamps a platform build reads, the
+      ProxySQL monitor scripts, and the newer launcher barracuda replaces
+      itself with.
+
+    * The checked install line on the signed downloads docs page now covers
+      the signature check too: it verifies boasig.inc against the same
+      signed list as BOA.sh.txt, and the check then pins the key list the
+      line verified, accepts the tree's and the artifact signed lists and
+      records _BOA_SIGN_CHECK=YES for the install, which writes it into
+      /root/.barracuda.cnf unless that file already sets the mode. Before,
+      the line checked BOA.sh.txt alone and a first run took the check and
+      the key list on the mirror's word, as an install started without the
+      line still does.
+
+    * The OpenSSL 3.5 package and the zlib source its install fetches are
+      checked against the signed list also on a pass that installs both
+      OpenSSL builds, as a new server's first install does: except on
+      Stretch and Jessie the 1.1.1 build, a library for older PHP only, no
+      longer takes over the openssl command on its way in. With it there
+      nothing on the server could check a signature until the 3.5 build
+      replaced it, so those two downloads went unchecked, in YES mode too.
+
+    * The New Relic and NodeSource apt keys, which come from the vendors and
+      which no list of BOA's covers, are taken only when the download holds
+      the key whose full fingerprint BOA pins, and then that key alone.
+
+    * With _SSH_ARMOUR=YES, SSH keeps the hybrid post-quantum key exchange
+      OpenSSH offers by default: sshd_config and ssh_config no longer pin
+      the key exchange, cipher and MAC lists of 2016 and take OpenSSH's own
+      defaults less the Diffie-Hellman and NIST curve key exchanges and the
+      SHA-1 and 64-bit MACs. A server already armoured gets the new lines
+      once, at its next barracuda upgrade.
+
+    * An armoured server's rewritten sshd_config or ssh_config replaces the
+      old file only once sshd, or each ssh client on the server, reads it
+      without an error, so a name a newer OpenSSH drops can no longer keep
+      sshd from starting. Where the system's own ssh client is older than
+      OpenSSH 7.5, which cannot read these lists, ssh_config keeps its old
+      lines and each upgrade says why.
+
+    * An SSH client with no Curve25519 key exchange can no longer connect to
+      an armoured server, which served it through
+      diffie-hellman-group-exchange-sha256 until now: among them PuTTY
+      before 0.68, Paramiko before 2.5, OpenSSH before 6.5 and the JCraft
+      releases of JSch.
+
+    * With _SSH_ARMOUR=YES no 2048-bit moduli are generated any more, and
+      the ML-DSA host key is named in sshd_config only when the server's
+      ssh-keygen can load it.
+
+    * Mail between servers gets the hybrid post-quantum key exchange
+      X25519MLKEM768 where Postfix and OpenSSL allow it: on Postfix 3.6.17,
+      3.7.13, 3.8.8, 3.9.2, 3.10 or later, Barracuda empties
+      tls_eecdh_auto_curves and tls_ffdhe_auto_groups, so OpenSSL 3.5 picks
+      the groups both when the server receives and when it sends, and a
+      classical peer still gets X25519 with no extra round trip. Excalibur's
+      own Postfix qualifies, while Daedalus's 3.7 package keeps its list
+      until it reaches 3.7.13, since an older Postfix stops on an empty one,
+      and a value already set in main.cf is never changed.
+
+    * HTTPS over TLS 1.2 takes only the six ECDHE suites with AES-GCM or
+      ChaCha20-Poly1305, so every connection has forward secrecy and
+      authenticated encryption; TLS 1.3 is unchanged.
+
+    * With the CBC, static RSA, DHE and CCM suites gone, Safari on iOS 5 to
+      8 and on OS X 10.9 and 10.10, Chrome 30 and Opera 17 can no longer
+      connect to any site, and Internet Explorer 11 on Windows 7 and 8.1 can
+      no longer reach a site on an RSA certificate (the self-signed default,
+      or one its owner brought). It still reaches every site on a Let's
+      Encrypt certificate, which BOA issues as ECDSA.
 
     * No more Diffie-Hellman parameter files: no DHE suite is left in the
       TLS 1.2 list, and Pure-FTPd takes its parameters from OpenSSL. The
       nightly removes every ssl_dhparam line from the configs BOA writes,
-      then each .dhp file and Pure-FTPd's dhparams file once no config
-      or template on the server names it.
+      then each .dhp file and Pure-FTPd's dhparams file once no config or
+      template on the server names it.
 
-    * APT keeps checking signatures when its daily strict update fails.
-      Before, any failure, a source that did not answer or answered 404
-      and a Release signed by an unknown key or by none included, turned
-      AllowInsecureRepositories and AllowUnauthenticated on in
-      /etc/apt/apt.conf.d/99ignorestrict for a day, and BOA's installs
-      then took packages from lists nothing had verified. Nothing turns
-      them on now and a pair left from before is removed; lists apt
-      stored without a verified signature are dropped on every run; a
-      source refused on its signature is named on the run's output, in
-      /var/log/boa/apt-trust.incident.log and in one mail. A missing
-      distro keyring is installed from the verified lists still in place,
-      or from the distro sources alone for that one install.
+    * The self-signed certificates BOA makes, the default one nginx serves
+      where no site name matches and Pure-FTPd's, are ECDSA P-384 for 825
+      days with the host name in subjectAltName and serverAuth, as Apple's
+      clients require of every TLS server certificate. A new one is made
+      when the old one is missing or ends within 30 days, so the RSA ones in
+      place stay until then (Pure-FTPd's is made again on every build, as
+      before), and a site's placeholder key before its Let's Encrypt
+      certificate is P-384 too.
 
-    * The server's own public address is asked over HTTPS only: the
-      fallback after api.ipify.org now asks https://ipv4.icanhazip.com,
-      not plain HTTP, in every tool that looks it up and in perftest's
-      report. An answer is used, and saved in /root/.found_correct_ipv4.cnf
-      for later passes, only when it is a dotted quad of four numbers up
-      to 255; before, whatever was left of any answer once all but digits
-      and dots were stripped was saved. A saved value that is no such
-      address is dropped and asked again.
+    * Postfix sends the login set in _SMTP_RELAY_USER and _SMTP_RELAY_PASS
+      only to a relay whose certificate a CA in the system's bundle signed
+      for the relay's name (smtp_tls_security_level secure), no longer to
+      any server that offers TLS, and mail to a relay that fails the check
+      waits in the queue. _SMTP_RELAY_VERIFY=NO keeps the old level,
+      encrypt, for a relay whose certificate cannot pass.
 
-    * The server's city is asked from https://ipinfo.io, not plain HTTP,
-      and used or saved in /root/.found_correct_city.cnf only when it is
-      a plain name of letters, spaces, dots, apostrophes and hyphens, up
-      to 64 characters; a saved value that is not one is dropped and
-      asked again. perftest's own copy of the lookup ran curl with no
-      options and could save curl's progress meter as the city. The
-      weather on root's login screen is asked from https://wttr.in, and
-      every control sequence in the reply but its colour codes is
-      dropped before it is printed.
+    * APT keeps checking signatures when its daily strict update fails: the
+      failure no longer writes AllowInsecureRepositories and
+      AllowUnauthenticated into /etc/apt/apt.conf.d/99ignorestrict, and a
+      pair left there from before is removed. Before, any failure, a source
+      that did not answer included, turned both on for a day, and BOA's
+      installs then took packages from lists nothing had verified.
 
-    * Web TLS offers every hybrid post-quantum key exchange first where
-      nginx is built with OpenSSL 3.5 or later: a client that lists
-      X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
-      over HTTPS and HTTP/3. Before, the two NIST-curve hybrids were
-      refused and a client that sent a classical key share kept it. The
-      main nginx config takes the list at the server's next Verify, and
-      an nginx rebuilt on an older OpenSSL drops it before it starts.
+    * Index lists APT stored without a verified signature are dropped on
+      every run, unless their source opts in by itself (trusted=yes,
+      allow-insecure=yes).
 
-    * Mail between servers gets the hybrid post-quantum key exchange
-      X25519MLKEM768 where Postfix and OpenSSL allow it: on Postfix
-      3.6.17, 3.7.13, 3.8.8, 3.9.2, 3.10 or later, Barracuda empties
-      tls_eecdh_auto_curves and tls_ffdhe_auto_groups, so OpenSSL picks
-      the groups, both when the server receives and when it sends. With
-      OpenSSL 3.5 a peer that offers the hybrid gets it and a classical
-      peer still gets X25519 with no extra round trip. An older Postfix,
-      such as 3.7.11 on Daedalus, keeps its own list, since it stops on
-      an empty one; a value already set in main.cf is never changed.
+    * A source APT refuses on its signature is named in the run's output, in
+      /var/log/boa/apt-trust.incident.log and in one mail, while a source
+      that only fails to answer raises no alarm.
+
+    * A missing distro keyring is installed from the verified lists still in
+      place, or from the distro sources alone for that one install.
 
     * Encrypted off-site backups name their cipher and key derivation
-      instead of taking each server's GnuPG defaults: backboa,
-      duobackboa, multiback and mybackup pass --cipher-algo=AES256 and
-      --s2k-digest-algo=SHA512 to gpg through duplicity, so every new
-      volume is AES-256 with a SHA-512 passphrase digest on every
-      server. Daedalus's GnuPG wrote AES-256 with a SHA-1 digest before.
-      Archives made before restore as they did: gpg reads the settings
-      from each file.
-
-    * An account whose sites use a remote database server can now reach
-      it over TLS checked against that server's own certificate: set
-      _THIS_DB_TLS=YES in the account's octopus.cnf and place the CA that
-      signed the database server's certificate, which must name the
-      server's _THIS_DB_HOST, as /root/.oN.db-tls-ca.pem. The next
-      Octopus pass checks the link with that CA and the server's name
-      before it arms anything, then re-verifies the account's sites:
-      their settings.php, the backend's own connections, the mysql
-      client and mydumper and myloader use the checked link from then
-      on. Off by default; the link stays as it was unless the check
-      passes, and the pass says why. Sites served by PHP older than 7.2
-      keep the plain link, since those PHP versions cannot open TLS 1.2,
-      and while the link is armed each pass names them with their PHP
-      version. A site that was disabled while the link was armed or
-      disarmed gets its settings.php written again when it is enabled.
-      A new account seeded as /root/.oN.octopus.cnf with _THIS_DB_HOST
-      (and _THIS_DB_PORT, _THIS_DB_TLS) is installed on that database
-      server from its first pass, its panel's database included.
+      instead of taking each server's GnuPG defaults: backboa, duobackboa,
+      multiback and mybackup pass --cipher-algo=AES256 and
+      --s2k-digest-algo=SHA512 to gpg through duplicity, where Daedalus's
+      GnuPG wrote AES-256 with a SHA-1 passphrase digest. Archives made
+      before restore as they did, since gpg reads the settings from each file.
 
     * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
-      CiviCRM 6.21.1. It carries the fixes of 6.21.0 for the eighteen
-      CiviCRM security advisories of 2 December 2026, among them an SMS
-      callback through which an anonymous visitor could include PHP
-      files already on the server. A site on an older CiviCRM catalogue
-      platform gets the fixes with a Migrate to the new one, which runs
-      CiviCRM's database upgrade.
+      CiviCRM 6.21.1, which carries the fixes for the eighteen CiviCRM
+      security advisories of 2 December 2026, among them an SMS callback
+      through which an anonymous visitor could include PHP files already
+      on the server. A site on an older CiviCRM catalogue platform gets
+      the fixes with a Migrate to the new one, which runs CiviCRM's
+      database upgrade.
 
-    * New OpenFed platforms are built on OpenFed 13.6.12. With it, no
-      catalogue distribution carries the modules of drupal.org's contrib
-      advisories of 2 December 2026 any more: Allowed Formats, CKEditor 5
-      Premium Features, Coffee, Section Library and Translation Management
-      Tool are at their fixed releases in every rebuilt distribution.
+    * New OpenFed platforms are built on OpenFed 13.6.12, and with it every
+      rebuilt catalogue distribution has the fixed releases of the modules
+      in drupal.org's contrib advisories of 2 December 2026: Allowed
+      Formats, CKEditor 5 Premium Features, Coffee, Section Library and
+      Translation Management Tool.
 
-    * New Textpattern platforms are built on Textpattern 4.9.3, which
-      fixes two cross-site scripting flaws in the Sections panel and brings
-      DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the
+    * New Grav platforms are built on Grav 2.2.40: with the Twig sandbox on,
+      the default, Twig in page content can no longer read a page's raw
+      source (a security fix), a form email or saved entry that includes the
+      Form plugin's default data templates renders again, a signed-in user
+      stays signed in on a site that keeps its accounts in a folder of its
+      own, and an old link with a slash after a file, such as
+      /index.php/de/, redirects again instead of failing with an empty 500.
+      After the next Octopus upgrade the Upgrade Grav task brings an
+      existing site to it.
+
+    * New Textpattern platforms are built on Textpattern 4.9.3, which fixes
+      two cross-site scripting flaws in the Sections panel and updates its
+      bundled DOMPurify and jQuery; after the next Octopus upgrade the
       Upgrade Textpattern task brings an existing site to it on a copy.
-
-    * defaultkeys adds only the two default root keys pinned in the tool
-      itself and fetches nothing: before, it took any key of the right
-      shape that the web served in their place, so whoever could change
-      those files could get root wherever an admin ran --apply. The tool
-      reaches servers with BOA, so a key rotation is a tool update.
 
     * Catalogue distributions on a Drupal core that carries its Twig fix
       (10.6.18, 11.3.18, 11.4.8 and later) are built with Twig's current
       release, which fixes nine Twig advisories; Twig stays below 3.30 only
       for a distribution whose core lacks that fix.
 
-    * HTTPS over TLS 1.2 takes only the six ECDHE suites with AES-GCM or
-      ChaCha20-Poly1305, so every connection has forward secrecy and
-      authenticated encryption; TLS 1.3 is unchanged. The CBC, static RSA,
-      DHE and CCM suites are gone, and with them the last clients that
-      needed them: Safari on iOS 5 to 8 and on OS X 10.9 and 10.10, Chrome
-      30 and Opera 17 can no longer connect to any site, and Internet
-      Explorer 11 on Windows 7 and 8.1 can no longer reach a site on an RSA
-      certificate (the self-signed default, or one its owner brought). It
-      still reaches every site on a Let's Encrypt certificate, which BOA
-      issues as ECDSA.
-
-    * With _SSH_ARMOUR=YES, SSH keeps the hybrid post-quantum key
-      exchange OpenSSH offers by default: sshd_config and ssh_config no
-      longer pin the key exchange, cipher and MAC lists of 2016, they take
-      OpenSSH's own defaults less the Diffie-Hellman and NIST curve key
-      exchanges and the SHA-1 and 64-bit MACs. A rewritten file replaces
-      the old one only once sshd, or each ssh client on the server, reads
-      it without an error, so a name a newer OpenSSH drops can no longer
-      keep sshd from starting. A server already armoured gets the new
-      lines once, at its next barracuda upgrade, and no 2048-bit moduli
-      are generated any more. Where the system's own ssh client is older
-      than OpenSSH 7.5, which cannot read these lists, ssh_config keeps
-      its old lines and each upgrade says why. An SSH client with no
-      Curve25519 key exchange, which an armoured server served through
-      diffie-hellman-group-exchange-sha256 until now, can no longer
-      connect: among them PuTTY before 0.68, Paramiko before 2.5.0,
-      OpenSSH before 6.5 and the JCraft releases of JSch. The ML-DSA host
-      key is named only when the server's ssh-keygen can load it.
-
-    * SSH: /root/.ssh.auth.keys.only.cnf, /root/.ssh.root.auth.keys.only.cnf
-      and a hosted server's root rule now hold where a provider or
-      cloud-init left a file in /etc/ssh/sshd_config.d. sshd keeps the
-      first value it reads and reads that folder before the lines BOA
-      writes, so such a file's "PasswordAuthentication yes" left password
-      logins open with the keys-only switch on. BOA now writes its own
-      10-boa.conf there with only what a switch or the hosted rule makes
-      stricter, removes it when none applies, and keeps the previous one
-      when sshd refuses the result. A file an operator names to sort before
-      it still wins.
-
-    * Ægir Provision: the Master's nginx config loads the server's own
-      vhosts, the control panel's among them, before the hosted accounts'
-      vhosts, so a hosted account's vhost that names one of the server's
-      own sites on the same port no longer takes that name over. A server
-      takes the new order at its next Verify.
-
-    * Ægir Provision: each new site's database password, and the admin
-      passwords it makes for Drupal 7 to 10, Backdrop and Grav sites, now
-      come from the system's secure random source and are 32 characters
-      long. Before, they were ten characters from PHP's mt_rand, whose
-      whole output follows from one 32-bit seed. A site keeps the password
-      it has until a Clone or a Migrate gives it a new database.
-
-    * Ægir Provision, renameaegirhost and the CiviCRM panel module: three
-      more secrets come from a secure random source. A new Backdrop site's
-      hash salt, which signs its one-time login links, fell back to mt_rand
-      when OpenSSL failed; the Textpattern login nonces a Rename, Deploy or
-      renameaegirhost writes, which the public-side login cookie is checked
-      against, came from mt_rand or MySQL's RAND(); the CiviCRM site key the
-      panel stores came from rand() and mt_rand(). Existing values are kept.
+    * OpenSSL 3.5.10 LTS, upstream's security release of 1 December 2026,
+      every fix in it rated Low: BOA's prebuilt Nginx, Pure-FTPd and PHP
+      packages are built on it, and a system pass rebuilds what a server
+      built on the older one.
 
     * Control panel: a site's one-time login link, which the site page
       offers for 24 hours after an install or a Reset login, is kept in the
-      panel's own database. It went to the panel's cache, which on a BOA
-      server is the Valkey store every hosted site reaches with one shared
-      password, so another account's code could read it and sign in to the
-      site as its admin. A CiviCRM site's link is kept the same way.
+      panel's own database (a CiviCRM site's too). It went to the panel's
+      cache, which on a BOA server is the Valkey store every hosted site
+      reaches with one shared password, so another account's code could read
+      it and sign in to the site as its admin.
 
-    * valkeyacct, opt-in (_VALKEY_ACCT_LOGINS=YES): each Octopus account
-      and the master get a Valkey user that can use one database of their
-      own, so one account's PHP can no longer read or change the cache of
-      another account's sites. The login reaches the account's pools from
-      a file only root reads and its command line from a file its group
-      reads; the shared password becomes root's alone, and a site with no
-      login of its own uses its database cache. Needs the server's own
-      Valkey 9.1 or newer (a cluster member's arms too); where it cannot,
-      status says the way out: a barracuda pass, which builds 9.1 and puts
-      a remote _VALKEY_LISTEN_MODE back to SOCKET, or first
-      _VALKEY_MAJOR_RELEASE=9 where _CUSTOM_CONFIG_VALKEY=YES kept an older
-      Valkey. Root's cron keeps it current each minute. Arming
-      changes the shared password every account could read before (unless
-      /root/.valkey.no.new.password.cnf is there); a Valkey that does not
-      answer for a moment, or a BOA pass at work (one that started while the
-      tool waited for its lock included), leaves it armed and its password
-      change waiting; a PHP whose pools do not take the logins holds the
-      arming back; a rotated password, and one rotated again before that,
-      stays valid beside the new one until the pools have reloaded; switched
-      off, the logins go only once Valkey answers, and pool includes an
-      unarming could not remove go at the next sync; each account's
-      outage-flag folder is open only to a group of the account's own users
-      (_vk.<account>), so another account can no longer clear its flags, and
-      names the account and its users in a root file that is written from
-      inside the folder, never through a link put in its place; a PHP 5.6
-      site whose connection drops logs in again with the account's login,
-      never sending again a command that already went out; an account whose
-      group holds other users gets the pool login only; the account and
-      system passes keep the login in the pool files they write; no account
-      can turn on client-side caching or make another account's sites switch
-      Valkey off. It arms only once a barracuda pass has brought the sites'
-      Valkey includes that read the logins (and unarms where they are
-      older), and a full barracuda pass the master's Provision that purges
-      a site's cache with its own login. An account's older Provision, whose
-      purges would fail armed and leave a restored or moved site its old
-      cache, is named by status and in the log until its Octopus pass: the
-      account owns that copy, so it never holds back or undoes the arming.
-      The master's copy found older on an armed server is named the same
-      way, until a full barracuda pass. Warnings go to
-      /var/log/boa/valkeyacct.log. No password goes on a command line, where
-      /proc shows it.
+    * Ægir Provision: each new site's database password and the admin
+      password its install makes (Drupal 7 to 12, Backdrop and Grav, with
+      Textpattern's at 16 characters) come from the system's secure random
+      source and are 32 characters long, where they were ten characters
+      from PHP's mt_rand, whose whole output follows from one 32-bit seed.
+      A site keeps the password it has until a Clone or a Migrate gives it
+      a new database.
+
+    * Three more secrets come from a secure random source: a new Backdrop
+      site's hash salt, which signs its one-time login links and fell back
+      to mt_rand when OpenSSL failed, the Textpattern login nonces a Rename,
+      Deploy or renameaegirhost writes, and the CiviCRM site key the panel
+      stores. Existing values are kept.
+
+    * Ægir Provision: the Master's nginx config loads the server's own
+      vhosts, the control panel's among them, before the hosted accounts'
+      vhosts, so an account's vhost that names one of the server's own sites
+      on the same port no longer takes that name over. A server takes the
+      new order at its next Verify.
+
+    * ngxstore, armed: an account's copies leave out any server name the
+      server's own config holds (the control panel, the server's address,
+      another account's panel proxy) or another account's copies held first,
+      on every port and whatever order nginx loads the accounts in. Also
+      left out, and named in the daily report and the incident mail, are a
+      wildcard that reaches such a name or covers a whole public suffix such
+      as *.co.uk (read from Debian's publicsuffix package, which BOA now
+      installs), a regular expression name and a name that ends in a wildcard.
+
+    * SSH: /root/.ssh.auth.keys.only.cnf, /root/.ssh.root.auth.keys.only.cnf
+      and a hosted server's root rule now hold where a provider or
+      cloud-init left a file in /etc/ssh/sshd_config.d: sshd keeps the first
+      value it reads and reads that folder first, so such a file's
+      "PasswordAuthentication yes" left password logins open with the
+      keys-only switch on. BOA writes its own 10-boa.conf there with only
+      what a switch or the hosted rule makes stricter, removes it when none
+      applies, and keeps the previous one when sshd refuses the result (a
+      file an operator names to sort before it still wins).
+
+    * An account's known hosts take the ed25519 and RSA host keys of
+      Bitbucket, git.drupal.org, GitHub and GitLab, and Codebase's RSA key,
+      only when each key's fingerprint is the one the service publishes, and
+      a key that differs is refused and named in the pass output. Existing
+      accounts get them once, on their next Octopus pass, with no line
+      already there changed, and the blind RSA-only scan of nine names is gone.
 
     * The Valkey monitor, the SQL probe and the barracuda pass's Valkey
       memory tuning hand Valkey's shared password to valkey-cli in its
-      environment. Before, it went on the command line, where /proc showed
-      it to the adm group.
+      environment, where it went on the command line and /proc showed it to
+      the adm group.
+
+    * defaultkeys adds only the two default root keys pinned in the tool
+      itself and fetches nothing, so a key rotation is a tool update.
+      Before, it took any key of the right shape that the web served in
+      their place, so whoever could change those files could get root
+      wherever an admin ran --apply.
+
+    * perftest no longer downloads an ioping binary from a third-party site
+      (over plain HTTP when its HTTPS failed) and runs it: ioping comes from
+      the distribution's package alone, and when apt cannot install it
+      perftest says so in one line and skips the ioping checks.
+
+    * The server's own public address is asked over HTTPS only (the fallback
+      after api.ipify.org is now https://ipv4.icanhazip.com), and an answer
+      is used, and saved in /root/.found_correct_ipv4.cnf, only when it is a
+      dotted quad of four numbers up to 255. Before, whatever was left of
+      any answer once all but digits and dots were stripped was saved, and a
+      saved value that is no such address is now dropped and asked again.
+
+    * The server's city is asked from https://ipinfo.io over HTTPS and used
+      or saved in /root/.found_correct_city.cnf only when it is a plain name
+      of letters, spaces, dots, apostrophes and hyphens, up to 64
+      characters. The weather on root's login screen is asked from
+      https://wttr.in, and every control sequence in the reply but its
+      colour codes is dropped before it is printed.
+
+@=> New Features
+
+    * An account's main login can build a platform the control panel built
+      from a published package again from its own composer.lock, through
+      Build newer version or the build an Upgrade or Upgrade all sites makes
+      first: its permission, build platform_successor from lock, is granted
+      to the main login roles (admin, aegir account manager), not to the
+      client, site operator or platform manager roles.
+
+    * A Composer project an account built in its shell and added to the
+      panel by its path can be built again from its own composer.lock by
+      Build newer version, or by the build an Upgrade makes first, with
+      every step run as the account's shell login and never as its backend
+      user, by BOA's new /opt/local/bin/boa-ftp-build. Off until armed: BOA
+      writes the sudo lines that let the backend user start it only while
+      /root/.allow.shell.build.cnf is there, and no role of an account's
+      logins holds the permission "build shell-built platform_successor".
+
+    * boa-ftp-build: the shell login's build steps run as a limited shell
+      session of that login runs, under the Landlock rules lshell builds for
+      the login from its own settings (the login's home taken out but for
+      Composer's folders) and with Composer under the limited shell's
+      AppArmor profile, so the Composer plugins a project names reach no
+      more than in such a session. A build's folders stay the login's alone
+      until its install ends, a build cut off before then is removed by the
+      login before its platform's Delete runs, and the build refuses to
+      start where a session of the login runs under no Landlock rules.
+
+    * The control panel has a Light, System and Dark switch in its header:
+      System, the default, follows the device's light or dark setting, and
+      the choice is kept in the browser, with pop-ups and the maintenance
+      page opening in it. Text in the light mode is darker, for a contrast
+      that reads well on a dimmed screen.
+
+    * An account whose sites use a remote database server can reach it over
+      TLS checked against that server's own certificate: set
+      _THIS_DB_TLS=YES in the account's octopus.cnf and place the CA that
+      signed the database server's certificate, which must name the server's
+      _THIS_DB_HOST, as /root/.oN.db-tls-ca.pem. Off by default, and the
+      link stays as it was unless the next Octopus pass's check with that CA
+      and the server's name passes, with the pass saying why when it does not.
+
+    * Once the checked database link is armed, the pass re-verifies the
+      account's sites, and their settings.php, the backend's own
+      connections, the mysql client, mydumper and myloader use it from then
+      on. Sites served by PHP older than 7.2 keep the plain link, since
+      those PHP versions cannot open TLS 1.2, and each pass names them with
+      their PHP version while the link is armed.
+
+    * A new account seeded as /root/.oN.octopus.cnf with _THIS_DB_HOST (and
+      _THIS_DB_PORT, _THIS_DB_TLS) is installed on that database server from
+      its first pass, its panel's database included.
 
     * xmass, opt-in (_XMASS_PQ_TUNNEL=YES on the source): a mirror's MySQL
       replication runs inside an SSH forward the target keeps up, over a
       hybrid post-quantum key exchange only (ML-KEM or sntrup761 with
-      X25519) and AES-256-GCM, with MySQL's own TLS and REQUIRE SSL still
-      inside it. MySQL offers only classical key exchanges to its TLS, and
-      no setting changes that, so a recorded stream could be read once
-      those break. The forward key opens the source's MySQL port and
-      nothing else, from the target's address only; a cron entry on the
-      target starts the forward again within a minute of a drop, and the
-      replica retries every 10 seconds meanwhile. A pair already syncing
-      moves onto it and back with no new init: xmass pq-tunnel <target-ip>
-      on|off. A cutover takes it away on both boxes; restore-target stops
-      the target's forward.
+      X25519) and AES-256-GCM or ChaCha20-Poly1305, with MySQL's own TLS and
+      REQUIRE SSL still inside it. MySQL offers only classical key exchanges
+      to its TLS and no setting changes that, so a recorded stream could be
+      read once those break.
 
-    * ngxstore, armed: an account's copies leave out any server name the
-      server's own config holds (the control panel, the server's address,
-      another account's panel proxy) or another account's copies held
-      first, on every port and whatever order nginx loads the accounts
-      in; also a wildcard that reaches such a name or covers a whole
-      public suffix such as *.co.uk (an international one too, in its
-      punycode form), a regular expression name and a name that ends in
-      a wildcard. The daily report and the incident mail name each one.
-      BOA now installs the list, Debian's publicsuffix package.
+    * The tunnel's forward key opens the source's MySQL port and nothing
+      else, from the target's address only; a cron entry on the target
+      starts the forward again within a minute of a drop, and the replica
+      retries every 10 seconds meanwhile.
 
-    * Signed BOA downloads, in report mode: a server checks what it
-      downloads from the mirrors against a list of the published files
-      signed with Ed25519 and ML-DSA-65 (Ed25519 alone where OpenSSL is
-      older than 3.5): BOA.sh.txt, every tool it fetches, the BOA tree an
-      upgrade unpacks, and the prebuilt packages, sources and patches
-      under dev/. The key list is taken on the first signed list a server
-      sees and replaced only by a list one of its held keys signed; an
-      older list is refused. A file that is not the signed one is logged
-      in /var/log/boa/boasign.log and still used; _BOA_SIGN_CHECK=YES in
-      /root/.barracuda.cnf refuses it instead (BOA.sh.txt is not run, a
-      tool keeps its working copy, an upgrade stops, a prebuilt package
-      gives way to a build from sources). The publisher's key list ships
-      as aegir/conf/var/boa-sign.keys, SHA-256
-      b402008fff2448725f03ceabe92d28ea93d18cf568265488073172ea3f720da0.
-      Until the mirrors serve signed lists, a server that has taken it
-      only logs that it has none: boasign makes them away from the
-      mirror, and getboa publishes exactly the signed commit.
+    * A mirror pair already syncing moves onto the tunnel and back with
+      no new init, by xmass pq-tunnel <target-ip> on|off; a cutover takes
+      the tunnel away on both servers, and restore-target stops the
+      target's forward.
 
-    * Signed downloads now also cover what a platform build fetches as
-      the account's own user, which cannot read the server's check under
-      /root: before that step root hands it the artifact list it accepts
-      and the check, readable and not writable, and after it logs what
-      the step found as its own, naming the account. Also checked now:
-      the curl, Python and GoAccess sources and GoAccess's referrer spam
-      list, the clean-boa-env init script the OS upgrade tools install,
-      websh where the shell account pass replaces it, the release stamps
-      a platform build reads, the ProxySQL monitor scripts, and the newer
-      launcher barracuda replaces itself with. The New Relic and
-      NodeSource apt keys, which come from the vendors and which no list
-      of ours covers, are taken only when they hold the key whose full
-      fingerprint BOA pins, and then that key alone. Report mode, the
-      default, still only logs.
+    * valkeyacct, opt-in (_VALKEY_ACCT_LOGINS=YES): each Octopus account and
+      the master get a Valkey user that can use one database of their own,
+      so one account's PHP can no longer read or change the cache of another
+      account's sites. The shared password becomes root's alone, and a site
+      with no login of its own uses its database cache.
 
-    * The checked install line on the signed downloads docs page now
-      covers the signature check too: it verifies boasig.inc against
-      the same signed list as BOA.sh.txt, and the check, before anything
-      else runs, pins the key list the line verified, accepts the tree's
-      and the artifact signed lists and records _BOA_SIGN_CHECK=YES,
-      which the install then writes into /root/.barracuda.cnf unless
-      that file already sets the mode (a file made before the install
-      included). A first run that is offered a different check or key
-      list refuses both.
-      Before, the line checked BOA.sh.txt alone, and the first run took
-      the check and the key list on the mirror's word. An install
-      started without the line, and every server already installed,
-      work as before.
+    * valkeyacct needs the server's own Valkey 9.1 or newer (a cluster
+      member's arms too), and where it cannot arm, valkeyacct status says
+      the way out: a barracuda pass, which builds 9.1 and puts a remote
+      _VALKEY_LISTEN_MODE back to SOCKET, or first _VALKEY_MAJOR_RELEASE=9
+      where _CUSTOM_CONFIG_VALKEY=YES kept an older Valkey.
 
-    * The OpenSSL 3.5 package and the zlib source its install fetches
-      are checked against the signed list again on a pass that installs
-      both OpenSSL builds, as a new server's first install does. On
-      Daedalus and Excalibur the 1.1.1 build, a library for older PHP
-      only, no longer takes over the openssl command on its way in: with
-      it there, nothing on the server could check a signature until the
-      3.5 build replaced it, so those two downloads went unchecked, in
-      YES mode too.
+    * An account's Valkey login reaches its pools from a file only root
+      reads and its command line from a file its group reads, and no
+      password goes on a command line, where /proc shows it. Arming changes
+      the shared password every account could read before (unless
+      /root/.valkey.no.new.password.cnf is there), and a rotated password
+      stays valid beside the new one until the pools have reloaded.
 
-    * perftest no longer downloads an ioping binary from a third-party
-      site (over plain HTTP when its HTTPS failed) and runs it: ioping
-      comes from the distribution's package alone, which Daedalus and
-      Excalibur both carry, and when apt cannot install it perftest says
-      so in one line and skips the ioping checks.
+    * valkeyacct arms only once a barracuda pass has brought the sites'
+      Valkey includes that read the logins, and root's cron keeps it current
+      each minute. A Valkey that does not answer for a moment, or a BOA pass
+      at work, leaves it armed and its password change waiting, and a PHP
+      whose pools do not take the logins holds the arming back.
+
+    * An account's older Provision, whose cache purges would fail armed and
+      leave a restored or moved site its old cache, is named by valkeyacct
+      status and in /var/log/boa/valkeyacct.log until its Octopus pass and
+      does not hold back the arming. The master's older copy holds it back
+      until a full barracuda pass, and once a server is armed no Provision
+      copy undoes it.
+
+    * Armed, each account's Valkey outage-flag folder is open only to a
+      group of the account's own users (_vk.<account>), so another account
+      can no longer clear its flags, and no account can turn on client-side
+      caching or make another account's sites switch Valkey off.
+
+    * valkeyacct share says how much of Valkey's memory each account's
+      database holds (the server's totals only where valkeyacct is not
+      armed), and every five minutes the sync writes that to
+      /var/log/boa/valkey-share.txt, root's only: Valkey has one memory
+      limit for the whole server, so one account's large cache could push
+      the other accounts' keys out.
+
+    * With _VALKEY_ACCT_CAP=YES in /root/.barracuda.cnf on an armed server,
+      once Valkey is 90% full the account over its share
+      (_VALKEY_ACCT_SHARE, 50 percent of maxmemory by default) whose
+      emptying frees the most has its own database emptied, one account a
+      run, its lock and invalidation keys kept. Off by default, and
+      valkeyacct share --apply does the same by hand.
 
 @=> Improvements
 
-    * The control panel and backend packages (make_local.tar.gz,
-      backend.tar.gz) are built on the mirror master by the new pkgbuild
-      instead of by hand: the git parts from the public branch heads, the
-      panel core from the pinned Drupal 7 core, each part named in the
-      archive's .boa-parts, so boasign checks it part by part against the
-      publisher's own clones before it signs. boasign now runs the whole
-      publish from the publisher's machine: boasign backend dev, or
-      boasign make_local dev lts pro, builds, waits until the mirror
-      serves the new archive, signs and publishes it; boasign dev signs
-      and publishes the tree; restore puts the previous archive back. A
-      file the mirror has not pulled yet is waited for, not refused.
+    * The new pkgbuild builds the control panel and backend packages
+      (make_local.tar.gz, backend.tar.gz) on the mirror master: the git
+      parts from the public branch heads, the panel core from the pinned
+      Drupal 7 core, each part named in the archive's .boa-parts, so boasign
+      checks it part by part against the publisher's own clones before it signs.
+
+    * boasign runs a whole publish from the publisher's machine: boasign
+      backend dev, or boasign make_local dev lts pro, builds, waits until
+      the mirror serves the new archive, signs and publishes it, boasign dev
+      signs and publishes the tree, and restore puts the previous archive
+      back. getboa publishes exactly the signed commit, and a file the
+      mirror has not pulled yet is waited for, not refused.
 
     * Text downloads ask for a compressed copy where the server keeps one
       and the local wget or curl can unpack it: the BOA.sh.txt fetch of
-      every self-update check (405 KB down to 112 KB), the Composer phar
-      and installer, and staticbuild's Packagist, drupal.org and GitHub
-      release lookups (about a tenth of the size). Thanks to Jordi
-      Boggiano for the Composer phar change (#1956).
+      every self-update check (under a third of its size), the Composer
+      installer, and staticbuild's Packagist, drupal.org and GitHub release
+      lookups (about a tenth of the size). Thanks to Jordi Boggiano for the
+      same on the Composer phar fetch of aegir3-install (#1956).
 
-    * An old server kept as a relay runs one PHP version, the one its
-      control panels and its command line use. xtrim finalize stops and
-      parks every other version as php-idle does, every barracuda pass
-      keeps the server on that version whatever a php key or the accounts
-      name, php-idle enable brings no parked version back there, and
-      autoupboa's upgrade lines carry no php key. A move onto such a
-      server sets that aside first, so the PHP its sites need is
-      installed. Running finalize again brings a server finalized earlier
-      to one version.
+    * An old server kept as a relay runs only the PHP its control panels and
+      its command line use, as a rule one version: xtrim finalize stops and
+      parks every other version as php-idle does, every barracuda pass keeps
+      the server on that set whatever a php key or the accounts name, and
+      php-idle enable brings no parked version back there. A move onto such
+      a server sets that aside first, so the PHP its sites need is
+      installed, and running finalize again brings a server finalized
+      earlier to the same set.
+
+    * A finalized proxy runs a lighter set of BOA's own monitors, which were
+      most of the load of a one-CPU proxy: its relay, system and PHP
+      watchdogs still start on every pass, the panels' other services and
+      the samplers once a minute, and the guards of sites, tasks and Java
+      not at all, since it serves no site, runs no task and no Solr. The
+      heavy pass of the per-second monitor runs once a minute there and the
+      crawler tier is off, while every guard of the relay acts as before.
+
+    * The access-log scorer keeps the parsed IPv6 allow list
+      (web6.allow.parsed beside it) between runs and parses the list again
+      only when it changes: the parse was about half of the scorer's CPU
+      time on a small server.
 
     * A build from a platform's own composer.lock gives the fingerprint of
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
-
-    * The control panel has a Light, System and Dark switch in its header.
-      System, the default, follows the device's light or dark setting; the
-      choice is kept in the browser, and pop-ups and the maintenance page
-      open in it. Text in the light mode is darker, for a contrast that
-      reads well on a dimmed screen.
-
-    * Valkey has one memory limit for the whole server, so one account's
-      large cache could push the other accounts' keys out. valkeyacct
-      share now says how much of Valkey's memory each account's database
-      holds (where valkeyacct is not armed, the server's totals only), and
-      every five minutes the sync writes that to
-      /var/log/boa/valkey-share.txt (root's only). With
-      _VALKEY_ACCT_CAP=YES in /root/.barracuda.cnf on an armed server,
-      once Valkey is 90% full, the account over its share
-      (_VALKEY_ACCT_SHARE, 50 percent of maxmemory by default) whose
-      emptying frees the most has its own database emptied, one account a
-      run. Its lock and invalidation keys are kept, as BOA's own recovery
-      of a site's cache keeps them, and the log says so. Off by default;
-      valkeyacct share --apply does the same by hand, and valkeyacct
-      share alone only reports.
 
 @=> Changes and Upgrades
 
@@ -426,323 +492,241 @@
       fewer than 69 days are left, which would have renewed the 64-day
       certificates Let's Encrypt issues from 10 February 2027 on every
       nightly run until its weekly limit refused them. A RENEW_DAYS set in
-      tools/le/config still applies. The certificate mirror on a migration
-      proxy counts a set as not renewed in the last quarter of its own
-      lifetime at most, no longer in its last 60 days.
-
-    * New Grav platforms are built on Grav 2.2.40. A form email or saved
-      entry whose body includes the Form plugin's default data templates
-      renders again with the Twig sandbox on (2.2.36), and a signed-in user
-      stays signed in on a site that keeps its accounts in a folder of its
-      own (2.2.37). With the Twig sandbox on, the default, Twig in page
-      content can no longer read a page's raw source (2.2.38, a security
-      fix), and an old link with a slash after a file, such as
-      /index.php/de/, redirects again instead of failing with an empty 500
-      under the open_basedir limit BOA's PHP runs with (2.2.40). After the
-      next Octopus upgrade the Upgrade Grav task brings an existing site to it.
+      tools/le/config still applies, and the certificate mirror on a
+      migration proxy counts a set as not renewed in the last quarter of its
+      own lifetime at most, no longer in its last 60 days.
 
     * The Drupal 11.5 platform, built where a platform list names DE5, is
       11.5.0-rc1, which carries the core security fixes of 18 and 25
       November that 11.5.0-beta1 lacks.
 
-    * BOA.sh.txt no longer puts the Upgrade's two fixed files into a
-      control panel BOA-5.88.888 laid down: an Octopus upgrade to
-      BOA-5.88.899 or later brings them. Its old log,
-      /var/log/boa/panel-upgrade-targets.log, is left as it is.
+    * BOA.sh.txt no longer puts the Upgrade's two fixed files into a control
+      panel BOA-5.88.888 laid down, since an Octopus upgrade to BOA-5.88.899
+      or later brings them.
 
-    * The repository root carries the GNU GPL version 2 text as LICENSE,
-      so GitHub and software directories can read BOA's licence, and
-      DUALLICENSE.md says the code is licensed under the GNU GPL, version
-      2 or later; the terms of the branches are unchanged.
+    * The repository root carries the GNU GPL version 2 text as LICENSE, so
+      GitHub and software directories can read BOA's licence, and
+      DUALLICENSE.md says the code is licensed under the GNU GPL, version 2
+      or later; the terms of the branches are unchanged.
 
 @=> Important Fixes
 
-    * A control panel or account upgrade no longer leaves the panel or
-      the account without its Drush extensions when the backend package
-      cannot be had: the package is now fetched, checked against the
-      signed list and unpacked before the working extensions are moved
-      aside, and a download that fails, or that the signed list refuses
-      where refusal is on, stops the upgrade with the extensions as they were.
+    * A control panel or account upgrade no longer leaves the panel or the
+      account without its Drush extensions when the backend package cannot
+      be had: the package is fetched, checked against the signed list and
+      unpacked before the working extensions are moved aside. A download
+      that fails, or that the signed list refuses where refusal is on, stops
+      the upgrade with the extensions as they were.
 
-    * A control panel move that met a load peak no longer leaves the
-      panel's alias on the new root, where no copy of the panel is, which
-      failed every later barracuda or octopus pass at the panel's verify.
-      The move waits at its start, up to 10 minutes, for the load to drop,
-      and once started its own steps are not stopped by the load check; a
-      move that fails still saves the alias back on the old root, since
-      the save that does it is never refused for load. A panel already
-      left that way is put back on the root its web server serves by the
-      next pass, before it runs anything on the panel.
+    * A control panel move that met a load peak no longer leaves the panel's
+      alias on the new root, where no copy of the panel is, which failed
+      every later barracuda or octopus pass at the panel's verify: the move
+      waits at its start, up to 10 minutes, for the load to drop, its own
+      steps are then not stopped by the load check, and a move that fails
+      leaves the alias on the root that holds a whole copy of the panel. A
+      panel already left that way is put back on the root its web server
+      serves by the next pass, before it runs anything on the panel.
 
-    * A MyQuick backup, or a boa-dbctl dump, no longer fails when its
-      global read lock waits behind a long query past mydumper's 60
-      seconds, which stopped an Octopus upgrade at its first site backup:
-      with mydumper 1.x the dump runs once more with
-      --sync-thread-lock-mode=LOCK_ALL, which locks only the dumped
-      database's own tables. It runs again only after mydumper's own
-      "Couldn't acquire global lock" line, only once, and never with
-      0.19.3, which keeps those table locks to the end of the dump.
+    * A MyQuick backup, or a boa-dbctl dump, no longer fails when its global
+      read lock waits behind a long query past mydumper's 60 seconds, which
+      stopped an Octopus upgrade at its first site backup: with mydumper 1.x
+      the dump runs once more with --sync-thread-lock-mode=LOCK_ALL, which
+      locks only the dumped database's own tables. It runs again only after
+      mydumper's own "Couldn't acquire global lock" line, only once, and
+      never with 0.19.3, which keeps those table locks to the end of the dump.
 
-    * The nightly and cluster database backups and the xoct and xcopy
-      site exports no longer lose a database's dump when its global read
-      lock waits behind a long query past mydumper's 60 seconds: they run
-      the dump once more under LOCK_ALL, with the same limits as MyQuick
-      and boa-dbctl. The nightly and cluster backups name such databases
-      once a run in their incident log and notice mail, and one whose
-      second run fails too keeps both runs' output in its .FAILED folder;
-      the exports print the first run's own lines.
+    * The nightly and cluster database backups and the xoct and xcopy site
+      exports run such a dump once more under LOCK_ALL too, with the same
+      limits, where the database's dump was lost before. The nightly and
+      cluster backups name those databases once a run in their incident log
+      and notice mail, and one whose second run fails too keeps both runs'
+      output in its .FAILED folder.
+
+    * SSH: a server whose sshd_config ends with a Match block keeps a
+      working sshd after an upgrade: every setting BOA writes, the
+      _SSH_ARMOUR=YES lines among them, goes just above the first Match
+      line, where it went to the end of the file and sshd read it as part of
+      that block, and the file is replaced only once sshd reads the new copy
+      without an error. A file an older upgrade broke this way is mended:
+      below the first Match line, a line goes only when sshd refuses it
+      there and its setting is one BOA writes for the whole server.
+
+    * SSH: an upgrade no longer leaves a server with no SSH listener while
+      its sshd_config is one sshd refuses: the OpenSSH step, and the csf
+      step when it installs or upgrades csf, first drop the lines BOA wrote
+      that sshd refuses inside a Match block, and stop the running sshd only
+      once sshd takes the file. When sshd still refuses the file, the
+      running sshd is kept and the pass ends with an ALRT naming it, except
+      a replaced sshd older than OpenSSH 9.8 under a build of 9.8 or later
+      and not started with -r, which can take no new connection and is stopped.
+
+    * SSH: the install, the csf pass and autoupboa change only the global
+      part of sshd_config, as the upgrade does. Before, a new install or the
+      csf pass could turn a commented UseDNS, UsePAM, Port or TCPKeepAlive
+      line inside an operator's Match block into a setting sshd refuses
+      there, and autoupboa turned an sftp group's own "AllowTcpForwarding
+      no" into "local".
+
+    * SSH: the root rule of a hosted server and of
+      /root/.ssh.root.auth.keys.only.cnf is a floor for an operator's Match
+      blocks, not a rewrite of them: a block's "PermitRootLogin yes" becomes
+      prohibit-password, quoted or not, and a stricter line stays as the
+      operator wrote it. Before, the upgrade rewrote every PermitRootLogin
+      line, so a block that kept root out of every address but one network
+      let root in by key from everywhere.
+
+    * SSH: turning _SSH_ARMOUR off keeps the SSH port: the sshd_config kept
+      when the armour went on comes back with the Port lines in force, and
+      only once sshd reads it without an error. Before, a Port line written
+      after the armour went on was lost, and sshd went back to port 22 at
+      its next start.
+
+    * SSH: a server upgraded while BOA built OpenSSH 10.4p1 or 10.5p1 offers
+      a post-quantum host key again: those releases made the ML-DSA host key
+      under a type name OpenSSH 10.6p1 and later no longer read, and each
+      barracuda upgrade now replaces exactly such a key with a new one, the
+      old pair kept in /var/backups/sshd. The pass that first applies
+      _SSH_ARMOUR=YES, which makes new Ed25519 and RSA host keys, now makes
+      a new ML-DSA key with them.
+
+    * Memory tuning: a _RESERVED_RAM in /root/.barracuda.cnf that leaves BOA
+      less than a quarter of the RAM or 4096 MB, whichever is less, as one
+      kept from a bigger plan does once the server is resized, is no longer
+      used: the pass reserves its own quarter, as with 0, and says so in an
+      ALRT line. Before, a barracuda pass wrote a negative opcache size into
+      every php.ini there, so no PHP-FPM version started, and set MySQL's
+      buffer pool to 64M.
+
+    * barracuda: a mirror's front answering 520, 521, 523, 525 to 527 or
+      530, or an empty reply, while the server behind it does not, no longer
+      stops an upgrade at its launcher's release read: that read is asked
+      again, six tries 30 seconds apart, before it refuses. A fresh server's
+      first automatic pass stopped there on one such answer and waited an
+      hour for its next try.
+
+    * A mirror pick that gets an empty or broken answer from the mirror
+      probe uses the default mirror, files.boa.io (for Devuan packages,
+      mirrors.dotsrc.org), as it already did when the probe itself was
+      broken. An older probe could answer nothing, and the tool then fetched
+      from addresses with no host name in them.
+
+    * A new server's first BOA.sh.txt run no longer removes the database
+      broker it has just fetched: its cleanup of old tool copies in
+      /usr/local/bin took boa-dbctl with them, and the broker was missing
+      through the whole install, until the first self-update after it.
+
+    * FFmpeg (the FMG extra) is installed from the distribution's own
+      repository, and the upgrade no longer adds the deb-multimedia source,
+      whose keyring it could not install from that same untrusted source, so
+      apt reported the source as not signed on every update. A list an
+      earlier upgrade added is removed unless its keyring is installed, by
+      the FMG upgrade and by the daily APT signature check before it raises
+      its alarm.
+
+    * Ægir Provision: Delete Platform works on a Composer build cut off in
+      its install, whose docroot has autoload.php and core but not yet the
+      autoloader that file requires: such a root holds no codebase, so only
+      the record goes and the disk stays as it is. Before, the Delete's
+      search for sites bootstrapped such a root and ended on the missing
+      file, so the task failed and the record and the folder stayed.
+
+    * Ægir Provision: a Delete never follows a link swapped in for a folder
+      while it removes a tree: each folder is entered by its name and walked
+      only as the folder read there, and every entry is removed by its name
+      inside it. Before, a folder the account can write in a platform added
+      by its path, replaced by a link while the Delete ran, led the backend
+      user to delete what it could reach behind the link.
+
+    * Control panel: the owner of a Grav site can now sign in to its admin:
+      the site page's "Log in to" link shows the admin password a site's
+      install or Reset login makes, once, for 24 hours after the task, to
+      users allowed to reset the password. Before, the panel kept only the
+      /admin address, so the password was shown nowhere, and it still never
+      goes to the task log or to any mail.
 
     * The nightly sweep of freed user numbers no longer waits for good on
       a number an account took back for one of its own logins: the number
       leaves the list, with a line in the night's report. A listed number
       another user has (a package's service user, say) stays listed and is
-      named in an ALERT the first night, then in a plain line on the nights
-      after. Before, both waited on the list without a word.
+      named in an ALERT the first night, then in a plain line on the
+      nights after.
 
     * The records of numbers freed by removed account logins
       (/data/conf/acct-uids) stay root's alone, the folder 0711 and its
-      files 0600, as BOA writes them. Every Octopus upgrade, and the
+      files 0600, as BOA writes them. Before, every Octopus upgrade, and the
       nightly permissions pass after a new release, set them to 0755 and
       0644, so every user and site on the server could read them.
 
-    * ngxstore, armed: the store keeps the forms BOA's own writers use in
-      an account's nginx files (Let's Encrypt's certificate links, basic
-      auth, a move's proxies) and copies a file an operator writes by hand
+    * ngxstore, armed: the store keeps the forms BOA's own writers use in an
+      account's nginx files (Let's Encrypt's certificate links, basic auth,
+      a move's proxies) and copies a file an operator writes by hand
       (post.d's includes, a vhost named *--CDN, and what they include) as
-      written, but for a line that reaches root's files or another
-      account. Such a file may be a link to anywhere in the account's own
-      tree, by full path or by a relative one that climbs with ../ parts.
-      Before, the store kept an earlier copy of the former and refused
-      the latter.
-
-    * Control panel: the owner of a Grav site can now sign in to its
-      admin. The site's install and Reset login make a new admin password,
-      but the panel kept only the /admin address, so the password was
-      shown nowhere. The site page's "Log in to" link now shows it once,
-      for 24 hours after the task, to users allowed to reset the password;
-      it never goes to the task log or to any mail.
-
-    * SSH: a server upgraded while BOA built OpenSSH 10.4p1 or 10.5p1
-      offers a post-quantum host key again. Those releases made the ML-DSA
-      host key under the type name ssh-mldsa44-ed25519@openssh.com, which
-      OpenSSH 10.6p1 and later no longer read, and sshd skipped the file
-      without a word. Each barracuda upgrade now replaces exactly such a
-      key with a new one, with _SSH_ARMOUR on or off, as a new install
-      already has; the old pair is kept in /var/backups/sshd. The Ed25519
-      and RSA host keys are never touched. The pass that first applies
-      _SSH_ARMOUR=YES, which moves every host key aside and makes new
-      Ed25519 and RSA keys, now makes a new ML-DSA key with them.
-
-    * SSH: a server whose sshd_config ends with a Match block keeps a
-      working sshd after an upgrade. BOA wrote its own settings at the end
-      of the file, so sshd read them as part of that block: most made the
-      file fail sshd's own check, and sshd would not have started at the
-      next boot, while the rest applied to the matched users only. Every
-      setting BOA writes, the _SSH_ARMOUR=YES lines among them, now goes
-      just above the first Match line, the Match blocks stay as they are,
-      and the file is replaced only once sshd reads the new copy without an
-      error. A file an older upgrade broke this way is mended: below the
-      first Match line, a line goes only when sshd refuses it there and its
-      setting is one BOA writes for the whole server.
-
-    * SSH: the install, the csf pass and autoupboa now change only the
-      global part of sshd_config, as the upgrade does. A new install turned
-      a commented UseDNS or UsePAM line inside an operator's Match block
-      into a setting sshd refuses there, so sshd would not start again; the
-      csf pass did the same with a commented Port or TCPKeepAlive line, and
-      its whole update was then refused, the new SSH port included; and
-      autoupboa turned an sftp group's own "AllowTcpForwarding no" into "local".
-
-    * SSH: an upgrade no longer leaves a server with no SSH listener while
-      its sshd_config is one sshd refuses, such as a file with a line an
-      older upgrade wrote inside a Match block. The OpenSSH step, and the
-      csf step when it installs or upgrades csf, stopped the running sshd
-      and could not start it again, so no new login was possible until a
-      later step of the same pass mended the file, and for good when it
-      could not. Both steps now first drop the lines BOA wrote that sshd
-      refuses inside a Match block, and stop the running sshd only once
-      sshd takes the file. When it still refuses the file, the running
-      sshd is kept and the pass ends with an ALRT naming it, also when the
-      running sshd is the build the pass just replaced. The one exception
-      is a replaced sshd older than OpenSSH 9.8 (the distro's on the first
-      move to BOA's build, or an older build of BOA's) under a build of
-      9.8 or later and not started with -r: it can take no new connection,
-      so it is stopped, and a later restart can start sshd once the file
-      is fixed. One started with -r serves each connection itself and is kept.
-
-    * SSH: the root rule of a hosted server and of
-      /root/.ssh.root.auth.keys.only.cnf is a floor for an operator's
-      Match blocks, not a rewrite of them. The upgrade rewrote every
-      PermitRootLogin line written at the start of a line, those of a
-      Match block too, so a block that kept root out of every address but
-      one network let root in by key from everywhere. Now a block's
-      "PermitRootLogin yes" becomes prohibit-password, quoted or not, and
-      a stricter line stays as the operator wrote it.
-
-    * SSH: turning _SSH_ARMOUR off keeps the SSH port. The sshd_config
-      kept when the armour went on predates a Port line written after it,
-      and came back without it, so sshd went back to port 22 at its next
-      start. It now comes back with the Port lines in force, and only once
-      sshd reads it without an error; a copy sshd refuses no longer
-      replaces a working file.
-
-    * A mirror pick that gets an empty or broken answer from the mirror
-      probe uses the default mirror, files.boa.io (for Devuan packages,
-      mirrors.dotsrc.org), as it already did when the probe itself was
-      broken. An older probe could answer nothing, and the tool then
-      fetched from addresses with no host name in them.
-
-    * xtrim: a shrink no longer leaves the account's old control panel
-      unstyled. Its files/ and private/ folders, links into the account's
-      store that the shrink removes, become real folders in the panel's own
-      site folder first, holding a copy of what the store held, and the
-      panel page says it is an old copy on a server that only forwards the
-      account's sites, naming neither the new server nor its panel.
-      finalize does both for every local panel, and the new xtrim panel
-      --live does them alone on a server shrunk earlier, giving a panel
-      whose store is already gone empty folders to write into.
-
-    * boa-ftp-build: the shell login's build steps run as a limited shell
-      session of that login runs, so the Composer plugins a project names
-      reach no more than in such a session: under the Landlock rules lshell
-      builds for the login from its own settings, with the login's home
-      taken out but for Composer's folders, and with Composer under the
-      limited shell's AppArmor profile, the program's own steps under one of
-      their own. A build's folders stay the login's alone until its install
-      ends, and a build cut off before then is removed by the login before
-      its platform's Delete runs. The build refuses to start where a session
-      of the login runs under no Landlock rules.
+      written, but for a line that reaches root's files or another account.
+      Such a file may be a link to anywhere in the account's own tree, by
+      full path or by a relative one that climbs with ../ parts.
 
     * AppArmor: with the profiles in enforce mode, a backend task's stop
       reaches a step it runs through sudo. PHP-CLI's profiles could not
       signal sudo's, and sudo's could not pass a signal on to a command
       running at another uid, so such a step ran on until its own end.
 
-    * barracuda: a mirror's front answering 520, 521, 523, 525 to 527 or
-      530, or an empty reply, while the server behind it does not, no longer
-      stops an upgrade at its launcher's release read: that read is asked
-      again, six tries 30 seconds apart, before it refuses. A fresh
-      server's first automatic pass stopped there on one such answer and
-      waited an hour for its next try.
+    * xtrim: a shrink no longer leaves the account's old control panel
+      unstyled: its files/ and private/ folders, links into the account's
+      store that the shrink removes, become real folders first, holding a
+      copy of what the store held, and the panel page says it is an old copy
+      on a server that only forwards the account's sites. finalize does both
+      for every local panel, and the new xtrim panel --live does them alone
+      on a server shrunk earlier.
 
-    * Ægir Provision: Delete Platform works on a Composer build cut off in
-      its install, whose docroot has autoload.php and core but not yet the
-      autoloader that file requires. The Delete's search for sites
-      bootstrapped such a root and ended on the missing file, so the task
-      failed and the record and the folder stayed. Such a root now holds no
-      codebase: only the record goes, and the disk stays as it is.
-
-    * Ægir Provision: a Delete never follows a link swapped in for a
-      folder while it removes a tree. The walk checked each entry and then
-      opened it by its path from the top, so a folder the account can write
-      in a platform added by its path, replaced by a link while the Delete
-      ran, led the backend user to delete what it could reach behind the
-      link. Each folder is now entered by its name and walked only as the
-      folder read there, and every entry removed by its name inside it; the
-      walk that makes a Composer project writable before its Delete works
-      the same way.
+    * xtrim shrink: an account's data is never removed while that account's
+      own off-site backup runs: a live shrink stops before stage A, and
+      again right before its first drop, with nothing removed, and says to
+      run it again once that backup ends. A backup left running over the
+      removal kept a half-removed copy as the old bucket's last set.
 
     * A moved account's own off-site backups stop on its old server once
       xtrim has shrunk the account there: the backup schedule leaves its
       entries out with a comment line saying so, and multiback backup
-      refuses them. Until then they ran into the old buckets every cycle,
-      on the emptied copy too. The backups made so far stay there, and the
+      refuses them. The backups made so far stay in the old buckets, and the
       completion notice of a move tells the client so.
+
+    * A move onto a server that names itself as the old one does keeps the
+      bucket names, so both servers wrote one duplicity chain and each
+      server's retention pruned the other's sets: the old server now stops
+      writing those buckets at the move, recorded by xoct proxy for each
+      account it converts and by the end of an xmass cutover for the
+      server's own backups. The backup schedule leaves those entries out and
+      multiback, backboa and duobackboa refuse their backup verb while the
+      account stays proxied there or the move stays complete, and restores
+      still read the buckets.
 
     * A finalized proxy (/root/.proxy.cnf) takes no off-site backup any
       more, as it takes no database backup: multiback, backboa and
-      duobackboa refuse their backup verb there in one line, and the backup
-      schedule lists no entry. Their restores, lists and other verbs still
-      run, so the buckets the old server wrote can still be read; mybackup
-      takes no account's restore there, as on a mirror, since every account
-      lives on the server it moved to. Until now the server's own daily and
-      interval backups went on there every day.
+      duobackboa refuse their backup verb there in one line, the backup
+      schedule lists no entry, and mybackup takes no account's restore, as
+      on a mirror. Root's restores, lists and other verbs of the three still
+      run, so the buckets the old server wrote can still be read.
 
-    * xtrim shrink: an account's data is never removed while that account's
-      own off-site backup runs. A live shrink stops before stage A, and
-      again right before its first drop, with nothing removed, and says to
-      run it again once that backup ends; a dry run says so too. A backup
-      left running over the removal kept a half-removed copy as the old
-      bucket's last set.
-
-    * A move onto a server that names itself as the old one does keeps the
-      bucket names, so both servers wrote one duplicity chain: two copies
-      interleaved in it, and each server's retention pruned the other's
-      sets. The old server now stops writing those buckets at the move:
-      xoct proxy (and an xmass cutover, through it) records it for each
-      account it converts, and the end of an xmass cutover for the
-      server's own backups. The backup schedule leaves those entries out
-      and multiback, backboa and duobackboa refuse their backup verb, while
-      the account stays proxied there or the move stays complete;
-      restores still read the buckets.
+    * A finalized proxy pauses nothing under high load: nginx, the relay
+      that is all such a server serves, and the one PHP-FPM its old control
+      panels keep both stay up, the incident log says "Nothing paused:
+      finalized proxy" and no alert is mailed for it. On a one-CPU proxy
+      the pause had stopped nginx twice in the minutes after a boot, so
+      every name still pointing at the old server answered nothing until
+      the load fell.
 
     * xtrim finalize: the PHP-FPM masters it stands down on an old server
-      kept as a relay stay down. A panel-only account keeps a pool in every
-      PHP version, so BOA's PHP watchdog started each of them again and,
-      finding no www socket, restarted it every minute or two. Finalize now
-      names those versions in /root/.proxy.cnf, the watchdog never starts
-      them on a relay, a master kept for a local panel keeps its www pool,
-      and running finalize again heals a server finalized earlier.
+      kept as a relay stay down: finalize names those versions in
+      /root/.proxy.cnf and BOA's PHP watchdog never starts them on a relay,
+      where it restarted each every minute or two for a panel-only account's
+      pool. Running finalize again heals a server finalized earlier.
 
-    * Memory tuning: a _RESERVED_RAM in /root/.barracuda.cnf that leaves BOA
-      less than a quarter of the RAM or 4096 MB, whichever is less, as one
-      kept from a bigger plan does once the server is resized, is no longer
-      used. A barracuda pass wrote a negative opcache size into every
-      php.ini there, so no PHP-FPM version started, and set MySQL's buffer
-      pool to 64M. The pass now reserves its own quarter, as with 0, and
-      says so in an ALRT line; a value that is not a number of MB is read
-      the same way. The smallest tier's PHP budgets are at least 256 MB, and
-      memorytuner sizes on the same basis.
+    * Control panel: the Modules page table fits the page at every width:
+      the switches, long module names and the Operations buttons keep to
+      their own columns, the page footer comes after the table, and on
+      phones the tabs sit above the table and the Save button stays at the
+      foot of the screen.
 
-    * A finalized proxy (a box xtrim finalized) pauses nothing under high
-      load: nginx, the relay that is all such a box serves, and the one
-      PHP-FPM its old control panels keep both stay up, the incident log
-      says "Nothing paused: finalized proxy", no alert is mailed for it,
-      and the nginx watchdog's heals run there while the load holds. On a
-      one-CPU proxy the pause had stopped nginx twice in the minutes after
-      a boot, so every name still pointing at the old server answered
-      nothing until the load fell, and then stopped PHP-FPM four times in
-      a morning, each a downtime of the panel page outside monitoring
-      watches. The load there is the box's own work, never the relayed
-      traffic. At the critical level long-running php, wget and curl jobs
-      are still ended, and hosted servers pause as before.
-
-    * A finalized proxy runs a lighter set of BOA's own monitors, which
-      were most of the load of a one-CPU proxy: its relay, system and PHP
-      watchdogs still start on every pass, the panels' other services and
-      the samplers once a minute, and the guards of sites, tasks and Java
-      not at all, since it serves no site, runs no task and no Solr. The
-      heavy pass of the per-second monitor runs once a minute there, the
-      crawler tier is off (a crawler switch left on is turned off), and
-      every guard of the relay acts as before. A box is told a finalized
-      proxy as autoupboa tells it: /root/.proxy.cnf with the PHP versions
-      xtrim finalize kept, and no standby marker, so a promoted ha-switch
-      box that keeps the marker keeps every monitor.
-
-    * The access-log scorer keeps the parsed IPv6 allow list
-      (web6.allow.parsed beside it) between runs and parses the list again
-      only when it changes: the parse was about half of the scorer's CPU
-      time on a small box.
-
-    * FFmpeg (the FMG extra) is installed from the distribution's own
-      repository, and the upgrade no longer adds the deb-multimedia source,
-      whose keyring it could not install from that same untrusted source:
-      apt then reported the source as not signed on every update, and
-      tools that stop on a failed apt-get update stopped there. A source
-      an earlier upgrade added is removed unless its keyring is installed.
-
-    * Control panel: the Modules page table fits the page. The on/off
-      switches, long module names and the Operations buttons keep to their
-      own columns, the page footer comes after the table instead of halfway
-      down under its rows, and the table stays beside the package tabs
-      below 100% browser zoom. On phones the tabs sit above the table
-      instead of leaving it under 100px wide, the Save button stays at the
-      foot of the screen instead of at the top of a long page, and a tab
-      picked after the phone or tablet is turned scrolls to the table.
-
-    * Control panel: a table row being dragged, just moved or ticked shows
-      its highlight again, in both colour modes; the striped rows' colour
-      covered it.
 
 ###
 ### Stable BOA-5.88.899 PRO/LTS - CENTAUR EDITION
