@@ -496,6 +496,8 @@
       parts from the public branch heads, the panel core from the pinned
       Drupal 7 core, each part named in the archive's .boa-parts, so boasign
       checks it part by part against the publisher's own clones before it signs.
+      A missing core tarball stops the build with a message that says it is
+      published by hand with each Drupal 7 core release.
 
     * boasign runs a whole publish from the publisher's machine: boasign
       backend dev, or boasign make_local dev lts pro, builds, waits until
