@@ -9963,8 +9963,21 @@ _apt_trust_probe() {
   local _cnf="/etc/apt/apt.conf.d/99ignorestrict"
   local _stamp="${_pthLog}/.apt-trust-probe.stamp"
   local _want='Aptitude::CmdLine::Fix-Broken "true";'
+  local _fml="/etc/apt/sources.list.d/ffmpeg.list"
   local _out _rc _sigl _sig
   [ -d "${_pthLog}" ] || mkdir -p "${_pthLog}"
+  # The deb-multimedia list BOA's FFmpeg install wrote before never had its
+  # keyring, so apt refuses its signature on every update. It is BOA's own
+  # leftover, known by its first line: unless that keyring is installed it
+  # goes here and the probe runs at once, so the alarm below is not raised
+  # for it and one already raised for it is cleared.
+  if [ -f "${_fml}" ] && [ ! -L "${_fml}" ] \
+    && [ "$(head -n 1 "${_fml}" 2> /dev/null)" = "## deb-multimedia APT Repository for FFmpeg" ] \
+    && ! dpkg-query -W -f='${Status}' deb-multimedia-keyring 2> /dev/null \
+      | grep -qx 'install ok installed'; then
+    rm -f -- "${_fml}" "${_stamp}"
+    _msg "INFO: Unsigned deb-multimedia source removed"
+  fi
   if grep -qE "AllowInsecureRepositories|AllowUnauthenticated" "${_cnf}" 2> /dev/null; then
     _msg "INFO: Retiring the APT trust bypass, APT checks every signature"
   fi
