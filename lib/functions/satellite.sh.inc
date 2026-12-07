@@ -8709,6 +8709,73 @@ _satellite_if_add_update_user_platforms_symlinks() {
   _acct_in_real_dir "${_usEr}/distro" _satellite_distro_links_here
 }
 
+# The host key fingerprints each git service publishes for its SSH server,
+# by service and key type. A scanned key is trusted only when its
+# fingerprint is the published one. Codebase publishes its RSA key's MD5
+# fingerprint only, so its ed25519 key is not taken. Services that publish
+# none, or whose bare name serves no SSH (accounts there clone from a
+# per-account name), get no line. Change _GIT_HK_SET with this table, so
+# every account takes the new set once on its next pass.
+_GIT_HK_SET="2026-12-07"
+_satellite_git_hk_fp() {
+  case "${1} ${2}" in
+    "bitbucket.org ssh-ed25519") echo "SHA256:ybgmFkzwOSotHTHLJgHO0QN8L0xErw6vd0VhFA9m3SM" ;;
+    "bitbucket.org ssh-rsa") echo "SHA256:46OSHA1Rmj8E8ERTC6xkNcmGOw9oFxYr0WF6zWW8l1E" ;;
+    "codebasehq.com ssh-rsa") echo "MD5:2e:db:b6:22:f7:bd:48:f6:da:72:bf:59:d7:75:d7:4e" ;;
+    "git.drupal.org ssh-ed25519") echo "SHA256:dPC6RYiFfvVB/epk5s/lisF4jCbOFJnitbYPy6Dsog8" ;;
+    "git.drupal.org ssh-rsa") echo "SHA256:Uk7aogRsvRphJsBjM6Q1IQINpOmMyXytdgs9QGqdrCA" ;;
+    "github.com ssh-ed25519") echo "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU" ;;
+    "github.com ssh-rsa") echo "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s" ;;
+    "gitlab.com ssh-ed25519") echo "SHA256:eUXGGm1YGsMAS7vkcx6JOJdOGHPem5gQp4taiCfCLB8" ;;
+    "gitlab.com ssh-rsa") echo "SHA256:ROQFvPThGrW4RuWLoL9tq9I9zJ42fK4XywyRtbOz/EQ" ;;
+  esac
+}
+
+# Adds to the account's known_hosts each service's ed25519 and rsa host key
+# whose fingerprint is the published one, hashed and appended by the account
+# itself; a key already there is not added again and no other line is
+# touched. A key that does not match is refused and named. Runs for a new
+# key ($1 = new) and once for an existing account: root's record of the set
+# done is kept unless a service did not answer, so that pass is tried again.
+_satellite_git_hostkeys_seed() {
+  local _hkS="/root/.${_USER}.git-hostkeys.txt" _hkD _hkH _hkN _hkT _hkB
+  local _hkW _hkE _hkF _hkA=YES
+  if [ "${1}" != "new" ] && [ -f "${_hkS}" ] \
+    && [ "$(cat "${_hkS}" 2> /dev/null)" = "${_GIT_HK_SET}" ]; then
+    return 0
+  fi
+  _hkD="$(mktemp -d /tmp/.git-hk.XXXXXX)" || return 0
+  for _hkH in bitbucket.org codebasehq.com git.drupal.org github.com gitlab.com; do
+    ssh-keyscan -T 10 -H -t ed25519,rsa "${_hkH}" > "${_hkD}/scan" 2> /dev/null
+    if [ ! -s "${_hkD}/scan" ]; then
+      _hkA=NO
+      continue
+    fi
+    while read -r _hkN _hkT _hkB <&3; do
+      _hkW="$(_satellite_git_hk_fp "${_hkH}" "${_hkT}")"
+      [ -n "${_hkW}" ] && [ -n "${_hkB}" ] || continue
+      case "${_hkW}" in
+        MD5:*) _hkE=md5 ;;
+        *) _hkE=sha256 ;;
+      esac
+      printf '%s %s %s\n' "${_hkN}" "${_hkT}" "${_hkB}" > "${_hkD}/line"
+      _hkF="$(ssh-keygen -l -E "${_hkE}" -f "${_hkD}/line" 2> /dev/null \
+        | awk '{print $2}')"
+      if [ "${_hkF}" != "${_hkW}" ]; then
+        _msg "${_STATUS} A: NOTE: ${_hkH} ${_hkT} host key ${_hkF:-unreadable} is not the published one, not added"
+        continue
+      fi
+      su -s /bin/bash - ${_USER} -c "ssh-keygen -F ${_hkH}" < /dev/null 2> /dev/null \
+        | grep -qF " ${_hkB}" && continue
+      su -s /bin/bash - ${_USER} -c "cat >> ~/.ssh/known_hosts" \
+        &> /dev/null < "${_hkD}/line"
+    done 3< "${_hkD}/scan"
+  done
+  rm -rf "${_hkD}"
+  [ "${_hkA}" = "YES" ] && echo "${_GIT_HK_SET}" > "${_hkS}"
+  return 0
+}
+
 _satellite_if_add_update_backend_user_dirs_files_clean() {
   local _T_N
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -8748,29 +8815,14 @@ _satellite_if_add_update_backend_user_dirs_files_clean() {
       "${_USER}:${_ACCG:-users}" 02775 2> /dev/null)" "in place at ${_ROOT}/.tmp"
   fi
 
-  ###---### Create .ssh dir and keys if not exist, plus some known_hosts for system user.
+  ###---### Create .ssh dir and keys if not exist, plus the checked
+  ###---### known_hosts of the git services for system user.
   #
+  local _hkNew=
   if [ ! -e "${_ROOT}/.ssh/id_ed25519.pub" ]; then
     su -s /bin/bash - ${_USER} -c "ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519" &> /dev/null
     wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H beanstalkapp.com >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H bitbucket.org >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H codebasehq.com >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H drupal.org >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H git.drupal.org >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H github.com >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H gitlab.org >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H gitlab.com >> ~/.ssh/known_hosts" &> /dev/null
-    wait
-    su -s /bin/bash - ${_USER} -c "ssh-keyscan -t rsa -H unfuddle.com >> ~/.ssh/known_hosts" &> /dev/null
-    wait
+    _hkNew=new
     ### The public key is copied as the instance user's 0644 file: read
     ### bounded from the real .ssh, created exclusively in the real static/,
     ### never through a link put at either name.
@@ -8780,6 +8832,9 @@ _satellite_if_add_update_backend_user_dirs_files_clean() {
       _acct_in_real_dir "${_ROOT}/static" _acct_pin_here \
         "${_USER}.id_ed25519.pub" "${_pubK}" "${_USER}:${_ACCG:-users}"
     fi
+  fi
+  if [ -e "${_ROOT}/.ssh/id_ed25519.pub" ]; then
+    _satellite_git_hostkeys_seed "${_hkNew}"
   fi
 
   ###---### Create .bazaar dir and conf file if not exist for system user.
