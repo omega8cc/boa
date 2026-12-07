@@ -6678,8 +6678,14 @@ CSFSTANDBY
   fi
 
   if [ -e "${_optBin}/fixmounts" ] && [ ! -e "${_usrBin}/fixmounts" ]; then
-    rm -f ${_usrBin}/{aptcleanup*,autoinit*,backchain*,barracuda*,boa*,dhcpfix*,ffdevuan*,ffmirror*,fixmounts*}
-    rm -f ${_usrBin}/{aptfast*,killer*,perftest*,octopus*,screenfetch*,vmnetfix*,webserver*,websh*}
+    # The database broker lives in ${_usrBin} under a name the boa* pattern
+    # matches, and it is no old copy of a tool that moved to ${_optBin}: it
+    # stays. Removed here, on a new server's first run right after its fetch,
+    # it was missing for the whole install that followed.
+    for _ubOld in ${_usrBin}/{aptcleanup*,autoinit*,backchain*,barracuda*,boa*,dhcpfix*,ffdevuan*,ffmirror*,fixmounts*} \
+      ${_usrBin}/{aptfast*,killer*,perftest*,octopus*,screenfetch*,vmnetfix*,webserver*,websh*}; do
+      [ "${_ubOld}" = "${_usrBin}/boa-dbctl" ] || rm -f "${_ubOld}"
+    done
     ln -sfn ${_optBin}/aptcleanup  ${_usrBin}/aptcleanup
     ln -sfn ${_optBin}/autoinit    ${_usrBin}/autoinit
     ln -sfn ${_optBin}/backchain   ${_usrBin}/backchain
