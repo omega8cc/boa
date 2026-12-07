@@ -242,7 +242,7 @@ _pb_build() {
     _pin="$(sed -n 's/^_SMALLCORE7_V=\([0-9.]*\).*/\1/p' "${_PB_WEBROOT}/versions/${_br}/boa/BARRACUDA.sh.txt" 2>/dev/null | head -n 1)"
     [[ -n "${_pin}" ]] || _die "no _SMALLCORE7_V in ${_PB_WEBROOT}/versions/${_br}/boa/BARRACUDA.sh.txt"
     _core="core/drupal-${_pin}.tar.gz"
-    [[ -s "${_PB_WEBROOT}/${_core}" ]] || _die "no ${_PB_WEBROOT}/${_core} (staticbuild makes it)"
+    [[ -s "${_PB_WEBROOT}/${_core}" ]] || _die "no ${_PB_WEBROOT}/${_core}: the Drupal 7 core tarball is published by hand with each Drupal 7 core release"
     _pb_unpack_one "${_PB_WEBROOT}/${_core}" "${_b}/drupal"
     _parts["drupal"]="other ${_PB_URL}/${_core} - -"
     _msg "drupal = ${_core}"
