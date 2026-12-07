@@ -748,6 +748,10 @@ _bsig_seed() {
     echo "OOPS: _bsig_seed <tree> <https://mirror> <key list> <boasig.inc> [local webroot]"
     return 1
   fi
+  if [[ -z "${_lr}" ]] && ! command -v curl > /dev/null 2>&1; then
+    echo "OOPS: curl reads the signed lists and is not installed (apt-get install curl); nothing changed"
+    return 1
+  fi
   if [[ -s "${_BSIG_DIR}/keys" ]] && ! cmp -s "${_keys}" "${_BSIG_DIR}/keys"; then
     echo "OOPS: this server holds another key list, ${_BSIG_DIR}/keys; nothing changed"
     return 1
