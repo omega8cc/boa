@@ -387,6 +387,9 @@ _if_solr_four() {
           wget ${_wgetGet} ${_urlDev}/tika-app-${e}.jar
           ### A mirror without the jar answers with a page: keep jars only
           [ "$(head -c 2 tika-app-${e}.jar 2> /dev/null)" = "PK" ] || rm -f tika-app-${e}.jar
+          if declare -F _boa_sign_dl > /dev/null; then
+            _boa_sign_dl "${_urlDev}/tika-app-${e}.jar" "tika-app-${e}.jar"
+          fi
         done
       fi
       for _Dir in `find /opt/solr4/core{0,1,2,3,4,5,6,7,8,9}/ \
@@ -544,6 +547,9 @@ _if_solr_four() {
       for e in ${_TIKA_V}; do
         wget ${_wgetGet} ${_urlDev}/tika-app-${e}.jar
         [ "$(head -c 2 tika-app-${e}.jar 2> /dev/null)" = "PK" ] || rm -f tika-app-${e}.jar
+        if declare -F _boa_sign_dl > /dev/null; then
+          _boa_sign_dl "${_urlDev}/tika-app-${e}.jar" "tika-app-${e}.jar"
+        fi
       done
       cd /var/opt
       _get_dev_arch "slf4j-${_SLF4J_VRN}.tar.gz"

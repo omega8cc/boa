@@ -7,7 +7,7 @@ export LC_ALL=C
 export LANG=C
 
 ###
-_PT_VERSION="v73"
+_PT_VERSION="v74"
 
 ### Avoid too many questions
 export DEBIAN_FRONTEND=noninteractive
@@ -1074,33 +1074,23 @@ _iperf3_benchmark_v4() {
   return 0
 }
 
-# Best-effort ioping setup
+# Best-effort ioping setup: the distribution's package only. Daedalus and
+# Excalibur both ship ioping; a binary fetched from elsewhere is never run.
 _ensure_ioping() {
   if command -v ioping >/dev/null 2>&1; then
     _ioping_cmd="ioping"
     return 0
   fi
 
-  # Try package install first (preferred and safer than fetching binaries).
   if command -v apt-get >/dev/null 2>&1; then
-    apt-get install -y ioping >/dev/null 2>&1 || true
+    apt-get install -y ioping </dev/null >/dev/null 2>&1 || true
     if command -v ioping >/dev/null 2>&1; then
       _ioping_cmd="ioping"
       return 0
     fi
   fi
 
-  # Fallback: fetch static binary (HTTPS first, then HTTP) into the root-only
-  # run dir: a fixed /tmp name could be pre-created by another local identity.
-  local dst="${_PT_TMP}/ioping.static"
-  if command -v curl >/dev/null 2>&1; then
-    if curl -fsSL --max-time 10 -o "${dst}" https://wget.racing/ioping.static 2>/dev/null || curl -fsSL --max-time 10 -o "${dst}" http://wget.racing/ioping.static 2>/dev/null; then
-      chmod +x "${dst}" 2>/dev/null || true
-      _ioping_cmd="${dst}"
-      return 0
-    fi
-  fi
-
+  echo "   Note: apt-get could not install ioping - skipping ioping checks"
   _ioping_cmd=""
   return 1
 }

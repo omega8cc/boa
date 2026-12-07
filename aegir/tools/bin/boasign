@@ -1,0 +1,1050 @@
+#!/bin/bash
+
+###
+### boasign: sign what the BOA mirrors publish, on the signing workstation.
+###
+### Run before a publish, never on a mirror. It writes and signs two kinds
+### of manifest (checksum lists) and puts them on the mirror master, where
+### getboa publishes them with the tree they describe:
+###
+###   versions/<tree>/boa.manifest  every file of the boa tree at the commit
+###                                 to publish, hashed from the local clone
+###   dev/artifacts.manifest        every file servers download under dev/,
+###                                 core/ and distro/: only new or changed
+###                                 files are downloaded (through the mirror
+###                                 name with no cache in front) and hashed
+###                                 here, the rest keep their signed hashes
+###
+### Each manifest gets two signatures, Ed25519 and ML-DSA-65, made with
+### OpenSSL from passphrase-protected private keys in ~/.boasign/keys; the
+### passphrase is read once per run from the macOS Keychain (item
+### "boasign"), or asked. A server accepts a manifest only when both verify
+### (boasig.inc, the same check this tool runs on its own output).
+###
+### make_local.tar.gz and backend.tar.gz: an archive that carries a
+### .boa-parts list is checked part by part against the local clones (a git
+### part whose commit moved: file for file at that commit; a part that did
+### not move: against the files it held at the last signing). One without the
+### list is signed as a whole file, and said to rest on the builder's word.
+###
+### A run that signed something publishes it at once: getboa runs on the
+### master over ssh (_BS_PUBLISH=NO leaves that to a getboa run there).
+### A changed file the mirror does not serve yet is waited for, up to
+### _BS_WAIT seconds, since the mirror pulls from the master on its own.
+### A run that stops before its signing keeps the hashes of the files it read
+### (~/.boasign/state/artifacts.pending): the next run reads again only what
+### changed since or was never read, and checks those hashes against the
+### master's bytes as it checks its own reads. Once the list is published, every file that changed under a name signed
+### before is purged from the cache (getboa purge), or the edges would serve
+### its old bytes against the new list until they expire. That runs only while
+### the master's webroot holds the list just signed, also after a getboa run
+### that failed once it had published it; a name left unpurged is printed
+### with the getboa purge command to run for it.
+###
+### backend and make_local build that archive on the master first (pkgbuild
+### there, its options passed on: --branch, --keep, --put), place it into
+### the trees named, wait until the mirror serves the new bytes, then sign
+### the artifact list, publish it and purge the archives from the cache.
+### restore puts the previous archive back the same way.
+###
+### A tree is signed at its public branch as fetched at the start of the run,
+### never at an older copy the clone fetched before. dev first brings public
+### 5.x-dev up to the working branch (_BS_SYNC_REMOTE, _BS_SYNC_BRANCH): when
+### that holds commits public lacks, they are listed, and public is
+### fast-forwarded to it once the tree is signed and before the list is
+### uploaded, so syncing and publishing are one step and one answer, given at
+### the terminal. Anything but a fast-forward stops the run with nothing pushed
+### or signed; a public branch already ahead is signed as it is. all reads the
+### three public branches before its first answer. A commit-ish named on the
+### command line is signed as it is, with no fetch or push, and named when the
+### clone's copy of its public branch lacks it.
+###
+### Usage: boasign {dev|lts|pro|all} [<commit-ish>]
+###        boasign artifacts
+###        boasign {backend|make_local} [<pkgbuild option>...] <tree>...
+###        boasign restore {backend|make_local} <tree>...
+###        boasign keys-howto
+###        boasign keylist <main public dir> <backup public dir>
+###        boasign verify <manifest> <tree|artifacts> <tree|all> <key list>
+###
+### Settings, ~/.boasign/boasign.cnf (sourced; defaults shown):
+###   _BS_BOA_CLONE=~/projects/boa-private   a boa clone whose origin is the
+###                                          public repo (each run fetches it)
+###   _BS_SYNC=YES                           dev: push the working branch's
+###                                          new commits to public 5.x-dev
+###                                          once signed (NO signs public
+###                                          as it is)
+###   _BS_SYNC_REMOTE=omm                    the working branch's remote in
+###   _BS_SYNC_BRANCH=private-dev            that clone, and its name
+###   _BS_CLONES=~/projects                 where the panel and backend
+###                                          clones live (<repo>-private, or
+###                                          <repo>), or _BS_CLONE_<repo>=dir
+###                                          (a - in <repo> written as _)
+###   _BS_MASTER=                            ssh destination of the master
+###   _BS_WEBROOT=/var/www/static            its webroot
+###   _BS_FETCH=https://files.aegir.cc       where changed artifacts are read
+###   _BS_SET=main                           the key set to sign with
+###   _BS_PUBLISH=YES                        run getboa after signing
+###   _BS_WAIT=900                           seconds to wait for the mirror
+###   _BS_GETBOA=/opt/local/bin/getboa       getboa on the master
+###   _BS_PKGBUILD=/opt/local/bin/pkgbuild   pkgbuild on the master
+###
+
+_BS_HOME="${HOME}/.boasign"
+_BS_CNF="${_BS_HOME}/boasign.cnf"
+_BS_BOA_CLONE="${HOME}/projects/boa-private"
+_BS_SYNC="YES"
+_BS_SYNC_REMOTE="omm"
+_BS_SYNC_BRANCH="private-dev"
+_BS_CLONES="${HOME}/projects"
+_BS_MASTER=""
+_BS_WEBROOT="/var/www/static"
+_BS_FETCH="https://files.aegir.cc"
+_BS_SET="main"
+_BS_PUBLISH="YES"
+_BS_WAIT=900
+_BS_GETBOA="/opt/local/bin/getboa"
+_BS_PKGBUILD="/opt/local/bin/pkgbuild"
+# read from the master's getboa (_bs_incoming), never set here
+_BS_INCOMING=""
+# commit lists print to the terminal, never into a pager waiting for a key
+export GIT_PAGER=cat
+# shellcheck disable=SC1090
+[[ -r "${_BS_CNF}" ]] && source "${_BS_CNF}"
+_BS_KEYS="${_BS_HOME}/keys"
+_BS_STATE="${_BS_HOME}/state"
+_BS_WORK=""
+_BS_PASS_OK=NO
+# dev: the commit public 5.x-dev is fast-forwarded to once the tree is signed,
+# and how many commits that adds (_bs_sync_plan)
+_BS_PUSH=""
+_BS_PUSH_N=0
+
+_msg() { echo "boasign: $*"; }
+_info() { printf '\033[32mboasign: %s\033[0m\n' "$*"; }
+_alrt() { printf '\033[33mboasign: %s\033[0m\n' "$*" >&2; }
+_bs_cleanup() {
+  [[ -n "${_BS_WORK}" ]] && [[ -d "${_BS_WORK}" ]] && rm -rf "${_BS_WORK}"
+  _BS_PASS=""
+}
+_die() { printf '\033[31mboasign: %s\033[0m\n' "$*" >&2; _bs_cleanup; exit 1; }
+
+trap _bs_cleanup EXIT
+
+# The folder this tool's own file is in, links followed.
+_bs_self_dir() {
+  local _self _l
+  _self="$0"
+  while [[ -L "${_self}" ]]; do
+    _l="$(readlink "${_self}")"
+    case "${_l}" in
+      /*) _self="${_l}" ;;
+      *) _self="${_self%/*}/${_l}" ;;
+    esac
+  done
+  echo "${_self%/*}"
+}
+
+_bs_lib() {
+  local _l _dir
+  _dir="$(_bs_self_dir)"
+  for _l in "${_BS_LIB:-}" "${_dir}/../system/boasig.inc" "${_BS_HOME}/boasig.inc"; do
+    [[ -n "${_l}" ]] && [[ -r "${_l}" ]] && { echo "${_l}"; return 0; }
+  done
+  return 1
+}
+
+_bs_init() {
+  local _lib
+  _lib="$(_bs_lib)" || _die "boasig.inc not found beside this tool or in ${_BS_HOME}"
+  # shellcheck disable=SC1090
+  source "${_lib}"
+  _BSIG_OPENSSL_TRY="${_BS_OPENSSL:-/opt/local/bin/openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl /opt/homebrew/bin/openssl /usr/local/bin/openssl /usr/bin/openssl}"
+  _bsig_openssl || _die "no OpenSSL that signs over raw input found (set _BS_OPENSSL)"
+  [[ "${_BSIG_MLDSA}" == "YES" ]] || _die "${_BSIG_OSSL} has no ML-DSA-65: OpenSSL 3.5 or later is needed to sign"
+  mkdir -p "${_BS_STATE}" || _die "cannot write ${_BS_STATE}"
+  chmod 700 "${_BS_HOME}" 2>/dev/null
+  _BS_WORK="$(mktemp -d "${TMPDIR:-/tmp}/boasign.XXXXXX")" || _die "no temp dir"
+}
+
+_bs_yes() {
+  local _a
+  [[ "${_BS_ASSUME_YES:-NO}" == "YES" ]] && return 0
+  printf '%s [y/N] ' "$1"
+  read -r _a < /dev/tty || return 1
+  [[ "${_a}" == "y" ]] || [[ "${_a}" == "Y" ]] || [[ "${_a}" == "yes" ]]
+}
+
+# The passphrase, once per run: Keychain first, then a prompt.
+_bs_pass() {
+  [[ "${_BS_PASS_OK}" == "YES" ]] && return 0
+  if [[ -n "${_BS_PASSFILE:-}" ]]; then
+    _BS_PASS="$(cat "${_BS_PASSFILE}")"
+  elif command -v security > /dev/null 2>&1 \
+    && _BS_PASS="$(security find-generic-password -s boasign -w 2>/dev/null)"; then
+    :
+  else
+    printf 'Passphrase of the %s signing keys: ' "${_BS_SET}"
+    read -r -s _BS_PASS < /dev/tty
+    echo
+  fi
+  [[ -n "${_BS_PASS}" ]] || _die "no passphrase"
+  _BS_PASS_OK=YES
+}
+
+# The public halves of the signing set, as a one-set key list.
+_bs_pub_list() {
+  local _a
+  echo "BOA-SIGN-KEYS 1"
+  for _a in ed25519 mldsa65; do
+    echo "key: ${_BS_SET} ${_a}"
+    if [[ -r "${_BS_KEYS}/${_BS_SET}.${_a}.pub.pem" ]]; then
+      cat "${_BS_KEYS}/${_BS_SET}.${_a}.pub.pem"
+    else
+      "${_BSIG_OSSL}" pkey -in "${_BS_KEYS}/${_BS_SET}.${_a}.pem" -passin fd:3 -pubout \
+        3< <(printf '%s' "${_BS_PASS}") < /dev/null || return 1
+    fi
+  done
+}
+
+_bs_selfcheck() {
+  local _m="$1" _kind _tree _d
+  _kind="$(_bsig_head "${_m}" kind)"
+  _tree="$(_bsig_head "${_m}" tree)"
+  [[ -n "${_tree}" ]] || _tree="all"
+  _d="${_BS_WORK}/check"
+  rm -rf "${_d}"
+  mkdir -p "${_d}"
+  _bs_pub_list > "${_d}/keys" || _die "cannot read the public keys of set ${_BS_SET}"
+  ( _BSIG_DIR="${_d}"; _BSIG_SETS=""; _BSIG_KD=""; _bsig_accept "${_m}" "${_kind}" "${_tree}" ) \
+    || _die "the signatures just made do not verify: ${_m##*/}"
+}
+
+# Sign one manifest with both private keys of the set, then check the
+# signatures with the set's public keys through boasig.inc.
+_bs_sign() {
+  local _m="$1" _a
+  _bs_pass
+  for _a in ed25519 mldsa65; do
+    [[ -r "${_BS_KEYS}/${_BS_SET}.${_a}.pem" ]] \
+      || _die "missing ${_BS_KEYS}/${_BS_SET}.${_a}.pem (see: boasign keys-howto)"
+    "${_BSIG_OSSL}" pkeyutl -sign -inkey "${_BS_KEYS}/${_BS_SET}.${_a}.pem" \
+      -passin fd:3 -rawin -in "${_m}" -out "${_m}.${_a}" 3< <(printf '%s' "${_BS_PASS}") < /dev/null \
+      || _die "signing ${_m##*/} with the ${_a} key failed"
+  done
+  _bs_selfcheck "${_m}"
+}
+
+_bs_epoch() {
+  local _kind="$1" _tree="$2" _now _last
+  _now="$(date +%s)"
+  _last="$(head -n 1 "${_BS_STATE}/${_kind}-${_tree}.published" 2>/dev/null)"
+  [[ "${_last}" =~ ^[0-9]+$ ]] && [[ "${_now}" -le "${_last}" ]] && _now=$(( _last + 1 ))
+  echo "${_now}"
+}
+
+_bs_header() {
+  local _kind="$1" _tree="$2" _commit="$3" _pub="$4"
+  echo "BOA-MANIFEST 1"
+  echo "kind: ${_kind}"
+  if [[ "${_kind}" == "tree" ]]; then
+    echo "tree: ${_tree}"
+    echo "commit: ${_commit}"
+  fi
+  echo "published: ${_pub}"
+  echo "published-utc: $(date -u -r "${_pub}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -d "@${_pub}" '+%Y-%m-%dT%H:%M:%SZ')"
+  echo "--"
+}
+
+# Check out a commit of a clone into a folder, as a clone would have it.
+_bs_checkout() {
+  local _clone="$1" _commit="$2" _dst="$3" _idx
+  _idx="${_BS_WORK}/index.$$"
+  rm -rf "${_dst}"
+  mkdir -p "${_dst}"
+  GIT_INDEX_FILE="${_idx}" git -C "${_clone}" read-tree "${_commit}" || return 1
+  GIT_INDEX_FILE="${_idx}" git -C "${_clone}" checkout-index -a -f --prefix="${_dst}/" || return 1
+  rm -f "${_idx}"
+}
+
+# tar to write an archive the servers' GNU tar reads without a warning
+_bs_tar_out() {
+  if tar --version 2>/dev/null | grep -q bsdtar; then
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-acls --no-fflags --no-mac-metadata "$@"
+  else
+    COPYFILE_DISABLE=1 tar "$@"
+  fi
+}
+
+# The folder the master's getboa reads uploads from: its own _SIGN_IN line,
+# so the upload lands where the getboa installed there looks, whichever
+# release it is.
+_bs_incoming() {
+  local _d
+  [[ -n "${_BS_INCOMING}" ]] && return 0
+  _d="$(ssh "${_BS_MASTER}" "sed -n 's/^_SIGN_IN=\"\\(.*\\)\"\$/\\1/p' ${_BS_GETBOA}" | head -n 1)"
+  [[ "${_d}" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "${_d}" != *..* ]] \
+    || _die "cannot read the upload folder (_SIGN_IN) from ${_BS_GETBOA} on ${_BS_MASTER}${1:+; $1}"
+  _BS_INCOMING="${_d}"
+}
+
+_bs_upload() {
+  local _what="$1" _dir="$2" _ld
+  [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}"
+  # local:<dir> keeps the signed files in a folder here (tests, a dry run)
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    _ld="${_BS_MASTER#local:}"
+    rm -rf "${_ld:?}/${_what:?}"
+    mkdir -p "${_BS_MASTER#local:}" && cp -R "${_dir}" "${_BS_MASTER#local:}/${_what}" \
+      || _die "copy of the ${_what} manifest to ${_BS_MASTER#local:} failed"
+    _info "${_what}: signed manifest is in ${_BS_MASTER#local:}/${_what}"
+    return 0
+  fi
+  _bs_incoming
+  # no extended attributes in the pax headers (com.apple.provenance and the
+  # like): the master's GNU tar warns on each unknown keyword
+  _bs_tar_out -C "${_dir}" -cf - . \
+    | ssh "${_BS_MASTER}" "umask 077 && mkdir -p ${_BS_INCOMING} && rm -rf ${_BS_INCOMING}/.up.${_what} && mkdir ${_BS_INCOMING}/.up.${_what} && tar --no-same-owner -C ${_BS_INCOMING}/.up.${_what} -xf - && rm -rf ${_BS_INCOMING}/${_what}.old && { [ ! -d ${_BS_INCOMING}/${_what} ] || mv ${_BS_INCOMING}/${_what} ${_BS_INCOMING}/${_what}.old; } && mv ${_BS_INCOMING}/.up.${_what} ${_BS_INCOMING}/${_what} && rm -rf ${_BS_INCOMING}/${_what}.old" \
+    || _die "upload of the ${_what} manifest to ${_BS_MASTER} failed"
+  _info "${_what}: signed manifest is on ${_BS_MASTER} in ${_BS_INCOMING}/${_what}; getboa publishes it"
+}
+
+# The clone's copy of one branch of a remote, brought up to date. Other work
+# in the same clone may fetch at the same moment and hold a ref lock, so a
+# failed fetch is tried again before the run gives up.
+_bs_fetch_ref() {
+  local _remote="$1" _branch="$2" _i
+  for _i in 1 2 3; do
+    git -C "${_BS_BOA_CLONE}" fetch -q --no-write-fetch-head "${_remote}" \
+      "+refs/heads/${_branch}:refs/remotes/${_remote}/${_branch}" && return 0
+    [[ "${_i}" -lt 3 ]] && sleep 2
+  done
+  return 1
+}
+
+# dev: what the working branch holds that public 5.x-dev does not, listed.
+# Sets _BS_PUSH to the commit public is fast-forwarded to once the tree is
+# signed; nothing is pushed here, and anything but a fast-forward stops the
+# run.
+_bs_sync_plan() {
+  local _pub _src _n _wb="${_BS_SYNC_REMOTE} ${_BS_SYNC_BRANCH}"
+  _BS_PUSH=""
+  _BS_PUSH_N=0
+  _bs_fetch_ref "${_BS_SYNC_REMOTE}" "${_BS_SYNC_BRANCH}" \
+    || _die "fetch of ${_wb} into ${_BS_BOA_CLONE} failed; nothing pushed or signed (_BS_SYNC=NO signs public 5.x-dev as it is)"
+  _pub="$(git -C "${_BS_BOA_CLONE}" rev-parse --verify -q "refs/remotes/origin/5.x-dev^{commit}")" \
+    || _die "no public 5.x-dev in ${_BS_BOA_CLONE}"
+  _src="$(git -C "${_BS_BOA_CLONE}" rev-parse --verify -q "refs/remotes/${_BS_SYNC_REMOTE}/${_BS_SYNC_BRANCH}^{commit}")" \
+    || _die "no ${_wb} in ${_BS_BOA_CLONE}"
+  if [[ "${_src}" == "${_pub}" ]]; then
+    _msg "dev: public 5.x-dev already holds ${_wb} (${_pub:0:12})"
+  elif git -C "${_BS_BOA_CLONE}" merge-base --is-ancestor "${_pub}" "${_src}"; then
+    _n="$(git -C "${_BS_BOA_CLONE}" rev-list --count "${_pub}..${_src}")"
+    _msg "dev: ${_wb} is ${_n} commit(s) ahead of public 5.x-dev (${_pub:0:12}); they are pushed once the tree is signed:"
+    git -C "${_BS_BOA_CLONE}" log --format='  %h %an %s' -n 30 "${_pub}..${_src}"
+    [[ "${_n}" -le 30 ]] || _msg "  and $(( _n - 30 )) older"
+    _BS_PUSH="${_src}"
+    _BS_PUSH_N="${_n}"
+  elif git -C "${_BS_BOA_CLONE}" merge-base --is-ancestor "${_src}" "${_pub}"; then
+    _n="$(git -C "${_BS_BOA_CLONE}" rev-list --count "${_src}..${_pub}")"
+    _alrt "dev: public 5.x-dev holds ${_n} commit(s) ${_wb} lacks; nothing to push, public is signed as it is"
+  else
+    _die "dev: public 5.x-dev and ${_wb} have gone apart; nothing pushed or signed: bring them together first"
+  fi
+}
+
+# Fast-forwards public 5.x-dev to the commit about to be signed, then reads it
+# back: getboa takes the tree from public at the signed commit. Never a forced
+# push; one public refuses stops the run before the list leaves this Mac.
+_bs_push() {
+  local _c="$1" _now
+  git -C "${_BS_BOA_CLONE}" push -q --no-follow-tags origin "${_c}:refs/heads/5.x-dev" \
+    || _die "the push of ${_c:0:12} to public 5.x-dev failed; nothing uploaded (public moved since this run read it, a credential or the clone's pre-push hook refused it, or the connection dropped: read public 5.x-dev before running again)"
+  _bs_fetch_ref origin 5.x-dev \
+    || _die "public 5.x-dev could not be read back after the push; nothing uploaded, run again"
+  _now="$(git -C "${_BS_BOA_CLONE}" rev-parse --verify -q "refs/remotes/origin/5.x-dev^{commit}")"
+  [[ "${_now}" == "${_c}" ]] \
+    || _die "public 5.x-dev reads ${_now:0:12} after the push, not ${_c:0:12}; nothing uploaded"
+  _info "dev: public 5.x-dev is at ${_c:0:12}"
+}
+
+_bs_clone_ok() {
+  [[ -d "${_BS_BOA_CLONE}/.git" ]] || [[ -f "${_BS_BOA_CLONE}/.git" ]] \
+    || _die "no boa clone at ${_BS_BOA_CLONE}"
+}
+
+# A planned push stops here, before the tree is read, unless the list can
+# follow it: the master named and its upload folder read. Public is moved only
+# by an answer given at the terminal; _BS_ASSUME_YES alone never moves it.
+_bs_push_ready() {
+  [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}; nothing pushed or signed"
+  [[ "${_BS_MASTER}" == local:* ]] || _bs_incoming "nothing pushed or signed"
+  [[ "${_BS_ASSUME_YES:-NO}" != "YES" ]] || [[ "${_BS_ASSUME_PUSH:-NO}" == "YES" ]] \
+    || _die "dev: a push to public 5.x-dev is answered at the terminal, not by _BS_ASSUME_YES (_BS_ASSUME_PUSH=YES answers it); nothing pushed or signed"
+}
+
+_bs_tree() {
+  local _tree="$1" _ref="$2" _commit _d _out _pub _last _n _f _q _named=YES
+  _bs_clone_ok
+  _BS_PUSH=""
+  _BS_PUSH_N=0
+  if [[ -z "${_ref}" ]]; then
+    _named=NO
+    # the public branch as it is now: a copy fetched hours ago would sign
+    # the tree as it was then, with nothing to say it was old
+    _bs_fetch_ref origin "5.x-${_tree}" \
+      || _die "fetch of origin 5.x-${_tree} into ${_BS_BOA_CLONE} failed; nothing signed (boasign ${_tree} <commit-ish> signs a commit as it is)"
+    _ref="refs/remotes/origin/5.x-${_tree}"
+    if [[ "${_tree}" == "dev" ]] && [[ "${_BS_SYNC}" == "YES" ]]; then
+      _bs_sync_plan
+      if [[ -n "${_BS_PUSH}" ]]; then
+        _bs_push_ready
+        _ref="${_BS_PUSH}"
+      fi
+    fi
+  fi
+  _commit="$(git -C "${_BS_BOA_CLONE}" rev-parse --verify -q "${_ref}^{commit}")" \
+    || _die "${_ref} is not a commit in ${_BS_BOA_CLONE}"
+  _msg "${_tree}: commit ${_commit:0:12} $(git -C "${_BS_BOA_CLONE}" log -1 --format='%ci %s' "${_commit}")"
+  # getboa takes the signed commit from public: a named one public lacks is
+  # signed all the same, and said so
+  if [[ "${_named}" == "YES" ]] \
+    && ! git -C "${_BS_BOA_CLONE}" merge-base --is-ancestor "${_commit}" "refs/remotes/origin/5.x-${_tree}" 2> /dev/null; then
+    _alrt "${_tree}: ${_commit:0:12} is not on the clone's copy of public 5.x-${_tree}; getboa fetches the signed commit from public, so it must be there before getboa runs"
+  fi
+  _last="$(cat "${_BS_STATE}/tree-${_tree}.commit" 2>/dev/null)"
+  if [[ -n "${_last}" ]] && [[ "${_last}" != "${_commit}" ]]; then
+    _n="$(git -C "${_BS_BOA_CLONE}" rev-list --count "${_last}..${_commit}" 2>/dev/null)"
+    if [[ -n "${_n}" ]]; then
+      _msg "${_tree}: ${_n} commit(s) since the last signed ${_last:0:12}; the newest:"
+      git -C "${_BS_BOA_CLONE}" log --format='  %h %an %s' -n 15 "${_last}..${_commit}"
+    else
+      _alrt "${_tree}: the last signed ${_last:0:12} is not an ancestor of this commit"
+    fi
+  fi
+  _d="${_BS_WORK}/tree-${_tree}"
+  _bs_checkout "${_BS_BOA_CLONE}" "${_commit}" "${_d}" || _die "checkout of ${_commit:0:12} failed"
+  # a server's GNU sha256sum escapes a backslash, line break or carriage
+  # return in a name and never matches the list; this Mac's sha256sum does
+  # not, so the form check below would pass such a name
+  _f="$(cd "${_d}" && find . \( -name '*\\*' -o -name "*"$'\n'"*" -o -name "*"$'\r'"*" \) -print | head -n 1)"
+  [[ -z "${_f}" ]] || _die "${_tree}: a name with a backslash, line break or carriage return cannot be signed, rename it: $(printf '%q' "${_f#./}")"
+  _out="${_BS_WORK}/out-${_tree}"
+  mkdir -p "${_out}"
+  _pub="$(_bs_epoch tree "${_tree}")"
+  { _bs_header tree "${_tree}" "${_commit}" "${_pub}"; _bsig_tree_entries "${_d}"; } > "${_out}/boa.manifest"
+  [[ -z "$(_bsig_tree_diff "${_d}" "${_out}/boa.manifest")" ]] || _die "${_tree}: the manifest does not read back"
+  _bsig_form_ok "${_out}/boa.manifest" tree "${_tree}" \
+    || _die "${_tree}: a file's name or type cannot be signed (a backslash or line break in a name, a device node or FIFO)"
+  _msg "${_tree}: $(awk 'f { n++ } $0 == "--" { f = 1 } END { print n + 0 }' "${_out}/boa.manifest") files"
+  _q="Sign the ${_tree} tree at ${_commit:0:12}?"
+  [[ -z "${_BS_PUSH}" ]] \
+    || _q="Push ${_BS_PUSH_N} commit(s) to public 5.x-dev and sign the dev tree at ${_commit:0:12}?"
+  _bs_yes "${_q}" || _die "not signed"
+  # signed before the push, so a key or passphrase that fails leaves public
+  # where it was; the push comes before the upload, so the master never holds
+  # a list for a commit public does not have
+  _bs_sign "${_out}/boa.manifest"
+  [[ -z "${_BS_PUSH}" ]] || _bs_push "${_BS_PUSH}"
+  _bs_upload "${_tree}" "${_out}"
+  echo "${_commit}" > "${_BS_STATE}/tree-${_tree}.commit"
+  echo "${_pub}" > "${_BS_STATE}/tree-${_tree}.published"
+}
+
+# The local clone of a part's repo, by its URL's last path element. The
+# setting's name writes each sign a shell name cannot hold (a hyphen) as _:
+# bash 4 and later refuse such a name in an indirect read, which failed the
+# whole lookup, the clones beside it included.
+_bs_clone_of() {
+  local _url="$1" _n _v _d
+  _n="${_url##*/}"
+  _n="${_n%.git}"
+  _v="_BS_CLONE_${_n//[!A-Za-z0-9_]/_}"
+  for _d in "${!_v:-}" "${_BS_CLONES}/${_n}-private" "${_BS_CLONES}/${_n}"; do
+    [[ -n "${_d}" ]] && [[ -e "${_d}/.git" ]] && { echo "${_d}"; return 0; }
+  done
+  return 1
+}
+
+# tar as the servers' GNU tar reads an archive: bsdtar (this Mac's) takes a
+# "._name" member as the attributes of "name" and neither lists nor unpacks
+# it, where GNU tar writes it as a file of its own
+_bs_tar() {
+  if tar --version 2>/dev/null | grep -q bsdtar; then
+    tar --options '!mac-ext' "$@"
+  else
+    tar "$@"
+  fi
+}
+
+# Check an archive's parts. Prints one line per finding; returns 1 on any
+# finding that stops the signing. Records each part's files for next time.
+_bs_parts_check() {
+  local _arc="$1" _key="$2" _x="${_BS_WORK}/parts" _pl _base _ent _bad=0 _line
+  local _kind _fold _url _br _cmt _sdir _prev _pcmt _clone _co _want _have _deep _f _o _word=""
+  rm -rf "${_x}"
+  mkdir -p "${_x}/u"
+  _bs_tar -C "${_x}/u" -xzf "${_arc}" 2>/dev/null || { echo "STOP ${_key}: does not unpack"; return 1; }
+  _pl="$(cd "${_x}/u" && find . -name .boa-parts -type f)"
+  [[ -n "${_pl}" ]] || return 2
+  [[ "$(printf '%s\n' "${_pl}" | wc -l | tr -d ' ')" == "1" ]] || { echo "STOP ${_key}: more than one .boa-parts"; return 1; }
+  # Every member must land as itself: a filesystem that folds case or
+  # normalises names (this Mac's) unpacks two members onto one file, and a
+  # member named twice leaves only its last copy, so the parts below would be
+  # checked against files the servers never see.
+  _have="$(LC_ALL=C _bs_tar -tzf "${_arc}" 2>/dev/null | grep -v '/$' | grep -c .)"
+  _want="$(cd "${_x}/u" && find . ! -type d | grep -c .)"
+  if [[ "${_have}" != "${_want}" ]]; then
+    echo "STOP ${_key}: ${_have} members but ${_want} files unpacked (names that differ only in case or form, or a member named twice)"
+    return 1
+  fi
+  _o="$(LC_ALL=C _bs_tar -tzf "${_arc}" 2>/dev/null | sed -e 's#^\./##' | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sort | uniq -d | head -n 1)"
+  [[ -z "${_o}" ]] || { echo "STOP ${_key}: two members differ only in case or are named twice: ${_o}"; return 1; }
+  _base="${_x}/u/${_pl#./}"
+  _base="${_base%/.boa-parts}"
+  # members beside the part list's folder are in no part: none may be there
+  _deep="$(dirname "${_pl}")"
+  if [[ "${_deep}" != "." ]]; then
+    case "${_deep}" in
+      *[][*?\\]*) echo "STOP ${_key}: the part list's folder ${_deep#./} has a pattern character"; return 1 ;;
+    esac
+    _o="$(cd "${_x}/u" && find . ! -type d ! -path "${_deep}/*" | grep -c .)"
+    [[ "${_o}" == "0" ]] || { echo "STOP ${_key}: ${_o} member(s) outside ${_deep#./}, the part list's folder"; return 1; }
+  fi
+  [[ "$(head -n 1 "${_base}/.boa-parts")" == "BOA-PARTS 1" ]] || { echo "STOP ${_key}: .boa-parts is not a part list"; return 1; }
+  _ent="${_x}/all"
+  ( cd "${_base}" && _bsig_tree_entries . ) | grep -v ' \.boa-parts$' > "${_ent}"
+  _sdir="${_BS_STATE}/parts/${_key//\//_}"
+  mkdir -p "${_sdir}.new"
+  # deepest folders first, so a nested part takes its files before its parent
+  awk 'f && NF == 5 { print length($2), $0 } $0 == "--" { f = 1 }' "${_base}/.boa-parts" \
+    | sort -rn | cut -d' ' -f2- > "${_x}/list"
+  awk 'f && NF != 5 && NF > 0 { n++ } $0 == "--" { f = 1 } END { print n + 0 }' "${_base}/.boa-parts" \
+    | grep -qx 0 || { echo "STOP ${_key}: a line of .boa-parts is not five fields"; _bad=1; }
+  cp "${_ent}" "${_x}/left"
+  while read -r _kind _fold _url _br _cmt; do
+    case "${_fold}" in
+      /*|*..*|"") echo "STOP ${_key}: part folder ${_fold} is not a relative path"; _bad=1; continue ;;
+    esac
+    _fold="${_fold%/}"
+    _f="${_fold//\//_}"
+    # this part's files: under its folder, not taken by a deeper part
+    awk -v p="${_fold}/" 'substr($0, 68, length(p)) == p { print substr($0, 1, 67) substr($0, 68 + length(p)) }' \
+      "${_x}/left" | grep -v ' \.update\.txt$' > "${_x}/have"
+    awk -v p="${_fold}/" 'substr($0, 68, length(p)) != p' "${_x}/left" > "${_x}/left.n"
+    mv -f "${_x}/left.n" "${_x}/left"
+    cp "${_x}/have" "${_sdir}.new/${_f}.entries"
+    echo "${_cmt}" > "${_sdir}.new/${_f}.commit"
+    if [[ "${_kind}" == "other" ]]; then
+      _word="${_word} ${_fold}"
+      [[ "${_url}" == "carried" ]] || _word="${_word} (${_url})"
+      continue
+    fi
+    if [[ "${_kind}" != "git" ]] || [[ ! "${_cmt}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "STOP ${_key}: part ${_fold}: not a git part with a full commit"
+      _bad=1
+      continue
+    fi
+    _pcmt="$(cat "${_sdir}/${_f}.commit" 2>/dev/null)"
+    if [[ "${_pcmt}" == "${_cmt}" ]] && [[ -s "${_sdir}/${_f}.entries" ]]; then
+      _want="${_sdir}/${_f}.entries"
+    else
+      _clone="$(_bs_clone_of "${_url}")" || { echo "STOP ${_key}: part ${_fold}: no local clone of ${_url}"; _bad=1; continue; }
+      # a commit made after the clone's last fetch is read from the part's own repo
+      git -C "${_clone}" cat-file -e "${_cmt}^{commit}" 2>/dev/null \
+        || git -C "${_clone}" fetch -q "${_url}" "${_br}" 2>/dev/null
+      git -C "${_clone}" cat-file -e "${_cmt}^{commit}" 2>/dev/null \
+        || { echo "STOP ${_key}: part ${_fold}: ${_clone} lacks commit ${_cmt:0:12} (${_br})"; _bad=1; continue; }
+      _co="${_x}/co"
+      _bs_checkout "${_clone}" "${_cmt}" "${_co}" || { echo "STOP ${_key}: part ${_fold}: checkout failed"; _bad=1; continue; }
+      _want="${_x}/want"
+      _bsig_tree_entries "${_co}" > "${_want}"
+      if [[ -n "${_pcmt}" ]]; then
+        echo "MOVED ${_key}: part ${_fold} now ${_cmt:0:12} (${_br}), was ${_pcmt:0:12}"
+      else
+        echo "MOVED ${_key}: part ${_fold} now ${_cmt:0:12} (${_br}), first check of this part"
+      fi
+    fi
+    _o="$(diff "${_want}" "${_x}/have" | grep -E '^[<>] ' | cut -c 3- | awk '{ print substr($0, 68) }' | sort -u | head -n 10)"
+    if [[ -n "${_o}" ]]; then
+      echo "STOP ${_key}: part ${_fold} differs from ${_cmt:0:12} in: $(printf '%s\n' "${_o}" | tr '\n' ' ')"
+      _bad=1
+    fi
+  done < "${_x}/list"
+  # one line for every part not from git, in the order the list checks them
+  [[ -z "${_word}" ]] || echo "NOTE ${_key}: not from git, resting on the builder's word:${_word}"
+  if [[ -s "${_x}/left" ]]; then
+    echo "STOP ${_key}: files no part accounts for: $(awk '{ print substr($0, 68) }' "${_x}/left" | head -n 10 | tr '\n' ' ')"
+    _bad=1
+  fi
+  [[ "${_bad}" == "0" ]] || { rm -rf "${_sdir}.new"; return 1; }
+  return 0
+}
+
+# Settle the part records of every checked archive once the signing is done.
+_bs_parts_commit() {
+  local _d
+  for _d in "${_BS_STATE}"/parts/*.new; do
+    [[ -d "${_d}" ]] || continue
+    rm -rf "${_d%.new}"
+    mv -f "${_d}" "${_d%.new}"
+  done
+}
+
+# Drop every path listed in $1 from the reads an earlier run kept: a hash
+# the master's bytes do not match is read again on the next run, or that run
+# would stop on it again.
+_bs_pending_drop() {
+  local _pend="${_BS_STATE}/artifacts.pending"
+  [[ -s "${_pend}" ]] || return 0
+  awk 'FILENAME == ARGV[1] { x[$0] = 1; next }
+    !(substr($0, length($1) + length($2) + length($3) + 4) in x)' "$1" "${_pend}" > "${_pend}.new" \
+    && mv -f "${_pend}.new" "${_pend}"
+}
+
+# The bytes read from _BS_FETCH must be the master's own: a mirror behind the
+# master with a file of the same size would otherwise have its old bytes signed
+# under the master's size and time, and kept at every later signing. $1 holds
+# "<sha256> <path>" for each file read this run.
+_bs_master_bytes() {
+  local _got="$1" _m="${_BS_WORK}/got.master" _p
+  [[ -s "${_got}" ]] || return 0
+  cut -d' ' -f2- "${_got}" > "${_got}.p"
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    ( cd "${_BS_WEBROOT}" && while IFS= read -r _p; do
+        printf '%s %s\n' "$(_bsig_sha256 "${_p}")" "${_p}"
+      done ) < "${_got}.p" > "${_m}"
+  else
+    ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && tr '\\n' '\\0' | xargs -0 sha256sum --" < "${_got}.p" \
+      | sed -e 's/^\([0-9a-f]\{64\}\)  /\1 /' > "${_m}"
+    [[ "${PIPESTATUS[0]}" == "0" ]] \
+      || _die "artifacts: the master's checksums could not be read on ${_BS_MASTER}"
+  fi
+  LC_ALL=C sort "${_got}" > "${_got}.s"
+  LC_ALL=C sort "${_m}" > "${_m}.s"
+  if ! cmp -s "${_got}.s" "${_m}.s"; then
+    LC_ALL=C comm -3 "${_got}.s" "${_m}.s" | awk '{ sub(/^\t/, ""); print substr($0, 66) }' | LC_ALL=C sort -u > "${_got}.differs"
+    sed 's/^/DIFFERS  /' "${_got}.differs"
+    _bs_pending_drop "${_got}.differs"
+    _die "artifacts: what ${_BS_FETCH} served is not the master's bytes (not caught up yet?); nothing signed"
+  fi
+}
+
+# A webroot path as a URL path: every byte but A-Z a-z 0-9 . _ ~ - and /
+# percent-encoded, so a name such as r+e.gex[c]a(r)s reaches the mirror as
+# itself (curl reads [ ] and { } as its own patterns, nginx a # or ? as the
+# end of the path).
+_bs_urlpath() {
+  local LC_ALL=C _s="$1" _o="" _c _i
+  if [[ "${_s}" =~ ^[A-Za-z0-9._~/-]*$ ]]; then
+    printf '%s' "${_s}"
+    return 0
+  fi
+  for (( _i = 0; _i < ${#_s}; _i++ )); do
+    _c="${_s:_i:1}"
+    case "${_c}" in
+      [A-Za-z0-9._~/-]) _o+="${_c}" ;;
+      *) _o+="$(printf '%%%02X' "'${_c}")" ;;
+    esac
+  done
+  printf '%s' "${_o}"
+}
+
+# Read the listed file $1 from _BS_FETCH into $3 at the size the master
+# lists ($2), waiting up to _BS_WAIT seconds for the mirror to pull it.
+_bs_fetch_listed() {
+  local _p="$1" _sz="$2" _f="$3" _end _said=NO
+  _end=$(( $(date +%s) + _BS_WAIT ))
+  while :; do
+    rm -f "${_f}"
+    if curl -s -g --fail -A iCab -L --max-redirs 3 -o "${_f}" "${_BS_FETCH}/$(_bs_urlpath "${_p}")" \
+      && [[ "$(wc -c < "${_f}" | tr -d ' ')" == "${_sz}" ]]; then
+      return 0
+    fi
+    [[ "$(date +%s)" -lt "${_end}" ]] || return 1
+    [[ "${_said}" == "YES" ]] || _msg "waiting for ${_BS_FETCH} to serve ${_p} as the master lists it"
+    _said=YES
+    sleep "${_BS_WAIT_STEP:-20}"
+  done
+}
+
+_bs_artifacts() {
+  local _list="${_BS_WORK}/listing" _idx="${_BS_STATE}/artifacts.index" _new="${_BS_WORK}/index.new"
+  local _out="${_BS_WORK}/out-artifacts" _act _sz _mt _h _p _f _rc _pub _chg=0 _whole=""
+  local _pend="${_BS_STATE}/artifacts.pending" _k _had=0
+  [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}"
+  _msg "artifacts: listing ${_BS_WEBROOT}/{dev,core,distro} on ${_BS_MASTER}"
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    ( cd "${_BS_WEBROOT}" && find -L dev core distro \( -path dev/.tmp -o -path dev/DEV \) -prune -o -type f -print 2>/dev/null \
+      | while IFS= read -r _p; do printf '%s %s\n' "$(stat -L -c '%s %Y' "${_p}" 2>/dev/null || stat -L -f '%z %m' "${_p}")" "${_p}"; done ) \
+      > "${_list}" || _die "listing of ${_BS_WEBROOT} failed"
+  else
+    ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && find -L dev core distro \\( -path dev/.tmp -o -path dev/DEV \\) -prune -o -type f -printf '%s %T@ %p\\n'" \
+      > "${_list}" || _die "listing on ${_BS_MASTER} failed"
+  fi
+  grep -Ev ' dev/[^/]+/boa\.(tar\.gz|stamp)$|\.manifest(\.ed25519|\.mldsa65)?$' "${_list}" \
+    | LC_ALL=C sort -k 3 > "${_list}.s"
+  _msg "artifacts: $(wc -l < "${_list}.s" | tr -d ' ') files listed"
+  # GNU sha256sum escapes a backslash, line break or carriage return in a
+  # name, so the master's own checksum of such a file never matches the one
+  # taken here; a line break also splits the name's listing line in two, so
+  # every line must have the form a plain name gives
+  _p="$(LC_ALL=C grep -m 1 -Ev '^[0-9]+ [0-9.]+ (dev|core|distro)/[^\'$'\r'']*$' "${_list}.s")"
+  if [[ -n "${_p}" ]]; then
+    # the blanks a local stat leaves on a broken line, then the size and time
+    _p="${_p#"${_p%%[! ]*}"}"
+    _f='^[0-9]+ [0-9.]+ (.*)$'
+    [[ "${_p}" =~ ${_f} ]] && _p="${BASH_REMATCH[1]}"
+    _die "artifacts: a name with a backslash, line break or carriage return cannot be signed, rename the file this listing line names: $(printf '%q' "${_p}")"
+  fi
+  # KEEP: the size and time it had at the last signing, so its signed hash
+  # stays (a file swapped under the same size and time then fails on every
+  # server, never passes); HAVE: new or changed, read and hashed by a run
+  # that stopped before its signing, at the size and time listed now; GET:
+  # new or changed, read and hashed here.
+  touch "${_idx}" "${_pend}"
+  awk '
+    FILENAME == ARGV[1] { k = substr($0, length($1) + length($2) + length($3) + 4); o[k] = $1 " " $2 " " $3; next }
+    FILENAME == ARGV[2] {
+      if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || length($3) != 64 || $3 ~ /[^0-9a-f]/) next
+      k = substr($0, length($1) + length($2) + length($3) + 4); d[k] = $1 " " $2 " " $3; next
+    }
+    {
+      t = $2; sub(/\.[0-9]*$/, "", t)
+      p = substr($0, length($1) + length($2) + 3)
+      if (p in o) { split(o[p], a, " "); if (a[1] == $1 && a[2] == t) { print "KEEP", $1, t, a[3], p; next } }
+      w = ((p in o) ? "changed" : "new")
+      if (p in d) { split(d[p], b, " "); if (b[1] == $1 && b[2] == t) { print "HAVE", $1, t, w ":" b[3], p; next } }
+      print "GET", $1, t, w, p
+    }
+  ' "${_idx}" "${_pend}" "${_list}.s" > "${_BS_WORK}/plan"
+  # the kept reads still listed as they were; this run adds its own as it goes
+  awk '$1 == "HAVE" { h = $4; sub(/^[a-z]*:/, "", h); print $2, $3, h, substr($0, length($1) + length($2) + length($3) + length($4) + 5) }' \
+    "${_BS_WORK}/plan" > "${_pend}.new" && mv -f "${_pend}.new" "${_pend}" \
+    || _die "artifacts: cannot write ${_pend}"
+  : > "${_new}"
+  : > "${_BS_WORK}/got"
+  : > "${_BS_WORK}/changed"
+  mkdir -p "${_BS_WORK}/dl"
+  _f="${_BS_WORK}/dl/f"
+  while read -r _act _sz _mt _h _p; do
+    if [[ "${_act}" == "KEEP" ]]; then
+      echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_new}"
+      continue
+    fi
+    _k="${_h%%:*}"
+    printf '%-8s %s\n' "$(echo "${_k}" | tr '[:lower:]' '[:upper:]')" "${_p}"
+    [[ "${_k}" == "changed" ]] && echo "${_p}" >> "${_BS_WORK}/changed"
+    if [[ "${_act}" == "HAVE" ]]; then
+      _h="${_h#*:}"
+      _had=$(( _had + 1 ))
+    else
+      rm -f "${_f}"
+      _bs_fetch_listed "${_p}" "${_sz}" "${_f}" \
+        || _die "artifacts: ${_BS_FETCH} did not serve ${_p} at the size the master lists within ${_BS_WAIT}s; nothing signed"
+      case "${_p}" in
+        dev/*/make_local.tar.gz|dev/*/backend.tar.gz)
+          _bs_parts_check "${_f}" "${_p}"
+          _rc=$?
+          [[ "${_rc}" == "1" ]] && _die "artifacts: ${_p} fails its part check (above); nothing signed"
+          [[ "${_rc}" == "2" ]] && _whole="${_whole} ${_p}"
+          ;;
+      esac
+      _h="$(_bsig_sha256 "${_f}")" || _die "artifacts: cannot hash ${_p}"
+      # an archive the part check reads is never kept: its part records are
+      # written only while it is read
+      case "${_p}" in
+        dev/*/make_local.tar.gz|dev/*/backend.tar.gz) ;;
+        *) echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_pend}" ;;
+      esac
+    fi
+    _chg=$(( _chg + 1 ))
+    echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_new}"
+    echo "${_h} ${_p}" >> "${_BS_WORK}/got"
+  done < "${_BS_WORK}/plan"
+  _bs_master_bytes "${_BS_WORK}/got"
+  awk '{ print substr($0, length($1) + length($2) + length($3) + 4) }' "${_idx}" | LC_ALL=C sort > "${_BS_WORK}/old.p"
+  awk '{ print substr($0, length($1) + length($2) + length($3) + 4) }' "${_new}" | LC_ALL=C sort > "${_BS_WORK}/new.p"
+  LC_ALL=C comm -23 "${_BS_WORK}/old.p" "${_BS_WORK}/new.p" | sed 's/^/GONE     /'
+  [[ -n "${_whole}" ]] && _alrt "signed as whole files, resting on the builder's word (no .boa-parts):${_whole}"
+  _msg "artifacts: ${_chg} new or changed of $(wc -l < "${_new}" | tr -d ' ')"
+  [[ "${_had}" == "0" ]] \
+    || _msg "artifacts: ${_had} of them read by an earlier run that stopped before its signing, held to the master's bytes again"
+  mkdir -p "${_out}"
+  _pub="$(_bs_epoch artifacts all)"
+  { _bs_header artifacts all "" "${_pub}"
+    awk '{ print $3, "f", substr($0, length($1) + length($2) + length($3) + 4) }' "${_new}" | LC_ALL=C sort -k 3
+  } > "${_out}/artifacts.manifest"
+  _bs_yes "Sign the artifact list?" || _die "not signed"
+  _bs_sign "${_out}/artifacts.manifest"
+  _bs_upload artifacts "${_out}"
+  mv -f "${_new}" "${_idx}"
+  rm -f "${_pend}"
+  echo "${_pub}" > "${_BS_STATE}/artifacts-all.published"
+  _bs_parts_commit
+}
+
+# Publish what was signed: getboa <what> on the master. 1 when getboa
+# failed, which can be after it published the artifact list (its own purge
+# wait, a tree it refused).
+_bs_publish() {
+  local _what="$1"
+  if [[ "${_BS_PUBLISH}" != "YES" ]]; then
+    _alrt "not published (_BS_PUBLISH=${_BS_PUBLISH}): run getboa ${_what} on the master"
+    return 0
+  fi
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    _msg "publish: no getboa for a local master, ${_what} stays in ${_BS_MASTER#local:}"
+    return 0
+  fi
+  _msg "publish: getboa ${_what} on ${_BS_MASTER}"
+  if ! ssh "${_BS_MASTER}" "${_BS_GETBOA} ${_what}"; then
+    _alrt "getboa ${_what} failed on ${_BS_MASTER} (its output above)"
+    return 1
+  fi
+  _info "published: ${_what}"
+}
+
+# Purge the cache for the files named, through getboa on the master.
+_bs_purge() {
+  [[ "$#" -gt 0 ]] || return 0
+  [[ "${_BS_PUBLISH}" == "YES" ]] || return 0
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    _msg "purge: no getboa for a local master, not sent: $*"
+    return 0
+  fi
+  _msg "purge: $*"
+  ssh "${_BS_MASTER}" "${_BS_GETBOA} purge $*" \
+    || _die "getboa purge failed on ${_BS_MASTER}; run there: ${_BS_GETBOA} purge $*"
+}
+
+# Of the plain names given, print those the master can purge now, one a
+# line: none unless its webroot holds the artifact list this run signed (a
+# purge before the list is out makes the edges serve new bytes against the
+# old list), then each that is a file there and not a link (getboa purge
+# refuses any other, and with it the whole call). 2: not the signed list.
+_bs_purgeable() {
+  local _want _r
+  _want="$(_bsig_sha256 "${_BS_WORK}/out-artifacts/artifacts.manifest")" || return 1
+  _r="$(ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && sha256sum dev/artifacts.manifest 2>/dev/null && for _p in $*; do [ -f \"\${_p}\" ] && [ ! -L \"\${_p}\" ] && echo \"\${_p}\"; done; true")" \
+    || return 1
+  [[ "$(printf '%s\n' "${_r}" | head -n 1 | cut -c1-64)" == "${_want}" ]] || return 2
+  printf '%s\n' "${_r}" | sed 1d
+}
+
+# After the artifact list is published: purge the artifacts that changed
+# under a name signed before, with the paths given. An edge keeps the old
+# bytes of such a file for its whole max-age while the new list names the
+# new ones, so every server refuses it until then; a new name has no old
+# bytes cached. getboa purges plain names only: any other is named here,
+# and so is every name left unpurged, with the command that purges it.
+_bs_purge_changed() {
+  local _p _odd="" _ok=() _got="" _rc _go=() _left=""
+  while IFS= read -r _p; do
+    [[ -n "${_p}" ]] || continue
+    if [[ "${_p}" =~ ^[A-Za-z0-9][A-Za-z0-9._+/-]*$ ]] && [[ "${_p}" != *..* ]] && [[ "${_p}" != *//* ]]; then
+      _ok+=("${_p}")
+    else
+      _odd="${_odd} $(printf '%q' "${_p}")"
+    fi
+  done < <( { cat "${_BS_WORK}/changed" 2>/dev/null; [[ "$#" -gt 0 ]] && printf '%s\n' "$@"; } | LC_ALL=C sort -u )
+  [[ -n "${_odd}" ]] && _alrt "not purged, getboa purges plain names only (edges serve the old bytes until they expire):${_odd}"
+  [[ "${#_ok[@]}" -gt 0 ]] || return 0
+  if [[ "${_BS_PUBLISH}" != "YES" ]]; then
+    _alrt "not purged: once getboa has published the artifact list, run on the master: ${_BS_GETBOA} purge ${_ok[*]}"
+    return 0
+  fi
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    _bs_purge "${_ok[@]}"
+    return 0
+  fi
+  _got="$(_bs_purgeable "${_ok[@]}")"
+  _rc=$?
+  if [[ "${_rc}" == "2" ]]; then
+    _alrt "not purged, ${_BS_MASTER} does not hold the artifact list signed now: once getboa has published it, run there: ${_BS_GETBOA} purge ${_ok[*]}"
+    return 0
+  fi
+  if [[ "${_rc}" != "0" ]]; then
+    _alrt "not purged, ${_BS_MASTER} could not be read: once it serves the new artifact list, run there: ${_BS_GETBOA} purge ${_ok[*]}"
+    return 0
+  fi
+  for _p in "${_ok[@]}"; do
+    if printf '%s\n' "${_got}" | grep -qxF -- "${_p}"; then
+      _go+=("${_p}")
+    else
+      _left="${_left} ${_p}"
+    fi
+  done
+  [[ -n "${_left}" ]] && _alrt "not purged, not a file of its own on ${_BS_MASTER} (getboa purges no link):${_left}"
+  [[ "${#_go[@]}" -gt 0 ]] && _bs_purge "${_go[@]}"
+  return 0
+}
+
+# Publish $1, then purge the changed artifacts and the paths after $1 once
+# the master holds the new list, also when getboa failed after publishing
+# it; then fail as getboa did.
+_bs_publish_purge() {
+  local _what="$1" _rc=0
+  shift
+  _bs_publish "${_what}" || _rc=1
+  _bs_purge_changed "$@"
+  [[ "${_rc}" == "0" ]] || _die "getboa ${_what} failed on ${_BS_MASTER}"
+}
+
+# Wait up to _BS_WAIT seconds until _BS_FETCH serves the file $1 with the
+# sha256 $2.
+_bs_wait_served() {
+  local _p="$1" _want="$2" _f="${_BS_WORK}/served" _end _said=NO
+  _end=$(( $(date +%s) + _BS_WAIT ))
+  while :; do
+    rm -f "${_f}"
+    if curl -s -g --fail -A iCab -L --max-redirs 3 -o "${_f}" "${_BS_FETCH}/$(_bs_urlpath "${_p}")" \
+      && [[ "$(_bsig_sha256 "${_f}")" == "${_want}" ]]; then
+      _msg "${_BS_FETCH} serves the new ${_p}"
+      return 0
+    fi
+    [[ "$(date +%s)" -lt "${_end}" ]] || return 1
+    [[ "${_said}" == "YES" ]] || _msg "waiting for ${_BS_FETCH} to serve the new ${_p}"
+    _said=YES
+    sleep "${_BS_WAIT_STEP:-20}"
+  done
+}
+
+# Build (or restore) an archive on the master with pkgbuild, its arguments
+# in $@, then sign and publish what it placed.
+_bs_pkg() {
+  local _out="${_BS_WORK}/pkgbuild.out" _sha _p _paths=() _rc
+  [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}"
+  _msg "pkgbuild $* on ${_BS_MASTER}"
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    # pkgbuild needs bash 4, which a Mac's /bin/bash is not
+    _PB_WEBROOT="${_BS_WEBROOT}" "${_BS_PKGBUILD_BASH:-bash}" "${_BS_PKGBUILD_LOCAL:-$(_bs_self_dir)/pkgbuild}" "$@" | tee "${_out}"
+    _rc="${PIPESTATUS[0]}"
+  else
+    ssh "${_BS_MASTER}" "${_BS_PKGBUILD} $(printf '%q ' "$@")" | tee "${_out}"
+    _rc="${PIPESTATUS[0]}"
+  fi
+  [[ "${_rc}" == "0" ]] || _die "pkgbuild failed on ${_BS_MASTER}; nothing signed"
+  while read -r _ _sha _p; do
+    [[ "${_sha}" =~ ^[0-9a-f]{64}$ ]] || continue
+    _bs_wait_served "${_p}" "${_sha}" \
+      || _die "${_BS_FETCH} does not serve the new ${_p} within ${_BS_WAIT}s; run boasign artifacts once it does"
+    _paths+=("${_p}")
+  done < <(grep '^BUILT ' "${_out}")
+  [[ "${#_paths[@]}" -gt 0 ]] || _die "pkgbuild placed nothing; nothing signed"
+  _bs_artifacts
+  _bs_publish_purge artifacts "${_paths[@]}"
+}
+
+_bs_howto() {
+  cat <<'EOF'
+Make the signing keys yourself, on this Mac; boasign never makes them.
+Each command asks for the passphrase (use one strong passphrase for all).
+
+  mkdir -p -m 700 ~/.boasign/keys && cd ~/.boasign/keys
+  openssl genpkey -algorithm ED25519   -aes-256-cbc -out main.ed25519.pem
+  openssl genpkey -algorithm ML-DSA-65 -aes-256-cbc -out main.mldsa65.pem
+  openssl pkey -in main.ed25519.pem -pubout -out main.ed25519.pub.pem
+  openssl pkey -in main.mldsa65.pem -pubout -out main.mldsa65.pub.pem
+  chmod 600 *.pem
+  security add-generic-password -s boasign -a "$USER" -w
+
+The offline backup set, the same way, on the USB stick (named backup.*):
+
+  cd /Volumes/<stick> && mkdir -m 700 boasign-backup && cd boasign-backup
+  openssl genpkey -algorithm ED25519   -aes-256-cbc -out backup.ed25519.pem
+  openssl genpkey -algorithm ML-DSA-65 -aes-256-cbc -out backup.mldsa65.pem
+  openssl pkey -in backup.ed25519.pem -pubout -out backup.ed25519.pub.pem
+  openssl pkey -in backup.mldsa65.pem -pubout -out backup.mldsa65.pub.pem
+
+Then the key list servers pin (public halves only), committed to boa:
+
+  boasign keylist ~/.boasign/keys /Volumes/<stick>/boasign-backup \
+    > aegir/conf/var/boa-sign.keys
+
+Use an OpenSSL 3.5 or later (MacPorts or Homebrew openssl3); the system
+LibreSSL cannot make these keys.
+EOF
+}
+
+_bs_keylist() {
+  local _main="$1" _back="$2" _s _d _a
+  [[ -d "${_main}" ]] && [[ -d "${_back}" ]] || _die "usage: boasign keylist <main public dir> <backup public dir>"
+  echo "BOA-SIGN-KEYS 1"
+  for _s in main backup; do
+    _d="${_main}"
+    [[ "${_s}" == "backup" ]] && _d="${_back}"
+    for _a in ed25519 mldsa65; do
+      [[ -r "${_d}/${_s}.${_a}.pub.pem" ]] || _die "missing ${_d}/${_s}.${_a}.pub.pem"
+      grep -q 'PRIVATE KEY' "${_d}/${_s}.${_a}.pub.pem" && _die "${_d}/${_s}.${_a}.pub.pem holds a private key"
+      echo "key: ${_s} ${_a}"
+      cat "${_d}/${_s}.${_a}.pub.pem"
+    done
+  done
+}
+
+_bs_main() {
+  local _t
+  case "$1" in
+    dev|lts|pro)
+      _bs_init
+      _bs_tree "$1" "$2"
+      _bs_artifacts
+      _bs_publish_purge "$1"
+      ;;
+    all)
+      _bs_init
+      _bs_clone_ok
+      # a public branch that cannot be read stops the run before dev is
+      # pushed or any tree signed
+      for _t in dev lts pro; do
+        _bs_fetch_ref origin "5.x-${_t}" \
+          || _die "fetch of origin 5.x-${_t} into ${_BS_BOA_CLONE} failed; nothing pushed or signed"
+      done
+      for _t in dev lts pro; do
+        _bs_tree "${_t}" ""
+      done
+      _bs_artifacts
+      _bs_publish_purge all
+      ;;
+    artifacts)
+      _bs_init
+      _bs_artifacts
+      _bs_publish_purge artifacts
+      ;;
+    backend|make_local)
+      _bs_init
+      _bs_pkg "$@"
+      ;;
+    restore)
+      case "$2" in
+        backend|make_local) ;;
+        *) _die "usage: boasign restore {backend|make_local} <tree>..." ;;
+      esac
+      _bs_init
+      _bs_pkg "$@"
+      ;;
+    keys-howto) _bs_howto ;;
+    keylist)
+      _bs_init
+      _bs_keylist "$2" "$3"
+      ;;
+    verify)
+      _bs_init
+      [[ -s "$2" ]] && [[ -s "$5" ]] || _die "usage: boasign verify <manifest> <tree|artifacts> <tree|all> <key list>"
+      mkdir -p "${_BS_WORK}/v"
+      cp "$5" "${_BS_WORK}/v/keys"
+      if ( _BSIG_DIR="${_BS_WORK}/v"; _bsig_accept "$2" "$3" "$4" ); then
+        _info "$2 verifies"
+      else
+        _die "$2 does not verify"
+      fi
+      ;;
+    *)
+      sed -n 's/^###   *Usage: /Usage: /p; s/^###        boasign/       boasign/p' "$0"
+      exit 1
+      ;;
+  esac
+}
+
+_bs_main "$@"

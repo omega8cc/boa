@@ -980,75 +980,116 @@ _incident_detection() {
   done
 }
 
-_fix_nginx_forward_secrecy() {
-  _dhpWildPath="/etc/ssl/private/nginx-wild-ssl.dhp"
-  if [ -e "/etc/ssl/private/4096.dhp" ]; then
-    _dhpPath="/etc/ssl/private/4096.dhp"
-    _DIFF_T=$(diff -w -B ${_dhpPath} ${_dhpWildPath} 2>&1)
-    if [ ! -z "${_DIFF_T}" ]; then
-      cp -af ${_dhpPath} ${_dhpWildPath}
-    fi
+# An account's vhost.d without the ssl_dhparam lines (the form of
+# _vhost_tls11_drop_here: only the files that carry one are rewritten).
+_vhost_dhparam_drop_here() {
+  local _f _rc=""
+  local -a _n=() _m=()
+  while LC_ALL=C IFS= read -r -d '' _f; do
+    case "${_f}" in
+      /rc=*) _rc="${_f#/rc=}"; continue ;;
+    esac
+    _f="${_f#./}"
+    case "${_f}" in
+      */*|.*) continue ;;
+    esac
+    _n+=( "${_f}" )
+  done < <(find . -mindepth 1 -maxdepth 1 -type f -size -1048576c -print0 2> /dev/null
+    printf '/rc=%s\0' "$?")
+  # A failed listing is never read as grep's "no match".
+  [ "${_rc}" = "0" ] || _rc="list"
+  if [ "${_rc}" = "0" ] && [ "${#_n[@]}" -gt 0 ]; then
+    _rc=""
+    while LC_ALL=C IFS= read -r -d '' _f; do
+      case "${_f}" in
+        /rc=*) _rc="${_f#/rc=}" ;;
+        *) _m+=( "${_f}" ) ;;
+      esac
+    done < <(LC_ALL=C timeout 60 grep -lZ -E -d skip -D skip \
+      -e "${_DHP_LINE_RE}" -- "${_n[@]}" 2> /dev/null
+      printf '/rc=%s\0' "$?")
   fi
+  case "${_rc}" in
+    0|1)
+      for _f in "${_m[@]}"; do
+        _acct_sed_same_here "${_f}" "/${_DHP_LINE_RE}/d"
+      done
+      ;;
+    *)
+      for _f in ./*; do
+        _f="${_f#./}"
+        _acct_read_plain_here "${_f}" | grep -qE -- "${_DHP_LINE_RE}" || continue
+        _acct_sed_same_here "${_f}" "/${_DHP_LINE_RE}/d"
+      done
+      ;;
+  esac
+}
 
-  if [ "${_NGINX_FORWARD_SECRECY}" = "YES" ]; then
-    if [ ! -e "/etc/ssl/private/4096.dhp" ]; then
-      echo "Generating 4096.dhp -- it may take a very long time..."
-      openssl dhparam -out /etc/ssl/private/4096.dhp 4096 > /dev/null 2>&1 &
-    fi
-    for f in `find /etc/ssl/private/*.crt -type f`; do
-      _sslName=$(echo ${f} | cut -d'/' -f5 | awk '{ print $1}' | sed "s/.crt//g")
-      _sslFile="/etc/ssl/private/${_sslName}.dhp"
-      _sslFileZ=${_sslFile//\//\\\/}
-      if [ -e "${f}" ] && [ ! -z "${_sslName}" ]; then
-        if [ ! -e "${_sslFile}" ]; then
-          openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-        else
-          _PFS_TEST=$(grep "DH PARAMETERS" ${_sslFile} 2>&1)
-          if [[ ! "${_PFS_TEST}" =~ "DH PARAMETERS" ]]; then
-            openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-          fi
-          _sslRootd="/var/aegir/config/server_master/nginx/pre.d"
-          _sslFileX="${_sslRootd}/z_${_sslName}_ssl_proxy.conf"
-          _sslFileY="${_sslRootd}/${_sslName}_ssl_proxy.conf"
-          if [ -e "${_sslFileX}" ]; then
-            _DHP_TEST=$(grep "_sslFile" ${_sslFileX} 2>&1)
-            if [[ "${_DHP_TEST}" =~ "_sslFile" ]]; then
-              sed -i "s/.*_sslFile.*//g" ${_sslFileX} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileX} &> /dev/null
-              wait
-            fi
-          fi
-          if [ -e "${_sslFileY}" ]; then
-            _DHP_TEST=$(grep "_sslFile" ${_sslFileY} 2>&1)
-            if [[ "${_DHP_TEST}" =~ "_sslFile" ]]; then
-              sed -i "s/.*_sslFile.*//g" ${_sslFileY} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileY} &> /dev/null
-              wait
-            fi
-          fi
-          if [ -e "${_sslFileX}" ]; then
-            _DHP_TEST=$(grep "ssl_dhparam" ${_sslFileX} 2>&1)
-            if [[ ! "${_DHP_TEST}" =~ "ssl_dhparam" ]]; then
-              sed -i "s/ssl_session_timeout .*/ssl_session_timeout          5m;\n  ssl_dhparam                  ${_sslFileZ};/g" ${_sslFileX} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileX} &> /dev/null
-              wait
-            fi
-          fi
-          if [ -e "${_sslFileY}" ]; then
-            _DHP_TEST=$(grep "ssl_dhparam" ${_sslFileY} 2>&1)
-            if [[ ! "${_DHP_TEST}" =~ "ssl_dhparam" ]]; then
-              sed -i "s/ssl_session_timeout .*/ssl_session_timeout          5m;\n  ssl_dhparam                  ${_sslFileZ};/g" ${_sslFileY} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileY} &> /dev/null
-              wait
-            fi
-          fi
-        fi
-      fi
+# DH parameter files went with the last DHE suite of the TLS 1.2 list. The
+# lines go first, from the configs BOA writes; a file goes only when nothing
+# names it any more, since nginx refuses a config that names a missing one.
+# Kept: a file the loaded config, a config BOA reads or writes, a proxy
+# template or a provision copy on the box still names (an account whose
+# provision is older writes the line until its octopus pass). The account
+# store under /etc/nginx/boa-acct.d is ngxstore's copy of the accounts' own
+# files: never edited here, synced after their files lose the line.
+_DHP_LINE_RE='^[[:space:]]*ssl_dhparam[[:space:]]'
+_dh_files_retire() {
+  local _f _vhD _ngxT _base _named
+  local _nameRe='[A-Za-z0-9._-]+\.dhp|pure-ftpd-dhparams\.pem'
+  local -a _dhp=() _names=()
+  [ -d "/etc/ssl/private" ] || return 0
+  if [ -d "/data/u" ]; then
+    for _vhD in /data/disk/*/config/server_*/nginx/vhost.d; do
+      [ -d "${_vhD}" ] || continue
+      _acct_in_real_dir "${_vhD}" _vhost_dhparam_drop_here
     done
+  fi
+  if [ -e "/var/aegir/config" ]; then
+    grep -rZlE "${_DHP_LINE_RE}" /var/aegir/config/server_*/nginx.conf \
+      /var/aegir/config/server_*/nginx 2> /dev/null \
+      | xargs -0 -r sed -i -E "/${_DHP_LINE_RE}/d"
+  fi
+  if [ -x "/opt/local/bin/ngxstore" ] \
+    && grep -qs "^_NGINX_ACCT_STORE=YES" /root/.barracuda.cnf; then
+    timeout 300 /opt/local/bin/ngxstore sync --quiet > /dev/null 2>&1
+  fi
+  for _f in /etc/ssl/private/*.dhp; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] && _dhp+=( "${_f}" )
+  done
+  _f="/etc/ssl/private/pure-ftpd-dhparams.pem"
+  if [ -f "${_f}" ] && [ ! -L "${_f}" ] \
+    && ! grep -qaF "pure-ftpd-dhparams" /usr/local/sbin/pure-ftpd 2> /dev/null; then
+    _dhp+=( "${_f}" )
+  fi
+  [ "${#_dhp[@]}" -gt 0 ] || return 0
+  ### A config nginx cannot load is no proof that nothing names a file.
+  _ngxT=$(mktemp /var/backups/.boa-dhp-retire.XXXXXX 2> /dev/null) || return 0
+  if ! timeout 60 nginx -T > "${_ngxT}" 2> /dev/null; then
+    rm -f "${_ngxT}"
+    return 0
+  fi
+  _named=$( {
+      cat "${_ngxT}"
+      grep -rhoasE -e "${_nameRe}" -- /etc/nginx /var/aegir/config \
+        /data/disk/*/config/server_*/nginx 2> /dev/null
+      grep -rhoasE --include='*.conf' -e "${_nameRe}" -- /var/xdrago/conf 2> /dev/null
+      grep -rhoasE --include='*.tpl.php' -e "${_nameRe}" -- \
+        /var/aegir/.drush/sys/provision /data/disk/*/.drush/sys/provision 2> /dev/null
+    } | grep -oaE -e "${_nameRe}" | sort -u )
+  rm -f "${_ngxT}"
+  for _f in "${_dhp[@]}"; do
+    _base="${_f##*/}"
+    printf '%s\n' "${_named}" | grep -qxF -- "${_base}" && continue
+    rm -f -- "${_f}" && _names+=( "${_base}" )
+  done
+  [ "${#_names[@]}" -gt 0 ] && echo "INFO: DH files no config names any more removed: ${_names[*]}"
+  return 0
+}
+
+_fix_nginx_forward_secrecy() {
+  _dh_files_retire
+  if [ "${_NGINX_FORWARD_SECRECY}" = "YES" ]; then
     if [ -e "/var/aegir/config" ]; then
       sed -i "s/.*ssl_stapling .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
       wait
