@@ -2055,7 +2055,7 @@ _BOA_REPO_NAME="boa"
 _BOA_REPO_GIT_URL="${_gitHub}"
 
 export _tRee=dev
-export _xSrl=588899devT01
+export _xSrl=588900devT01
 
 
 ###
@@ -2754,4 +2754,9 @@ _XMASS_PQ_TUNNEL=NO
 ### Not set here: the check reads it from
 ### /root/.barracuda.cnf itself, also on the
 ### steps that run before that file is read.
+### A server set up with the checked install
+### line (signed downloads, docs.boa.io)
+### while that file sets no mode runs with
+### YES from its first step, and its install
+### writes YES into that file.
 ###
