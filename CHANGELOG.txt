@@ -1,27 +1,4 @@
 ###
-### In development - changes since BOA-5.88.900
-###
-
-@=> Security
-
-    * A signed list a mirror dates later than the server's clock no longer
-      holds the server on it. The list was kept with the mirror's time and
-      asked for again with it, and curl reads any answer not newer than
-      that time as unchanged, so a list kept with a time in the future was
-      kept on every later run, however new the list the mirror served. A
-      list the mirror dates later than the fetch is now kept with an old
-      time, a kept list dated later than the clock is fetched whole, and
-      every list is fetched whole at least once a day; the same goes for
-      the installer's own copies of the check and its key list.
-
-    * A download that fails its signed list again days after it last failed
-      is no longer mailed at once as a lasting mismatch. A file's mark was
-      kept from its first failure until a check found it matching, and a
-      file is checked only when a build fetches it, so a short lag on a
-      later build was read as days of failure. A failure more than a day
-      after the file's last one now starts the 60-minute wait again.
-
-###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx
@@ -87,9 +64,20 @@
       replaces it only with a list one of its held keys signed; a signed
       list older than the last one it accepted is refused.
 
+    * A server keeps each signed list with a time not later than its own
+      clock, so a list a mirror dates ahead cannot hold it on that list: a
+      kept list dated later than the clock is fetched whole, and every list
+      is fetched whole at least once a day. The same goes for the
+      installer's own copies of the check and its key list.
+
     * A signed-download mismatch older than 60 minutes and an upgrade tree
       that differs from its signed list are mailed to _MY_EMAIL, once a day
       for each kind (none with _INCIDENT_REPORT=OFF).
+
+    * The 60-minute wait before a mismatch is mailed counts from the file's
+      latest run of failures: a failure more than a day after its last one
+      starts the wait again, so a short lag on a later build is not read as
+      days of failure.
 
     * With _BOA_SIGN_CHECK=YES a download whose signed list has gone
       missing, after one of its kind and tree was accepted, is refused and
