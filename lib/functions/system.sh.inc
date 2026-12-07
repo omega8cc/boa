@@ -7800,7 +7800,16 @@ _ssl_install_src() {
   fi
 
   if [ -x "${_THIS_SSL_BINARY}" ]; then
-    _ssl_paths_update "${_THIS_SSL_BINARY}"
+    if [ "${1}" = "Legacy" ] \
+      && [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
+      # Here the legacy build is a library for older PHP only: the openssl
+      # command stays the one that can check signed downloads (the distro's
+      # until the modern build takes it over), so the modern build's own
+      # downloads are still checked. Its library path is synced as it is.
+      _ssl_paths_sync
+    else
+      _ssl_paths_update "${_THIS_SSL_BINARY}"
+    fi
     _ssl_apt_locks_update
   else
     _msg "OOPS: OpenSSL version ${_OPENSSL_BUILD_VRN} was not installed!"

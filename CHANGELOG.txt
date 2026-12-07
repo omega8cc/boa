@@ -348,6 +348,15 @@
       started without the line, and every server already installed,
       work as before.
 
+    * The OpenSSL 3.5 package and the zlib source its install fetches
+      are checked against the signed list again on a pass that installs
+      both OpenSSL builds, as a new server's first install does. On
+      Daedalus and Excalibur the 1.1.1 build, a library for older PHP
+      only, no longer takes over the openssl command on its way in: with
+      it there, nothing on the server could check a signature until the
+      3.5 build replaced it, so those two downloads went unchecked, in
+      YES mode too.
+
     * perftest no longer downloads an ioping binary from a third-party
       site (over plain HTTP when its HTTPS failed) and runs it: ioping
       comes from the distribution's package alone, which Daedalus and
