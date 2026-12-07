@@ -21,6 +21,13 @@
       is refused, and the installed check stays. Before, the setup step
       put it in.
 
+    * The install command's own downloads are now checked against the
+      tree's signed list, as the launchers' downloads are: boa in-lts,
+      in-pro, in-dev and in-octopus fetch BARRACUDA.sh.txt, OCTOPUS.sh.txt
+      and the two settings files barracuda.sh.cnf and octopus.sh.cnf, and
+      ran them unchecked. With _BOA_SIGN_CHECK=YES a copy that is not the
+      signed one stops the command; REPORT, the default, logs it.
+
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
