@@ -14262,6 +14262,8 @@ EOF
       _smtpReload=YES
     fi
     _smtp_relay_auth_off && _smtpReload=YES
+    # direct delivery to port 25 never takes the 465 relay's TLS mode
+    _smtp_relay_tls_own "" && _smtpReload=YES
     [ "${_smtpReload}" = "YES" ] && postfix reload &> /dev/null
   fi
   _smtp_spf_check
