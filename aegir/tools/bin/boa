@@ -2119,7 +2119,7 @@ _fetch_boa_file() {
   fi
   # The file against the tree's signed manifest, by the check BOA.sh.txt
   # keeps at /root/.boa-sign (REPORT, the default, logs a mismatch only); a
-  # refused copy stops the run, as a bad fetch does.
+  # copy refused twice stops the run, as a bad fetch does.
   local _fSb="" _fSt="" _fSr=""
   if [ -s "/root/.boa-sign/boasig.inc" ] \
     && [[ "${_fUrl%%\?*}" =~ ^(https?://[^/]+)/versions/([^/]+)/boa/(.+)$ ]]; then
@@ -2129,11 +2129,28 @@ _fetch_boa_file() {
     # shellcheck disable=SC1091
     if ! ( source /root/.boa-sign/boasig.inc || exit 0
       _bsig_gate tree "${_fSt}" "${_fSr}" "${_fTmp}" "${_fSb}" ); then
-      rm -f "${_fTmp}"
-      echo
-      echo "  ${_fUrl} is not the signed copy (/var/log/boa/boasign.log), exit"
-      echo
-      _clean_pid_exit _fetch_boa_file_unsigned
+      # A mirror minutes behind a publish serves the previous copy: as the
+      # five-minute run does, take the file and its list once more from
+      # files.aegir.cc, the name with no cache in front of it, and stop only
+      # when that copy is refused too.
+      local _fAg="https://files.aegir.cc" _fOk=NO
+      if [ "${_fSb}" != "${_fAg}" ]; then
+        rm -f "${_fTmp}"
+        curl ${_crlGet} "${_fAg}/versions/${_fSt}/boa/${_fSr}" -o "${_fTmp}"
+        if [ -s "${_fTmp}" ] && grep -q "${_fSnt}" "${_fTmp}" 2> /dev/null \
+          && ( source /root/.boa-sign/boasig.inc || exit 0
+            _bsig_gate tree "${_fSt}" "${_fSr}" "${_fTmp}" "${_fAg}" ); then
+          _fOk=YES
+        fi
+      fi
+      if [ "${_fOk}" != "YES" ]; then
+        rm -f "${_fTmp}"
+        echo
+        echo "  ${_fUrl} is not the signed copy, nor is the one at"
+        echo "  ${_fAg} (/var/log/boa/boasign.log), exit"
+        echo
+        _clean_pid_exit _fetch_boa_file_unsigned
+      fi
     fi
   fi
   mv -f "${_fTmp}" "${_fDst}"
