@@ -1,4 +1,20 @@
 ###
+### In development - changes since BOA-5.88.900
+###
+
+@=> Security
+
+    * A signed list a mirror dates later than the server's clock no longer
+      holds the server on it. The list was kept with the mirror's time and
+      asked for again with it, and curl reads any answer not newer than
+      that time as unchanged, so a list kept with a time in the future was
+      kept on every later run, however new the list the mirror served. A
+      list the mirror dates later than the fetch is now kept with an old
+      time, a kept list dated later than the clock is fetched whole, and
+      every list is fetched whole at least once a day; the same goes for
+      the installer's own copies of the check and its key list.
+
+###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx

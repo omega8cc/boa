@@ -233,9 +233,16 @@ _bsig_accept() {
 # Fetch a manifest and its signatures into the cache, from a local webroot
 # when given and present, else from a mirror (https://<name>). An unchanged
 # manifest costs a 304; a cache-busting query keeps an edge from answering
-# with an old copy.
+# with an old copy. The 304 is asked for only by a cached time not later than
+# the fetch and within a day of the last whole read (.asked): curl reports a
+# 304 whenever the mirror's time is not later than the one sent, so a copy
+# kept with a time in the future would be kept on every later run, however
+# new the list the mirror serves by then. A copy the mirror dates later than
+# the fetch began is kept with an old time, so the next request asks for the
+# list whole: given the time of the fetch, it could answer 304 to a newer
+# list published before it that a lagging mirror had not sent.
 _bsig_fetch() {
-  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q
+  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q _t0
   _BSIG_NEWCOPY=NO
   case "${_kind}" in
     tree) _rel="versions/${_tree}/boa.manifest" ;;
@@ -252,17 +259,25 @@ _bsig_fetch() {
     done
   elif [[ -n "${_base}" ]]; then
     _q="?r=$(date +%s)"
-    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]]; then
+    _t0="${_c}.t0.$$"
+    touch "${_t0}" 2>/dev/null
+    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+      && [[ -n "$(find "${_c}.asked" -mmin -1440 2>/dev/null)" ]]; then
       _code="$(curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
         -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)"
       if [[ "${_code}" == "304" ]]; then
-        rm -f "${_c}.new"
+        rm -f "${_c}.new" "${_t0}"
         return 0
       fi
     else
       curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
         -R -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null || rm -f "${_c}.new"
     fi
+    if [[ -s "${_c}.new" ]]; then
+      touch "${_c}.asked" 2>/dev/null
+      [[ "${_c}.new" -nt "${_t0}" ]] && touch -t 200001010000 "${_c}.new" 2>/dev/null
+    fi
+    rm -f "${_t0}"
     [[ -s "${_c}.new" ]] || { rm -f "${_c}.new"; return 1; }
     for _x in .ed25519 .mldsa65; do
       curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab \
