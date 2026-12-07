@@ -15,7 +15,7 @@
       _SMTP_RELAY_VERIFY=NO), where before Postfix spoke plain SMTP to it
       and every mail waited in the queue. A TLS mode set by hand for such a
       relay is kept, and BOA takes back only the mode it set itself when the
-      relay changes.
+      relay changes or local sendmail is allowed.
 
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
