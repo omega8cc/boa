@@ -129,6 +129,13 @@
       fetch them. With _BOA_SIGN_CHECK=YES a copy that is not the signed
       one stops the command; report mode logs it.
 
+    * With _BOA_SIGN_CHECK=YES the install commands and the barracuda and
+      octopus upgrade commands take a refused installer or settings file
+      once more from files.aegir.cc, with that mirror's signed list, as the
+      five-minute self-update does with BOA.sh.txt: a mirror minutes behind
+      a publish no longer stops the command, and only a copy refused there
+      too does.
+
     * BOA.sh.txt fetches no Eldir patch: the theme prints the site footer
       itself and the tree holds no such patch, so a server with
       _BOA_SIGN_CHECK=YES has no missing file to refuse, and mail, on
