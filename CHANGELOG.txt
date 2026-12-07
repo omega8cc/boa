@@ -16,17 +16,18 @@
   anybody else ships here. Web TLS, which had one hybrid post-quantum key
   exchange, now serves every hybrid its OpenSSL knows; SSH keeps OpenSSH's
   own hybrid; mail between servers and a mirror's database replication can
-  gain one; and what a server downloads from the BOA mirrors is checked
-  against a list signed with Ed25519 and ML-DSA-65. On the way TLS 1.2 keeps
-  only forward-secret suites, the Diffie-Hellman parameter files go, a mail
-  relay has to prove its name before it is given a login, and a failed
-  package update no longer switches APT's signature checks off. Beside the
-  cryptography, an account's main login can build a platform again from its
-  own composer.lock, the control panel has light and dark modes, and
-  CiviCRM, OpenFed, Grav and Textpattern take security releases. Most of it
-  asks for nothing: no switch to set, nothing new on the screen, hence the
-  silence. The release is cut on 7 December 2026, nineteen years to the day
-  after Ægir's first commit.
+  gain one; and the BOA.sh.txt of the five-minute self-update, the tools,
+  the upgrade tree and the packages a server downloads from the BOA mirrors
+  are checked against a list signed with Ed25519 and ML-DSA-65. On the way
+  TLS 1.2 keeps only forward-secret suites, the Diffie-Hellman parameter
+  files go, a mail relay has to prove its name before it is given a login,
+  and a failed package update no longer switches APT's signature checks off.
+  Beside the cryptography, an account's main login can build a platform
+  again from its own composer.lock, the control panel has light and dark
+  modes, and CiviCRM, OpenFed, Grav and Textpattern take security releases.
+  Most of it asks for nothing: no switch to set, nothing new on the screen,
+  hence the silence. The release is cut on 7 December 2026, nineteen years
+  to the day after Ægir's first commit.
 
 @=> Security
 
@@ -41,12 +42,12 @@
       Verify, and an nginx rebuilt on an older OpenSSL drops the line before
       it starts.
 
-    * Signed BOA downloads: every server checks what it downloads from the
-      BOA mirrors against a list of the published files signed with Ed25519
-      and ML-DSA-65: BOA.sh.txt, every tool it fetches, the BOA tree an
-      upgrade unpacks, and the prebuilt packages, sources and patches under
-      dev/. Ed25519 alone is checked only where no OpenSSL on the server
-      knows ML-DSA-65.
+    * Signed BOA downloads: a server checks these downloads from the BOA
+      mirrors against a list of the published files signed with Ed25519 and
+      ML-DSA-65: BOA.sh.txt before each five-minute self-update runs it,
+      every tool it fetches, the BOA tree an upgrade unpacks, and the
+      prebuilt packages and sources under dev/. Ed25519 alone is checked
+      only where no OpenSSL on the server knows ML-DSA-65.
 
     * Signed downloads run in report mode by default: a file that is not the
       signed one is logged in /var/log/boa/boasign.log and still used.
@@ -54,6 +55,8 @@
       signed list of its kind and tree has verified on the server:
       BOA.sh.txt is not run, a tool keeps its working copy, an upgrade
       stops, and a prebuilt package gives way to a build from sources.
+
+    * _BOA_SIGN_CHECK=NO turns the signed downloads check off.
 
     * A server pins the publisher's key list the first time it sees it, from
       the tree's own aegir/conf/var/boa-sign.keys (SHA-256
@@ -69,11 +72,11 @@
       missing, after one of its kind and tree was accepted, is refused and
       mailed like a mismatch, while report mode only logs it.
 
-    * Signed downloads also cover what a platform build fetches as the
-      account's own user, which cannot read the server's check under /root:
-      root hands that step the artifact list it accepts and the check,
-      readable and not writable, and afterwards logs what the step found as
-      its own, naming the account.
+    * Signed downloads also cover what a platform build fetches from the BOA
+      mirrors as the account's own user, which cannot read the server's
+      check under /root: root hands that step the artifact list it accepts
+      and the check, readable and not writable, and afterwards logs what the
+      step found as its own, naming the account.
 
     * Also checked against the signed lists: the curl, Python and GoAccess
       sources and GoAccess's referrer spam list, the clean-boa-env init
@@ -91,6 +94,12 @@
       the line checked BOA.sh.txt alone and a first run took the check and
       the key list on the mirror's word, as an install started without the
       line still does.
+
+    * Not checked yet: BARRACUDA.sh.txt, OCTOPUS.sh.txt, barracuda.sh.cnf
+      and octopus.sh.cnf as the install commands fetch them (boa in-lts,
+      in-pro, in-dev, in-octopus, in-oct), with _BOA_SIGN_CHECK=YES too. The
+      barracuda and octopus upgrade commands check the same files when they
+      fetch them.
 
     * The OpenSSL 3.5 package and the zlib source its install fetches are
       checked against the signed list also on a pass that installs both

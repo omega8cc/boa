@@ -50,7 +50,7 @@ CiviCRM 6.21.1 is what new CiviCRM platforms are built on, on Drupal 11 as well 
 SMALL THINGS THAT ADD UP
 ----------------------------------------
 
-Every new site gets a database password of 32 random characters, and its first admin password is random too. Your account recognises the SSH keys of GitHub, GitLab, Bitbucket and git.drupal.org, each checked against the fingerprint the service publishes, so a build from a repository there works at the first try and a wrong key is refused. And the system under your sites now verifies each of its own updates against a published list that carries two signatures, a classical and a post-quantum one.
+Every new site gets a database password of 32 random characters, and its first admin password is random too. Your account recognises the SSH keys of GitHub, GitLab, Bitbucket and git.drupal.org, each checked against the fingerprint the service publishes, so a build from a repository there works at the first try and a wrong key is refused. And the system under your sites now verifies the updates it fetches for itself against a published list that carries two signatures, a classical and a post-quantum one.
 
 Everything else this release changed, with the versions and the reasons, is at https://docs.boa.io/releases/boa-5-88-900
 
