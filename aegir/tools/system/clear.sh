@@ -413,7 +413,9 @@ _find_fast_mirror_early() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && _USE_MIR="files.boa.io"
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || _USE_MIR="files.boa.io"
       else
         _USE_MIR="files.boa.io"
       fi
@@ -444,6 +446,22 @@ _find_fast_mirror_early() {
   fi
   _urlDev="https://${_USE_MIR}/dev"
   _urlHmr="https://${_USE_MIR}/versions/${_tRee}/boa/aegir"
+}
+
+#
+# Signed downloads: is $2, fetched from the URL $1, the signed copy? The
+# check is the one BOA.sh.txt keeps at /root/.boa-sign (_bsig_url in
+# boasig.inc; _BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default:
+# check and log only). 1: refused, and the file is removed.
+_boa_sign_dl() {
+  [ -s "${2}" ] && [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_url > /dev/null || exit 0
+    _bsig_url "${1}" "${2}" ) && return 0
+  rm -f "${2}"
+  echo "OOPS: ${1%%\?*} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
 }
 
 _if_reinstall_curl_src() {
@@ -481,7 +499,9 @@ _if_reinstall_curl_src() {
       rm -rf /var/opt/curl*
       cd /var/opt
       wget ${_wgetGet} https://files.boa.io/dev/src/curl-${_CURL_VRN}.tar.gz &> /dev/null
-      tar --no-same-owner -xzf curl-${_CURL_VRN}.tar.gz &> /dev/null
+      _boa_sign_dl "https://files.boa.io/dev/src/curl-${_CURL_VRN}.tar.gz" \
+        "curl-${_CURL_VRN}.tar.gz" \
+        && tar --no-same-owner -xzf curl-${_CURL_VRN}.tar.gz &> /dev/null
       if [ -e "/root/.install.modern.openssl.cnf" ] \
         && [ -x "/usr/local/ssl3/bin/openssl" ]; then
         _SSL_BINARY=/usr/local/ssl3/bin/openssl
@@ -621,6 +641,18 @@ _self_lock_gate() {
   done
   return 1
 }
+# Is this copy of BOA.sh.txt ($1) the signed one? Checked by the lib the last
+# run of BOA.sh.txt installed, against the tree's signed manifest read from
+# the local webroot ($2) or the mirror named ($3, the box's own by default).
+# A box without the lib, or with _BOA_SIGN_CHECK=NO, runs what it fetched;
+# REPORT, the default, logs a mismatch and runs it; YES refuses it once this
+# box has accepted a signed list of the tree.
+_boa_sh_signed() {
+  [[ -s "/root/.boa-sign/boasig.inc" ]] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    _bsig_gate tree "${_tRee}" BOA.sh.txt "$1" "https://${3:-${_USE_MIR}}" "$2" )
+}
 # Does this box carry the published tree, and does no mirror serve a newer
 # copy of it? The same test as the local read in _fetch_versioned
 # (BOA.sh.txt): the tree's own stamp, versions/<tree>/boa/.update.txt, written
@@ -695,15 +727,39 @@ if ! _install_held && _self_lock_gate; then
   # option and would refuse the whole fetch, so it is asked only where known.
   _wgetZ=""
   wget --help 2>/dev/null | grep -q -- '--compression=' && _wgetZ="--compression=auto"
+  # A copy that is not the signed one (_boa_sh_signed) is not run: the local
+  # tree's gives way to a download, and the mirror's to files.aegir.cc, the
+  # name with no cache in front of it. With neither signed, nothing runs.
+  _boaShRun=""
   if [[ -s "${_boaShLcl}" ]] && _local_tree_current \
     && cp -f "${_boaShLcl}" "${_boaShTmp}" 2>/dev/null \
-    && grep -q "^export _tRee=" "${_boaShTmp}"; then
+    && grep -q "^export _tRee=" "${_boaShTmp}" \
+    && _boa_sh_signed "${_boaShTmp}" /var/www/static; then
+    _boaShRun=LOCAL
+  fi
+  _boaShMir="${_USE_MIR}"
+  while [[ -z "${_boaShRun}" || "${_boaShRun}" = "REFUSED" ]]; do
+    if wget -q ${_wgetZ} -O "${_boaShTmp}" https://${_boaShMir}/versions/${_tRee}/boa/BOA.sh.txt \
+      && grep -q "^export _tRee=" "${_boaShTmp}"; then
+      if _boa_sh_signed "${_boaShTmp}" "" "${_boaShMir}"; then
+        _boaShRun=FETCHED
+        break
+      fi
+      _boaShRun=REFUSED
+    fi
+    [[ "${_boaShRun}" = "REFUSED" ]] && [[ "${_boaShMir}" != "files.aegir.cc" ]] || break
+    _boaShMir=files.aegir.cc
+  done
+  if [[ "${_boaShRun}" = "LOCAL" ]]; then
     _LCL_TREE_KEY="versions/${_tRee}/boa" _LCL_TREE_OK=YES _LCL_TREE_BY="$$" \
       bash < "${_boaShTmp}"
-  elif wget -q ${_wgetZ} -O "${_boaShTmp}" https://${_USE_MIR}/versions/${_tRee}/boa/BOA.sh.txt \
-    && grep -q "^export _tRee=" "${_boaShTmp}"; then
+  elif [[ "${_boaShRun}" = "FETCHED" ]]; then
     _LCL_TREE_KEY="versions/${_tRee}/boa" _LCL_TREE_OK=NO _LCL_TREE_BY="$$" \
       bash < "${_boaShTmp}"
+  elif [[ "${_boaShRun}" = "REFUSED" ]]; then
+    [ -d "/var/log/boa" ] \
+      && echo "$(date) OOPS: no signed BOA.sh.txt for the ${_tRee} tree at ${_USE_MIR} or files.aegir.cc; not run" \
+        >> /var/log/boa/mirror.incident.log
   else
     [ -d "/var/log/boa" ] \
       && echo "$(date) OOPS: ${_USE_MIR} served no usable BOA.sh.txt for the ${_tRee} tree" \
@@ -760,8 +816,10 @@ fi
 # The box tells the mirror its BOA release and OS release, and nothing else,
 # as the User-Agent of one HEAD request: what decides when a legacy OS can be
 # dropped. It lives only in the mirrors' rotated access logs. Opt out with
-# _VERSION_REPORT=NO in /root/.barracuda.cnf.
-if [ -d "/data/u" ] && [ "${_VERSION_REPORT}" != "NO" ]; then
+# _VERSION_REPORT=NO in /root/.barracuda.cnf. A tick whose self-update was
+# held picked no mirror and sends none: a URL with no host waits on a lookup
+# of its first path word.
+if [ -d "/data/u" ] && [ "${_VERSION_REPORT}" != "NO" ] && [ -n "${_USE_MIR}" ]; then
   _checkVn=$(/opt/local/bin/boa version 2>/dev/null | grep -o "BOA-[^ ]*" | head -1)
   if [ -z "${_checkVn}" ] && [ -e "/var/log/barracuda_log.txt" ]; then
     _checkVn=$(tail --lines=1 /var/log/barracuda_log.txt | grep -o "BOA-[^ ]*" | head -1)

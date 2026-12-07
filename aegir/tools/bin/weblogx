@@ -104,7 +104,9 @@ _find_fast_mirror_early() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && _USE_MIR="files.boa.io"
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || _USE_MIR="files.boa.io"
       else
         _USE_MIR="files.boa.io"
       fi
@@ -194,6 +196,22 @@ _credit_dbip() {
   sed -i 's#</body>#<p style="text-align:center"><a href="https://db-ip.com">IP Geolocation by DB-IP</a></p></body>#' "${_html}"
 }
 
+#
+# Signed downloads: is $2, fetched from the URL $1, the signed copy? The
+# check is the one BOA.sh.txt keeps at /root/.boa-sign (_bsig_url in
+# boasig.inc; _BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default:
+# check and log only). 1: refused, and the file is removed.
+_boa_sign_dl() {
+  [ -s "${2}" ] && [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_url > /dev/null || exit 0
+    _bsig_url "${1}" "${2}" ) && return 0
+  rm -f "${2}"
+  echo "OOPS: ${1%%\?*} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
 _install_goaccess() {
   echo "Installing GoAccess ${_GOACCESS_VRN} with dependencies..."
   cd
@@ -213,8 +231,18 @@ _install_goaccess() {
   rm -rf /var/opt/goaccess*
   echo "Downloading from ${_urlDev}/src/goaccess-${_GOACCESS_VRN}.tar.gz"
   curl -I ${_urlDev}/src/goaccess-${_GOACCESS_VRN}.tar.gz
-  curl ${_crlGet} "${_urlDev}/src/goaccess-${_GOACCESS_VRN}.tar.gz" | tar --no-same-owner -xzf -
-  cd /var/opt/goaccess-${_GOACCESS_VRN}
+  curl ${_crlGet} "${_urlDev}/src/goaccess-${_GOACCESS_VRN}.tar.gz" \
+    -o "goaccess-${_GOACCESS_VRN}.tar.gz"
+  if [ ! -s "goaccess-${_GOACCESS_VRN}.tar.gz" ] \
+    || ! _boa_sign_dl "${_urlDev}/src/goaccess-${_GOACCESS_VRN}.tar.gz" \
+      "goaccess-${_GOACCESS_VRN}.tar.gz" \
+    || ! tar --no-same-owner -xzf "goaccess-${_GOACCESS_VRN}.tar.gz" \
+    || ! cd "/var/opt/goaccess-${_GOACCESS_VRN}"; then
+    echo "GoAccess ${_GOACCESS_VRN} source missing or invalid on ${_urlDev}"
+    rm -rf /var/opt/goaccess*
+    cd
+    return 1
+  fi
   bash ./configure --prefix=/usr --enable-utf8 --enable-geoip=mmdb --with-getline
   make --quiet
   make --quiet install
@@ -297,7 +325,13 @@ _if_install() {
       echo 'ignore-crawlers true' >> /root/.goaccessrc
       if [ ! -e "/usr/etc/goaccess/spammers.txt" ]; then
         ### curl ${_crlGet} "${_sPmrs}" -o /usr/etc/goaccess/spammers.txt
-        curl ${_crlGet} "${_urlDev}/src/spammers.txt" -o /usr/etc/goaccess/spammers.txt
+        rm -f /usr/etc/goaccess/spammers.txt.new
+        curl ${_crlGet} "${_urlDev}/src/spammers.txt" -o /usr/etc/goaccess/spammers.txt.new
+        if [ -s "/usr/etc/goaccess/spammers.txt.new" ] \
+          && _boa_sign_dl "${_urlDev}/src/spammers.txt" /usr/etc/goaccess/spammers.txt.new; then
+          mv -f /usr/etc/goaccess/spammers.txt.new /usr/etc/goaccess/spammers.txt
+        fi
+        rm -f /usr/etc/goaccess/spammers.txt.new
       fi
       if [ -e "/usr/etc/goaccess/spammers.txt" ]; then
         echo 'ignore-referrer /usr/etc/goaccess/spammers.txt' >> /root/.goaccessrc
