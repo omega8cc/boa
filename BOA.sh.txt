@@ -737,17 +737,29 @@ _if_hosted_sys() {
 #
 # Find server city.
 _find_server_city() {
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  local _cityRe=$'^([A-Za-z .\x27-]|[\xc3-\xdf][\x80-\xbf]){1,64}$'
+  local _city _ip
+  ### Use or save only a plain city name: letters, spaces, dots, apostrophes
+  ### and hyphens, up to 64 characters, asked over HTTPS only. The name ends
+  ### up on root's screen and in a URL, so anything else is dropped.
+  _LOC_CITY=""
   if [ -e "/root/.found_correct_city.cnf" ]; then
-    _LOC_CITY=$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\n')
-  else
-    if [ -e "/root/.found_correct_ipv4.cnf" ]; then
-      _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '\n')
-      _LOC_CITY=$(curl ${_crlGet} ipinfo.io/${_LOC_IP}/city 2>&1)
-      _LOC_CITY=$(echo -n ${_LOC_CITY} | tr -d "\n" 2>&1)
+    _city="$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\r\n' | tr '+' ' ')"
+    if printf '%s\n' "${_city}" | LC_ALL=C grep -qxE "${_cityRe}"; then
+      _LOC_CITY="$(printf '%s' "${_city}" | tr ' ' '+')"
+    else
+      rm -f /root/.found_correct_city.cnf
     fi
-    if [ ! -z "${_LOC_CITY}" ]; then
-      _LOC_CITY=$(echo "${_LOC_CITY}" | tr ' ' '+' 2>&1)
-      echo ${_LOC_CITY} > /root/.found_correct_city.cnf
+  fi
+  if [ -z "${_LOC_CITY}" ] && [ -e "/root/.found_correct_ipv4.cnf" ]; then
+    _ip="$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')"
+    if [[ "${_ip}" =~ ${_ipv4Re} ]]; then
+      _city="$(curl ${_crlGet} https://ipinfo.io/${_ip}/city 2>/dev/null | tr -d '\r\n')"
+      if printf '%s\n' "${_city}" | LC_ALL=C grep -qxE "${_cityRe}"; then
+        _LOC_CITY="$(printf '%s' "${_city}" | tr ' ' '+')"
+        echo "${_LOC_CITY}" > /root/.found_correct_city.cnf
+      fi
     fi
   fi
 }
@@ -6587,7 +6599,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f64 --guard duplicity
     _fetch_versioned ${_optBin}/mybackup "${_urlHmr}/${_tBn}/mybackup" f82 --mode 755 --guard duplicity
     _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f37 --guard /local/bin/octopus
-    _fetch_versioned ${_optBin}/perftest "${_urlHmr}/${_tBn}/perftest" f90 --symlink ${_usrBin}/perftest --guard /local/bin/perftest
+    _fetch_versioned ${_optBin}/perftest "${_urlHmr}/${_tBn}/perftest" f89 --symlink ${_usrBin}/perftest --guard /local/bin/perftest
     _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f36 --guard /local/bin/renameaegirhost
     _fetch_versioned ${_optBin}/screenfetch "${_urlHmr}/${_tBn}/screenfetch" f99 --guard /local/bin/screenfetch
     _fetch_versioned ${_optBin}/updatesymlinks "${_urlHmr}/${_tBn}/updatesymlinks" f73 --guard /local/bin/updatesymlinks
@@ -6631,7 +6643,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/checkmyperms "${_urlHmr}/${_tBn}/checkmyperms" f96 --mode 755 --guard /local/bin/checkmyperms
     _fetch_versioned ${_optBin}/codebasecheck "${_urlHmr}/${_tBn}/codebasecheck" f88 --guard /local/bin/codebasecheck
     _fetch_versioned ${_optBin}/copydbackup "${_urlHmr}/${_tBn}/copydbackup" f76 --guard /local/bin/copydbackup
-    _fetch_versioned ${_optBin}/fancynow "${_urlHmr}/${_tBn}/fancynow" f99 --guard /local/bin/fancynow
+    _fetch_versioned ${_optBin}/fancynow "${_urlHmr}/${_tBn}/fancynow" f98 --guard /local/bin/fancynow
     _fetch_versioned ${_optBin}/killer "${_urlHmr}/${_tBn}/killer" f96 --guard /local/bin/killer
     _fetch_versioned ${_optBin}/memorytuner "${_urlHmr}/${_tBn}/memorytuner" f84 --guard /local/bin/memorytuner
     _fetch_versioned ${_optBin}/mergecsf "${_urlHmr}/${_tBn}/mergecsf" f99 --guard /local/bin/mergecsf
