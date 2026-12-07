@@ -23,7 +23,9 @@
 #   REPORT  check and log only (default)
 #   YES     refuse a file that fails, once a signed manifest of its kind and
 #           tree has verified on this server (the ratchet): from then on a
-#           missing manifest fails like a wrong one
+#           missing manifest fails like a wrong one; on a server the checked
+#           install line set up (state/seeded), a missing manifest of every
+#           tree fails from the first run
 # While /root/.barracuda.cnf sets no mode, the one the checked install line
 # recorded in /root/.boa-sign/mode (_bsig_seed); the install writes it into
 # that file and removes the record.
@@ -363,10 +365,13 @@ _bsig_check() {
   return 0
 }
 
-# Is a manifest of this kind and tree to be insisted on here? (YES mode and
-# the ratchet marked.)
+# Is a manifest of this kind and tree to be insisted on here? (YES mode, and
+# the ratchet marked or the server set up by the checked install line: there a
+# mirror cannot run the install on another tree's files whose list it leaves
+# out.)
 _bsig_enforced() {
-  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] && [[ -e "${_BSIG_DIR}/state/$1-$2.seen" ]]
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] || return 1
+  [[ -e "${_BSIG_DIR}/state/$1-$2.seen" ]] || [[ -e "${_BSIG_DIR}/state/seeded" ]]
 }
 
 # A setting of /root/.barracuda.cnf ($1), as its last line setting it says.
@@ -737,11 +742,16 @@ _bsig_tree_check() {
 # list it checked names. The key list is pinned; the tree's and the artifact
 # signed lists are accepted from the mirror the line used, so a missing or
 # wrong list is refused from the first run; the key list and this lib must
-# be the ones the tree's list names. Then the lib is installed and, on a
-# server BOA is not installed on yet (no master panel alias) whose
+# be the ones the tree's list names. On a server that insists on the tree's
+# list (_bsig_enforced), a lib that differs from the installed one is held to
+# the floor, as an upgrade holds it (_bsig_floor). Then the lib is installed
+# and, on a server BOA is not installed on yet (no master panel alias), the
+# server is marked as set up by the line (state/seeded, the tree's name),
+# which makes YES insist on the list of every tree; where its
 # /root/.barracuda.cnf sets no mode, _BOA_SIGN_CHECK=YES is recorded for the
-# install, which writes it into that file. The mode is recorded only when
-# every step passed; a server holding another key list is left as it is.
+# install, which writes it into that file. The mark and the mode are written
+# only when every step passed; a server holding another key list is left as
+# it is.
 #   _bsig_seed <tree> <https://mirror> <key list> <this lib> [local webroot]
 _bsig_seed() {
   local _tree="$1" _base="$2" _keys="$3" _lib="$4" _lr="${5:-}" _sets _tk _what=""
@@ -792,7 +802,14 @@ _bsig_seed() {
   if [[ -z "${_what}" ]]; then
     _bsig_check tree "${_tree}" aegir/tools/system/boasig.inc "${_lib}" "${_base}" "${_lr}"
     case "$?" in
-      0) _bsig_floor keys raise; _bsig_floor lib raise ;;
+      0)
+        if ! cmp -s "${_lib}" "${_BSIG_DIR}/boasig.inc" && _bsig_enforced tree "${_tree}" \
+          && ! _bsig_floor lib check; then
+          _what="the ${_tree} tree's signed list is older than the one the installed check came with"
+        else
+          _bsig_floor keys raise
+          _bsig_floor lib raise
+        fi ;;
       1|2) _what="${_lib} is not the check the ${_tree} tree's signed list names (published since it was fetched: run the line again)" ;;
       *) _what="the ${_tree} tree's signed list from ${_lr:-${_base}} is ${_BSIG_ST:-none}" ;;
     esac
@@ -820,8 +837,14 @@ _bsig_seed() {
     _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted"
     return 0
   fi
+  if ! { printf '%s\n' "${_tree}" > "${_BSIG_DIR}/state/seeded.$$" \
+    && mv -f "${_BSIG_DIR}/state/seeded.$$" "${_BSIG_DIR}/state/seeded"; }; then
+    rm -f "${_BSIG_DIR}/state/seeded.$$"
+    echo "OOPS: ${_BSIG_DIR}/state/seeded cannot be written; no mode recorded"
+    return 1
+  fi
   if grep -q -E "^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=" "${_cnf}" 2>/dev/null; then
-    echo "_BOA_SIGN_CHECK in ${_cnf} sets the mode, for the install too; nothing recorded"
+    echo "_BOA_SIGN_CHECK in ${_cnf} sets the mode, for the install too; no mode recorded"
     _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted"
     return 0
   fi
