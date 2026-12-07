@@ -9871,6 +9871,150 @@ _acpi_power_button_ensure() {
   fi
 }
 
+#
+# APT checks every signature, always. 99ignorestrict used to carry the Allow
+# pair (Acquire::AllowInsecureRepositories, APT::Get::AllowUnauthenticated)
+# for a day whenever a strict update failed, and a failure is what anyone on
+# the path to a plain HTTP source can cause: a cut connection, a 404, a
+# Release signed by another key or by none. While the pair was on, apt
+# stored that source's lists unverified and the --allow-unauthenticated of
+# every BOA install took packages from them. So the pair is never written,
+# and one left from before goes on the next run. The case it was written
+# for, a box that lost its distro keyring, is healed by the keyring ensure
+# in barracuda, one install at a time.
+#
+# The daily strict update stays: it doubles as the list refresh the run
+# needs, and it is the check. A source refused on its signature raises an
+# alarm and stays refused (apt keeps its last verified lists); a source it
+# could not reach is said once and tried again by the next update. The
+# stamp is shared by barracuda and BOA.sh.txt, so the two never probe
+# twice. The file itself always stays: its Fix-Broken line is load-bearing
+# for aptitude and has nothing to do with trust.
+#
+# Lists apt stored unverified (while the pair was on, or by a step that
+# allowed it once) stay usable after a strict update refuses their source,
+# so they are dropped on every run. A source line that opts in on its own
+# (allow-insecure=yes or trusted=yes) is the operator's choice and kept.
+_apt_untrusted_lists_drop() {
+  local _e _f _src _ln _x _n=0
+  while IFS="$(printf '\t')" read -r _e _f; do
+    [ -n "${_f}" ] || continue
+    _src="${_e%:*}"
+    _ln="${_e##*:}"
+    if [[ "${_src}" =~ \.sources$ ]]; then
+      grep -qiE "^(Allow-Insecure|Trusted):[[:space:]]*yes" "${_src}" 2> /dev/null && continue
+    elif [[ "${_ln}" =~ ^[0-9]+$ ]]; then
+      sed -n "${_ln}p" "${_src}" 2> /dev/null \
+        | grep -qE "(allow-insecure|trusted)=yes" && continue
+    fi
+    for _x in "" .gz .xz .bz2 .lzma .lz4 .zst; do
+      if [ -e "${_f}${_x}" ]; then
+        rm -f -- "${_f}${_x}"
+        _n=$((_n + 1))
+      fi
+    done
+  done < <(LC_ALL=C apt-get indextargets 2> /dev/null | awk -v RS= -F '\n' '{
+      f = ""; t = ""; e = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^Filename: /) f = substr($i, 11)
+        else if ($i ~ /^Trusted: /) t = substr($i, 10)
+        else if ($i ~ /^Sourcesentry: /) e = substr($i, 15)
+      }
+      if (t == "no" && f != "") print e "\t" f
+    }')
+  if [ "${_n}" -gt 0 ]; then
+    _msg "INFO: Dropped ${_n} APT index file(s) stored without a verified signature"
+  fi
+  return 0
+}
+
+# A source refused on its signature: on the run's output every time, in
+# apt-trust.incident.log and by mail once for each set of sources, so a state
+# that lasts is not mailed again every day. A clean probe clears the marker.
+_apt_trust_alarm() {
+  local _k="${_pthLog}/apt-trust.alarm" _s="${1}" _m
+  _m="ALRT: APT refused a signature and keeps these sources at their last verified lists: ${_s}"
+  _msg "${_m}"
+  [ -d "${_pthLog}" ] || return 0
+  [ "$(cat -- "${_k}" 2> /dev/null)" = "${_s}" ] && return 0
+  printf '%s\n' "${_s}" > "${_k}.$$" && mv -f -- "${_k}.$$" "${_k}"
+  echo "$(date) ${_m}" >> "${_pthLog}/apt-trust.incident.log"
+  if [ -n "${_MY_EMAIL}" ] && [ "${_INCIDENT_REPORT}" != "OFF" ] \
+    && [ "${_INCIDENT_REPORT}" != "NO" ]; then
+    printf '%s\n\n%s\n' "${_m}" "${2}" \
+      | s-nail -s "APT signature refused on [${_hName:-$(hostname -f 2> /dev/null)}]" ${_MY_EMAIL} &> /dev/null
+  fi
+  return 0
+}
+
+_apt_trust_probe() {
+  local _cnf="/etc/apt/apt.conf.d/99ignorestrict"
+  local _stamp="${_pthLog}/.apt-trust-probe.stamp"
+  local _want='Aptitude::CmdLine::Fix-Broken "true";'
+  local _out _rc _sigl _sig
+  [ -d "${_pthLog}" ] || mkdir -p "${_pthLog}"
+  if grep -qE "AllowInsecureRepositories|AllowUnauthenticated" "${_cnf}" 2> /dev/null; then
+    _msg "INFO: Retiring the APT trust bypass, APT checks every signature"
+  fi
+  if [ "$(tr -d '[:space:]' 2> /dev/null < "${_cnf}")" != "$(echo "${_want}" | tr -d '[:space:]')" ]; then
+    echo "${_want}" > "${_cnf}"
+  fi
+  if [ ! -e "${_stamp}" ] \
+    || [ -n "$(find "${_stamp}" -mmin +1440 2> /dev/null)" ]; then
+    _out=$(LC_ALL=C apt-get update \
+      -o Acquire::AllowInsecureRepositories=false \
+      -o Acquire::AllowDowngradeToInsecureRepositories=false \
+      -o Acquire::AllowWeakRepositories=false 2>&1)
+    _rc=$?
+    touch "${_stamp}"
+    _apt_untrusted_lists_drop
+    _sigl=$(echo "${_out}" \
+      | grep -iE "NO_PUBKEY|is not signed|EXPKEYSIG|KEYEXPIRED|REVKEYSIG|BADSIG|signatures were invalid")
+    if [ -n "${_sigl}" ]; then
+      _sig=$(echo "${_sigl}" | grep -oE "https?://[^ ']+( [^ ':]+)?" | sort -u | tr '\n' ' ')
+      _sig="${_sig% }"
+      _apt_trust_alarm "${_sig:-a source apt did not name}" "$(echo "${_out}" | grep -E "^(E|W):")"
+    elif [ "${_rc}" != "0" ]; then
+      _msg "NOTE: APT could not refresh every source and stays strict; the next update tries again"
+      _msg "NOTE: $(echo "${_out}" | grep -m1 "^E:")"
+    else
+      rm -f "${_pthLog}/apt-trust.alarm"
+    fi
+  else
+    _apt_untrusted_lists_drop
+  fi
+  return 0
+}
+
+# Install the distro keyring package(s) $2.. when dpkg says $1 is missing.
+# Lists apt fetched while the key was there stay verified and serve the
+# install, even once their source fails its signature check. With no such
+# lists (a mirror switch since, or a fresh lists dir) one update of the
+# distro sources alone (sources.list, never sources.list.d) may store them
+# unverified for this install alone, and a strict update and the drop of
+# unverified lists follow at once. Reached only while dpkg says the keyring
+# is missing, which nothing on the network can cause; the Allow pair that
+# used to cover this case for a day is gone. 0 when $1 is installed.
+_apt_distro_keyring_ensure() {
+  local _chk="${1}"
+  shift
+  _pkg_installed "${_chk}" && return 0
+  # The keyring upgrade ships a new archive keyring file under
+  # /etc/apt/trusted.gpg.d and dpkg asks about the conffile; there is no
+  # terminal here and the new file is the one wanted, so say so.
+  _mrun "${_INITINS} -o Dpkg::Options::=--force-confnew $*"
+  _pkg_installed "${_chk}" && return 0
+  _mrun "${_APT_UPDATE} -qq"
+  _mrun "${_INITINS} -o Dpkg::Options::=--force-confnew $*"
+  _pkg_installed "${_chk}" && return 0
+  _msg "NOTE: ${_chk} once more from the distro sources, their lists stored unverified for this install alone"
+  _mrun "apt-get update -qq -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o Acquire::AllowInsecureRepositories=true"
+  _mrun "apt-get ${_aptAllow} -y -o Dir::Etc::sourceparts=- -o Dpkg::Options::=--force-confnew install $*"
+  _mrun "${_APT_UPDATE} -qq"
+  _apt_untrusted_lists_drop
+  _pkg_installed "${_chk}"
+}
+
 _run_aptitude_deps_install() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _run_aptitude_deps_install"
@@ -9933,29 +10077,12 @@ _run_aptitude_deps_install() {
   # all, silently. So check the state rather than the command, and do it on
   # every run, like the rsyslog ensure above.
   if [ "${_OS_DIST}" = "Devuan" ]; then
-    if ! _pkg_installed "devuan-keyring"; then
-      # The keyring upgrade ships a new archive keyring file under
-      # /etc/apt/trusted.gpg.d and dpkg asks about the conffile; there is no
-      # terminal here and the new file is the one wanted, so say so.
-      _mrun "${_INITINS} -o Dpkg::Options::=--force-confnew devuan-keyring"
-      if ! _pkg_installed "devuan-keyring"; then
-        _mrun "${_APT_UPDATE} ${_aptAllow}"
-        _mrun "${_INITINS} -o Dpkg::Options::=--force-confnew devuan-keyring"
-      fi
-      if ! _pkg_installed "devuan-keyring"; then
-        _msg "WARN: devuan-keyring is missing -- APT cannot verify the Devuan archive, so unattended security upgrades will install nothing"
-      fi
+    if ! _apt_distro_keyring_ensure devuan-keyring devuan-keyring; then
+      _msg "WARN: devuan-keyring is missing -- APT cannot verify the Devuan archive, so unattended security upgrades will install nothing"
     fi
   elif [ "${_OS_DIST}" = "Debian" ]; then
-    if ! _pkg_installed "debian-archive-keyring"; then
-      _mrun "${_INITINS} debian-keyring debian-archive-keyring"
-      if ! _pkg_installed "debian-archive-keyring"; then
-        _mrun "${_APT_UPDATE} ${_aptAllow}"
-        _mrun "${_INITINS} debian-keyring debian-archive-keyring"
-      fi
-      if ! _pkg_installed "debian-archive-keyring"; then
-        _msg "WARN: debian-archive-keyring is missing -- APT cannot verify the Debian archive, so unattended security upgrades will install nothing"
-      fi
+    if ! _apt_distro_keyring_ensure debian-archive-keyring debian-keyring debian-archive-keyring; then
+      _msg "WARN: debian-archive-keyring is missing -- APT cannot verify the Debian archive, so unattended security upgrades will install nothing"
     fi
   fi
   if [ "${_STATUS}" = "INIT" ]; then
@@ -10205,77 +10332,7 @@ _basic_packages_install_on_init() {
     echo "APT::Sandbox::User \"root\";" > /etc/apt/apt.conf.d/00sandboxoff
   fi
 
-  _APT_CONFIG_FILE="/etc/apt/apt.conf.d/99ignorestrict"
-
-  # The Allow* pair is a belt for a box that still carries an index APT cannot
-  # verify -- it was never meant to be permanent, and while it is on nothing can
-  # tell a verified archive from an unverifiable one (that is what hid a missing
-  # devuan-keyring until unattended-upgrades had been inert for weeks). So probe
-  # for real, at most once a day: a strict update is the only proof that also
-  # covers a repo added since the last check, and it doubles as the list refresh
-  # this run needs anyway. Carry the pair only while this box actually needs it.
-  #
-  # A box that needs it can never lose it: every failure direction -- probe
-  # error, unreachable mirror, any untrusted index -- writes the pair back. The
-  # file itself always stays; its Fix-Broken line is load-bearing for aptitude
-  # and has nothing to do with trust.
-  _APT_TRUST_STAMP="${_pthLog}/.apt-trust-probe.stamp"
-  [ -d "${_pthLog}" ] || mkdir -p "${_pthLog}"
-  if [ -e "${_APT_CONFIG_FILE}" ] \
-    && ! grep -q "AllowInsecureRepositories" "${_APT_CONFIG_FILE}" 2>/dev/null; then
-    _APT_TRUST_MODE=STRICT
-  else
-    _APT_TRUST_MODE=BYPASS
-  fi
-  if [ ! -e "${_APT_TRUST_STAMP}" ] \
-    || [ -n "$(find "${_APT_TRUST_STAMP}" -mmin +1440 2>/dev/null)" ]; then
-    _APT_TRUST_OUT=$(LC_ALL=C apt-get update \
-      -o Acquire::AllowInsecureRepositories=false \
-      -o Acquire::AllowDowngradeToInsecureRepositories=false \
-      -o Acquire::AllowWeakRepositories=false 2>&1)
-    _APT_TRUST_RET=$?
-    _APT_TRUST_BAD=$(LC_ALL=C apt-get indextargets 2>/dev/null | grep -c "^Trusted: no")
-    _APT_TRUST_BAD=${_APT_TRUST_BAD:-0}
-    if [ "${_APT_TRUST_RET}" = "0" ] \
-      && [ "${_APT_TRUST_BAD}" -eq 0 ] \
-      && ! echo "${_APT_TRUST_OUT}" | grep -qiE "NO_PUBKEY|is not signed|EXPKEYSIG|KEYEXPIRED|REVKEYSIG"; then
-      _APT_TRUST_MODE=STRICT
-    else
-      _APT_TRUST_MODE=BYPASS
-    fi
-    touch "${_APT_TRUST_STAMP}"
-    if [ "${_APT_TRUST_MODE}" = "STRICT" ] \
-      && grep -q "AllowInsecureRepositories" "${_APT_CONFIG_FILE}" 2>/dev/null; then
-      _msg "INFO: APT verifies every configured repository -- retiring the trust bypass"
-    fi
-  fi
-
-  # Desired configuration content
-  if [ "${_APT_TRUST_MODE}" = "STRICT" ]; then
-    _DESIRED_APT_CONFIG='Aptitude::CmdLine::Fix-Broken "true";'
-  else
-    _DESIRED_APT_CONFIG='Acquire::AllowInsecureRepositories "true";
-    APT::Get::AllowUnauthenticated "true";
-    Aptitude::CmdLine::Fix-Broken "true";'
-  fi
-
-  # Remove leading whitespace from each line
-  _CLEANED_DESIRED_APT_CONFIG=$(echo "${_DESIRED_APT_CONFIG}" | sed 's/^[[:space:]]\+//')
-
-  # Normalize the existing file content
-  if [[ -f "${_APT_CONFIG_FILE}" ]]; then
-    _CURRENT_APT_CONFIG=$(tr -d '[:space:]' < "${_APT_CONFIG_FILE}")
-  else
-    _CURRENT_APT_CONFIG=""
-  fi
-
-  # Normalize the cleaned desired configuration content
-  _NORMALIZED_DESIRED_APT_CONFIG=$(echo "${_CLEANED_DESIRED_APT_CONFIG}" | tr -d '[:space:]')
-
-  # Compare normalized contents and update if necessary
-  if [[ "${_CURRENT_APT_CONFIG}" != "${_NORMALIZED_DESIRED_APT_CONFIG}" ]]; then
-    echo "${_CLEANED_DESIRED_APT_CONFIG}" | tee "${_APT_CONFIG_FILE}" > /dev/null
-  fi
+  _apt_trust_probe
 
   if [ "${_STATUS}" = "INIT" ]; then
     if [ ! -e "/root/.step.init.basic.cnf" ]; then
@@ -12609,7 +12666,7 @@ _webmin_keep() {
   _vr=$?
   if [ "${_vr}" = "1" ]; then
     # once more with the key fetched again, then left out: an unverified
-    # source would keep unverified repositories allowed for the whole server
+    # source would raise the trust probe's alarm every day
     _webmin_key_fetch "${_g}" > /dev/null 2>&1
     _webmin_repo_verifies
     _vr=$?
@@ -12628,8 +12685,8 @@ _webmin_keep() {
       return 1
       ;;
     *)
-      # reached but refused: a source left in place would turn the trust
-      # probe to allowing unverified repositories for the whole server
+      # reached but refused: a source left in place would fail the trust
+      # probe's strict update every day
       _msg "WARN: Webmin's repository refused a strict apt update, so it is left out;"
       _msg "WARN: Webmin stays, without apt updates, and the next barracuda run tries again"
       _webmin_source_drop

@@ -2135,9 +2135,14 @@ _print_env "mybackup_main"
 case "${_ACTION}" in
   restore)
     _set_backup_target "${_SERVICE}" "${_user}"
+    # The cipher and passphrase digest are named, not left to each server's
+    # GnuPG build. One option per --gpg-options keeps a space out of the text,
+    # which the callers' word splitting would cut; duplicity appends them.
+    _DCY_GPG="--gpg-options=--cipher-algo=AES256 --gpg-options=--s2k-digest-algo=SHA512"
     # built once the target set the account's name: duplicity keeps the
     # restore's cache in a folder of that name, never at its cache root
     export _DCY_MN_CMD="/usr/local/bin/duplicity \
+    ${_DCY_GPG} \
     --name=${_NAME} \
     --allow-source-mismatch \
     --concurrency 4"
