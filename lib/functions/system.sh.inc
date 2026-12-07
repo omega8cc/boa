@@ -13733,9 +13733,12 @@ _smtp_relay_auth_off() {
 ### such a form from one it wrote itself from an earlier value. With
 ### _SMTP_RELAY_USER and _SMTP_RELAY_PASS also set, the relay gets a login
 ### (SASL over TLS, as Amazon SES and other authenticated relays need; port
-### 465 uses TLS from the first byte). Without them BOA turns off only a
-### login it wrote itself, never one configured by hand. Settings it cannot
-### use change nothing at all.
+### 465 uses TLS from the first byte). The login goes only to a relay whose
+### certificate a CA in the system's bundle signed for the relay's own name
+### (level secure); _SMTP_RELAY_VERIFY=NO keeps TLS required without that
+### check, for a relay whose certificate cannot pass. Without a login BOA
+### turns off only a login it wrote itself, never one configured by hand.
+### Settings it cannot use change nothing at all.
 ###
 _smtp_relay_apply() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -13745,6 +13748,7 @@ _smtp_relay_apply() {
   # it drops privileges; texthash needs no postmap and no database type,
   # which differs between Postfix builds.
   local _smtpAuthFile="/etc/postfix/boa_relay_sasl"
+  local _smtpCaFile="/etc/ssl/certs/ca-certificates.crt"
   local _rlyRe='^(\[[a-z0-9.-]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?$'
   local _reload=NO _line _wrap=no _rly _cur _login=NO
   [ -e "/etc/postfix/main.cf" ] || return 0
@@ -13804,7 +13808,24 @@ _smtp_relay_apply() {
     _smtp_postconf_set smtp_sasl_password_maps "texthash:${_smtpAuthFile}" && _reload=YES
     _smtp_postconf_set smtp_sasl_security_options noanonymous && _reload=YES
     _smtp_postconf_set smtp_sasl_tls_security_options noanonymous && _reload=YES
-    _smtp_postconf_set smtp_tls_security_level encrypt && _reload=YES
+    if [ "${_SMTP_RELAY_VERIFY}" = "NO" ]; then
+      _smtp_postconf_set smtp_tls_security_level encrypt && _reload=YES
+    else
+      # Read by the SMTP client before its chroot, unlike a CA directory.
+      # A CA file set by hand, as for a relay signed by a private CA, stays,
+      # and so does this one without the check: at levels encrypt and may no
+      # delivery depends on it, and Debian 13's own main.cf names the file.
+      if [ ! -s "${_smtpCaFile}" ]; then
+        _mrun "${_INSTAPP} ca-certificates"
+      fi
+      if [ -z "$(postconf -h smtp_tls_CAfile 2>/dev/null)" ]; then
+        _smtp_postconf_set smtp_tls_CAfile "${_smtpCaFile}" && _reload=YES
+      fi
+      if [ ! -s "$(postconf -h smtp_tls_CAfile 2>/dev/null)" ]; then
+        _msg "WARN: no CA file for the relay's certificate check, relay mail waits"
+      fi
+      _smtp_postconf_set smtp_tls_security_level secure && _reload=YES
+    fi
     _smtp_postconf_set smtp_tls_wrappermode "${_wrap}" && _reload=YES
   else
     _smtp_relay_auth_off && _reload=YES

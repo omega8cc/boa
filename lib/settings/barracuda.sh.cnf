@@ -843,8 +843,20 @@ _SMTP_RELAY_TEST=YES
 ### _SMTP_RELAY_USER="your-smtp-user"
 ### _SMTP_RELAY_PASS='your-smtp-password'
 ###
-### The login is sent only over TLS. All three
-### are applied on every barracuda upgrade.
+### The login is sent only over TLS, and only
+### to a relay whose certificate a public CA
+### signed for the name in _SMTP_RELAY_HOST.
+### All three are applied on every barracuda
+### upgrade.
+###
+### For a relay whose certificate cannot pass
+### that check (self-signed, or named for
+### another host), and only then, add:
+###
+### _SMTP_RELAY_VERIFY=NO
+###
+### TLS is then still required, but anyone on
+### the way to the relay can read the login.
 ###
 ### With local sendmail allowed for hosted sites
 ### (_ALLOW_SENDMAIL=YES) the relay is not used
@@ -860,6 +872,7 @@ _SMTP_RELAY_HOST=""
 _SMTP_RELAY_USER=""
 _SMTP_RELAY_PASS=""
 _SMTP_RELAY_SITES=NO
+_SMTP_RELAY_VERIFY=YES
 
 
 ###----------------------------------------###
