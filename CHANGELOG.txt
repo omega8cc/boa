@@ -2,7 +2,7 @@
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx
-### 219 commits since BOA-5.88.899
+### 237 commits since BOA-5.88.899
 ###
 
 @=> Sphinx Edition
@@ -64,9 +64,20 @@
       replaces it only with a list one of its held keys signed; a signed
       list older than the last one it accepted is refused.
 
+    * A server keeps each signed list with a time not later than its own
+      clock, so a list a mirror dates ahead cannot hold it on that list: a
+      kept list dated later than the clock is fetched whole, and every list
+      is fetched whole at least once a day. The same goes for the
+      installer's own copies of the check and its key list.
+
     * A signed-download mismatch older than 60 minutes and an upgrade tree
       that differs from its signed list are mailed to _MY_EMAIL, once a day
       for each kind (none with _INCIDENT_REPORT=OFF).
+
+    * The 60-minute wait before a mismatch is mailed counts from the file's
+      latest run of failures: a failure more than a day after its last one
+      starts the wait again, so a short lag on a later build is not read as
+      days of failure.
 
     * With _BOA_SIGN_CHECK=YES a download whose signed list has gone
       missing, after one of its kind and tree was accepted, is refused and
@@ -95,11 +106,33 @@
       the key list on the mirror's word, as an install started without the
       line still does.
 
-    * Not checked yet: BARRACUDA.sh.txt, OCTOPUS.sh.txt, barracuda.sh.cnf
-      and octopus.sh.cnf as the install commands fetch them (boa in-lts,
-      in-pro, in-dev, in-octopus, in-oct), with _BOA_SIGN_CHECK=YES too. The
-      barracuda and octopus upgrade commands check the same files when they
-      fetch them.
+    * On a server the checked install line set up, _BOA_SIGN_CHECK=YES
+      refuses a missing signed list of every tree from the first step, not
+      only of a tree the server has accepted a list of: a mirror that
+      answers the line with another tree's installer, genuinely signed,
+      cannot run the install on files no signed list was checked against.
+      The line's setup step marks such a server in
+      /root/.boa-sign/state/seeded; an installed server, and one set up
+      without the line, refuse only a missing list of a kind and tree they
+      have accepted. The line checks the signed list's own tree line too.
+
+    * The line's setup step holds the signature check to the floor an
+      upgrade holds it to: on a server that insists on the tree's signed
+      list, a check that differs from the installed one and comes with a
+      list older than the one the installed check came with is refused,
+      and the installed check stays.
+
+    * The install commands check their own downloads against the tree's
+      signed list, as the barracuda and octopus upgrade commands do:
+      BARRACUDA.sh.txt, OCTOPUS.sh.txt, barracuda.sh.cnf and
+      octopus.sh.cnf as boa in-lts, in-pro, in-dev, in-octopus and in-oct
+      fetch them. With _BOA_SIGN_CHECK=YES a copy that is not the signed
+      one stops the command; report mode logs it.
+
+    * BOA.sh.txt fetches no Eldir patch: the theme prints the site footer
+      itself and the tree holds no such patch, so a server with
+      _BOA_SIGN_CHECK=YES has no missing file to refuse, and mail, on
+      every run.
 
     * The OpenSSL 3.5 package and the zlib source its install fetches are
       checked against the signed list also on a pass that installs both
@@ -496,6 +529,19 @@
     * A build from a platform's own composer.lock gives the fingerprint of
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
+
+    * A barracuda pass that sets a relay with a login tests the relay's
+      certificate with one connection, checked as Postfix checks its own,
+      and prints two WARN lines when it does not pass: the reason, and that
+      relay mail waits until it does or _SMTP_RELAY_VERIFY=NO is set. A
+      relay that passes, or cannot be reached, gets no line.
+
+    * An Octopus pass asks the Git services for their host keys only when
+      it has to: root's record for the account keeps the services that did
+      not answer, only those are asked again, and not before a week has
+      passed, so a pass on a server that cannot reach them does not wait 10
+      seconds for each every time. A new account's silent service is asked
+      once more on the next pass.
 
 @=> Changes and Upgrades
 
