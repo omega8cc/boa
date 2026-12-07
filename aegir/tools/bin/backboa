@@ -1165,7 +1165,13 @@ _TARGET="boto3+s3://${_BUCKET_NAME}"
 _LOGFILE="${_LOGPTH}/${_BUCKET_NAME}.log"
 _NAME="--name=daily-boa"
 
+# The cipher and passphrase digest are named, not left to each server's
+# GnuPG build. One option per --gpg-options keeps a space out of the text,
+# which the callers' word splitting would cut; duplicity appends them.
+_DCY_GPG="--gpg-options=--cipher-algo=AES256 --gpg-options=--s2k-digest-algo=SHA512"
+
 _DCY_MN_CMD="/usr/local/bin/duplicity -v ${_AWS_VLV} \
+  ${_DCY_GPG} \
   --concurrency 4 \
   --s3-endpoint-url https://s3.dualstack.${_AWS_REG}.amazonaws.com \
   --s3-region-name ${_AWS_REG}"
@@ -1177,6 +1183,7 @@ _DCY_MN_CMD="/usr/local/bin/duplicity -v ${_AWS_VLV} \
 # per file turned one historically damaged chain into a retention stall
 # of many hours that starved the whole backup schedule on a hosted box.
 _DCY_PRN_CMD="/usr/local/bin/duplicity -v ${_PRN_VLV} \
+  ${_DCY_GPG} \
   --concurrency 4 \
   --num-retries 2 \
   --backend-retry-delay 5 \
@@ -1310,6 +1317,7 @@ _set_mode() {
 
 _set_cmd() {
   _DCY_UP_CMD="/usr/local/bin/duplicity ${_MODE} -v ${_AWS_VLV} \
+    ${_DCY_GPG} \
     --allow-source-mismatch \
     --concurrency 4 \
     --full-if-older-than ${_AWS_FLC} \
