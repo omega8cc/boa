@@ -1,41 +1,4 @@
 ###
-### In development - changes since BOA-5.88.900
-###
-
-@=> Security
-
-    * On a server set up by the checked install line, _BOA_SIGN_CHECK=YES
-      now refuses a missing signed list of every tree from the first step,
-      not only of a tree the server has accepted a list of. A mirror that
-      answered the line with another tree's installer, genuinely signed,
-      could otherwise run the install on files no signed list was checked
-      against. The setup step marks such a server in
-      /root/.boa-sign/state/seeded; an installed server, and one set up
-      without the line, keep the ratchet as before. The line on
-      docs.boa.io now also checks the list's own tree line.
-
-    * The checked install line's setup step holds the signature check to
-      the floor an upgrade holds it to: on a server that insists on the
-      tree's signed list, a check that differs from the installed one and
-      comes with a list older than the one the installed check came with
-      is refused, and the installed check stays. Before, the setup step
-      put it in.
-
-    * The install command's own downloads are now checked against the
-      tree's signed list, as the launchers' downloads are: boa in-lts,
-      in-pro, in-dev, in-octopus and in-oct fetch BARRACUDA.sh.txt,
-      OCTOPUS.sh.txt and the two settings files barracuda.sh.cnf and
-      octopus.sh.cnf, and ran them unchecked. With _BOA_SIGN_CHECK=YES
-      a copy that is not the signed one stops the command; REPORT, the
-      default, logs it.
-
-    * A server with _BOA_SIGN_CHECK=YES no longer refuses the same file on
-      every run, nor mails a notice for it: BOA.sh.txt still fetched an
-      Eldir patch the tree had dropped once the theme printed the site
-      footer itself, and the mirror's page for the missing file was
-      refused as not in the signed list. The fetch is gone.
-
-###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx
@@ -132,11 +95,33 @@
       the key list on the mirror's word, as an install started without the
       line still does.
 
-    * Not checked yet: BARRACUDA.sh.txt, OCTOPUS.sh.txt, barracuda.sh.cnf
-      and octopus.sh.cnf as the install commands fetch them (boa in-lts,
-      in-pro, in-dev, in-octopus, in-oct), with _BOA_SIGN_CHECK=YES too. The
-      barracuda and octopus upgrade commands check the same files when they
-      fetch them.
+    * On a server the checked install line set up, _BOA_SIGN_CHECK=YES
+      refuses a missing signed list of every tree from the first step, not
+      only of a tree the server has accepted a list of: a mirror that
+      answers the line with another tree's installer, genuinely signed,
+      cannot run the install on files no signed list was checked against.
+      The line's setup step marks such a server in
+      /root/.boa-sign/state/seeded; an installed server, and one set up
+      without the line, refuse only a missing list of a kind and tree they
+      have accepted. The line checks the signed list's own tree line too.
+
+    * The line's setup step holds the signature check to the floor an
+      upgrade holds it to: on a server that insists on the tree's signed
+      list, a check that differs from the installed one and comes with a
+      list older than the one the installed check came with is refused,
+      and the installed check stays.
+
+    * The install commands check their own downloads against the tree's
+      signed list, as the barracuda and octopus upgrade commands do:
+      BARRACUDA.sh.txt, OCTOPUS.sh.txt, barracuda.sh.cnf and
+      octopus.sh.cnf as boa in-lts, in-pro, in-dev, in-octopus and in-oct
+      fetch them. With _BOA_SIGN_CHECK=YES a copy that is not the signed
+      one stops the command; report mode logs it.
+
+    * BOA.sh.txt fetches no Eldir patch: the theme prints the site footer
+      itself and the tree holds no such patch, so a server with
+      _BOA_SIGN_CHECK=YES has no missing file to refuse, and mail, on
+      every run.
 
     * The OpenSSL 3.5 package and the zlib source its install fetches are
       checked against the signed list also on a pass that installs both
