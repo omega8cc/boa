@@ -136,6 +136,11 @@
       a publish no longer stops the command, and only a copy refused there
       too does.
 
+    * With _DL_MODE=GIT the tree cloned from GitHub is held to the signed
+      list as the mirror's archive is: it is taken at the commit the list
+      names, without its .git folder, and with _BOA_SIGN_CHECK=YES a tree
+      the list does not match stops the run; report mode logs it.
+
     * BOA.sh.txt fetches no Eldir patch: the theme prints the site footer
       itself and the tree holds no such patch, so a server with
       _BOA_SIGN_CHECK=YES has no missing file to refuse, and mail, on
