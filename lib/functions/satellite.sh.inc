@@ -12089,7 +12089,7 @@ _satellite_child_b_backend_fetch() {
     _msg "PROC: _satellite_child_b_backend_fetch"
     _debug_proc
   fi
-  [ "${_DL_MODE}" = "BATCH" ] || return 0
+  [ "${_DL_MODE}" = "BATCH" ] || [ "${_DL_MODE}" = "GIT" ] || return 0
   if ! _backend_stage "${_ROOT}"; then
     _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
     _msg "${_STATUS} B: FATAL ERROR: The account keeps the backend it has"
@@ -12150,7 +12150,7 @@ _satellite_child_b_drush_xts_install() {
   rm -rf ${_ROOT}/.drush/drush_make
   rm -rf ${_ROOT}/.drush/sys/drush_make
   cd ${_ROOT}/.drush
-  if [ "${_DL_MODE}" = "BATCH" ]; then
+  if [ "${_DL_MODE}" = "BATCH" ] || [ "${_DL_MODE}" = "GIT" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "${_STATUS} B: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
     fi
@@ -12179,26 +12179,6 @@ _satellite_child_b_drush_xts_install() {
       && [ -d "${_ROOT}/.drush/usr/registry_rebuild" ]; then
       [ -e "${_ROOT}/.drush/backend" ] && rm -rf ${_ROOT}/.drush/backend*
     fi
-  elif [ "${_DL_MODE}" = "GIT" ]; then
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "${_STATUS} B: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
-    fi
-    rm -rf ${_ROOT}/.drush/{sys,xts,usr}
-    rm -rf ${_ROOT}/.drush/{provision,drush_make}
-    mkdir -p ${_ROOT}/.drush/{sys,xts,usr}
-    _rD="${_ROOT}/.drush"
-    ${_gCb} ${_BRANCH_PRN} ${_gitHub}/provision.git      ${_rD}/sys/provision &> /dev/null
-    ${_gCb} 7.x-1.x-dev ${_gitHub}/drupalgeddon.git      ${_rD}/usr/drupalgeddon &> /dev/null
-    ${_gCb} 7.x-1.x ${_gitHub}/drush_ecl.git             ${_rD}/usr/drush_ecl &> /dev/null
-    ${_gCb} 7.x-1.x ${_gitHub}/security_review.git       ${_rD}/xts/security_review &> /dev/null
-    ${_gCb} 7.x-2.x ${_gitHub}/provision_boost.git       ${_rD}/xts/provision_boost &> /dev/null
-    ${_gCb} 7.x-2.x ${_gitHub}/registry_rebuild.git      ${_rD}/usr/registry_rebuild &> /dev/null
-    ${_gCb} 7.x-1.x ${_gitHub}/safe_cache_form_clear.git ${_rD}/usr/safe_cache_form_clear &> /dev/null
-    rm -rf ${_rD}/*/.git
-    rm -rf ${_rD}/*/*/.git
-    cd ${_rD}/usr
-    _get_dev_ext "clean_missing_modules.tar.gz"
-    _get_dev_ext "utf8mb4_convert-7.x-1.3.tar.gz"
   else
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "${_STATUS} B: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
