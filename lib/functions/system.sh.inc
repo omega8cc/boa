@@ -13793,6 +13793,49 @@ _smtp_relay_auth_off() {
 }
 
 ###
+### Says so when the relay's certificate does not pass the check its login
+### depends on: mail for such a relay waits in the queue, and the pass is
+### where an operator reads why. One test connection, made as Postfix makes
+### its own (posttls-finger with the CA file, CA path and name match Postfix
+### has, $2 = yes for TLS from the first byte). Says nothing when the relay
+### passes, when it cannot be reached or offers no TLS, when the tool is not
+### there, and when the box holds a TLS policy map or a trust anchor file,
+### which the test does not follow. Changes no Postfix setting and never
+### runs longer than its timeout.
+###
+_smtp_relay_cert_warn() {
+  local _rly="${1}" _wrap="${2}" _ca _cp _out _why
+  local -a _arg _mt
+  command -v posttls-finger > /dev/null 2>&1 || return 0
+  command -v timeout > /dev/null 2>&1 || return 0
+  [ -z "$(postconf -h smtp_tls_policy_maps 2>/dev/null)" ] || return 0
+  [ -z "$(postconf -h smtp_tls_trust_anchor_file 2>/dev/null)" ] || return 0
+  _ca="$(postconf -h smtp_tls_CAfile 2>/dev/null)"
+  [ -s "${_ca}" ] || return 0
+  _cp="$(postconf -h smtp_tls_CApath 2>/dev/null)"
+  _arg=(-t 10 -l secure -c -F "${_ca}")
+  [ -n "${_cp}" ] && [ -d "${_cp}" ] && _arg+=(-P "${_cp}")
+  [ "${_wrap}" = "yes" ] && _arg+=(-w)
+  read -r -a _mt <<< "$(postconf -h smtp_tls_secure_cert_match 2>/dev/null | tr ',' ' ')"
+  _out="$(timeout -k 5 25 posttls-finger "${_arg[@]}" "${_rly}" "${_mt[@]}" 2>&1 < /dev/null)"
+  case "${_out}" in
+    *"Verified TLS connection established"*) return 0 ;;
+    *"TLS connection established"*) ;;
+    *) return 0 ;;
+  esac
+  # the reason as the TLS library words it; it can name the certificate's
+  # issuer, so only plain characters of it are shown
+  _why="$(printf '%s\n' "${_out}" | grep -m1 "certificate verification failed for ")"
+  _why="${_why##*: }"
+  _why="${_why#num=*:}"
+  _why="${_why//[^a-zA-Z0-9 .,=_-]/}"
+  _why="${_why:0:100}"
+  _msg "WARN: the relay ${_rly} does not pass the certificate check${_why:+: ${_why}}"
+  _msg "WARN: relay mail waits until it does; _SMTP_RELAY_VERIFY=NO sends without the check"
+  return 0
+}
+
+###
 ### The relay from _SMTP_RELAY_HOST: host, host:port, [host] or [host]:port
 ### (brackets skip the MX lookup, as a relay on port 587 or 465 needs). Set
 ### with postconf, so one relay replaces another and nothing else in main.cf
@@ -13899,6 +13942,9 @@ _smtp_relay_apply() {
     _smtp_relay_auth_off && _reload=YES
   fi
   [ "${_reload}" = "YES" ] && postfix reload &> /dev/null
+  if [ "${_login}" = "YES" ] && [ "${_SMTP_RELAY_VERIFY}" != "NO" ]; then
+    _smtp_relay_cert_warn "${_rly}" "${_wrap}"
+  fi
   return 0
 }
 
