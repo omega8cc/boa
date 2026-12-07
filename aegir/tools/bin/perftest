@@ -952,7 +952,12 @@ _redact_ip() {
 }
 
 _get_public_ipv4() {
-  curl -4 -s --max-time 5 http://icanhazip.com/ 2>/dev/null | tr -d '\r\n'
+  # Over HTTPS, and only a dotted quad is reported.
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  local _ip
+  _ip=$(curl -4 -s --max-time 5 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]')
+  [[ "${_ip}" =~ ${_ipv4Re} ]] && printf '%s' "${_ip}"
+  return 0
 }
 
 _download_benchmark_v4() {

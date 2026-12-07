@@ -264,13 +264,21 @@ _sanitize_string() {
 #
 # Find correct IP.
 _find_correct_ip() {
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  ### Use or save only a dotted quad: a value saved from an unchecked
+  ### answer is dropped and asked again, over HTTPS only.
+  if [ -e "/root/.found_correct_ipv4.cnf" ] \
+    && [[ ! "$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')" =~ ${_ipv4Re} ]]; then
+    rm -f /root/.found_correct_ipv4.cnf
+  fi
   if [ -e "/root/.found_correct_ipv4.cnf" ]; then
-    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '\n')
+    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')
   else
-    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | sed 's/[^0-9\.]//g')
-    if [ -z "${_LOC_IP}" ]; then
-      _LOC_IP=$(curl ${_crlGet} http://ipv4.icanhazip.com | sed 's/[^0-9\.]//g')
+    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | tr -d '[:space:]')
+    if [[ ! "${_LOC_IP}" =~ ${_ipv4Re} ]]; then
+      _LOC_IP=$(curl ${_crlGet} https://ipv4.icanhazip.com | tr -d '[:space:]')
     fi
+    [[ "${_LOC_IP}" =~ ${_ipv4Re} ]] || _LOC_IP=""
     if [ ! -z "${_LOC_IP}" ]; then
       echo ${_LOC_IP} > /root/.found_correct_ipv4.cnf
     fi

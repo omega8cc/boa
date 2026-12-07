@@ -323,8 +323,15 @@ _find_correct_ip() {
     _msg "PROC: _find_correct_ip"
     _debug_proc
   fi
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  ### Use or save only a dotted quad: a value saved from an unchecked
+  ### answer is dropped and asked again, over HTTPS only.
+  if [ -e "/root/.found_correct_ipv4.cnf" ] \
+    && [[ ! "$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')" =~ ${_ipv4Re} ]]; then
+    rm -f /root/.found_correct_ipv4.cnf
+  fi
   if [ -e "/root/.found_correct_ipv4.cnf" ]; then
-    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '\n')
+    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')
     ### Self-heal a cache orphaned by a server migration: when the cached
     ### value is no longer any local address AND the box carries a real
     ### public IPv4 (so never on 1:1-NAT topologies, where the egress IP
@@ -349,12 +356,12 @@ _find_correct_ip() {
         done
         if [ "${_hasPubV4}" = "YES" ]; then
           _freshV4=$(curl -4 -s --connect-timeout 5 --max-time 15 \
-            https://api.ipify.org 2>/dev/null | tr -d '\n')
-          if [[ ! "${_freshV4}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+            https://api.ipify.org 2>/dev/null | tr -d '[:space:]')
+          if [[ ! "${_freshV4}" =~ ${_ipv4Re} ]]; then
             _freshV4=$(curl -4 -s --connect-timeout 5 --max-time 15 \
-              http://ipv4.icanhazip.com 2>/dev/null | tr -d '\n')
+              https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]')
           fi
-          if [[ "${_freshV4}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+          if [[ "${_freshV4}" =~ ${_ipv4Re} ]] \
             && [ "${_freshV4}" != "${_LOC_IP}" ]; then
             _LOC_IP="${_freshV4}"
             echo ${_LOC_IP} > /root/.found_correct_ipv4.cnf
@@ -364,10 +371,11 @@ _find_correct_ip() {
       fi
     fi
   else
-    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | sed 's/[^0-9\.]//g')
-    if [ -z "${_LOC_IP}" ]; then
-      _LOC_IP=$(curl ${_crlGet} http://ipv4.icanhazip.com | sed 's/[^0-9\.]//g')
+    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | tr -d '[:space:]')
+    if [[ ! "${_LOC_IP}" =~ ${_ipv4Re} ]]; then
+      _LOC_IP=$(curl ${_crlGet} https://ipv4.icanhazip.com | tr -d '[:space:]')
     fi
+    [[ "${_LOC_IP}" =~ ${_ipv4Re} ]] || _LOC_IP=""
     ### Last-resort fallback removed in 2020 in favour of the remote
     ### probes, restored as a TAIL: when BOTH probes fail (mirror or
     ### network outage), resolve the box's own name locally -- callers
@@ -375,7 +383,7 @@ _find_correct_ip() {
     ### dotted quad only; anything else stays empty (fail-safe).
     if [ -z "${_LOC_IP}" ] && [ -n "${_LOC_DOM}" ]; then
       _LOC_IP=$(getent ahostsv4 "${_LOC_DOM}" 2>/dev/null | awk '{print $1; exit}')
-      [[ "${_LOC_IP}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || _LOC_IP=""
+      [[ "${_LOC_IP}" =~ ${_ipv4Re} ]] || _LOC_IP=""
       ### Stock images map the FQDN to 127.0.1.1 in /etc/hosts; a loopback
       ### is never the box's public address, so leave empty instead.
       case "${_LOC_IP}" in 127.*) _LOC_IP="" ;; esac
