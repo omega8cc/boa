@@ -16,19 +16,30 @@ _DateColumn=55 # Default is 27 for 80 character line, 34 for 92 character line
 _TimeColumn=80 # Default is 49 for   "   "   "   "    61 "   "   "   "
 
   if [ -e "/root/.found_correct_city.cnf" ]; then
-    _LOC_CITY=$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\n')
+    _LOC_CITY=$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\r\n')
   else
     exit 0
   fi
 
-# Replace Edmonton with your city name, GPS, etc. See: curl wttr.in/:help
-curl wttr.in/${_LOC_CITY}?0 --silent --max-time 2 > /tmp/now-weather
+# Only a plain city name, as BOA saves it (spaces as +), goes into the URL.
+_cityRe=$'^([A-Za-z .\x27-]|[\xc3-\xdf][\x80-\xbf]){1,64}$'
+printf '%s\n' "${_LOC_CITY}" | tr '+' ' ' | LC_ALL=C grep -qxE "${_cityRe}" || exit 0
+
+_tmpD="$(mktemp -d)" || exit 0
+trap 'rm -rf "${_tmpD}"' EXIT
+
+# The reply is printed on root's screen: over HTTPS only, and nothing kept
+# but text and its colour codes (no other escape or control sequence).
+_wxReply="$(curl "https://wttr.in/${_LOC_CITY}?0" --silent --max-time 2 \
+  --max-filesize 65536 2>/dev/null \
+  | LC_ALL=C tr -d '\000\001' \
+  | LC_ALL=C sed -E $'s/\x1b(\\[[0-9;]{0,32}m)/\x01\\1/g' \
+  | LC_ALL=C tr -d '\002-\010\013-\037\177' \
+  | LC_ALL=C sed -E $'s/\xc2[\x80-\x9f]//g' \
+  | LC_ALL=C tr '\001' '\033')"
 # Timeout #. Increase for slow connection---^
 
-[ ! -e "/tmp/now-weather" ] && exit 0
-
-readarray _aWeather < /tmp/now-weather
-rm -f /tmp/now-weather
+readarray _aWeather <<< "${_wxReply}"
 
 # Was valid weather report found or an error message?
 if [[ "${_aWeather[0]}" == "Weather report:"* ]]; then
@@ -78,9 +89,9 @@ else
 fi
 
 # -h needed to turn off formating: https://askubuntu.com/questions/1013954/bash-substring-stringoffsetlength-error/1013960#1013960
-cal > /tmp/terminal1
+cal > "${_tmpD}/terminal1"
 # -h not supported in Ubuntu 18.04. Use second answer: https://askubuntu.com/a/1028566/307523
-tr -cd '\11\12\15\40\60-\136\140-\176' < /tmp/terminal1  > /tmp/terminal
+tr -cd '\11\12\15\40\60-\136\140-\176' < "${_tmpD}/terminal1"  > "${_tmpD}/terminal"
 
 _CalLineCnt=1
 _Today=$(date +"%e")
@@ -109,7 +120,7 @@ while IFS= read -r Cal; do
     tput cud1               # Down one line
     tput cuf ${_DateColumn}    # Move 27 columns right
     _CalLineCnt=$((++_CalLineCnt))
-done < /tmp/terminal
+done < "${_tmpD}/terminal"
 
 printf "\033[00m"           # color -- bright white (default)
 echo ""
@@ -127,15 +138,15 @@ tput cuf ${_TimeColumn}    # Move 49 columns right
 # Do we have the toilet package?
 if hash toilet 2>/dev/null; then
     echo " $(date +"%I:%M %P") " | \
-        toilet -f future --filter border > /tmp/terminal
+        toilet -f future --filter border > "${_tmpD}/terminal"
 # Do we have the figlet package?
 elif hash figlet 2>/dev/null; then
-#    echo $(date +"%I:%M %P") | figlet > /tmp/terminal
-    date +"%I:%M %P" | figlet > /tmp/terminal
+#    echo $(date +"%I:%M %P") | figlet > "${_tmpD}/terminal"
+    date +"%I:%M %P" | figlet > "${_tmpD}/terminal"
 # else use standard font
 else
-#    echo $(date +"%I:%M %P") > /tmp/terminal
-    date +"%I:%M %P" > /tmp/terminal
+#    echo $(date +"%I:%M %P") > "${_tmpD}/terminal"
+    date +"%I:%M %P" > "${_tmpD}/terminal"
 fi
 
 while IFS= read -r _Time; do
@@ -143,7 +154,7 @@ while IFS= read -r _Time; do
     printf "%s" "${_Time}"
     tput cud1               # Up one line
     tput cuf ${_TimeColumn}    # Move 49 columns right
-done < /tmp/terminal
+done < "${_tmpD}/terminal"
 
 tput rc                     # Restore saved cursor position.
 
