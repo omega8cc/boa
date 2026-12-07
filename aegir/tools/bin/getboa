@@ -497,7 +497,7 @@ _cf_origin_fresh() {
 # hostname is a subdomain of its own zone).
 _cf_purge_host() {
   local _host="$1"
-  local _zone="" _zone_id="" _urls="" _tree="" _resp=""
+  local _zone="" _zone_id="" _urls="" _tree="" _resp="" _what=""
   _zone="${_host#*.}"
   _zone_id="$(_cf_zone_id "${_zone}")"
   if [[ -z "${_zone_id}" ]]; then
@@ -518,7 +518,11 @@ _cf_purge_host() {
     --data "{\"files\":[${_urls}]}" \
     "${_CF_API}/zones/${_zone_id}/purge_cache" 2>&1)"
   if [[ "${_resp}" =~ \"success\":[[:space:]]*true ]]; then
-    echo "INFO: Cloudflare purge OK on ${_host} (trees:$(printf ' %s' "${_PUBLISHED[@]}"))"
+    # an artifacts-only run publishes no tree, only the signed lists
+    [[ "${#_PUBLISHED[@]}" -gt 0 ]] && _what="trees:$(printf ' %s' "${_PUBLISHED[@]}")"
+    [[ "${#_PURGE_EXTRA[@]}" -gt 0 ]] \
+      && _what="${_what:+${_what}, }signed lists: ${#_PURGE_EXTRA[@]} file(s)"
+    echo "INFO: Cloudflare purge OK on ${_host} (${_what})"
     return 0
   fi
   echo "OOPS: Cloudflare purge FAILED on ${_host}: $(echo "${_resp}" | head -c 300)"
