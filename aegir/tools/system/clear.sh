@@ -646,7 +646,8 @@ _self_lock_gate() {
 # the local webroot ($2) or the mirror named ($3, the box's own by default).
 # A box without the lib, or with _BOA_SIGN_CHECK=NO, runs what it fetched;
 # REPORT, the default, logs a mismatch and runs it; YES refuses it once this
-# box has accepted a signed list of the tree.
+# box has accepted a signed list of the tree, or from the first step on a box
+# the checked install line set up.
 _boa_sh_signed() {
   [[ -s "/root/.boa-sign/boasig.inc" ]] || return 0
   # shellcheck disable=SC1091
