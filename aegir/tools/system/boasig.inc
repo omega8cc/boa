@@ -23,7 +23,9 @@
 #   REPORT  check and log only (default)
 #   YES     refuse a file that fails, once a signed manifest of its kind and
 #           tree has verified on this server (the ratchet): from then on a
-#           missing manifest fails like a wrong one
+#           missing manifest fails like a wrong one; on a server the checked
+#           install line set up (state/seeded), a missing manifest of every
+#           tree fails from the first run
 # While /root/.barracuda.cnf sets no mode, the one the checked install line
 # recorded in /root/.boa-sign/mode (_bsig_seed); the install writes it into
 # that file and removes the record.
@@ -231,9 +233,18 @@ _bsig_accept() {
 # Fetch a manifest and its signatures into the cache, from a local webroot
 # when given and present, else from a mirror (https://<name>). An unchanged
 # manifest costs a 304; a cache-busting query keeps an edge from answering
-# with an old copy.
+# with an old copy. The 304 is asked for only by a cached time not later than
+# the fetch and within a day of the last whole read (.asked, itself not later
+# than the fetch, or a clock set back would hold the daily read off until it
+# came round again): curl reports a
+# 304 whenever the mirror's time is not later than the one sent, so a copy
+# kept with a time in the future would be kept on every later run, however
+# new the list the mirror serves by then. A copy the mirror dates later than
+# the fetch began is kept with an old time, so the next request asks for the
+# list whole: given the time of the fetch, it could answer 304 to a newer
+# list published before it that a lagging mirror had not sent.
 _bsig_fetch() {
-  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q
+  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q _t0
   _BSIG_NEWCOPY=NO
   case "${_kind}" in
     tree) _rel="versions/${_tree}/boa.manifest" ;;
@@ -250,17 +261,28 @@ _bsig_fetch() {
     done
   elif [[ -n "${_base}" ]]; then
     _q="?r=$(date +%s)"
-    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]]; then
+    _t0="${_c}.t0.$$"
+    touch "${_t0}" 2>/dev/null
+    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+      && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
+      && [[ -n "$(find "${_c}.asked" -mmin -1440 2>/dev/null)" ]]; then
+      # a transfer cut midway leaves no part copy to be taken for a whole read
       _code="$(curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
-        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)"
+        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)" \
+        || rm -f "${_c}.new"
       if [[ "${_code}" == "304" ]]; then
-        rm -f "${_c}.new"
+        rm -f "${_c}.new" "${_t0}"
         return 0
       fi
     else
       curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
         -R -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null || rm -f "${_c}.new"
     fi
+    if [[ -s "${_c}.new" ]]; then
+      touch "${_c}.asked" 2>/dev/null
+      [[ "${_c}.new" -nt "${_t0}" ]] && touch -t 200001010000 "${_c}.new" 2>/dev/null
+    fi
+    rm -f "${_t0}"
     [[ -s "${_c}.new" ]] || { rm -f "${_c}.new"; return 1; }
     for _x in .ed25519 .mldsa65; do
       curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab \
@@ -363,10 +385,13 @@ _bsig_check() {
   return 0
 }
 
-# Is a manifest of this kind and tree to be insisted on here? (YES mode and
-# the ratchet marked.)
+# Is a manifest of this kind and tree to be insisted on here? (YES mode, and
+# the ratchet marked or the server set up by the checked install line: there a
+# mirror cannot run the install on another tree's files whose list it leaves
+# out.)
 _bsig_enforced() {
-  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] && [[ -e "${_BSIG_DIR}/state/$1-$2.seen" ]]
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] || return 1
+  [[ -e "${_BSIG_DIR}/state/$1-$2.seen" ]] || [[ -e "${_BSIG_DIR}/state/seeded" ]]
 }
 
 # A setting of /root/.barracuda.cnf ($1), as its last line setting it says.
@@ -433,7 +458,11 @@ _bsig_miss_key() {
 
 # What a check of one file found ($4, a _bsig_check status), told: a match
 # clears the file's mark; a failure is logged and marked, and one that lasts
-# past _BSIG_LAG_MIN goes to the incident log and the operator. $5 YES when
+# past _BSIG_LAG_MIN goes to the incident log and the operator. Each failure
+# is noted apart from the mark (.seen): one that finds the last failure over
+# a day old, or none noted, starts a new mark, so a file a later build
+# fetches again during a short lag, days after it last failed, is not read
+# as failing all that time. $5 YES when
 # the file is refused; $6, if given, says where it was checked; $7, if given,
 # is the account whose platform build checked it, whose marks and notices
 # are its own, never root's. 0 use the file, 1 refuse it.
@@ -446,7 +475,7 @@ _bsig_tell() {
   [[ -n "${7:-}" ]] && _nk="account-${_md##*/}-${_nk}"
   _mk="${_md}/$(_bsig_miss_key "${_kind}" "${_tree}" "${_rel}")"
   case "${_rc}" in
-    0) rm -f "${_mk}" "${_mk}.told" 2>/dev/null; return 0 ;;
+    0) rm -f "${_mk}" "${_mk}.told" "${_mk}.seen" 2>/dev/null; return 0 ;;
     4) return 0 ;;
     1) _what="differs from the signed list"; _cls=differs ;;
     2) _what="is not in the signed list"; _cls=unlisted ;;
@@ -456,7 +485,9 @@ _bsig_tell() {
   # has none, and says so in its log only
   if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]] || [[ "${_ref}" == "YES" ]]; then
     mkdir -p "${_md}" 2>/dev/null
+    [[ -n "$(find "${_mk}.seen" -mmin -1440 2>/dev/null)" ]] || rm -f "${_mk}" "${_mk}.told" 2>/dev/null
     [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
+    touch "${_mk}.seen" 2>/dev/null
     if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]]; then
       if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
         echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes${_at}" \
@@ -737,11 +768,16 @@ _bsig_tree_check() {
 # list it checked names. The key list is pinned; the tree's and the artifact
 # signed lists are accepted from the mirror the line used, so a missing or
 # wrong list is refused from the first run; the key list and this lib must
-# be the ones the tree's list names. Then the lib is installed and, on a
-# server BOA is not installed on yet (no master panel alias) whose
+# be the ones the tree's list names. On a server that insists on the tree's
+# list (_bsig_enforced), a lib that differs from the installed one is held to
+# the floor, as an upgrade holds it (_bsig_floor). Then the lib is installed
+# and, on a server BOA is not installed on yet (no master panel alias), the
+# server is marked as set up by the line (state/seeded, the tree's name),
+# which makes YES insist on the list of every tree; where its
 # /root/.barracuda.cnf sets no mode, _BOA_SIGN_CHECK=YES is recorded for the
-# install, which writes it into that file. The mode is recorded only when
-# every step passed; a server holding another key list is left as it is.
+# install, which writes it into that file. The mark and the mode are written
+# only when every step passed; a server holding another key list is left as
+# it is.
 #   _bsig_seed <tree> <https://mirror> <key list> <this lib> [local webroot]
 _bsig_seed() {
   local _tree="$1" _base="$2" _keys="$3" _lib="$4" _lr="${5:-}" _sets _tk _what=""
@@ -792,7 +828,14 @@ _bsig_seed() {
   if [[ -z "${_what}" ]]; then
     _bsig_check tree "${_tree}" aegir/tools/system/boasig.inc "${_lib}" "${_base}" "${_lr}"
     case "$?" in
-      0) _bsig_floor keys raise; _bsig_floor lib raise ;;
+      0)
+        if ! cmp -s "${_lib}" "${_BSIG_DIR}/boasig.inc" && _bsig_enforced tree "${_tree}" \
+          && ! _bsig_floor lib check; then
+          _what="the ${_tree} tree's signed list is older than the one the installed check came with"
+        else
+          _bsig_floor keys raise
+          _bsig_floor lib raise
+        fi ;;
       1|2) _what="${_lib} is not the check the ${_tree} tree's signed list names (published since it was fetched: run the line again)" ;;
       *) _what="the ${_tree} tree's signed list from ${_lr:-${_base}} is ${_BSIG_ST:-none}" ;;
     esac
@@ -820,8 +863,14 @@ _bsig_seed() {
     _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted"
     return 0
   fi
+  if ! { printf '%s\n' "${_tree}" > "${_BSIG_DIR}/state/seeded.$$" \
+    && mv -f "${_BSIG_DIR}/state/seeded.$$" "${_BSIG_DIR}/state/seeded"; }; then
+    rm -f "${_BSIG_DIR}/state/seeded.$$"
+    echo "OOPS: ${_BSIG_DIR}/state/seeded cannot be written; no mode recorded"
+    return 1
+  fi
   if grep -q -E "^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=" "${_cnf}" 2>/dev/null; then
-    echo "_BOA_SIGN_CHECK in ${_cnf} sets the mode, for the install too; nothing recorded"
+    echo "_BOA_SIGN_CHECK in ${_cnf} sets the mode, for the install too; no mode recorded"
     _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted"
     return 0
   fi
