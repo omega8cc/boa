@@ -435,6 +435,29 @@ _mydumper_lockwait_opts() {
   return 0
 }
 
+# mydumper's monitor kills a FLUSH TABLES WITH READ LOCK that still waits 60 s
+# (--ftwrl-max-wait-time) after it first saw a flush, and the run stops with
+# "Couldn't acquire global lock": a query running long anywhere on a busy box
+# holds the flush that long. Waiting longer is no fix (a pending flush stalls
+# every new query on the tables it waits for). One run again with LOCK_ALL
+# syncs the threads with LOCK TABLES ... READ on the dumped database's own
+# tables instead, which a query elsewhere does not hold up. The 1.x line
+# releases those locks once every thread holds its snapshot (with only
+# transactional tables); 0.19.3 keeps them to the end of the dump, every
+# write to the site waiting, so it gets nothing. Returns 0 when the run's
+# output in file $1 says the global read lock failed and mydumper major
+# version $2 (1 and later) lists the option; sets _MYDUMPER_LOCK_ALL to it.
+_mydumper_lock_all_opts() {
+  local _log="${1}" _mj="${2}"
+  _MYDUMPER_LOCK_ALL=()
+  [[ -n "${_log}" && -f "${_log}" && ! -L "${_log}" ]] || return 1
+  [[ "${_mj}" =~ ^[0-9]+$ ]] && (( 10#${_mj} >= 1 )) || return 1
+  grep -q -E "^[[:space:]]*[*][*] [(]mydumper:[0-9]+[)]: CRITICAL [*][*]: ([0-9:.]+: )?Couldn't acquire global lock" "${_log}" || return 1
+  mydumper --help 2>&1 | grep -qE -- '^[[:space:]]+--sync-thread-lock-mode([[:space:]]|=|$)' || return 1
+  _MYDUMPER_LOCK_ALL=(--sync-thread-lock-mode=LOCK_ALL)
+  return 0
+}
+
 # mydumper writes every trigger, routine and event of a database under one
 # file-wide sql_mode, so an object made under another one (Drupal's own
 # connections use ANSI_QUOTES and PIPES_AS_CONCAT) fails its load, or loads
@@ -2369,7 +2392,7 @@ _deliver_here() {
 # with the options provision's fast dump passes, owned and moded for the
 # account while still in staging, and moved into backups/tmp_expim last.
 _v_dump() {
-  local _db _rc _mj _thr _bmnt
+  local _db _rc _mj _thr _bmnt _runs _left
   local -a _rowsopt _trx _sock
   [[ "${#_ARGS[@]}" -eq 1 ]] || _die 2 "usage dump <db>"
   _db="${_ARGS[0]}"
@@ -2406,24 +2429,44 @@ _v_dump() {
   [[ "${_SRV_VER}" == 5.7.* ]] && _mydumper_backup_locks_opts 7>&- 8>&- 9>&-
   _thr=$(_threads)
   _t0="${SECONDS}"
-  timeout -k "${_KILL_GRACE}" "${_IO_LIMIT}" mydumper \
-    --defaults-file="${_MYCNF}" \
-    "${_MYDUMPER_LOCKWAIT[@]}" \
-    --database="${_db}" \
-    --host=localhost \
-    --port="${_SRV_PORT}" \
-    "${_sock[@]}" \
-    --outputdir="${_STG}" \
-    "${_rowsopt[@]}" \
-    "${_MYDUMPER_OBJECTS[@]}" \
-    "${_MYDUMPER_BACKUP_LOCKS[@]}" \
-    --build-empty-files \
-    --threads="${_thr}" \
-    --long-query-guard=900 \
-    --clear \
-    "${_trx[@]}" \
-    --verbose=3 < /dev/null > "${_TMPD}/mydumper.log" 2>&1 7>&- 8>&- 9>&-
-  _rc=$?
+  _MYDUMPER_LOCK_ALL=()
+  _runs=0
+  while :; do
+    _runs=$(( _runs + 1 ))
+    _left=$(( _IO_LIMIT - (SECONDS - _t0) ))
+    (( _left > 0 )) || _left=1
+    timeout -k "${_KILL_GRACE}" "${_left}" mydumper \
+      --defaults-file="${_MYCNF}" \
+      "${_MYDUMPER_LOCKWAIT[@]}" \
+      --database="${_db}" \
+      --host=localhost \
+      --port="${_SRV_PORT}" \
+      "${_sock[@]}" \
+      --outputdir="${_STG}" \
+      "${_rowsopt[@]}" \
+      "${_MYDUMPER_OBJECTS[@]}" \
+      "${_MYDUMPER_BACKUP_LOCKS[@]}" \
+      "${_MYDUMPER_LOCK_ALL[@]}" \
+      --build-empty-files \
+      --threads="${_thr}" \
+      --long-query-guard=900 \
+      --clear \
+      "${_trx[@]}" \
+      --verbose=3 < /dev/null > "${_TMPD}/mydumper.log" 2>&1 7>&- 8>&- 9>&-
+    _rc=$?
+    # Stopped at the global read lock: once more under locks on this
+    # database's own tables (_mydumper_lock_all_opts); --clear empties what
+    # the first run left. Its output goes to stderr first, as any run's.
+    if [[ "${_runs}" == "1" && "${_rc}" != "0" && "${_rc}" != "124" && "${_rc}" != "137" ]] \
+      && (( SECONDS - _t0 < _IO_LIMIT )) \
+      && _mydumper_lock_all_opts "${_TMPD}/mydumper.log" "${_mj}" 7>&- 8>&- 9>&-; then
+      awk '!/^\*\* Message: /' "${_TMPD}/mydumper.log" >&2 7>&- 8>&- 9>&-
+      _msg "INFO: mydumper could not take the global read lock behind a long query; the dump of ${_db} runs again under locks on its own tables"
+      _log_note "global-lock-retried"
+      continue
+    fi
+    break
+  done
   # The tool's output is read to judge the run (_mydumper_run_ok: a run whose
   # only counted error is its own retried table flush exits 1 with a whole
   # dump; one stopped by SIGTERM says so only at --verbose=3) and goes where
@@ -4112,6 +4155,10 @@ _ref_data() {
 8.4.11-12 row mysql.session@localhost 9d0945c608b068996ef4b7e58fc8ac1e738ac64e2aa90382517455ef30dec2a1 5ae9190fa1f527e60d3167dd5cdb75c972eca3a181b39a5c00b021c0ecaf5095
 8.4.11-12 row mysql.sys@localhost 55c04f9ddab8c21d2e34e69fdc475b4f76d2c8d007ea1f7d032a38c9e0d8fd48 46e95e53675c5a329ba4febc07fa3d5833593dad9ec0854340c538d64d314725
 8.4.11-12 objects 150 846464885fbd346b05ed83d7f032c1714208ee0576cd1402c6442de868321f5b
+8.4.13-13 row mysql.infoschema@localhost 8941273913c91805afd34f3747e52a80b62d371f5ea2ae8fea9f608a06de21ff e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+8.4.13-13 row mysql.session@localhost 9d0945c608b068996ef4b7e58fc8ac1e738ac64e2aa90382517455ef30dec2a1 5ae9190fa1f527e60d3167dd5cdb75c972eca3a181b39a5c00b021c0ecaf5095
+8.4.13-13 row mysql.sys@localhost 55c04f9ddab8c21d2e34e69fdc475b4f76d2c8d007ea1f7d032a38c9e0d8fd48 46e95e53675c5a329ba4febc07fa3d5833593dad9ec0854340c538d64d314725
+8.4.13-13 objects 150 846464885fbd346b05ed83d7f032c1714208ee0576cd1402c6442de868321f5b
 5.7.44-48 row mysql.session@localhost b9e11618df1fd0853f08dad85cd52a78542fe9d17d585f4d65eda84734a02b03 5ae9190fa1f527e60d3167dd5cdb75c972eca3a181b39a5c00b021c0ecaf5095
 5.7.44-48 row mysql.sys@localhost dff3cad8de3d11d14da0a0a4cd1311d5cf6019401b1e6e925ff6591d38d32973 46e95e53675c5a329ba4febc07fa3d5833593dad9ec0854340c538d64d314725
 5.7.44-48 objects 150 67e0aba5e78b0055a417dbc31d1c0d424fa5b2c3e264e5d40da49f4ab5300b2c

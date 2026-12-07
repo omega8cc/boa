@@ -257,7 +257,8 @@ if ($valkey_up && $use_valkey && !$custom_cache) {
       if (isset($auth_pass) && $auth_pass !== '') {
         $settings['redis.connection']['password'] = $auth_pass;
       }
-      $settings['redis.connection']['base']      = '8';
+      // The account's own database where it has a login (an array above).
+      $settings['redis.connection']['base']      = isset($valkey_db) ? (string) $valkey_db : '8';
       // The installer points the lines above at the local socket. When the
       // probe could not use the socket but reached Valkey over TCP, the
       // module gets the TCP target the probe answered on, or every site
@@ -428,8 +429,12 @@ if ($valkey_up && $use_valkey && !$custom_cache) {
       // As for Drupal 8+ above: the password the probe authenticated with.
       if (isset($auth_pass) && $auth_pass !== '') {
         $conf['redis_client_password']          = $auth_pass;
+        if (function_exists('_valkey_client_shim')) {
+          _valkey_client_shim($auth_pass);
+        }
       }
-      $conf['redis_client_base']                = '8';
+      // The account's own database where it has a login (an array above).
+      $conf['redis_client_base']                = isset($valkey_db) ? (string) $valkey_db : '8';
       // As for Drupal 8+ above: the TCP target the probe answered on when it
       // could not use the local socket. The host key is built in two parts
       // because the installer renames every literal of it to the socket key.

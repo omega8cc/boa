@@ -151,13 +151,17 @@ for my $f (@ARGV) {
 # Each directory and regular file named (find -execdir, or in a pinned
 # directory) made root's, with the mode $1 for a directory (its set-ID bits
 # kept, as chmod 0755 keeps them) and $2 for a file, except xmass's two
-# records, which xmass writes 0600. An entry is checked by lstat before it is
+# records, which xmass writes 0600, and the account number records, which
+# their writers make root's alone (_acct_gone_write): the folder acct-uids
+# 0711 and every file in it 0600. An entry is checked by lstat before it is
 # opened, so a FIFO or a device is never opened, and is changed through its
 # own handle, never through a link. A hard-linked file is taken back too:
 # /data/conf is never an account's, so a file an account linked there is
 # made root's, as chown -R root:root made it.
 _CONF_ROOT_PL='use Fcntl;
+use Cwd;
 my ($dm, $fm) = (oct(shift @ARGV), oct(shift @ARGV));
+my $rec = ((getcwd() // q()) =~ m{/acct-uids\z});
 for my $f (@ARGV) {
   my @l = lstat($f);
   next unless @l && (-d _ || -f _);
@@ -166,16 +170,17 @@ for my $f (@ARGV) {
   if (@s && $s[0] == $l[0] && $s[1] == $l[1]) {
     if (-d _) {
       chown(0, 0, $h);
-      chmod($dm | ($s[2] & 06000), $h);
+      chmod(($f =~ m{(^|/)acct-uids\z} ? 0711 : $dm) | ($s[2] & 06000), $h);
     } elsif (-f _) {
       chown(0, 0, $h);
-      chmod($f =~ m{(^|/)xmass_(state|solr_used)\.cnf(\.tmp\.\d+)?$} ? 0600 : $fm, $h);
+      chmod($rec || $f =~ m{(^|/)xmass_(state|solr_used)\.cnf(\.tmp\.\d+)?$} ? 0600 : $fm, $h);
     }
   }
   close($h);
 }'
 # The modes of /data/conf (the current, pinned directory) and everything
-# below it, as the Octopus upgrade sets them: directories 0755, files 0644,
+# below it, as the Octopus upgrade sets them: directories 0755, files 0644
+# (the records _CONF_ROOT_PL names kept root's alone),
 # each through the entry's own handle (_CONF_ROOT_PL), and the top 0711.
 _global_conf_modes_here() (
   PATH=/usr/local/bin:/usr/bin:/bin
@@ -975,75 +980,116 @@ _incident_detection() {
   done
 }
 
-_fix_nginx_forward_secrecy() {
-  _dhpWildPath="/etc/ssl/private/nginx-wild-ssl.dhp"
-  if [ -e "/etc/ssl/private/4096.dhp" ]; then
-    _dhpPath="/etc/ssl/private/4096.dhp"
-    _DIFF_T=$(diff -w -B ${_dhpPath} ${_dhpWildPath} 2>&1)
-    if [ ! -z "${_DIFF_T}" ]; then
-      cp -af ${_dhpPath} ${_dhpWildPath}
-    fi
+# An account's vhost.d without the ssl_dhparam lines (the form of
+# _vhost_tls11_drop_here: only the files that carry one are rewritten).
+_vhost_dhparam_drop_here() {
+  local _f _rc=""
+  local -a _n=() _m=()
+  while LC_ALL=C IFS= read -r -d '' _f; do
+    case "${_f}" in
+      /rc=*) _rc="${_f#/rc=}"; continue ;;
+    esac
+    _f="${_f#./}"
+    case "${_f}" in
+      */*|.*) continue ;;
+    esac
+    _n+=( "${_f}" )
+  done < <(find . -mindepth 1 -maxdepth 1 -type f -size -1048576c -print0 2> /dev/null
+    printf '/rc=%s\0' "$?")
+  # A failed listing is never read as grep's "no match".
+  [ "${_rc}" = "0" ] || _rc="list"
+  if [ "${_rc}" = "0" ] && [ "${#_n[@]}" -gt 0 ]; then
+    _rc=""
+    while LC_ALL=C IFS= read -r -d '' _f; do
+      case "${_f}" in
+        /rc=*) _rc="${_f#/rc=}" ;;
+        *) _m+=( "${_f}" ) ;;
+      esac
+    done < <(LC_ALL=C timeout 60 grep -lZ -E -d skip -D skip \
+      -e "${_DHP_LINE_RE}" -- "${_n[@]}" 2> /dev/null
+      printf '/rc=%s\0' "$?")
   fi
+  case "${_rc}" in
+    0|1)
+      for _f in "${_m[@]}"; do
+        _acct_sed_same_here "${_f}" "/${_DHP_LINE_RE}/d"
+      done
+      ;;
+    *)
+      for _f in ./*; do
+        _f="${_f#./}"
+        _acct_read_plain_here "${_f}" | grep -qE -- "${_DHP_LINE_RE}" || continue
+        _acct_sed_same_here "${_f}" "/${_DHP_LINE_RE}/d"
+      done
+      ;;
+  esac
+}
 
-  if [ "${_NGINX_FORWARD_SECRECY}" = "YES" ]; then
-    if [ ! -e "/etc/ssl/private/4096.dhp" ]; then
-      echo "Generating 4096.dhp -- it may take a very long time..."
-      openssl dhparam -out /etc/ssl/private/4096.dhp 4096 > /dev/null 2>&1 &
-    fi
-    for f in `find /etc/ssl/private/*.crt -type f`; do
-      _sslName=$(echo ${f} | cut -d'/' -f5 | awk '{ print $1}' | sed "s/.crt//g")
-      _sslFile="/etc/ssl/private/${_sslName}.dhp"
-      _sslFileZ=${_sslFile//\//\\\/}
-      if [ -e "${f}" ] && [ ! -z "${_sslName}" ]; then
-        if [ ! -e "${_sslFile}" ]; then
-          openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-        else
-          _PFS_TEST=$(grep "DH PARAMETERS" ${_sslFile} 2>&1)
-          if [[ ! "${_PFS_TEST}" =~ "DH PARAMETERS" ]]; then
-            openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-          fi
-          _sslRootd="/var/aegir/config/server_master/nginx/pre.d"
-          _sslFileX="${_sslRootd}/z_${_sslName}_ssl_proxy.conf"
-          _sslFileY="${_sslRootd}/${_sslName}_ssl_proxy.conf"
-          if [ -e "${_sslFileX}" ]; then
-            _DHP_TEST=$(grep "_sslFile" ${_sslFileX} 2>&1)
-            if [[ "${_DHP_TEST}" =~ "_sslFile" ]]; then
-              sed -i "s/.*_sslFile.*//g" ${_sslFileX} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileX} &> /dev/null
-              wait
-            fi
-          fi
-          if [ -e "${_sslFileY}" ]; then
-            _DHP_TEST=$(grep "_sslFile" ${_sslFileY} 2>&1)
-            if [[ "${_DHP_TEST}" =~ "_sslFile" ]]; then
-              sed -i "s/.*_sslFile.*//g" ${_sslFileY} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileY} &> /dev/null
-              wait
-            fi
-          fi
-          if [ -e "${_sslFileX}" ]; then
-            _DHP_TEST=$(grep "ssl_dhparam" ${_sslFileX} 2>&1)
-            if [[ ! "${_DHP_TEST}" =~ "ssl_dhparam" ]]; then
-              sed -i "s/ssl_session_timeout .*/ssl_session_timeout          5m;\n  ssl_dhparam                  ${_sslFileZ};/g" ${_sslFileX} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileX} &> /dev/null
-              wait
-            fi
-          fi
-          if [ -e "${_sslFileY}" ]; then
-            _DHP_TEST=$(grep "ssl_dhparam" ${_sslFileY} 2>&1)
-            if [[ ! "${_DHP_TEST}" =~ "ssl_dhparam" ]]; then
-              sed -i "s/ssl_session_timeout .*/ssl_session_timeout          5m;\n  ssl_dhparam                  ${_sslFileZ};/g" ${_sslFileY} &> /dev/null
-              wait
-              sed -i "s/ *$//g; /^$/d" ${_sslFileY} &> /dev/null
-              wait
-            fi
-          fi
-        fi
-      fi
+# DH parameter files went with the last DHE suite of the TLS 1.2 list. The
+# lines go first, from the configs BOA writes; a file goes only when nothing
+# names it any more, since nginx refuses a config that names a missing one.
+# Kept: a file the loaded config, a config BOA reads or writes, a proxy
+# template or a provision copy on the box still names (an account whose
+# provision is older writes the line until its octopus pass). The account
+# store under /etc/nginx/boa-acct.d is ngxstore's copy of the accounts' own
+# files: never edited here, synced after their files lose the line.
+_DHP_LINE_RE='^[[:space:]]*ssl_dhparam[[:space:]]'
+_dh_files_retire() {
+  local _f _vhD _ngxT _base _named
+  local _nameRe='[A-Za-z0-9._-]+\.dhp|pure-ftpd-dhparams\.pem'
+  local -a _dhp=() _names=()
+  [ -d "/etc/ssl/private" ] || return 0
+  if [ -d "/data/u" ]; then
+    for _vhD in /data/disk/*/config/server_*/nginx/vhost.d; do
+      [ -d "${_vhD}" ] || continue
+      _acct_in_real_dir "${_vhD}" _vhost_dhparam_drop_here
     done
+  fi
+  if [ -e "/var/aegir/config" ]; then
+    grep -rZlE "${_DHP_LINE_RE}" /var/aegir/config/server_*/nginx.conf \
+      /var/aegir/config/server_*/nginx 2> /dev/null \
+      | xargs -0 -r sed -i -E "/${_DHP_LINE_RE}/d"
+  fi
+  if [ -x "/opt/local/bin/ngxstore" ] \
+    && grep -qs "^_NGINX_ACCT_STORE=YES" /root/.barracuda.cnf; then
+    timeout 300 /opt/local/bin/ngxstore sync --quiet > /dev/null 2>&1
+  fi
+  for _f in /etc/ssl/private/*.dhp; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] && _dhp+=( "${_f}" )
+  done
+  _f="/etc/ssl/private/pure-ftpd-dhparams.pem"
+  if [ -f "${_f}" ] && [ ! -L "${_f}" ] \
+    && ! grep -qaF "pure-ftpd-dhparams" /usr/local/sbin/pure-ftpd 2> /dev/null; then
+    _dhp+=( "${_f}" )
+  fi
+  [ "${#_dhp[@]}" -gt 0 ] || return 0
+  ### A config nginx cannot load is no proof that nothing names a file.
+  _ngxT=$(mktemp /var/backups/.boa-dhp-retire.XXXXXX 2> /dev/null) || return 0
+  if ! timeout 60 nginx -T > "${_ngxT}" 2> /dev/null; then
+    rm -f "${_ngxT}"
+    return 0
+  fi
+  _named=$( {
+      cat "${_ngxT}"
+      grep -rhoasE -e "${_nameRe}" -- /etc/nginx /var/aegir/config \
+        /data/disk/*/config/server_*/nginx 2> /dev/null
+      grep -rhoasE --include='*.conf' -e "${_nameRe}" -- /var/xdrago/conf 2> /dev/null
+      grep -rhoasE --include='*.tpl.php' -e "${_nameRe}" -- \
+        /var/aegir/.drush/sys/provision /data/disk/*/.drush/sys/provision 2> /dev/null
+    } | grep -oaE -e "${_nameRe}" | sort -u )
+  rm -f "${_ngxT}"
+  for _f in "${_dhp[@]}"; do
+    _base="${_f##*/}"
+    printf '%s\n' "${_named}" | grep -qxF -- "${_base}" && continue
+    rm -f -- "${_f}" && _names+=( "${_base}" )
+  done
+  [ "${#_names[@]}" -gt 0 ] && echo "INFO: DH files no config names any more removed: ${_names[*]}"
+  return 0
+}
+
+_fix_nginx_forward_secrecy() {
+  _dh_files_retire
+  if [ "${_NGINX_FORWARD_SECRECY}" = "YES" ]; then
     if [ -e "/var/aegir/config" ]; then
       sed -i "s/.*ssl_stapling .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
       wait
@@ -1752,9 +1798,12 @@ _dbctl_report() {
 # folder. Every check of a control folder trusts root, none trusts nobody. A
 # number a user has, or a process or thread runs as (real, effective, saved
 # or file system uid), waits for a later night, and the program checks
-# again that it still names nobody. Directories and regular files are
-# handed over through a handle opened without following a link, any other
-# entry (a link, a FIFO, a socket) through a path-only one, each only while
+# again that it still names nobody. A number an account's identity has
+# again (the account took its own back) leaves the list first, and one any
+# other user has is said, in an ALERT the first night (_acct_unswept_held).
+# Directories and regular files are handed over through a handle opened
+# without following a link, any other entry (a link, a FIFO, a socket)
+# through a path-only one, each only while
 # the handle shows what lstat saw. A number leaves the list only when every
 # place was walked whole within two hours, nothing it owned was found gone
 # or left unchanged, no process runs as it, and it was not freed again
@@ -1985,6 +2034,88 @@ _acct_unswept_walk() {
   fi
   return 0
 }
+# Who has the listed number $1 again. Status 0 and "<name> <oN>" when an
+# identity of account oN has it (oN, or a name _acct_walk_uids counts as
+# oN's, oN's home in /data/disk) and no record names it: the account took
+# its own number back (_acct_pick_uid gives a listed number to no other
+# account), and what the removed identity left is the account's own again.
+# Status 1 and "<name>" when any other user has it (a package's system
+# user, made by its own install script): what is left is that user's, and
+# the number stays listed so that it is swept before an account takes it,
+# once that user is gone. Status 2, and nothing, while a record still
+# names it (the writers record a number before deluser frees it), when no
+# user has it, or when passwd or a record cannot be read.
+_acct_unswept_holder() {
+  local _u="${1}" _d=/data/conf/acct-uids _e _n _a _f _c _x _t
+  _e=$(getent passwd "${_u}" 2> /dev/null) || return 2
+  _n="${_e%%:*}"
+  [ -n "${_n}" ] || return 2
+  for _f in "${_d}"/*.gone "${_d}/.purged"; do
+    [ -e "${_f}" ] || continue
+    _c=$(cat -- "${_f}") || return 2
+    while read -r _x _t; do
+      [ "${_x}" = "${_u}" ] && return 2
+    done <<< "${_c}"
+  done
+  _a="${_n%%.*}"
+  if [[ "${_a}" =~ ^[a-z0-9-]+$ ]] \
+    && [[ "${_n}" =~ ^${_a}(\.[a-z0-9]+(-dev)?|\.[0-9]+\.web)?$ ]]; then
+    _e=$(getent passwd "${_a}" 2> /dev/null) || _e=""
+    _e="${_e#*:*:*:*:*:}"
+    if [ "${_e%%:*}" = "/data/disk/${_a}" ]; then
+      echo "${_n} ${_a}"
+      return 0
+    fi
+  fi
+  echo "${_n}"
+  return 1
+}
+# Before the walk, under the list's lock: a listed number an account's own
+# identity has again leaves the list; one another user has stays, said in
+# an ALERT the first night (its number then kept in .unswept.held) and on a
+# plain line on the nights after. A number freed again meanwhile is in its
+# record first, so it stays.
+_acct_unswept_held() {
+  local IFS=$' \t\n'
+  local _d=/data/conf/acct-uids _j _v _s _b _k _m _u _h
+  _j="${_d}/.unswept"
+  [ -f "${_j}" ] && [ ! -L "${_j}" ] || return 0
+  ( flock -w 60 9 || exit 1
+    _v=$(cat -- "${_j}") || exit 1
+    _s=$(cat -- "${_d}/.unswept.held" 2> /dev/null)
+    _b=""
+    _k=""
+    _m=""
+    while IFS= read -r _u; do
+      [[ "${_u}" =~ ^[1-9][0-9]*$ ]] || continue
+      _h=$(_acct_unswept_holder "${_u}")
+      case "$?" in
+        0)
+          _b="${_b}${_u}"$'\n'
+          _m="${_m}acct-unswept: number ${_u} leaves the list: ${_h% *}, an identity of ${_h##* }, has it again"$'\n'
+          ;;
+        1)
+          _k="${_k}${_u}"$'\n'
+          if grep -qx -- "${_u}" <<< "${_s}"; then
+            _m="${_m}acct-unswept: number ${_u} waits on the list: ${_h} has it, no account's identity"$'\n'
+          else
+            _m="${_m}acct-unswept: ALERT number ${_u} waits on the list: ${_h} has it, no account's identity, and holds what the freed identity left"$'\n'
+          fi
+          ;;
+      esac
+    done <<< "${_v}"
+    if [ -n "${_b}" ]; then
+      _acct_gone_write "${_j}" "$(printf '%s\n' "${_v}" | grep -vxF -f <(printf '%s' "${_b}"))" || exit 1
+    fi
+    if [ "${_k%$'\n'}" != "${_s}" ]; then
+      _acct_gone_write "${_d}/.unswept.held" "${_k%$'\n'}"
+    fi
+    printf '%s' "${_m}"
+    exit 0
+  ) 9> "${_d}/.unswept.lock" \
+    || echo "acct-unswept: ALERT the list could not be read or written, numbers users have again kept listed"
+  return 0
+}
 _acct_unswept_sweep() {
   local IFS=$' \t\n'
   local _d=/data/conf/acct-uids _j _v _u _f _a _t _nb _ng _p _rel _rc _b
@@ -2005,6 +2136,7 @@ _acct_unswept_sweep() {
     echo "acct-unswept: the list is locked, nothing swept"
     return 0
   fi
+  _acct_unswept_held
   if [ -f "${_j}" ]; then
     _v=$(cat -- "${_j}") || return 0
   else

@@ -7,7 +7,7 @@ export LC_ALL=C
 export LANG=C
 
 ###
-_PT_VERSION="v73"
+_PT_VERSION="v74"
 
 ### Avoid too many questions
 export DEBIAN_FRONTEND=noninteractive
@@ -204,7 +204,9 @@ _find_fast_mirror_early() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && _USE_MIR=
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || _USE_MIR=
       fi
     fi
   fi
@@ -950,7 +952,12 @@ _redact_ip() {
 }
 
 _get_public_ipv4() {
-  curl -4 -s --max-time 5 http://icanhazip.com/ 2>/dev/null | tr -d '\r\n'
+  # Over HTTPS, and only a dotted quad is reported.
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  local _ip
+  _ip=$(curl -4 -s --max-time 5 https://ipv4.icanhazip.com 2>/dev/null | tr -d '[:space:]')
+  [[ "${_ip}" =~ ${_ipv4Re} ]] && printf '%s' "${_ip}"
+  return 0
 }
 
 _download_benchmark_v4() {
@@ -1072,33 +1079,23 @@ _iperf3_benchmark_v4() {
   return 0
 }
 
-# Best-effort ioping setup
+# Best-effort ioping setup: the distribution's package only. Daedalus and
+# Excalibur both ship ioping; a binary fetched from elsewhere is never run.
 _ensure_ioping() {
   if command -v ioping >/dev/null 2>&1; then
     _ioping_cmd="ioping"
     return 0
   fi
 
-  # Try package install first (preferred and safer than fetching binaries).
   if command -v apt-get >/dev/null 2>&1; then
-    apt-get install -y ioping >/dev/null 2>&1 || true
+    apt-get install -y ioping </dev/null >/dev/null 2>&1 || true
     if command -v ioping >/dev/null 2>&1; then
       _ioping_cmd="ioping"
       return 0
     fi
   fi
 
-  # Fallback: fetch static binary (HTTPS first, then HTTP) into the root-only
-  # run dir: a fixed /tmp name could be pre-created by another local identity.
-  local dst="${_PT_TMP}/ioping.static"
-  if command -v curl >/dev/null 2>&1; then
-    if curl -fsSL --max-time 10 -o "${dst}" https://wget.racing/ioping.static 2>/dev/null || curl -fsSL --max-time 10 -o "${dst}" http://wget.racing/ioping.static 2>/dev/null; then
-      chmod +x "${dst}" 2>/dev/null || true
-      _ioping_cmd="${dst}"
-      return 0
-    fi
-  fi
-
+  echo "   Note: apt-get could not install ioping - skipping ioping checks"
   _ioping_cmd=""
   return 1
 }
@@ -1313,17 +1310,29 @@ _net_apac_zone_from_city() {
 }
 
 _find_server_city() {
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  local _cityRe=$'^([A-Za-z .\x27-]|[\xc3-\xdf][\x80-\xbf]){1,64}$'
+  local _city _ip
+  ### Use or save only a plain city name: letters, spaces, dots, apostrophes
+  ### and hyphens, up to 64 characters, asked over HTTPS only. The name ends
+  ### up on root's screen and in a URL, so anything else is dropped.
+  _LOC_CITY=""
   if [ -e "/root/.found_correct_city.cnf" ]; then
-    _LOC_CITY=$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\n')
-  else
-    if [ -e "/root/.found_correct_ipv4.cnf" ]; then
-      _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '\n')
-      _LOC_CITY=$(curl ${_crlGet} ipinfo.io/${_LOC_IP}/city 2>&1)
-      _LOC_CITY=$(echo -n ${_LOC_CITY} | tr -d "\n" 2>&1)
+    _city="$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\r\n' | tr '+' ' ')"
+    if printf '%s\n' "${_city}" | LC_ALL=C grep -qxE "${_cityRe}"; then
+      _LOC_CITY="$(printf '%s' "${_city}" | tr ' ' '+')"
+    else
+      rm -f /root/.found_correct_city.cnf
     fi
-    if [ ! -z "${_LOC_CITY}" ]; then
-      _LOC_CITY=$(echo "${_LOC_CITY}" | tr ' ' '+' 2>&1)
-      echo ${_LOC_CITY} > /root/.found_correct_city.cnf
+  fi
+  if [ -z "${_LOC_CITY}" ] && [ -e "/root/.found_correct_ipv4.cnf" ]; then
+    _ip="$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')"
+    if [[ "${_ip}" =~ ${_ipv4Re} ]]; then
+      _city="$(curl -L --max-redirs 3 -s --fail --max-time 10 -A iCab https://ipinfo.io/${_ip}/city 2>/dev/null | tr -d '\r\n')"
+      if printf '%s\n' "${_city}" | LC_ALL=C grep -qxE "${_cityRe}"; then
+        _LOC_CITY="$(printf '%s' "${_city}" | tr ' ' '+')"
+        echo "${_LOC_CITY}" > /root/.found_correct_city.cnf
+      fi
     fi
   fi
 }

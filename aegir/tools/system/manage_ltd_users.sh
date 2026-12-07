@@ -4,7 +4,7 @@ export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 export _tRee=dev
-export _xSrl=588899devT01
+export _xSrl=588900devT01
 
 _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
 # The || binds to tr (rc 0 on empty input), so the fallback never fired.
@@ -2747,7 +2747,9 @@ _find_fast_mirror_early() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && _USE_MIR="files.boa.io"
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || _USE_MIR="files.boa.io"
       else
         _USE_MIR="files.boa.io"
       fi
@@ -2778,6 +2780,22 @@ _find_fast_mirror_early() {
   fi
   _urlDev="https://${_USE_MIR}/dev"
   _urlHmr="https://${_USE_MIR}/versions/${_tRee}/boa/aegir"
+}
+
+#
+# Signed downloads: is $2, fetched from the URL $1, the signed copy? The
+# check is the one BOA.sh.txt keeps at /root/.boa-sign (_bsig_url in
+# boasig.inc; _BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default:
+# check and log only). 1: refused, and the file is removed.
+_boa_sign_dl() {
+  [ -s "${2}" ] && [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_url > /dev/null || exit 0
+    _bsig_url "${1}" "${2}" ) && return 0
+  rm -f "${2}"
+  echo "OOPS: ${1%%\?*} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
 }
 
 ###----------------------------###
@@ -7453,6 +7471,18 @@ _ltd_hm_sock_ok() {
 }
 
 #
+# Pool file $1 (a new one, before it is compared with the live one) ends
+# with the include of the account's own Valkey login, as valkeyacct writes it,
+# while the box gives each account one and this account has it: the file it
+# leaves in place then matches, and no pass reloads the pool for nothing.
+_ltd_valkey_login_inc() {
+  [ -e "/data/conf/valkey/acct/armed" ] || return 0
+  [ -f "/data/conf/valkey/fpm/${_USER}.conf" ] || return 0
+  sed -i "\|^include = /data/conf/valkey/fpm/|d" "${1}" &> /dev/null
+  echo "include = /data/conf/valkey/fpm/${_USER}.con[f]" >> "${1}"
+}
+
+#
 # The control panel's own pool (_HM_FPM_POOL): oN.hm on the version
 # _HM_FPM_VERSION names (empty: the box's _PHP_FPM_VERSION; one not
 # installed falls back to the box default, then to the newest installed),
@@ -7568,6 +7598,7 @@ _ltd_hm_pool() {
     sed -i "/^php_admin_value\[newrelic\./d" "${_pNew}" &> /dev/null
     wait
   fi
+  _ltd_valkey_login_inc "${_pNew}"
   # the panel pool of another version goes: the version moved. Both
   # versions' pools listen on the same socket path, and a master refuses
   # one another master still answers on, so the move runs in order: the
@@ -8149,6 +8180,7 @@ _switch_php() {
             fi
 
             _switch_newrelic ${m} ${_POOL} 0 "${_pNew}"
+            _ltd_valkey_login_inc "${_pNew}"
 
             if [ -f "${_pFile}" ] && [ ! -L "${_pFile}" ] \
               && cmp -s -- "${_pNew}" "${_pFile}"; then
@@ -8773,13 +8805,21 @@ _ltd_moved_stanzas() {
 #
 # Find correct IP.
 _find_correct_ip() {
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  ### Use or save only a dotted quad: a value saved from an unchecked
+  ### answer is dropped and asked again, over HTTPS only.
+  if [ -e "/root/.found_correct_ipv4.cnf" ] \
+    && [[ ! "$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')" =~ ${_ipv4Re} ]]; then
+    rm -f /root/.found_correct_ipv4.cnf
+  fi
   if [ -e "/root/.found_correct_ipv4.cnf" ]; then
-    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '\n')
+    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')
   else
-    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | sed 's/[^0-9\.]//g')
-    if [ -z "${_LOC_IP}" ]; then
-      _LOC_IP=$(curl ${_crlGet} http://ipv4.icanhazip.com | sed 's/[^0-9\.]//g')
+    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | tr -d '[:space:]')
+    if [[ ! "${_LOC_IP}" =~ ${_ipv4Re} ]]; then
+      _LOC_IP=$(curl ${_crlGet} https://ipv4.icanhazip.com | tr -d '[:space:]')
     fi
+    [[ "${_LOC_IP}" =~ ${_ipv4Re} ]] || _LOC_IP=""
     if [ ! -z "${_LOC_IP}" ]; then
       echo ${_LOC_IP} > /root/.found_correct_ipv4.cnf
     fi
@@ -11097,8 +11137,17 @@ else
           fi
         fi
       fi
-      curl -s -A iCab "${_urlHmr}/tools/bin/websh" -o /opt/local/bin/websh
-      chmod 755 /opt/local/bin/websh
+      # Only websh itself (a mirror without the file answers with a page),
+      # and only the signed copy, replaces the one in place.
+      rm -f /opt/local/bin/websh.new
+      curl -s -A iCab "${_urlHmr}/tools/bin/websh" -o /opt/local/bin/websh.new
+      if grep -qi '_forward_to_dash' /opt/local/bin/websh.new 2> /dev/null \
+        && _boa_sign_dl "${_urlHmr}/tools/bin/websh" /opt/local/bin/websh.new; then
+        chmod 755 /opt/local/bin/websh.new
+        mv -f /opt/local/bin/websh.new /opt/local/bin/websh
+      else
+        rm -f /opt/local/bin/websh.new
+      fi
     fi
   fi
   rm -f ${_TMP}/*.txt

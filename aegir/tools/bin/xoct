@@ -4060,6 +4060,29 @@ _mydumper_lockwait_opts() {
   _MYDUMPER_LOCKWAIT=(--defaults-extra-file="${_f}")
   return 0
 }
+### mydumper's monitor kills a FLUSH TABLES WITH READ LOCK that still waits
+### 60 s (--ftwrl-max-wait-time) after it first saw a flush, and the run
+### stops with "Couldn't acquire global lock": a query running long anywhere
+### on a busy box holds the flush that long. Waiting longer is no fix (a
+### pending flush stalls every new query on the tables it waits for). One run
+### again with LOCK_ALL syncs the threads with LOCK TABLES ... READ on the
+### dumped database's own tables instead, which a query elsewhere does not
+### hold up. The 1.x line releases those locks once every thread holds its
+### snapshot (with only transactional tables); 0.19.3 keeps them to the end
+### of the dump, every write to the site waiting, so it gets nothing. Returns
+### 0 when the run's output in file $1 says the global read lock failed and
+### mydumper major version $2 (1 and later) lists the option; sets
+### _MYDUMPER_LOCK_ALL to it.
+_mydumper_lock_all_opts() {
+  local _log="${1}" _mj="${2}"
+  _MYDUMPER_LOCK_ALL=()
+  [[ -n "${_log}" && -f "${_log}" && ! -L "${_log}" ]] || return 1
+  [[ "${_mj}" =~ ^[0-9]+$ ]] && (( 10#${_mj} >= 1 )) || return 1
+  grep -q -E "^[[:space:]]*[*][*] [(]mydumper:[0-9]+[)]: CRITICAL [*][*]: ([0-9:.]+: )?Couldn't acquire global lock" "${_log}" || return 1
+  mydumper --help 2>&1 | grep -qE -- '^[[:space:]]+--sync-thread-lock-mode([[:space:]]|=|$)' || return 1
+  _MYDUMPER_LOCK_ALL=(--sync-thread-lock-mode=LOCK_ALL)
+  return 0
+}
 ### mydumper writes every trigger, routine and event of a database under one
 ### file-wide sql_mode, so an object made under another one (Drupal's own
 ### connections use ANSI_QUOTES and PIPES_AS_CONCAT) fails its load, or
@@ -5537,24 +5560,39 @@ ENGINE NOT IN ('InnoDB')" 2> /dev/null)
         if [ -z "${_MYDUMPER_LOG}" ]; then
           echo "ALRT: site ${_Dom} on ${_oct}: no file for mydumper's output under /var/log/boa, so its dump cannot be judged"
         fi
-        ### _MYDUMPER_TRX_OPT and _MYDUMPER_ROWS_OPT unquoted by design: empty must expand to no argument.
-        _mydumper_session "${_USR}/src/${_DBN}" "$(_xoct_real_want "${_USR}/src/${_DBN}")" \
-          mydumper ${_MYDUMPER_TRX_OPT} \
-          --database=${_DBN} \
-          --host=localhost \
-          --defaults-file=/root/.my.cnf \
-          "${_MYDUMPER_LOCKWAIT[@]}" \
-          --port=3306 \
-          --outputdir=. \
-          ${_MYDUMPER_ROWS_OPT} \
-          "${_MYDUMPER_OBJECTS[@]}" \
-          "${_MYDUMPER_BACKUP_LOCKS[@]}" \
-          --build-empty-files \
-          --threads=4 \
-          --long-query-guard=900 \
-          --clear \
-          --verbose=3 > "${_MYDUMPER_LOG:-/dev/null}" 2>&1
-        _MYDUMPER_RC=$?
+        ### A first run stopped at the global read lock runs once more under
+        ### LOCK_ALL (_mydumper_lock_all_opts); --clear empties what it left.
+        _MYDUMPER_LOCK_ALL=()
+        _MYDUMPER_RUNS=0
+        while :; do
+          _MYDUMPER_RUNS=$(( _MYDUMPER_RUNS + 1 ))
+          ### _MYDUMPER_TRX_OPT and _MYDUMPER_ROWS_OPT unquoted by design: empty must expand to no argument.
+          _mydumper_session "${_USR}/src/${_DBN}" "$(_xoct_real_want "${_USR}/src/${_DBN}")" \
+            mydumper ${_MYDUMPER_TRX_OPT} \
+            --database=${_DBN} \
+            --host=localhost \
+            --defaults-file=/root/.my.cnf \
+            "${_MYDUMPER_LOCKWAIT[@]}" \
+            --port=3306 \
+            --outputdir=. \
+            ${_MYDUMPER_ROWS_OPT} \
+            "${_MYDUMPER_OBJECTS[@]}" \
+            "${_MYDUMPER_BACKUP_LOCKS[@]}" \
+            "${_MYDUMPER_LOCK_ALL[@]}" \
+            --build-empty-files \
+            --threads=4 \
+            --long-query-guard=900 \
+            --clear \
+            --verbose=3 > "${_MYDUMPER_LOG:-/dev/null}" 2>&1
+          _MYDUMPER_RC=$?
+          if [[ "${_MYDUMPER_RUNS}" == "1" && "${_MYDUMPER_RC}" != "0" ]] \
+            && _mydumper_lock_all_opts "${_MYDUMPER_LOG}" "${_MYDUMPER_MAJOR}"; then
+            awk '!/^\*\* Message: /' "${_MYDUMPER_LOG}"
+            echo "INFO: site ${_Dom} db export on ${_oct}: mydumper could not take the global read lock behind a long query; the dump runs again under locks on its own tables"
+            continue
+          fi
+          break
+        done
         _MYDUMPER_WHOLE="NO"
         if [ -n "${_MYDUMPER_LOG}" ]; then
           awk '!/^\*\* Message: / || /^\*\* Message: ([0-9:.]+: )?(Shutting down gracefully|Thread [0-9]+: Process has been can?celled)$/' "${_MYDUMPER_LOG}"
@@ -13891,18 +13929,11 @@ _sub_ssl_gen() {
         wait
       fi
       ###
+      ### No DH parameters: no DHE suite is left in the TLS 1.2 list, and a
+      ### template copy older than this tool may still carry the line.
       if [ -e "${_Ssl}" ]; then
-        _sslFile="/etc/ssl/private/${_domain_name}.dhp"
-        if [ ! -e "${_sslFile}" ]; then
-          echo "We will generate .dhp file now, please wait..."
-          openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-        else
-          _PFS_TEST=$(grep "DH PARAMETERS" ${_sslFile} 2>&1)
-          if [[ ! "${_PFS_TEST}" =~ "DH PARAMETERS" ]]; then
-            echo "We will generate .dhp file now, please wait..."
-            openssl dhparam -out ${_sslFile} 2048 &> /dev/null
-          fi
-        fi
+        sed -i "/^[[:space:]]*ssl_dhparam[[:space:]]/d" ${_Ssl}
+        wait
       fi
       ###
       ### Say "created" only when it is there -- the same guard as the plain

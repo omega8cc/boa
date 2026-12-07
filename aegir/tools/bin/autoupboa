@@ -4,7 +4,7 @@ export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 export _tRee=dev
-export _xSrl=588899devT01
+export _xSrl=588900devT01
 
 _barCnf="/root/.barracuda.cnf"
 _crlGet="-L --max-redirs 3 -s --fail --retry 9 --retry-delay 9 -A iCab"
@@ -329,16 +329,38 @@ _immutable_tool_to_switch /opt/local/bin/copydbackup _DISABLE_COPYDBACKUP
 
 #
 # Fix for Sequel (Pro/Ace/Ace fork) support
+### Global lines only: an operator's Match block (an sftp group's
+### "AllowTcpForwarding no") keeps its own line.
+_fwd_global() {
+  awk -v w="$1" '
+    { s = tolower($0); sub(/^[ \t]+/, "", s) }
+    s ~ /^match([ \t=]|$)/ { exit }
+    index($0, "AllowTcpForwarding " w) == 1 { f = 1 }
+    END { exit !f }' /etc/ssh/sshd_config
+}
 _fix_allow_tcp_forwarding() {
-  if grep -q "^AllowTcpForwarding no" /etc/ssh/sshd_config; then
+  local _c="/etc/ssh/sshd_config"
+  local _t
+  if [ -e "${_c}" ] && _fwd_global no; then
     echo "AllowTcpForwarding no detected, fixing to local"
-    sed -i "s/^AllowTcpForwarding no/AllowTcpForwarding local/g" /etc/ssh/sshd_config
-    wait
-    if grep -q "^AllowTcpForwarding local" /etc/ssh/sshd_config; then
+    _t="$(mktemp /etc/ssh/.sshd_config.fwd.XXXXXX 2> /dev/null)"
+    if [ -n "${_t}" ] \
+      && awk '
+        { s = tolower($0); sub(/^[ \t]+/, "", s) }
+        !m && s ~ /^match([ \t=]|$)/ { m = 1 }
+        !m && index($0, "AllowTcpForwarding no") == 1 {
+          $0 = "AllowTcpForwarding local" substr($0, 22)
+        }
+        { print }' "${_c}" > "${_t}" \
+      && chmod --reference="${_c}" "${_t}" \
+      && chown --reference="${_c}" "${_t}" \
+      && mv -f "${_t}" "${_c}" \
+      && _fwd_global local; then
       echo "AllowTcpForwarding set to local, reloading sshd"
       service ssh reload &> /dev/null
     else
-      echo "AllowTcpForwarding fix failed, please check /etc/ssh/sshd_config"
+      [ -n "${_t}" ] && rm -f "${_t}"
+      echo "AllowTcpForwarding fix failed, please check ${_c}"
     fi
   else
     echo "AllowTcpForwarding fix not needed"
@@ -480,13 +502,21 @@ _free_dpkg_lock() {
 #
 # Find correct IP.
 _find_correct_ip() {
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  ### Use or save only a dotted quad: a value saved from an unchecked
+  ### answer is dropped and asked again, over HTTPS only.
+  if [ -e "/root/.found_correct_ipv4.cnf" ] \
+    && [[ ! "$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')" =~ ${_ipv4Re} ]]; then
+    rm -f /root/.found_correct_ipv4.cnf
+  fi
   if [ -e "/root/.found_correct_ipv4.cnf" ]; then
-    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '\n')
+    _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')
   else
-    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | sed 's/[^0-9\.]//g')
-    if [ -z "${_LOC_IP}" ]; then
-      _LOC_IP=$(curl ${_crlGet} http://ipv4.icanhazip.com | sed 's/[^0-9\.]//g')
+    _LOC_IP=$(curl ${_crlGet} https://api.ipify.org | tr -d '[:space:]')
+    if [[ ! "${_LOC_IP}" =~ ${_ipv4Re} ]]; then
+      _LOC_IP=$(curl ${_crlGet} https://ipv4.icanhazip.com | tr -d '[:space:]')
     fi
+    [[ "${_LOC_IP}" =~ ${_ipv4Re} ]] || _LOC_IP=""
     if [ ! -z "${_LOC_IP}" ]; then
       echo ${_LOC_IP} > /root/.found_correct_ipv4.cnf
     fi
@@ -2317,14 +2347,14 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
 
   # Second-level: per-tree PID; only cleared once when lock toggles
   if [ -e "/root/.dev.server.cnf" ]; then
-    if [ ! -e "/var/log/boa/.etc_crontab_update_dev_ctrl_588899v02.${_tRee}.${_xSrl}.pid" ]; then
+    if [ ! -e "/var/log/boa/.etc_crontab_update_dev_ctrl_588900v01.${_tRee}.${_xSrl}.pid" ]; then
       rm -f /var/log/boa/.etc_crontab_update_dev_ctrl*.pid
       _crontab_cleanup
       service cron restart
-      touch "/var/log/boa/.etc_crontab_update_dev_ctrl_588899v02.${_tRee}.${_xSrl}.pid"
+      touch "/var/log/boa/.etc_crontab_update_dev_ctrl_588900v01.${_tRee}.${_xSrl}.pid"
     fi
   else
-    if [ ! -e "/var/log/boa/.etc_crontab_update_prod_ctrl_588899v02.${_tRee}.${_xSrl}.pid" ]; then
+    if [ ! -e "/var/log/boa/.etc_crontab_update_prod_ctrl_588900v01.${_tRee}.${_xSrl}.pid" ]; then
       rm -f /var/log/boa/.etc_crontab_update_prod_ctrl*.pid
       if [ -n "${_AUTO_UP_MONTH}" ] && [ -n "${_AUTO_UP_DAY}" ]; then
         _crontab_update
@@ -2332,7 +2362,7 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
         _crontab_cleanup
       fi
       service cron restart
-      touch "/var/log/boa/.etc_crontab_update_prod_ctrl_588899v02.${_tRee}.${_xSrl}.pid"
+      touch "/var/log/boa/.etc_crontab_update_prod_ctrl_588900v01.${_tRee}.${_xSrl}.pid"
     fi
   fi
 
