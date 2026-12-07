@@ -59,6 +59,15 @@
       distro keyring is installed from the verified lists still in place,
       or from the distro sources alone for that one install.
 
+    * The server's own public address is asked over HTTPS only: the
+      fallback after api.ipify.org now asks https://ipv4.icanhazip.com,
+      not plain HTTP, in every tool that looks it up and in perftest's
+      report. An answer is used, and saved in /root/.found_correct_ipv4.cnf
+      for later passes, only when it is a dotted quad of four numbers up
+      to 255; before, whatever was left of any answer once all but digits
+      and dots were stripped was saved. A saved value that is no such
+      address is dropped and asked again.
+
     * Web TLS offers every hybrid post-quantum key exchange first where
       nginx is built with OpenSSL 3.5 or later: a client that lists
       X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
@@ -655,6 +664,23 @@
       watches. The load there is the box's own work, never the relayed
       traffic. At the critical level long-running php, wget and curl jobs
       are still ended, and hosted servers pause as before.
+
+    * A finalized proxy runs a lighter set of BOA's own monitors, which
+      were most of the load of a one-CPU proxy: its relay, system and PHP
+      watchdogs still start on every pass, the panels' other services and
+      the samplers once a minute, and the guards of sites, tasks and Java
+      not at all, since it serves no site, runs no task and no Solr. The
+      heavy pass of the per-second monitor runs once a minute there, the
+      crawler tier is off (a crawler switch left on is turned off), and
+      every guard of the relay acts as before. A box is told a finalized
+      proxy as autoupboa tells it: /root/.proxy.cnf with the PHP versions
+      xtrim finalize kept, and no standby marker, so a promoted ha-switch
+      box that keeps the marker keeps every monitor.
+
+    * The access-log scorer keeps the parsed IPv6 allow list
+      (web6.allow.parsed beside it) between runs and parses the list again
+      only when it changes: the parse was about half of the scorer's CPU
+      time on a small box.
 
     * FFmpeg (the FMG extra) is installed from the distribution's own
       repository, and the upgrade no longer adds the deb-multimedia source,

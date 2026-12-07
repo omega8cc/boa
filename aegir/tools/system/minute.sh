@@ -110,35 +110,64 @@ _launch_checker() {
   nohup bash -c "${_cmd}" > /dev/null 2>&1 &
 }
 
+# A finalized proxy relays the old names and keeps the accounts' panels,
+# nothing else. It is told as autoupboa tells it: /root/.proxy.cnf naming
+# the PHP xtrim finalize kept, and no standby marker or standby preparation.
+# The marker alone is not enough: a promoted ha-switch box can keep it while
+# it serves sites, and a move onto a finalized proxy sets the PHP lines
+# aside until the move is undone. Its relay watchdogs
+# (nginx.sh, nginx_guard.sh), the system one and the panels' PHP one start on
+# every pass, as elsewhere. Those of the panels' other services and the
+# samplers start on a run's first pass only: a service still heals within the
+# minute, and each sampler keeps its own five-minute or hourly stamp. The
+# guards of local sites, tasks and Java do not start there at all: the box
+# runs no site, no task and no Solr (finalize disarms it), and three of them
+# only started to read the marker and exit.
+_FIN_PROXY=NO
+if [ -f "/root/.proxy.cnf" ] && [ ! -e "/root/.standby.cnf" ] \
+  && [ ! -e "/root/.standby.prep.cnf" ] \
+  && grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null; then
+  _FIN_PROXY=YES
+fi
+
+# ${1} = the pass of this run, from 1.
 _launch_auto_healing() {
+  local _all=YES
+  [ "${_FIN_PROXY}" = "YES" ] && (( ${1:-1} > 1 )) && _all=NO
   _LAUNCH_STEP=0
   _launch_checker /var/xdrago/monitor/check/system.sh
-  _launch_checker /var/xdrago/monitor/check/unbound.sh
-  if [ -e "/etc/init.d/valkey-server" ]; then
-    _launch_checker /var/xdrago/monitor/check/valkey.sh
+  if [ "${_all}" = "YES" ]; then
+    _launch_checker /var/xdrago/monitor/check/unbound.sh
+    if [ -e "/etc/init.d/valkey-server" ]; then
+      _launch_checker /var/xdrago/monitor/check/valkey.sh
+    fi
+    _launch_checker /var/xdrago/monitor/check/mysql.sh
   fi
-  _launch_checker /var/xdrago/monitor/check/mysql.sh
   _launch_checker /var/xdrago/monitor/check/php.sh
-  if [ -e "/var/xdrago/monitor/check/fpm_tune.sh" ]; then
-    _launch_checker /var/xdrago/monitor/check/fpm_tune.sh
+  if [ "${_all}" = "YES" ]; then
+    if [ -e "/var/xdrago/monitor/check/fpm_tune.sh" ]; then
+      _launch_checker /var/xdrago/monitor/check/fpm_tune.sh
+    fi
+    if [ -e "/var/xdrago/monitor/check/sqlprobe.sh" ]; then
+      _launch_checker /var/xdrago/monitor/check/sqlprobe.sh
+    fi
+    if [ -e "/var/xdrago/monitor/check/xdr9000.sh" ]; then
+      _launch_checker /var/xdrago/monitor/check/xdr9000.sh
+    fi
   fi
-  if [ -e "/var/xdrago/monitor/check/sqlprobe.sh" ]; then
-    _launch_checker /var/xdrago/monitor/check/sqlprobe.sh
-  fi
-  if [ -e "/var/xdrago/monitor/check/xdr9000.sh" ]; then
-    _launch_checker /var/xdrago/monitor/check/xdr9000.sh
-  fi
-  if [ -e "/var/xdrago/monitor/check/batch_guard.sh" ]; then
-    _launch_checker /var/xdrago/monitor/check/batch_guard.sh
-  fi
-  if [ -e "/var/xdrago/monitor/check/task_guard.sh" ]; then
-    _launch_checker /var/xdrago/monitor/check/task_guard.sh
-  fi
-  if [ -e "/var/xdrago/monitor/check/cron_guard.sh" ]; then
-    _launch_checker "bash /var/xdrago/monitor/check/cron_guard.sh"
-  fi
-  if [ -e "/var/xdrago/monitor/check/container_guard.sh" ]; then
-    _launch_checker "bash /var/xdrago/monitor/check/container_guard.sh"
+  if [ "${_FIN_PROXY}" != "YES" ]; then
+    if [ -e "/var/xdrago/monitor/check/batch_guard.sh" ]; then
+      _launch_checker /var/xdrago/monitor/check/batch_guard.sh
+    fi
+    if [ -e "/var/xdrago/monitor/check/task_guard.sh" ]; then
+      _launch_checker /var/xdrago/monitor/check/task_guard.sh
+    fi
+    if [ -e "/var/xdrago/monitor/check/cron_guard.sh" ]; then
+      _launch_checker "bash /var/xdrago/monitor/check/cron_guard.sh"
+    fi
+    if [ -e "/var/xdrago/monitor/check/container_guard.sh" ]; then
+      _launch_checker "bash /var/xdrago/monitor/check/container_guard.sh"
+    fi
   fi
   # Standing-mirror file cadence: launched ONLY while an operator has armed
   # 'xmass autosync' on this box (the marker is the switch), so the rest of
@@ -149,7 +178,9 @@ _launch_auto_healing() {
   fi
   _launch_checker /var/xdrago/monitor/check/nginx.sh
   _launch_checker /var/xdrago/monitor/check/nginx_guard.sh
-  _launch_checker /var/xdrago/monitor/check/java.sh
+  if [ "${_FIN_PROXY}" != "YES" ]; then
+    _launch_checker /var/xdrago/monitor/check/java.sh
+  fi
 }
 
 ###
@@ -302,7 +333,7 @@ _minute_second
 for (( _iteration = 1; _iteration <= _ITER; _iteration++ )); do
   echo "----------------------------"
   echo "Iteration ${_iteration} of ${_ITER} (class ${_BOX_CLASS}):"
-  _launch_auto_healing
+  _launch_auto_healing "${_iteration}"
   _minute_second
   (( _iteration < _ITER && _MINUTE_SEC + _SLEEP < 56 )) || break
   sleep "${_GAP}"

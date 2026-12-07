@@ -611,9 +611,11 @@ _proc_control() {
   # Service watchdogs + guards split out of the legacy proc_num_ctrl.pl. Each is
   # a single-shot, self-guarded monitor in monitor/check/; absent ones (e.g. not
   # yet fetched, or deliberately removed) are simply skipped.
+  # A finalized proxy runs no site and no task, the only starters of convert.
   for _w in sendmail_guard convert_guard hostname_sync \
             bind9 proxysql droplet newrelic_daemon newrelic_sysmond \
             collectd xinetd lsyncd; do
+    [ "${_w}" = "convert_guard" ] && [ "${_FIN_PROXY}" = "YES" ] && continue
     [ -e "${_monPath}/${_w}.sh" ] && _spawn_detached "bash ${_monPath}/${_w}.sh"
   done
   touch /var/log/boa/proc_num_ctrl.done.pid
@@ -950,15 +952,20 @@ _load_control() {
         _load_period="5-minute"
       fi
       if ! _second_heal_hold_active; then
-        if _backup_in_progress && _load_is_iowait_bound; then
+        # A finalized proxy pauses nothing either way (_hold_services), so the
+        # backup probe would only choose the log line.
+        if [ "${_FIN_PROXY}" != "YES" ] && _backup_in_progress && _load_is_iowait_bound; then
           echo "$(date) Max load ${_current_load}% (${_load_period}) during a running backup, I/O-wait-bound (iowait ${_IOWAIT_PCT}% >= ${_LOAD_IOWAIT_MIN}%) - NOT pausing web (expected, self-limiting backup I/O)" >> ${_pthOml}
         else
           _hold_services "${_current_load}" "${_CPU_MAX_THRESHOLD}" "${_load_period}"
         fi
       fi
     fi
-  # Check for spider protection threshold
-  elif awk "BEGIN {exit !(${_O_LOAD} > ${_CPU_SPIDER_THRESHOLD} && ${_O_LOAD} <= ${_CPU_MAX_THRESHOLD})}"; then
+  # Check for spider protection threshold. Not on a finalized proxy: the switch
+  # refuses crawlers only in the sites' own vhosts, the relay's carry no such
+  # include, and the load there is the box's own work.
+  elif [ "${_FIN_PROXY}" != "YES" ] \
+    && awk "BEGIN {exit !(${_O_LOAD} > ${_CPU_SPIDER_THRESHOLD} && ${_O_LOAD} <= ${_CPU_MAX_THRESHOLD})}"; then
     # The cooldown doubles as a measurement: the 1-minute figure alone can be a
     # sampling artefact (see _get_dealiased_load), so the measured 9-second
     # average must agree before crawlers are refused. No measurement, no veto.
@@ -978,7 +985,8 @@ _load_control() {
         _nginx_high_load_on "${_current_load}" "${_CPU_SPIDER_THRESHOLD}" "${_load_period}"
       fi
     fi
-  elif awk "BEGIN {exit !(${_F_LOAD} > ${_CPU_SPIDER_THRESHOLD} && ${_F_LOAD} <= ${_CPU_MAX_THRESHOLD})}"; then
+  elif [ "${_FIN_PROXY}" != "YES" ] \
+    && awk "BEGIN {exit !(${_F_LOAD} > ${_CPU_SPIDER_THRESHOLD} && ${_F_LOAD} <= ${_CPU_MAX_THRESHOLD})}"; then
     # The 5-minute figure is fed by the same counts and lags behind a reading
     # inflated that way, so it gets the same measured confirmation.
     _get_dealiased_load
@@ -1000,9 +1008,12 @@ _load_control() {
   else
     touch /run/normal_load.pid
     [ -e "/run/spider_load.pid" ] && rm -f /run/spider_load.pid
-    # If load is below spider protection threshold, disable spider protection if it's enabled
+    # If load is below spider protection threshold, disable spider protection
+    # if it's enabled; on a finalized proxy, whatever the load (one left on
+    # from before the box became one).
     if { [ -e "/data/conf/nginx_high_load.conf" ] || [ -L "/data/conf/nginx_high_load.conf" ]; } && \
-       awk "BEGIN {exit !(${_O_LOAD} <= ${_CPU_SPIDER_THRESHOLD} && ${_F_LOAD} <= ${_CPU_SPIDER_THRESHOLD})}"; then
+       { [ "${_FIN_PROXY}" = "YES" ] \
+         || awk "BEGIN {exit !(${_O_LOAD} <= ${_CPU_SPIDER_THRESHOLD} && ${_F_LOAD} <= ${_CPU_SPIDER_THRESHOLD})}"; }; then
       echo "Load below spider protection threshold."
       _nginx_high_load_off
     else
@@ -1060,6 +1071,25 @@ case "${_BOX_CLASS}" in
   *)    _HEAVY_EVERY=1  ;;
 esac
 [[ "${_MONITOR_HEAVY_EVERY}" =~ ^[0-9]+$ ]] && _HEAVY_EVERY="${_MONITOR_HEAVY_EVERY}"
+# A finalized proxy relays the old names and keeps the accounts' panels,
+# nothing else. It is told as autoupboa tells it: /root/.proxy.cnf naming
+# the PHP xtrim finalize kept, and no standby marker or standby preparation.
+# The marker alone is not enough: a promoted ha-switch box can keep it while
+# it serves sites, and a move onto a finalized proxy sets the PHP lines
+# aside until the move is undone. Its heavy pass is the first one of each
+# wall-clock minute, whatever the pass rate: its passes speed up as its load
+# falls, and a pass count would then multiply the fan-out on the box least
+# able to carry it. A set _MONITOR_HEAVY_EVERY still wins.
+_FIN_PROXY=NO
+if [ -f "/root/.proxy.cnf" ] && [ ! -e "/root/.standby.cnf" ] \
+  && [ ! -e "/root/.standby.prep.cnf" ] \
+  && grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null; then
+  _FIN_PROXY=YES
+fi
+_HEAVY_BY_MINUTE=NO
+[ "${_FIN_PROXY}" = "YES" ] && [[ ! "${_MONITOR_HEAVY_EVERY}" =~ ^[0-9]+$ ]] \
+  && _HEAVY_BY_MINUTE=YES
+_HEAVY_MINUTE=""
 # Leading zeros off before the arithmetic below reads them as octal: 08 is
 # a hard (( )) error that would silently disable the heavy fan-out forever.
 while [ "${#_HEAVY_EVERY}" -gt 1 ] && [ "${_HEAVY_EVERY:0:1}" = "0" ]; do
@@ -1097,7 +1127,17 @@ for (( _iteration = 1; _iteration <= 10; _iteration++ )); do
   echo "Iteration ${_iteration}:"
   _SPAWN_STEP=0
   _load_control
-  if (( (_iteration - 1) % _HEAVY_EVERY == 0 )); then
+  _heavy=NO
+  if [ "${_HEAVY_BY_MINUTE}" = "YES" ]; then
+    printf -v _minute_now '%(%Y%m%d%H%M)T' -1
+    if [ "${_minute_now}" != "${_HEAVY_MINUTE}" ]; then
+      _heavy=YES
+      _HEAVY_MINUTE="${_minute_now}"
+    fi
+  elif (( (_iteration - 1) % _HEAVY_EVERY == 0 )); then
+    _heavy=YES
+  fi
+  if [ "${_heavy}" = "YES" ]; then
     if [ "${_skip_proc_control}" = false ]; then
       _proc_control
     else
