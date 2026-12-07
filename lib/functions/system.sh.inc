@@ -13818,15 +13818,17 @@ _smtp_relay_cert_warn() {
   [ "${_wrap}" = "yes" ] && _arg+=(-w)
   read -r -a _mt <<< "$(postconf -h smtp_tls_secure_cert_match 2>/dev/null | tr ',:' '  ')"
   _out="$(timeout -k 5 25 posttls-finger "${_arg[@]}" "${_rly}" "${_mt[@]}" 2>&1 < /dev/null)"
-  case "${_out}" in
-    *"Verified TLS connection established"*) return 0 ;;
-    *"TLS connection established"*) ;;
-    *) return 0 ;;
-  esac
+  # the verdict is the tool's own line, matched from its start: the names in
+  # the certificate are printed too and can hold any wording
+  printf '%s\n' "${_out}" \
+    | grep -q "^posttls-finger: Verified TLS connection established to " && return 0
+  printf '%s\n' "${_out}" \
+    | grep -q "^posttls-finger: [A-Za-z]* TLS connection established to " || return 0
   # the reason as the TLS library words it, taken after the relay's own
   # "host[address]:port: "; it can name the certificate's issuer, so a later
   # ": " is the certificate's and only plain characters of it are shown
-  _why="$(printf '%s\n' "${_out}" | grep -m1 "certificate verification failed for ")"
+  _why="$(printf '%s\n' "${_out}" \
+    | grep -E -m1 "^posttls-finger: ([A-Za-z]+ )?certificate verification failed for ")"
   _why="${_why#*certificate verification failed for }"
   case "${_why}" in
     *": "*) _why="${_why#*: }" ;;
