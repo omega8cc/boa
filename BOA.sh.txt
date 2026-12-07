@@ -995,7 +995,8 @@ _extract_archive() {
 # ($2): the local tree's copy when this box reads it ($3, the webroot), else a
 # conditional request, so an unchanged file costs a 304. The condition goes
 # only with a cached time not later than the fetch and within a day of the
-# last whole read (.asked), and a copy the mirror dates later than the fetch
+# last whole read (.asked, not later than the fetch either), and a copy the
+# mirror dates later than the fetch
 # began is kept with an old time: curl reports a 304 whenever the mirror's
 # time is not later than the one sent, so a time in the future would keep
 # the cached copy on every later run (_bsig_fetch says why not the fetch's
@@ -1009,6 +1010,7 @@ _boa_sign_get() {
     _t0="${_c}.t0.$$"
     touch "${_t0}" 2> /dev/null
     if [[ -s "${_c}" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+      && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
       && [[ -n "$(find "${_c}.asked" -mmin -1440 2> /dev/null)" ]]; then
       curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R -z "${_c}" \
         -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"

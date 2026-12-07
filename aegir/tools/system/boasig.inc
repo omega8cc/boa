@@ -234,7 +234,9 @@ _bsig_accept() {
 # when given and present, else from a mirror (https://<name>). An unchanged
 # manifest costs a 304; a cache-busting query keeps an edge from answering
 # with an old copy. The 304 is asked for only by a cached time not later than
-# the fetch and within a day of the last whole read (.asked): curl reports a
+# the fetch and within a day of the last whole read (.asked, itself not later
+# than the fetch, or a clock set back would hold the daily read off until it
+# came round again): curl reports a
 # 304 whenever the mirror's time is not later than the one sent, so a copy
 # kept with a time in the future would be kept on every later run, however
 # new the list the mirror serves by then. A copy the mirror dates later than
@@ -262,9 +264,12 @@ _bsig_fetch() {
     _t0="${_c}.t0.$$"
     touch "${_t0}" 2>/dev/null
     if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+      && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
       && [[ -n "$(find "${_c}.asked" -mmin -1440 2>/dev/null)" ]]; then
+      # a transfer cut midway leaves no part copy to be taken for a whole read
       _code="$(curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
-        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)"
+        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)" \
+        || rm -f "${_c}.new"
       if [[ "${_code}" == "304" ]]; then
         rm -f "${_c}.new" "${_t0}"
         return 0
