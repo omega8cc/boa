@@ -250,9 +250,6 @@ fi
 [ ! -d "${_pthLog}/core" ] && mkdir -p "${_pthLog}/core"
 [ ! -d "${_pthLog}/le" ] && mkdir -p "${_pthLog}/le"
 #
-_eldirF="0001-Print-site_footer-if-defined.patch"
-_eldirP="/var/xdrago/conf/${_eldirF}"
-#
 _tenCorePatchFname="drupal-ten-aegir-core-01.patch"
 _tenCorePatchPath="/data/conf/patches/${_tenCorePatchFname}"
 #
@@ -5491,16 +5488,6 @@ _fix_wkhtml() {
   fi
 }
 
-_fix_eldir() {
-  if [ -e "/var/xdrago" ] \
-    && [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ] \
-    && [ ! -e "${_eldirP}" ]; then
-    mkdir -p /var/xdrago/conf
-    curl ${_crlGet} "${_urlHmr}/patches/${_eldirF}" -o ${_eldirP}
-    _boa_sign_url "${_urlHmr}/patches/${_eldirF}" "${_eldirP}"
-  fi
-}
-
 # /data/conf (the current, pinned directory) kept as the Octopus upgrade
 # leaves it. A folder an account owns, or any account may write, is taken
 # back to root:root 0711: the writers there rename fresh files into place, and
@@ -8721,7 +8708,6 @@ if [ "$(id -u)" -eq 0 ]; then
     _fix_adminer_version
     _fix_wkhtml
     _fix_wkhtml_perms
-    _fix_eldir
     _data_conf_keep
     _if_drupal_patches_update
     _fix_drupal_core_ten
