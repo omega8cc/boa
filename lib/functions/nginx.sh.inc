@@ -98,13 +98,8 @@ _force_advanced_nginx_config() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _force_advanced_nginx_config"
   fi
-  if [ ! -e "/etc/ssl/private/nginx-wild-ssl.dhp" ]; then
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "INFO: Generating DH parameters, 2048 bit..."
-    fi
-    _mrun "openssl dhparam -out /etc/ssl/private/nginx-wild-ssl.dhp 2048"
-    wait
-  fi
+  ### No DH parameters: no DHE suite is left in the TLS 1.2 list, and the
+  ### nightly retires the files once no config names them.
   cp -af ${_locCnf}/nginx/nginx_compact_include.conf ${_mtrInc}/nginx_compact_include.conf
   _validate_local_ip &> /dev/null
   _sub_force_advanced_nginx_config
@@ -1203,20 +1198,89 @@ _nginx_wild_ssl_keepalive_ok() {
   [ "$(printf '%s\n%s\n' "1.29.7" "${_v}" | sort -V | head -n 1)" = "1.29.7" ]
 }
 
+#
+# A self-signed ECDSA P-384 certificate for this host: 825 days, the longest
+# Apple's clients take for any TLS server certificate, trusted by hand or not,
+# with the names in subjectAltName and serverAuth, which they also require.
+# Key and certificate are made beside the targets and moved in only when both
+# read back, so a failed run leaves the old pair as it was. One file for both
+# (Pure-FTPd's bundle) gets the key first.
+# Usage: _selfsigned_cert_make <key> <crt> <subject> <subjectAltName>
+_selfsigned_cert_make() {
+  local _key="$1" _crt="$2" _subj="$3" _san="$4"
+  local _dir _tmp _rc=1
+  _dir=$(dirname "${_crt}")
+  [ -d "${_dir}" ] || return 1
+  _tmp=$(mktemp -d "${_dir}/.boa-selfsigned.XXXXXX" 2> /dev/null) || return 1
+  {
+    echo "[req]"
+    echo "distinguished_name = dn"
+    echo "x509_extensions = v3"
+    echo "[dn]"
+    echo "[v3]"
+    echo "basicConstraints = critical,CA:FALSE"
+    echo "extendedKeyUsage = serverAuth"
+    echo "subjectAltName = ${_san}"
+    echo "subjectKeyIdentifier = hash"
+  } > "${_tmp}/req.cnf"
+  if ( umask 077
+    openssl req -x509 -nodes -sha384 -days 825 -batch \
+      -config "${_tmp}/req.cnf" \
+      -newkey ec -pkeyopt ec_paramgen_curve:P-384 \
+      -subj "${_subj}" \
+      -keyout "${_tmp}/key.pem" -out "${_tmp}/crt.pem" ) > /dev/null 2>&1 \
+    && openssl pkey -in "${_tmp}/key.pem" -noout > /dev/null 2>&1 \
+    && openssl x509 -in "${_tmp}/crt.pem" -noout > /dev/null 2>&1; then
+    if [ "${_key}" = "${_crt}" ]; then
+      ( umask 077
+        cat "${_tmp}/key.pem" "${_tmp}/crt.pem" > "${_tmp}/both.pem" ) \
+        && mv -f "${_tmp}/both.pem" "${_crt}" && _rc=0
+    else
+      mv -f "${_tmp}/key.pem" "${_key}" \
+        && mv -f "${_tmp}/crt.pem" "${_crt}" && _rc=0
+    fi
+  fi
+  rm -rf "${_tmp}"
+  return "${_rc}"
+}
+
+#
+# The certificate nginx serves where no site name matches: made when it or
+# its key is missing or unreadable, or when it ends within 30 days. One with
+# longer to run is kept, whatever its type. The install subject stays:
+# renameaegirhost knows the certificate by it.
+# Returns 0 when it made one, 1 when it kept the one in place, 2 on failure.
+_nginx_wild_ssl_cert() {
+  local _crt="/etc/ssl/private/nginx-wild-ssl.crt"
+  local _key="/etc/ssl/private/nginx-wild-ssl.key"
+  if [ -s "${_crt}" ] && [ -s "${_key}" ] \
+    && openssl pkey -in "${_key}" -noout > /dev/null 2>&1 \
+    && openssl x509 -in "${_crt}" -noout -checkend 2592000 > /dev/null 2>&1; then
+    return 1
+  fi
+  [ -n "${_THISHOST}" ] || return 2
+  _msg "INFO: Making the default SSL certificate for *.${_THISHOST}..."
+  if _selfsigned_cert_make "${_key}" "${_crt}" \
+    "/C=US/ST=New York/O=Aegir/OU=Cloud/L=New York/CN=*.${_THISHOST}" \
+    "DNS:*.${_THISHOST},DNS:${_THISHOST}"; then
+    return 0
+  fi
+  _msg "ALRT: The default SSL certificate could not be made, the old one stays"
+  return 2
+}
+
 _nginx_wildcard_ssl_install() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _nginx_wildcard_ssl_install"
   fi
+  local _wildCertRc
+  _nginx_wild_ssl_cert
+  _wildCertRc=$?
   _WILD_SSL_VHOST="${_mtrNgx}/pre.d/nginx_wild_ssl.conf"
   if [ ! -e "${_WILD_SSL_VHOST}" ]; then
     _msg "INFO: Installing default SSL Wildcard Nginx Proxy..."
     _validate_public_ip &> /dev/null
     _validate_xtras_ip &> /dev/null
-    openssl req -x509 -nodes -sha256 -days 7300 \
-      -subj "/C=US/ST=New York/O=Aegir/OU=Cloud/L=New York/CN=*.${_THISHOST}" \
-      -newkey rsa:2048 \
-      -keyout /etc/ssl/private/nginx-wild-ssl.key \
-      -out /etc/ssl/private/nginx-wild-ssl.crt -batch 2> /dev/null
     ### The upstream must stay pinned to 127.0.0.1 — `localhost` resolves to
     ### [::1] too on dual-stack /etc/hosts while nginx listens v4-only, adding
     ### a permanently-refusing peer; one backend hiccup then marks 127.0.0.1
@@ -1379,6 +1443,10 @@ _nginx_wildcard_ssl_install() {
         fi
       fi
       [ -n "${_wildPrev}" ] && rm -f "${_wildPrev}"
+    fi
+    ### A certificate made again in place reaches nginx only on a reload.
+    if [ "${_wildCertRc}" = "0" ] && nginx -t > /dev/null 2>&1; then
+      _mrun "service nginx reload"
     fi
   fi
 }

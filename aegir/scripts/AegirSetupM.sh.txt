@@ -55,6 +55,9 @@ export _tRee=dev
 ###
 _stateDir="/opt/tmp/state/aegir"
 mkdir -p "${_stateDir}" 2> /dev/null
+# Each download this install checks and how it fared, for root to read
+# after it (_boa_sign_dl, _boa_sign_hand_back)
+export _BSIG_ACCT_REPORT="${_stateDir}/boasign.report"
 
 ###
 ### Panic on missing include

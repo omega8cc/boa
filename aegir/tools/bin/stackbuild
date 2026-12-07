@@ -92,8 +92,12 @@
 # ---------------------------------------------------------------------------
 
 # Where the mirror serves https://<mirror>/dev/ from. Empty = auto-detect from
-# the existing prebuilt packages (mydumper precedent) under /var/www.
+# the existing prebuilt packages (mydumper precedent) under _PUB_ROOT.
 _PUB_DIR=""
+
+# The mirror's webroot, the only tree the auto-detect searches: copies kept
+# beside it (/var/www/static-history) hold older packages of the same name.
+_PUB_ROOT="/var/www/static"
 
 # Peer ACTIVE builder mirror to cross-sync fresh packages to (rsync-over-ssh
 # target, e.g. "root@excalibur-mirror:/var/www/...dev/"). Set it in
@@ -216,9 +220,13 @@ _require_tools() {
 _detect_pub_dir() {
   if [[ -z "${_PUB_DIR}" ]]; then
     # Evidence-driven: the dir serving the existing prebuilt .deb.gz packages
-    # (mydumper precedent) IS the https://<mirror>/dev/ docroot.
-    _PUB_DIR="$(find /var/www -maxdepth 6 -name 'mydumper_*_amd64.deb.gz' 2>/dev/null \
-      | head -n 1 | xargs -r dirname)"
+    # (mydumper precedent) IS the https://<mirror>/dev/ docroot. The webroot
+    # alone is searched (-H: it can be a link), the shallowest hit first, then
+    # by name, so neither the order the disk lists folders in nor a stale copy
+    # deeper in the tree picks the publish dir.
+    _PUB_DIR="$(find -H "${_PUB_ROOT}" -maxdepth 5 -name 'mydumper_*_amd64.deb.gz' \
+      -printf '%d\t%h\n' 2>/dev/null | LC_ALL=C sort -t $'\t' -k1,1n -k2,2 \
+      | head -n 1 | cut -f2)"
   fi
   [[ -n "${_PUB_DIR}" && -d "${_PUB_DIR}" ]] \
     || _die "cannot resolve the /dev/ publish dir; set _PUB_DIR in the configuration block"

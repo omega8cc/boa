@@ -16,6 +16,10 @@
 ###                               a new password for one account or all; the
 ###                               old one works until the pools have reloaded
 ###   valkeyacct status           what is armed and who has which database
+###   valkeyacct share [--apply] [--quiet]
+###                               how much of Valkey's memory each account's
+###                               database holds, and what the cap below
+###                               would empty; with --apply it empties it now
 ###
 ### Armed when /root/.barracuda.cnf sets _VALKEY_ACCT_LOGINS=YES, on a server
 ### whose own Valkey 9.1 or newer serves its sites (not a remote one; a
@@ -54,6 +58,21 @@
 ### group is its own (no other user in it) gets the command-line login; its
 ### pools get theirs either way.
 ###
+### Valkey has one memory limit for the whole server, so one account's large
+### cache evicts the others' keys, and its keys with no expiry are never
+### evicted at all (maxmemory-policy volatile-lfu keeps the cache-tag
+### checksums that have none). Every five minutes the sync writes
+### /var/log/boa/valkey-share.txt, root's only: each account's keys, keys
+### with no expiry and bytes. With _VALKEY_ACCT_CAP=YES on an armed server
+### at least 90% full, the account over _VALKEY_ACCT_SHARE percent of
+### maxmemory (50 when unset or not 10 to 100) whose emptying frees the most
+### (its bytes less the lock and invalidation keys it keeps, as BOA's own
+### recovery of a site's cache keeps them) has its database emptied, said in
+### the log; one account a run, and none whose emptying would free less than
+### a quarter of its share, which the report names. Not armed,
+### every site shares one database, so the report gives the server's totals
+### only.
+###
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 export SHELL=/bin/bash
 # the test switches never reach a run that sudo started
@@ -61,6 +80,7 @@ export SHELL=/bin/bash
 [ "${VKA_TEST}" = "1" ] && [ -n "${VKA_PATH}" ] && export PATH="${VKA_PATH}:${PATH}"
 
 _VKA_QUIET=NO
+_VKA_APPLY=NO
 _msg() { [ "${_VKA_QUIET}" = "YES" ] || echo "valkeyacct: $*"; }
 _info() { [ "${_VKA_QUIET}" = "YES" ] || echo "valkeyacct: INFO: $*"; }
 _alrt() {
@@ -92,6 +112,19 @@ _VKA_OWNER_VK="valkey:valkey"
 _VKA_LOGF="/var/log/boa/valkeyacct.log"
 _VKA_KEEPPASS="/root/.valkey.no.new.password.cnf"
 _VKA_GRACE=3
+_VKA_SHAREF="/var/log/boa/valkey-share.txt"
+_VKA_SHARE_EVERY=300
+# a full Valkey evicts; below this percent of maxmemory nobody loses keys yet
+_VKA_SHARE_FULL=90
+# seconds, from the lock: for all the counts of one run, then for one more
+# batch each, and for the whole run with its emptying, which starts only with
+# two calls' time (_VKA_SHARE_TO each) left. With a count started at the last
+# moment and the fullness read after it, a run gives the lock back within
+# about 90, under the 120 another valkeyacct waits for it.
+_VKA_SHARE_SCAN=40
+_VKA_SHARE_GRACE=10
+_VKA_SHARE_ALL=80
+_VKA_SHARE_TO=10
 _VKA_RUID=0
 _VKA_ROWN="root:root"
 _VKA_TOWN=""
@@ -114,6 +147,12 @@ if [ "${VKA_TEST}" = "1" ]; then
   _VKA_LOGF="${VKA_LOG-}"
   _VKA_KEEPPASS="${VKA_KEEPPASS-}"
   _VKA_GRACE=0
+  # no report unless the test names one; due at every sync it does
+  _VKA_SHAREF="${VKA_SHARE-}"
+  _VKA_SHARE_EVERY=0
+  _VKA_SHARE_SCAN="${VKA_SHARE_SCAN:-${_VKA_SHARE_SCAN}}"
+  _VKA_SHARE_GRACE="${VKA_SHARE_GRACE:-${_VKA_SHARE_GRACE}}"
+  _VKA_SHARE_ALL="${VKA_SHARE_ALL:-${_VKA_SHARE_ALL}}"
   # a sandbox run by an ordinary user: its own uid and group stand for root's
   _VKA_RUID="${VKA_RUID:-${_VKA_RUID}}"
   _VKA_ROWN="${VKA_ROWN:-${_VKA_ROWN}}"
@@ -160,11 +199,14 @@ _vka_switch_on() {
 # valkey-cli as the shared (default) user, over the socket when it is there.
 _vka_cli() {
   local _p
+  local -a _to=()
   _p="$(head -n 1 "${_VKA_PASSF}" 2> /dev/null | tr -d '\r\n')"
+  # a call given _VKA_CLI_TO seconds at most
+  [ -n "${_VKA_CLI_TO:-}" ] && _to=(timeout "${_VKA_CLI_TO}")
   if [ -S "${_VKA_SOCK}" ]; then
-    REDISCLI_AUTH="${_p}" valkey-cli --no-auth-warning -s "${_VKA_SOCK}" "$@"
+    REDISCLI_AUTH="${_p}" "${_to[@]}" valkey-cli --no-auth-warning -s "${_VKA_SOCK}" "$@"
   else
-    REDISCLI_AUTH="${_p}" valkey-cli --no-auth-warning -h 127.0.0.1 -p 6379 "$@"
+    REDISCLI_AUTH="${_p}" "${_to[@]}" valkey-cli --no-auth-warning -h 127.0.0.1 -p 6379 "$@"
   fi
 }
 
@@ -1063,6 +1105,341 @@ _vka_rotate() {
   done
 }
 
+_vka_cap_on() {
+  [ "$(_vka_cnf _VALKEY_ACCT_CAP)" = "YES" ]
+}
+
+# Each account's share of maxmemory in percent: 50 when unset or not a whole
+# number from 10 to 100.
+_vka_share_pct() {
+  local _p
+  _p="$(_vka_cnf _VALKEY_ACCT_SHARE)"
+  if [[ "${_p}" =~ ^[0-9]{1,3}$ ]] && [ "$(( 10#${_p} ))" -ge 10 ] \
+    && [ "$(( 10#${_p} ))" -le 100 ]; then
+    echo "$(( 10#${_p} ))"
+  else
+    echo 50
+  fi
+}
+
+# The share counts and the cap's removal run as Lua, one SCAN batch a call, so
+# Valkey is held for one batch at a time and no key name is ever read from
+# text. KEEP: the keys a window recovery keeps (global-if-valkey.inc,
+# _valkey_window_keep_key): lock and flood keys and the invalidation state,
+# with whose loss an entry written meanwhile would count as valid, and the
+# recovery's own lease. SIZE: the batch's bytes (MEMORY USAGE), keys, and the
+# bytes of the keys KEEP keeps. CLEAR: the batch's other keys removed.
+_VKA_LUA_KEEP="local function keep(k) if string.sub(k,1,19)=='boa_window_recover_' then return true end local c=string.find(k,':',1,true) if not c then return false end local s=string.sub(k,c+1) return (string.find(s,'^lock:') or string.find(s,'^flood:') or string.find(s,'^cachetags:') or string.find(s,'^[^:]*:_last_flush$') or string.find(s,'^[^:]*:_redis_last_delete_all$')) ~= nil end "
+_VKA_LUA_SIZE="${_VKA_LUA_KEEP}local r=redis.call('SCAN',ARGV[1],'COUNT',ARGV[2]) local b=0 local p=0 for _,k in ipairs(r[2]) do local m=redis.call('MEMORY','USAGE',k) or 0 b=b+m if keep(k) then p=p+m end end return {r[1],b,#r[2],p}"
+_VKA_LUA_CLEAR="${_VKA_LUA_KEEP}local r=redis.call('SCAN',ARGV[1],'COUNT',ARGV[2]) local n=0 for _,k in ipairs(r[2]) do if not keep(k) then redis.call('UNLINK',k) n=n+1 end end return {r[1],n}"
+_VKA_SHARE_BATCH=1000
+
+# Whether database $1 is one Valkey has: valkey-cli -n past the last one
+# says so on stderr and goes on in database 0, the leases'. Status 1: it has
+# none; 2: no answer; 4: no answer in _VKA_SHARE_TO seconds.
+_vka_db_ok() {
+  local _l1="" _l2="" _t="${SECONDS}"
+  { read -r _l1; read -r _l2; } < <(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli CONFIG GET databases 2> /dev/null | tr -d '\r')
+  if [ "${_l1}" != "databases" ] || [[ ! "${_l2}" =~ ^[0-9]{1,6}$ ]]; then
+    [ $(( SECONDS - _t )) -ge $(( _VKA_SHARE_TO - 1 )) ] && return 4
+    return 2
+  fi
+  [[ "${1}" =~ ^[0-9]{1,6}$ ]] && [ "${1}" -lt "${_l2}" ]
+}
+
+# The bytes database $1 holds, the keys counted and the bytes of those the
+# cap keeps, as "<bytes> <keys> <kept>": one batch, then more while $2
+# seconds last (each call _VKA_SHARE_TO seconds at most). Status 1: the time
+# ran out first (the counts so far); 2: Valkey did not answer a batch
+# (nothing); 3: no such database; 4: a call got no answer in its time.
+_vka_db_size() {
+  local _cur=0 _b=0 _n=0 _p=0 _l1 _l2 _l3 _l4 _t0="${SECONDS}" _tb _r
+  _vka_db_ok "${1}"
+  _r=$?
+  [ "${_r}" = "1" ] && return 3
+  [ "${_r}" = "0" ] || return "${_r}"
+  while :; do
+    _l1=""
+    _l2=""
+    _l3=""
+    _l4=""
+    _tb="${SECONDS}"
+    { read -r _l1; read -r _l2; read -r _l3; read -r _l4; } < <(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli -n "${1}" \
+      EVAL "${_VKA_LUA_SIZE}" 0 "${_cur}" "${_VKA_SHARE_BATCH}" 2> /dev/null | tr -d '\r')
+    if [[ ! "${_l1}" =~ ^[0-9]{1,20}$ || ! "${_l2}" =~ ^[0-9]{1,15}$ || ! "${_l3}" =~ ^[0-9]{1,7}$ \
+      || ! "${_l4}" =~ ^[0-9]{1,15}$ ]]; then
+      [ $(( SECONDS - _tb )) -ge $(( _VKA_SHARE_TO - 1 )) ] && return 4
+      return 2
+    fi
+    _b=$(( _b + 10#${_l2} ))
+    _n=$(( _n + 10#${_l3} ))
+    _p=$(( _p + 10#${_l4} ))
+    _cur="${_l1}"
+    if [ "${_cur}" = "0" ]; then
+      echo "${_b} ${_n} ${_p}"
+      return 0
+    fi
+    if [ $(( SECONDS - _t0 )) -ge "${2}" ]; then
+      echo "${_b} ${_n} ${_p}"
+      return 1
+    fi
+  done
+}
+
+# Remove database $1's keys but those KEEP keeps, in $2 seconds after the
+# database check and one batch (each _VKA_SHARE_TO at most); echoes the keys
+# removed. Status 1: the time ran out first; 2: Valkey stopped answering (the
+# next run goes on).
+_vka_db_clear() {
+  local _cur=0 _n=0 _l1 _l2 _t0
+  _vka_db_ok "${1}" || { echo 0; return 2; }
+  _t0="${SECONDS}"
+  while :; do
+    _l1=""
+    _l2=""
+    { read -r _l1; read -r _l2; } < <(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli -n "${1}" \
+      EVAL "${_VKA_LUA_CLEAR}" 0 "${_cur}" "${_VKA_SHARE_BATCH}" 2> /dev/null | tr -d '\r')
+    if [[ ! "${_l1}" =~ ^[0-9]{1,20}$ || ! "${_l2}" =~ ^[0-9]{1,7}$ ]]; then
+      echo "${_n}"
+      return 2
+    fi
+    _n=$(( _n + 10#${_l2} ))
+    _cur="${_l1}"
+    if [ "${_cur}" = "0" ]; then
+      echo "${_n}"
+      return 0
+    fi
+    if [ $(( SECONDS - _t0 )) -ge "${2}" ]; then
+      echo "${_n}"
+      return 1
+    fi
+  done
+}
+
+# Valkey's used memory in percent of maxmemory, or nothing.
+_vka_used_pct() {
+  local _l1="" _l2="" _u
+  { read -r _l1; read -r _l2; } < <(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli CONFIG GET maxmemory 2> /dev/null | tr -d '\r')
+  [ "${_l1}" = "maxmemory" ] && [[ "${_l2}" =~ ^[0-9]{1,15}$ ]] && [ "${_l2}" -gt 0 ] || return 0
+  _u="$(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli INFO memory 2> /dev/null | tr -d '\r' | sed -n 's/^used_memory:\([0-9]\{1,15\}\)$/\1/p')"
+  [ -n "${_u}" ] && echo $(( _u * 100 / _l2 ))
+}
+
+# Whether a barracuda or octopus pass runs.
+_vka_pass_runs() {
+  local _r
+  for _r in ${_VKA_RUNS}; do
+    [ -e "${_r}" ] && return 0
+  done
+  return 1
+}
+
+# The report put in place whole, root's only: it names every account.
+_vka_share_write() {
+  local _t
+  [ -n "${_VKA_SHAREF}" ] && [ -d "${_VKA_SHAREF%/*}" ] || return 0
+  _t="$(mktemp "${_VKA_SHAREF%/*}/.vkshare.XXXXXX")" || return 0
+  if printf '%s' "${1}" > "${_t}" && chmod 600 "${_t}" && mv -f -T "${_t}" "${_VKA_SHAREF}"; then
+    return 0
+  fi
+  rm -f -- "${_t}"
+  return 0
+}
+
+# Whether the sync writes the report now: none yet, or one older than
+# _VKA_SHARE_EVERY seconds.
+_vka_share_due() {
+  local _m
+  [ -n "${_VKA_SHAREF}" ] && [ -d "${_VKA_SHAREF%/*}" ] || return 1
+  [ -e "${_VKA_SHAREF}" ] || return 0
+  _m="$(stat -c '%Y' "${_VKA_SHAREF}" 2> /dev/null)"
+  [[ "${_m}" =~ ^[0-9]+$ ]] || return 0
+  [ "$(( $(date +%s) - _m ))" -ge "${_VKA_SHARE_EVERY}" ]
+}
+
+# How much of Valkey's memory each account's database holds, printed. With
+# the cap on, on an armed server at least _VKA_SHARE_FULL percent full (where
+# Valkey evicts), the account over its share whose emptying frees the most has
+# its database emptied but the keys KEEP keeps, and only that one; the next
+# run judges again. One whose emptying would free less than a quarter of its
+# share is named, not emptied. Below the line, a large cache takes nothing
+# from anyone yet. Only the sync and share --apply ($1 apply) empty and write
+# the report (whose age times the sync's next run); share alone says what
+# they would do. The counts share _VKA_SHARE_SCAN seconds evenly, each at
+# least one batch; one that runs out of time is judged on an estimate from
+# the keys it counted, so the largest cache cannot escape the cap by being
+# slow to count. Past that, _VKA_SHARE_GRACE more seconds of one batch each;
+# the emptying gets what is left of _VKA_SHARE_ALL; a count Valkey takes too
+# long to answer ends the counting and the emptying for this run. The master
+# counts as an account (aegir).
+_vka_share() {
+  local _apply="${1:-}" _l1="" _l2="" _l _max _used _share _cap=off _full=NO _pct=0 _lim=0
+  local _a _db _keys _noexp _sz _rc _bytes _n _kept _rem _note _rep _big="" _bigdb="" _bigb=0 _bigr=0
+  local _rm _now _slice _nk=0 _t0="${_VKA_T0:-${SECONDS}}" _tl _stall=NO _ks=NO
+  local -a _order=()
+  local -A _k=()
+  local -A _e=()
+  local -A _row=()
+  command -v valkey-cli > /dev/null 2>&1 || { _msg "no valkey-cli: no report"; return 0; }
+  { read -r _l1; read -r _l2; } < <(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli CONFIG GET maxmemory 2> /dev/null | tr -d '\r')
+  if [ "${_l1}" != "maxmemory" ] || [[ ! "${_l2}" =~ ^[0-9]{1,15}$ ]]; then
+    _msg "Valkey does not answer: no report"
+    return 0
+  fi
+  _max="${_l2}"
+  _used="$(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli INFO memory 2> /dev/null | tr -d '\r' | sed -n 's/^used_memory:\([0-9]\{1,15\}\)$/\1/p')"
+  [ -n "${_used}" ] || { _msg "Valkey does not answer: no report"; return 0; }
+  while IFS= read -r _l; do
+    _l="${_l%$'\r'}"
+    [ "${_l}" = "# Keyspace" ] && _ks=YES
+    if [[ "${_l}" =~ ^db([0-9]{1,5}):keys=([0-9]{1,15}),expires=([0-9]{1,15}) ]]; then
+      _k["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+      _e["${BASH_REMATCH[1]}"]="${BASH_REMATCH[3]}"
+    fi
+  done < <(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli INFO keyspace 2> /dev/null)
+  # Valkey prints the header even with no keys at all
+  [ "${_ks}" = "YES" ] || { _msg "Valkey does not answer: no report"; return 0; }
+  _share="$(_vka_share_pct)"
+  _vka_cap_on && _cap=on
+  _rep="# $(date '+%F %T') valkeyacct share"$'\n'
+  if [ "${_max}" -gt 0 ]; then
+    _pct=$(( _used * 100 / _max ))
+    _lim=$(( _max * _share / 100 ))
+    [ "${_pct}" -ge "${_VKA_SHARE_FULL}" ] && _full=YES
+    _rep+="maxmemory ${_max} used ${_used} (${_pct}%), share ${_share}% (${_lim} bytes), cap ${_cap}"$'\n'
+  else
+    _rep+="maxmemory none, used ${_used}: no share to judge, cap ${_cap}"$'\n'
+  fi
+  if [ ! -e "${_VKA_ARMED}" ]; then
+    _keys="${_k[8]:-0}"
+    _rep+="not armed: every site shares database 8, keys ${_keys} no-expiry $(( _keys - ${_e[8]:-0} ))"$'\n'
+    [ "${_apply}" = "apply" ] && _vka_share_write "${_rep}"
+    [ "${_VKA_QUIET}" = "YES" ] || printf '%s' "${_rep}"
+    return 0
+  fi
+  if [ "${_cap}" = "on" ] && [ "${_VKA_SKIP_POOLS}" = "YES" ]; then
+    _rep+="a barracuda or octopus pass runs: nothing emptied until after it"$'\n'
+  fi
+  _vka_state_load
+  for _a in "${!_VKA_DB[@]}"; do
+    [ "${_k[${_VKA_DB[${_a}]}]:-0}" -gt 0 ] && _nk=$(( _nk + 1 ))
+  done
+  # one budget for the whole run, so the lock is never held for long; the
+  # most keys first, so a large cache is never the one left out of time
+  _slice=$(( _VKA_SHARE_SCAN / (_nk > 0 ? _nk : 1) ))
+  mapfile -t _order < <(for _a in "${!_VKA_DB[@]}"; do
+    echo "${_k[${_VKA_DB[${_a}]}]:-0} ${_a}"
+  done | sort -k1,1nr -k2,2 | cut -d' ' -f2)
+  for _a in "${_order[@]}"; do
+    _db="${_VKA_DB[${_a}]}"
+    _keys="${_k[${_db}]:-0}"
+    _noexp=$(( _keys - ${_e[${_db}]:-0} ))
+    _row["${_a}"]="${_a} database ${_db} keys ${_keys} no-expiry ${_noexp}"
+    _bytes=0
+    _kept=0
+    _note=""
+    if [ "${_keys}" -gt 0 ]; then
+      if [ "${_stall}" = "YES" ]; then
+        _row["${_a}"]+=" bytes unknown: not counted, Valkey too slow this run"
+        continue
+      fi
+      _tl=$(( _t0 + _VKA_SHARE_SCAN - SECONDS ))
+      if [ "${_tl}" -lt 0 ] && [ $(( _tl + _VKA_SHARE_GRACE )) -le 0 ]; then
+        _row["${_a}"]+=" bytes unknown: not counted, out of time this run"
+        continue
+      fi
+      [ "${_tl}" -gt "${_slice}" ] && _tl="${_slice}"
+      [ "${_tl}" -lt 0 ] && _tl=0
+      _sz="$(_vka_db_size "${_db}" "${_tl}")"
+      _rc=$?
+      if [ "${_rc}" = "4" ]; then
+        # a call that took its whole time: Valkey is too busy to ask more
+        _stall=YES
+        _row["${_a}"]+=" bytes unknown: Valkey too slow to answer the count"
+        continue
+      fi
+      if [ "${_rc}" = "3" ]; then
+        _row["${_a}"]+=" bytes unknown: Valkey has no database ${_db}"
+        continue
+      fi
+      if [ "${_rc}" = "2" ] || [ -z "${_sz}" ]; then
+        _row["${_a}"]+=" bytes unknown: Valkey did not answer the count"
+        continue
+      fi
+      read -r _bytes _n _kept <<< "${_sz}"
+      if [ "${_rc}" = "1" ]; then
+        if [ "${_n}" -eq 0 ]; then
+          _row["${_a}"]+=" bytes unknown: the count ran out of time"
+          continue
+        fi
+        if [ "${_keys}" -gt "${_n}" ]; then
+          _bytes=$(( _bytes / _n * _keys ))
+          _kept=$(( _kept / _n * _keys ))
+        fi
+        _note=" estimated from ${_n} of ${_keys} keys"
+      fi
+    fi
+    _row["${_a}"]+=" bytes ${_bytes}"
+    [ "${_max}" -gt 0 ] || { _row["${_a}"]+=" kept ${_kept}${_note}"; continue; }
+    _row["${_a}"]+=" ($(( _bytes * 100 / _max ))%) kept ${_kept}${_note}"
+    if [ "${_bytes}" -gt "${_lim}" ]; then
+      _row["${_a}"]+=" over its share"
+      _rem=$(( _bytes - _kept ))
+      if [ $(( _rem * 4 )) -lt "${_lim}" ]; then
+        # its lock and invalidation keys fill its share: emptying frees little
+        _row["${_a}"]+=", mostly in keys the cap keeps"
+      elif [ "${_db}" -ge "${_VKA_FIRST_DB}" ] && [ "${_rem}" -gt "${_bigr}" ]; then
+        # never the shared database or the leases', whatever the state says
+        _big="${_a}"
+        _bigdb="${_db}"
+        _bigb="${_bytes}"
+        _bigr="${_rem}"
+      fi
+    fi
+  done
+  if [ -n "${_big}" ] && [ "${_cap}" = "on" ] && [ "${_full}" = "YES" ] \
+    && [ "${_VKA_SKIP_POOLS}" != "YES" ]; then
+    if [ "${_apply}" != "apply" ]; then
+      _row["${_big}"]+=": the sync would empty it"
+    elif _vka_pass_runs; then
+      _row["${_big}"]+=": not emptied, a barracuda or octopus pass started"
+    else
+      # the counts took a while: still full?
+      _now="$(_vka_used_pct)"
+      # the database check and a first batch must fit in what is left
+      _tl=$(( _t0 + _VKA_SHARE_ALL - SECONDS - 2 * _VKA_SHARE_TO ))
+      if [ "${_stall}" = "YES" ]; then
+        _row["${_big}"]+=": not emptied, Valkey too slow this run"
+      elif [ -z "${_now}" ] || [ "${_now}" -lt "${_VKA_SHARE_FULL}" ]; then
+        _row["${_big}"]+=": not emptied, Valkey ${_now:-unknown}% full now"
+      elif [ "${_tl}" -le 0 ]; then
+        _row["${_big}"]+=": not emptied, no time left this run"
+      else
+        _rm="$(_vka_db_clear "${_bigdb}" "${_tl}")"
+        _rc=$?
+        if [ "${_rc}" = "0" ]; then
+          _row["${_big}"]+=": emptied, ${_rm} keys removed, its lock and invalidation keys kept"
+          _alrt "account ${_big}: its cache held ${_bigb} bytes, over its share of ${_lim} with Valkey ${_now}% full: database ${_bigdb} emptied (${_rm} keys)"
+        elif [ "${_rm}" = "0" ] && [ "${_rc}" = "1" ]; then
+          _row["${_big}"]+=": not emptied, no time left this run"
+        elif [ "${_rm}" = "0" ]; then
+          _row["${_big}"]+=": not emptied, Valkey did not answer the removal"
+          _alrt "account ${_big}: database ${_bigdb} over its share was not emptied: Valkey did not answer"
+        else
+          _row["${_big}"]+=": emptying stopped after ${_rm} keys"
+          _alrt "account ${_big}: database ${_bigdb} over its share was emptied only in part (${_rm} keys)"
+        fi
+      fi
+    fi
+  fi
+  for _a in $(printf '%s\n' "${!_row[@]}" | sort); do
+    _rep+="${_row[${_a}]}"$'\n'
+  done
+  [ "${_apply}" = "apply" ] && _vka_share_write "${_rep}"
+  [ "${_VKA_QUIET}" = "YES" ] || printf '%s' "${_rep}"
+  return 0
+}
+
 _vka_status() {
   local _a _why _live _more
   if _vka_switch_on; then
@@ -1076,6 +1453,11 @@ _vka_status() {
     echo "state: armed"
   else
     echo "state: not armed"
+  fi
+  if _vka_cap_on; then
+    echo "cap: on, each account's share $(_vka_share_pct)% of maxmemory (the one over it whose emptying frees the most emptied when armed and Valkey ${_VKA_SHARE_FULL}% full)"
+  else
+    echo "cap: off, each account's share $(_vka_share_pct)% of maxmemory (reported only)"
   fi
   for _a in $(_vka_prov_old_accounts); do
     if [ "${_a}" = "aegir" ]; then
@@ -1099,33 +1481,49 @@ _vka_status() {
 }
 
 _vka_main() {
-  local _cmd="${1:-}" _arg="" _r
+  local _cmd="${1:-}" _arg="" _r _rc
   [ $# -gt 0 ] && shift
   while [ $# -gt 0 ]; do
     case "${1}" in
       --quiet) _VKA_QUIET=YES ;;
+      --apply) _VKA_APPLY=YES ;;
       -*) _die "unknown option ${1}" ;;
       *) _arg="${1}" ;;
     esac
     shift
   done
   case "${_cmd}" in
-    sync|rotate|status) ;;
-    *) echo "usage: valkeyacct sync [--quiet] | rotate [<account>] | status" >&2; exit 2 ;;
+    sync|rotate|status|share) ;;
+    *) echo "usage: valkeyacct sync [--quiet] | rotate [<account>] | status | share [--apply] [--quiet]" >&2; exit 2 ;;
   esac
   exec 9> "${_VKA_LOCK}"
   flock -w 120 9 || _die "another valkeyacct runs"
+  # the share run's time counts from here
+  _VKA_T0="${SECONDS}"
   # a pass rewrites pools, restarts PHP and writes the shared password: the
   # pool files and the password change wait for it; read after the lock, so a
   # pass started during the wait counts
   _VKA_SKIP_POOLS=NO
-  for _r in ${_VKA_RUNS}; do
-    [ -e "${_r}" ] && _VKA_SKIP_POOLS=YES
-  done
+  _vka_pass_runs && _VKA_SKIP_POOLS=YES
   case "${_cmd}" in
-    sync) _vka_sync ;;
+    sync)
+      _vka_sync
+      _rc=$?
+      # the report and the cap every few minutes, never during a pass
+      if [ "${_VKA_SKIP_POOLS}" != "YES" ] && _vka_share_due; then
+        _VKA_QUIET=YES _vka_share apply
+      fi
+      return "${_rc}"
+      ;;
     rotate) _vka_rotate "${_arg}" ;;
     status) _vka_status ;;
+    share)
+      if [ "${_VKA_APPLY}" = "YES" ]; then
+        _vka_share apply
+      else
+        _vka_share
+      fi
+      ;;
   esac
 }
 
