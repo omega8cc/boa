@@ -23,6 +23,21 @@
 
 @=> Security
 
+    * The self-signed certificates BOA makes, the default one nginx
+      serves where no site name matches and Pure-FTPd's, are ECDSA P-384
+      for 825 days with the host name in subjectAltName and serverAuth,
+      as Apple's clients require of every TLS server certificate. A new
+      one is made when the old one is missing or ends within 30 days, so
+      the RSA ones in place stay until then; Pure-FTPd's is made again on
+      every build, as before. A site's placeholder key before its Let's
+      Encrypt certificate is P-384 too.
+
+    * No more Diffie-Hellman parameter files: no DHE suite is left in the
+      TLS 1.2 list, and Pure-FTPd takes its parameters from OpenSSL. The
+      nightly removes every ssl_dhparam line from the configs BOA writes,
+      then each .dhp file and Pure-FTPd's dhparams file once no config
+      or template on the server names it.
+
     * Web TLS offers every hybrid post-quantum key exchange first where
       nginx is built with OpenSSL 3.5 or later: a client that lists
       X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
@@ -30,6 +45,16 @@
       refused and a client that sent a classical key share kept it. The
       main nginx config takes the list at the server's next Verify, and
       an nginx rebuilt on an older OpenSSL drops it before it starts.
+
+    * Mail between servers gets the hybrid post-quantum key exchange
+      X25519MLKEM768 where Postfix and OpenSSL allow it: on Postfix
+      3.6.17, 3.7.13, 3.8.8, 3.9.2, 3.10 or later, Barracuda empties
+      tls_eecdh_auto_curves and tls_ffdhe_auto_groups, so OpenSSL picks
+      the groups, both when the server receives and when it sends. With
+      OpenSSL 3.5 a peer that offers the hybrid gets it and a classical
+      peer still gets X25519 with no extra round trip. An older Postfix,
+      such as 3.7.11 on Daedalus, keeps its own list, since it stops on
+      an empty one; a value already set in main.cf is never changed.
 
     * An account whose sites use a remote database server can now reach
       it over TLS checked against that server's own certificate: set
@@ -42,7 +67,13 @@
       client and mydumper and myloader use the checked link from then
       on. Off by default; the link stays as it was unless the check
       passes, and the pass says why. Sites served by PHP older than 7.2
-      keep the plain link, since those PHP versions cannot open TLS 1.2.
+      keep the plain link, since those PHP versions cannot open TLS 1.2,
+      and while the link is armed each pass names them with their PHP
+      version. A site that was disabled while the link was armed or
+      disarmed gets its settings.php written again when it is enabled.
+      A new account seeded as /root/.oN.octopus.cnf with _THIS_DB_HOST
+      (and _THIS_DB_PORT, _THIS_DB_TLS) is installed on that database
+      server from its first pass, its panel's database included.
 
     * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
       CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
@@ -61,6 +92,12 @@
       fixes two cross-site scripting flaws in the Sections panel and brings
       DOMPurify 3.5.0 and jQuery 3.8.0; after the next Octopus upgrade the
       Upgrade Textpattern task brings an existing site to it on a copy.
+
+    * defaultkeys adds only the two default root keys pinned in the tool
+      itself and fetches nothing: before, it took any key of the right
+      shape that the web served in their place, so whoever could change
+      those files could get root wherever an admin ran --apply. The tool
+      reaches servers with BOA, so a key rotation is a tool update.
 
     * Catalogue distributions on a Drupal core that carries its Twig fix
       (10.6.18, 11.3.18, 11.4.8 and later) are built with Twig's current
@@ -206,7 +243,58 @@
       a wildcard. The daily report and the incident mail name each one.
       BOA now installs the list, Debian's publicsuffix package.
 
+    * Signed BOA downloads, in report mode: a server checks what it
+      downloads from the mirrors against a list of the published files
+      signed with Ed25519 and ML-DSA-65 (Ed25519 alone where OpenSSL is
+      older than 3.5): BOA.sh.txt, every tool it fetches, the BOA tree an
+      upgrade unpacks, and the prebuilt packages, sources and patches
+      under dev/. The key list is taken on the first signed list a server
+      sees and replaced only by a list one of its held keys signed; an
+      older list is refused. A file that is not the signed one is logged
+      in /var/log/boa/boasign.log and still used; _BOA_SIGN_CHECK=YES in
+      /root/.barracuda.cnf refuses it instead (BOA.sh.txt is not run, a
+      tool keeps its working copy, an upgrade stops, a prebuilt package
+      gives way to a build from sources). The publisher's key list ships
+      as aegir/conf/var/boa-sign.keys, SHA-256
+      b402008fff2448725f03ceabe92d28ea93d18cf568265488073172ea3f720da0.
+      Until the mirrors serve signed lists, a server that has taken it
+      only logs that it has none: boasign makes them away from the
+      mirror, and getboa publishes exactly the signed commit.
+
+    * Signed downloads now also cover what a platform build fetches as
+      the account's own user, which cannot read the server's check under
+      /root: before that step root hands it the artifact list it accepts
+      and the check, readable and not writable, and after it logs what
+      the step found as its own, naming the account. Also checked now:
+      the curl, Python and GoAccess sources and GoAccess's referrer spam
+      list, the clean-boa-env init script the OS upgrade tools install,
+      websh where the shell account pass replaces it, the release stamps
+      a platform build reads, the ProxySQL monitor scripts, and the newer
+      launcher barracuda replaces itself with. The New Relic and
+      NodeSource apt keys, which come from the vendors and which no list
+      of ours covers, are taken only when they hold the key whose full
+      fingerprint BOA pins, and then that key alone. Report mode, the
+      default, still only logs.
+
+    * perftest no longer downloads an ioping binary from a third-party
+      site (over plain HTTP when its HTTPS failed) and runs it: ioping
+      comes from the distribution's package alone, which Daedalus and
+      Excalibur both carry, and when apt cannot install it perftest says
+      so in one line and skips the ioping checks.
+
 @=> Improvements
+
+    * The control panel and backend packages (make_local.tar.gz,
+      backend.tar.gz) are built on the mirror master by the new pkgbuild
+      instead of by hand: the git parts from the public branch heads, the
+      panel core from the pinned Drupal 7 core, each part named in the
+      archive's .boa-parts, so boasign checks it part by part against the
+      publisher's own clones before it signs. boasign now runs the whole
+      publish from the publisher's machine: boasign backend dev, or
+      boasign make_local dev lts pro, builds, waits until the mirror
+      serves the new archive, signs and publishes it; boasign dev signs
+      and publishes the tree; restore puts the previous archive back. A
+      file the mirror has not pulled yet is waited for, not refused.
 
     * Text downloads ask for a compressed copy where the server keeps one
       and the local wget or curl can unpack it: the BOA.sh.txt fetch of
@@ -235,6 +323,21 @@
       open in it. Text in the light mode is darker, for a contrast that
       reads well on a dimmed screen.
 
+    * Valkey has one memory limit for the whole server, so one account's
+      large cache could push the other accounts' keys out. valkeyacct
+      share now says how much of Valkey's memory each account's database
+      holds (where valkeyacct is not armed, the server's totals only), and
+      every five minutes the sync writes that to
+      /var/log/boa/valkey-share.txt (root's only). With
+      _VALKEY_ACCT_CAP=YES in /root/.barracuda.cnf on an armed server,
+      once Valkey is 90% full, the account over its share
+      (_VALKEY_ACCT_SHARE, 50 percent of maxmemory by default) whose
+      emptying frees the most has its own database emptied, one account a
+      run. Its lock and invalidation keys are kept, as BOA's own recovery
+      of a site's cache keeps them, and the log says so. Off by default;
+      valkeyacct share --apply does the same by hand, and valkeyacct
+      share alone only reports.
+
 @=> Changes and Upgrades
 
     * Let's Encrypt certificates are renewed once a third of their own
@@ -246,12 +349,16 @@
       proxy counts a set as not renewed in the last quarter of its own
       lifetime at most, no longer in its last 60 days.
 
-    * New Grav platforms are built on Grav 2.2.37. A form email or saved
+    * New Grav platforms are built on Grav 2.2.40. A form email or saved
       entry whose body includes the Form plugin's default data templates
       renders again with the Twig sandbox on (2.2.36), and a signed-in user
       stays signed in on a site that keeps its accounts in a folder of its
-      own (2.2.37); after the next Octopus upgrade the Upgrade Grav task
-      brings an existing site to it.
+      own (2.2.37). With the Twig sandbox on, the default, Twig in page
+      content can no longer read a page's raw source (2.2.38, a security
+      fix), and an old link with a slash after a file, such as
+      /index.php/de/, redirects again instead of failing with an empty 500
+      under the open_basedir limit BOA's PHP runs with (2.2.40). After the
+      next Octopus upgrade the Upgrade Grav task brings an existing site to it.
 
     * The Drupal 11.5 platform, built where a platform list names DE5, is
       11.5.0-rc1, which carries the core security fixes of 18 and 25
@@ -268,6 +375,41 @@
       2 or later; the terms of the branches are unchanged.
 
 @=> Important Fixes
+
+    * A control panel or account upgrade no longer leaves the panel or
+      the account without its Drush extensions when the backend package
+      cannot be had: the package is now fetched, checked against the
+      signed list and unpacked before the working extensions are moved
+      aside, and a download that fails, or that the signed list refuses
+      where refusal is on, stops the upgrade with the extensions as they were.
+
+    * A control panel move that met a load peak no longer leaves the
+      panel's alias on the new root, where no copy of the panel is, which
+      failed every later barracuda or octopus pass at the panel's verify.
+      The move waits at its start, up to 10 minutes, for the load to drop,
+      and once started its own steps are not stopped by the load check; a
+      move that fails still saves the alias back on the old root, since
+      the save that does it is never refused for load. A panel already
+      left that way is put back on the root its web server serves by the
+      next pass, before it runs anything on the panel.
+
+    * A MyQuick backup, or a boa-dbctl dump, no longer fails when its
+      global read lock waits behind a long query past mydumper's 60
+      seconds, which stopped an Octopus upgrade at its first site backup:
+      with mydumper 1.x the dump runs once more with
+      --sync-thread-lock-mode=LOCK_ALL, which locks only the dumped
+      database's own tables. It runs again only after mydumper's own
+      "Couldn't acquire global lock" line, only once, and never with
+      0.19.3, which keeps those table locks to the end of the dump.
+
+    * The nightly and cluster database backups and the xoct and xcopy
+      site exports no longer lose a database's dump when its global read
+      lock waits behind a long query past mydumper's 60 seconds: they run
+      the dump once more under LOCK_ALL, with the same limits as MyQuick
+      and boa-dbctl. The nightly and cluster backups name such databases
+      once a run in their incident log and notice mail, and one whose
+      second run fails too keeps both runs' output in its .FAILED folder;
+      the exports print the first run's own lines.
 
     * The nightly sweep of freed user numbers no longer waits for good on
       a number an account took back for one of its own logins: the number

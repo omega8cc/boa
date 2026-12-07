@@ -3101,8 +3101,9 @@ _newrelic_key_check() {
   local _key_path="/etc/apt/keyrings/newrelic.gpg"
   local _key_url_upstream="https://download.newrelic.com/NEWRELIC_APT_2DAD550E.public"
   local _key_url_mirror="${_urlDev}/newrelic-key-${_NEWRELIC_KEY_FILE}.gpg"
+  local _key_fpr="2EA7DB7738A22D92945E8EC732FA4C172DAD550E"
   local _tmp_key_raw _tmp_key
-  local _fp_installed _fp_available
+  local _fp_installed=""
   _tmp_key_raw=$(mktemp /tmp/newrelic-key-XXXXXX.raw)
   _tmp_key=$(mktemp /tmp/newrelic-key-XXXXXX.gpg)
 
@@ -3112,6 +3113,9 @@ _newrelic_key_check() {
       _msg "INFO: New Relic upstream unreachable, trying mirror: ${_key_url_mirror}"
     fi
     curl ${_crlGet} "${_key_url_mirror}" -o "${_tmp_key_raw}"
+    if declare -F _boa_sign_dl > /dev/null; then
+      _boa_sign_dl "${_key_url_mirror}" "${_tmp_key_raw}"
+    fi
   fi
 
   if [ ! -s "${_tmp_key_raw}" ]; then
@@ -3122,37 +3126,24 @@ _newrelic_key_check() {
     return 1
   fi
 
-  if grep -q "BEGIN PGP PUBLIC KEY BLOCK" "${_tmp_key_raw}" 2>/dev/null; then
-    ${_GPG} --yes --dearmor -o "${_tmp_key}" 2>/dev/null < "${_tmp_key_raw}"
-  else
-    cp -f "${_tmp_key_raw}" "${_tmp_key}"
-  fi
-
-  if [ ! -s "${_tmp_key}" ]; then
+  # The key by its full fingerprint, alone: one fetched from the vendor is
+  # vouched for by no signed list of ours
+  if ! _apt_key_pinned "${_GPG}" "${_tmp_key_raw}" "${_tmp_key}" "${_key_fpr}"; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "INFO: Failed to process New Relic APT key"
+      _msg "INFO: Downloaded key is not the New Relic APT key ${_key_fpr}"
     fi
     rm -f "${_tmp_key_raw}" "${_tmp_key}"
     return 1
   fi
 
-  _fp_available=$(${_GPG} --with-colons --import-options show-only \
-    --import "${_tmp_key}" 2>/dev/null | awk -F: '/^fpr/{print $10}' | sort)
-
-  if ! printf "%s\n" "${_fp_available}" | grep -q "32FA4C172DAD550E"; then
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "INFO: Downloaded key does not contain required APT key 32FA4C172DAD550E"
-    fi
-    rm -f "${_tmp_key_raw}" "${_tmp_key}"
-    return 1
-  fi
-
+  # Installed as current only when it holds that key alone
   if [ -e "${_key_path}" ]; then
     _fp_installed=$(${_GPG} --with-colons --import-options show-only \
-      --import "${_key_path}" 2>/dev/null | awk -F: '/^fpr/{print $10}' | sort)
+      --import "${_key_path}" 2>/dev/null \
+      | awk -F: '$1 == "pub" { p = 1; next } p && $1 == "fpr" { print $10; p = 0 }')
   fi
 
-  if ! printf "%s\n" "${_fp_installed}" | grep -q "32FA4C172DAD550E"; then
+  if [ "${_fp_installed}" != "${_key_fpr}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: New Relic APT key missing or outdated — reinstalling"
     fi
