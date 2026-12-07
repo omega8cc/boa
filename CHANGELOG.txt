@@ -51,9 +51,9 @@
     * Signed downloads run in report mode by default: a file that is not the
       signed one is logged in /var/log/boa/boasign.log and still used.
       _BOA_SIGN_CHECK=YES in /root/.barracuda.cnf refuses it instead, once a
-      signed list of its kind has verified on the server: BOA.sh.txt is not
-      run, a tool keeps its working copy, an upgrade stops, and a prebuilt
-      package gives way to a build from sources.
+      signed list of its kind and tree has verified on the server:
+      BOA.sh.txt is not run, a tool keeps its working copy, an upgrade
+      stops, and a prebuilt package gives way to a build from sources.
 
     * A server pins the publisher's key list the first time it sees it, from
       the tree's own aegir/conf/var/boa-sign.keys (SHA-256
@@ -61,10 +61,13 @@
       replaces it only with a list one of its held keys signed; a signed
       list older than the last one it accepted is refused.
 
-    * A signed-download mismatch older than 60 minutes, a signed list gone
-      missing after one was accepted, and an upgrade tree that fails the
-      check are mailed to _MY_EMAIL, once a day for each kind (none with
-      _INCIDENT_REPORT=OFF).
+    * A signed-download mismatch older than 60 minutes and an upgrade tree
+      that differs from its signed list are mailed to _MY_EMAIL, once a day
+      for each kind (none with _INCIDENT_REPORT=OFF).
+
+    * With _BOA_SIGN_CHECK=YES a download whose signed list has gone
+      missing, after one of its kind and tree was accepted, is refused and
+      mailed like a mismatch, while report mode only logs it.
 
     * Signed downloads also cover what a platform build fetches as the
       account's own user, which cannot read the server's check under /root:
