@@ -1,4 +1,27 @@
 ###
+### In development - changes since BOA-5.88.900
+###
+
+@=> Security
+
+    * On a server set up by the checked install line, _BOA_SIGN_CHECK=YES
+      now refuses a missing signed list of every tree from the first step,
+      not only of a tree the server has accepted a list of. A mirror that
+      answered the line with another tree's installer, genuinely signed,
+      could otherwise run the install on files no signed list was checked
+      against. The setup step marks such a server in
+      /root/.boa-sign/state/seeded; an installed server, and one set up
+      without the line, keep the ratchet as before. The line on
+      docs.boa.io now also checks the list's own tree line.
+
+    * The checked install line's setup step holds the signature check to
+      the floor an upgrade holds it to: on a server that insists on the
+      tree's signed list, a check that differs from the installed one and
+      comes with a list older than the one the installed check came with
+      is refused, and the installed check stays. Before, the setup step
+      put it in.
+
+###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx

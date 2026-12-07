@@ -2360,7 +2360,8 @@ _boa_sign_dl() {
 # The unpacked boa tree $1 against the tree's signed manifest: every file
 # listed and matching, nothing else but .update.txt, which must name the
 # signed commit. 1: refused (_BOA_SIGN_CHECK=YES, once this box accepted a
-# signed list of the tree). Kept in step with the octopus.sh.cnf copy.
+# signed list of the tree, or from the first step on a box the checked
+# install line set up). Kept in step with the octopus.sh.cnf copy.
 _boa_sign_tree() {
   [ -s "/root/.boa-sign/boasig.inc" ] && [ -d "$1" ] || return 0
   # shellcheck disable=SC1091
@@ -2758,5 +2759,8 @@ _XMASS_PQ_TUNNEL=NO
 ### line (signed downloads, docs.boa.io)
 ### while that file sets no mode runs with
 ### YES from its first step, and its install
-### writes YES into that file.
+### writes YES into that file. With YES such
+### a server refuses a missing signed list of
+### every tree, not only of a tree it has
+### accepted a list of.
 ###
