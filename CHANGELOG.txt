@@ -59,6 +59,15 @@
       distro keyring is installed from the verified lists still in place,
       or from the distro sources alone for that one install.
 
+    * The server's own public address is asked over HTTPS only: the
+      fallback after api.ipify.org now asks https://ipv4.icanhazip.com,
+      not plain HTTP, in every tool that looks it up and in perftest's
+      report. An answer is used, and saved in /root/.found_correct_ipv4.cnf
+      for later passes, only when it is a dotted quad of four numbers up
+      to 255; before, whatever was left of any answer once all but digits
+      and dots were stripped was saved. A saved value that is no such
+      address is dropped and asked again.
+
     * Web TLS offers every hybrid post-quantum key exchange first where
       nginx is built with OpenSSL 3.5 or later: a client that lists
       X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
