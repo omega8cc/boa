@@ -23,6 +23,14 @@
 
 @=> Security
 
+    * Postfix sends the login set in _SMTP_RELAY_USER and _SMTP_RELAY_PASS
+      only to a relay whose certificate a CA in the system's bundle signed
+      for the relay's name (smtp_tls_security_level secure, smtp_tls_CAfile
+      the system's bundle where no CA file is set), not to any server that
+      offers TLS. Mail to a relay that fails the check waits in the queue.
+      _SMTP_RELAY_VERIFY=NO keeps the old level, encrypt, for a relay whose
+      certificate cannot pass.
+
     * An account's known hosts take the ed25519 and RSA host keys of
       Bitbucket, git.drupal.org, GitHub and GitLab, and Codebase's RSA
       key, only when each key's fingerprint is the one the service
@@ -115,11 +123,12 @@
       server from its first pass, its panel's database included.
 
     * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
-      CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
-      of 2 December 2026, among them an SMS callback through which an
-      anonymous visitor could include PHP files already on the server. A
-      site on an older CiviCRM catalogue platform gets the fixes with a
-      Migrate to the new one, which runs CiviCRM's database upgrade.
+      CiviCRM 6.21.1. It carries the fixes of 6.21.0 for the eighteen
+      CiviCRM security advisories of 2 December 2026, among them an SMS
+      callback through which an anonymous visitor could include PHP
+      files already on the server. A site on an older CiviCRM catalogue
+      platform gets the fixes with a Migrate to the new one, which runs
+      CiviCRM's database upgrade.
 
     * New OpenFed platforms are built on OpenFed 13.6.12. With it, no
       catalogue distribution carries the modules of drupal.org's contrib
