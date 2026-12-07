@@ -14,6 +14,13 @@
       every list is fetched whole at least once a day; the same goes for
       the installer's own copies of the check and its key list.
 
+    * A download that fails its signed list again days after it last failed
+      is no longer mailed at once as a lasting mismatch. A file's mark was
+      kept from its first failure until a check found it matching, and a
+      file is checked only when a build fetches it, so a short lag on a
+      later build was read as days of failure. A failure more than a day
+      after the file's last one now starts the 60-minute wait again.
+
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw

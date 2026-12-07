@@ -453,7 +453,11 @@ _bsig_miss_key() {
 
 # What a check of one file found ($4, a _bsig_check status), told: a match
 # clears the file's mark; a failure is logged and marked, and one that lasts
-# past _BSIG_LAG_MIN goes to the incident log and the operator. $5 YES when
+# past _BSIG_LAG_MIN goes to the incident log and the operator. Each failure
+# is noted apart from the mark (.seen): one that finds the last failure over
+# a day old, or none noted, starts a new mark, so a file a later build
+# fetches again during a short lag, days after it last failed, is not read
+# as failing all that time. $5 YES when
 # the file is refused; $6, if given, says where it was checked; $7, if given,
 # is the account whose platform build checked it, whose marks and notices
 # are its own, never root's. 0 use the file, 1 refuse it.
@@ -466,7 +470,7 @@ _bsig_tell() {
   [[ -n "${7:-}" ]] && _nk="account-${_md##*/}-${_nk}"
   _mk="${_md}/$(_bsig_miss_key "${_kind}" "${_tree}" "${_rel}")"
   case "${_rc}" in
-    0) rm -f "${_mk}" "${_mk}.told" 2>/dev/null; return 0 ;;
+    0) rm -f "${_mk}" "${_mk}.told" "${_mk}.seen" 2>/dev/null; return 0 ;;
     4) return 0 ;;
     1) _what="differs from the signed list"; _cls=differs ;;
     2) _what="is not in the signed list"; _cls=unlisted ;;
@@ -476,7 +480,9 @@ _bsig_tell() {
   # has none, and says so in its log only
   if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]] || [[ "${_ref}" == "YES" ]]; then
     mkdir -p "${_md}" 2>/dev/null
+    [[ -n "$(find "${_mk}.seen" -mmin -1440 2>/dev/null)" ]] || rm -f "${_mk}" "${_mk}.told" 2>/dev/null
     [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
+    touch "${_mk}.seen" 2>/dev/null
     if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]]; then
       if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
         echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes${_at}" \
