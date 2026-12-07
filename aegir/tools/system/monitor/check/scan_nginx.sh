@@ -2302,22 +2302,75 @@ fi
 # nothing to whitelist and behaviour stays byte-identical to v4-only.
 _V6_ALLOW=()
 declare -A _V6_WL_CACHE
+_WEB6_ALLOW_CACHE="/var/xdrago/monitor/log/web6.allow.parsed"
 if (( _V6_ON )) && [[ -f "${_WEB6_ALLOW}" ]]; then
-  while IFS= read -r _aline; do
-    _entry="${_aline%%#*}"
-    _entry="${_entry//[[:space:]]/}"
-    [[ -n "${_entry}" ]] || continue
-    _addr6="${_entry%%/*}"
-    _bits6=128
-    if [[ "${_entry}" == */* ]]; then
-      _bits6="${_entry##*/}"
-      [[ "${_bits6}" =~ ^[0-9]+$ ]] || continue
-      (( _bits6 >= 1 && _bits6 <= 128 )) || continue
+  # Parsing the store cost a pass most of its CPU (the address grammar and the
+  # expansion run per entry, some hundreds of them, and the guard starts ten
+  # passes a minute), so the expanded entries are kept as data like the
+  # csf.allow tables above: keyed by the store's checksum and length, read
+  # back only when whole. The tag names this parser: bump it whenever the
+  # parsing below changes.
+  _WEB6_ALLOW_KEY="v1 $(cksum 2>/dev/null < "${_WEB6_ALLOW}")"
+  _w6_hit=0
+  if [[ -f "${_WEB6_ALLOW_CACHE}" && ! -L "${_WEB6_ALLOW_CACHE}" ]] \
+    && IFS= read -r _aline < "${_WEB6_ALLOW_CACHE}" \
+    && [[ "${_aline}" == "# ${_WEB6_ALLOW_KEY}" ]]; then
+    _w6_rows=0
+    _w6_end=""
+    # Eight hextets and the prefix length, plain digits only: they reach (( ))
+    # in _is_whitelisted_ip6, where a subscript in a value would run as a
+    # command.
+    while IFS=' ' read -r _w6_t _w6_1 _w6_2 _w6_3 _w6_4 _w6_5 _w6_6 _w6_7 _w6_8 _w6_b _w6_x; do
+      case "${_w6_t}" in
+        A) [[ -n "${_w6_1}" && -n "${_w6_2}" && -n "${_w6_3}" && -n "${_w6_4}" \
+              && -n "${_w6_5}" && -n "${_w6_6}" && -n "${_w6_7}" && -n "${_w6_8}" \
+              && -n "${_w6_b}" && -z "${_w6_x}" \
+              && "${_w6_1}${_w6_2}${_w6_3}${_w6_4}${_w6_5}${_w6_6}${_w6_7}${_w6_8}${_w6_b}" != *[!0-9]* ]] \
+             || continue
+           _V6_ALLOW+=( "${_w6_1} ${_w6_2} ${_w6_3} ${_w6_4} ${_w6_5} ${_w6_6} ${_w6_7} ${_w6_8} ${_w6_b}" )
+           _w6_rows=$(( _w6_rows + 1 )) ;;
+        "#") [[ "${_w6_1}" == "end" ]] && _w6_end="${_w6_2}" ;;
+      esac
+    done < "${_WEB6_ALLOW_CACHE}"
+    if [[ "${_w6_end}" == "${_w6_rows}" ]]; then
+      _w6_hit=1
+    else
+      # Cut short or with a row that is not plain numbers: an allowed crawler
+      # range could be missing, so parse the store afresh.
+      _V6_ALLOW=()
     fi
-    _validate_ip6 "${_addr6}" || continue
-    _expand_ip6 "${_addr6}" || continue
-    _V6_ALLOW+=( "${_V6_HEX[0]} ${_V6_HEX[1]} ${_V6_HEX[2]} ${_V6_HEX[3]} ${_V6_HEX[4]} ${_V6_HEX[5]} ${_V6_HEX[6]} ${_V6_HEX[7]} ${_bits6}" )
-  done < "${_WEB6_ALLOW}"
+  fi
+  if (( ! _w6_hit )); then
+    while IFS= read -r _aline; do
+      _entry="${_aline%%#*}"
+      _entry="${_entry//[[:space:]]/}"
+      [[ -n "${_entry}" ]] || continue
+      _addr6="${_entry%%/*}"
+      _bits6=128
+      if [[ "${_entry}" == */* ]]; then
+        _bits6="${_entry##*/}"
+        [[ "${_bits6}" =~ ^[0-9]+$ ]] || continue
+        (( _bits6 >= 1 && _bits6 <= 128 )) || continue
+      fi
+      _validate_ip6 "${_addr6}" || continue
+      _expand_ip6 "${_addr6}" || continue
+      _V6_ALLOW+=( "${_V6_HEX[0]} ${_V6_HEX[1]} ${_V6_HEX[2]} ${_V6_HEX[3]} ${_V6_HEX[4]} ${_V6_HEX[5]} ${_V6_HEX[6]} ${_V6_HEX[7]} ${_bits6}" )
+    done < "${_WEB6_ALLOW}"
+    # Kept only when the store still has the key it was read under:
+    # guest-water rewrites it while a pass may be reading it.
+    if [[ "${_WEB6_ALLOW_KEY}" == "v1 "[0-9]*" "[0-9]* ]] \
+      && [[ "v1 $(cksum 2>/dev/null < "${_WEB6_ALLOW}")" == "${_WEB6_ALLOW_KEY}" ]]; then
+      # Replaced whole by a rename; the lock keeps one scorer at a time.
+      ( umask 077
+        {
+          printf '# %s\n' "${_WEB6_ALLOW_KEY}"
+          for _w6_r in "${_V6_ALLOW[@]}"; do printf 'A %s\n' "${_w6_r}"; done
+          printf '# end %s\n' "${#_V6_ALLOW[@]}"
+        } > "${_WEB6_ALLOW_CACHE}.new" ) 2>/dev/null \
+        && mv -f "${_WEB6_ALLOW_CACHE}.new" "${_WEB6_ALLOW_CACHE}" 2>/dev/null \
+        || rm -f "${_WEB6_ALLOW_CACHE}.new" 2>/dev/null
+    fi
+  fi
 fi
 
 # ==============================
