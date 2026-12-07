@@ -2734,11 +2734,11 @@ _XMASS_PQ_TUNNEL=NO
 ### a key list (/root/.boa-sign/keys, taken on
 ### the first signed list it sees). Then:
 ###
-###   REPORT -- every download is checked, and a
-###             file that is not the signed one
-###             is logged in boasign.log under
-###             /var/log/boa and still used
-###             (the default)
+###   REPORT -- each download the check covers
+###             is checked, and a file that is
+###             not the signed one is logged in
+###             boasign.log under /var/log/boa
+###             and still used (the default)
 ###   YES    -- such a file is refused: BOA.sh.txt
 ###             is not run, a tool keeps its
 ###             working copy, an upgrade stops,
