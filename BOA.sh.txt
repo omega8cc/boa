@@ -993,19 +993,36 @@ _extract_archive() {
 #
 # One small file of the tree ($1, its path in the tree) into a cache file
 # ($2): the local tree's copy when this box reads it ($3, the webroot), else a
-# conditional request, so an unchanged file costs a 304. 0 when the cache
-# holds a copy.
+# conditional request, so an unchanged file costs a 304. The condition goes
+# only with a cached time not later than the fetch and within a day of the
+# last whole read (.asked, not later than the fetch either), and a copy the
+# mirror dates later than the fetch
+# began is kept with an old time: curl reports a 304 whenever the mirror's
+# time is not later than the one sent, so a time in the future would keep
+# the cached copy on every later run (_bsig_fetch says why not the fetch's
+# own time). 0 when the cache holds a copy.
 _boa_sign_get() {
-  local _p="$1" _c="$2" _lr="$3"
+  local _p="$1" _c="$2" _lr="$3" _t0
   rm -f "${_c}.new"
   if [[ -n "${_lr}" ]] && [[ -s "${_lr}/versions/${_BSIG_TR}/boa/${_p}" ]]; then
     cp -pf "${_lr}/versions/${_BSIG_TR}/boa/${_p}" "${_c}.new" 2> /dev/null
-  elif [[ -s "${_c}" ]]; then
-    curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R -z "${_c}" \
-      -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
   else
-    curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R \
-      -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
+    _t0="${_c}.t0.$$"
+    touch "${_t0}" 2> /dev/null
+    if [[ -s "${_c}" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+      && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
+      && [[ -n "$(find "${_c}.asked" -mmin -1440 2> /dev/null)" ]]; then
+      curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R -z "${_c}" \
+        -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
+    else
+      curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R \
+        -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
+    fi
+    if [[ -s "${_c}.new" ]]; then
+      touch "${_c}.asked" 2> /dev/null
+      [[ "${_c}.new" -nt "${_t0}" ]] && touch -t 200001010000 "${_c}.new" 2> /dev/null
+    fi
+    rm -f "${_t0}"
   fi
   [[ -s "${_c}.new" ]] && mv -f "${_c}.new" "${_c}"
   rm -f "${_c}.new"

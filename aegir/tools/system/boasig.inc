@@ -233,9 +233,18 @@ _bsig_accept() {
 # Fetch a manifest and its signatures into the cache, from a local webroot
 # when given and present, else from a mirror (https://<name>). An unchanged
 # manifest costs a 304; a cache-busting query keeps an edge from answering
-# with an old copy.
+# with an old copy. The 304 is asked for only by a cached time not later than
+# the fetch and within a day of the last whole read (.asked, itself not later
+# than the fetch, or a clock set back would hold the daily read off until it
+# came round again): curl reports a
+# 304 whenever the mirror's time is not later than the one sent, so a copy
+# kept with a time in the future would be kept on every later run, however
+# new the list the mirror serves by then. A copy the mirror dates later than
+# the fetch began is kept with an old time, so the next request asks for the
+# list whole: given the time of the fetch, it could answer 304 to a newer
+# list published before it that a lagging mirror had not sent.
 _bsig_fetch() {
-  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q
+  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q _t0
   _BSIG_NEWCOPY=NO
   case "${_kind}" in
     tree) _rel="versions/${_tree}/boa.manifest" ;;
@@ -252,17 +261,28 @@ _bsig_fetch() {
     done
   elif [[ -n "${_base}" ]]; then
     _q="?r=$(date +%s)"
-    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]]; then
+    _t0="${_c}.t0.$$"
+    touch "${_t0}" 2>/dev/null
+    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+      && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
+      && [[ -n "$(find "${_c}.asked" -mmin -1440 2>/dev/null)" ]]; then
+      # a transfer cut midway leaves no part copy to be taken for a whole read
       _code="$(curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
-        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)"
+        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)" \
+        || rm -f "${_c}.new"
       if [[ "${_code}" == "304" ]]; then
-        rm -f "${_c}.new"
+        rm -f "${_c}.new" "${_t0}"
         return 0
       fi
     else
       curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
         -R -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null || rm -f "${_c}.new"
     fi
+    if [[ -s "${_c}.new" ]]; then
+      touch "${_c}.asked" 2>/dev/null
+      [[ "${_c}.new" -nt "${_t0}" ]] && touch -t 200001010000 "${_c}.new" 2>/dev/null
+    fi
+    rm -f "${_t0}"
     [[ -s "${_c}.new" ]] || { rm -f "${_c}.new"; return 1; }
     for _x in .ed25519 .mldsa65; do
       curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab \
@@ -438,7 +458,11 @@ _bsig_miss_key() {
 
 # What a check of one file found ($4, a _bsig_check status), told: a match
 # clears the file's mark; a failure is logged and marked, and one that lasts
-# past _BSIG_LAG_MIN goes to the incident log and the operator. $5 YES when
+# past _BSIG_LAG_MIN goes to the incident log and the operator. Each failure
+# is noted apart from the mark (.seen): one that finds the last failure over
+# a day old, or none noted, starts a new mark, so a file a later build
+# fetches again during a short lag, days after it last failed, is not read
+# as failing all that time. $5 YES when
 # the file is refused; $6, if given, says where it was checked; $7, if given,
 # is the account whose platform build checked it, whose marks and notices
 # are its own, never root's. 0 use the file, 1 refuse it.
@@ -451,7 +475,7 @@ _bsig_tell() {
   [[ -n "${7:-}" ]] && _nk="account-${_md##*/}-${_nk}"
   _mk="${_md}/$(_bsig_miss_key "${_kind}" "${_tree}" "${_rel}")"
   case "${_rc}" in
-    0) rm -f "${_mk}" "${_mk}.told" 2>/dev/null; return 0 ;;
+    0) rm -f "${_mk}" "${_mk}.told" "${_mk}.seen" 2>/dev/null; return 0 ;;
     4) return 0 ;;
     1) _what="differs from the signed list"; _cls=differs ;;
     2) _what="is not in the signed list"; _cls=unlisted ;;
@@ -461,7 +485,9 @@ _bsig_tell() {
   # has none, and says so in its log only
   if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]] || [[ "${_ref}" == "YES" ]]; then
     mkdir -p "${_md}" 2>/dev/null
+    [[ -n "$(find "${_mk}.seen" -mmin -1440 2>/dev/null)" ]] || rm -f "${_mk}" "${_mk}.told" 2>/dev/null
     [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
+    touch "${_mk}.seen" 2>/dev/null
     if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]]; then
       if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
         echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes${_at}" \
