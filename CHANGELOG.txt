@@ -10,6 +10,13 @@
       stops the step with its FAIL mark and the working backend in place,
       where before the panel or the account was left without a working Drush.
 
+    * A relay named with port 465 and no login now gets TLS from the first
+      byte, checked as a relay with a login is (secure, or encrypt with
+      _SMTP_RELAY_VERIFY=NO), where before Postfix spoke plain SMTP to it
+      and every mail waited in the queue. A TLS mode set by hand for such a
+      relay is kept, and BOA takes back only the mode it set itself when the
+      relay changes.
+
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
