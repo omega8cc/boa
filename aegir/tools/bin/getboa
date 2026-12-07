@@ -31,7 +31,10 @@
 ### fires only once the origin's Content-Length matches the tarball just
 ### built, within a bounded wait. A zone whose cache key ignores query
 ### strings defeats the probe -- that surfaces as the bounded wait
-### expiring loudly, never as a silent success.
+### expiring loudly, never as a silent success. An answer with no
+### Content-Length (the origin compresses it for Cloudflare, which inflates
+### it again for a client that did not ask) is judged by its bytes, read
+### the same way, and so is every signed list.
 ###
 ### Purge config: /root/.cf-purge.cnf (root-only, mode x00), sourced:
 ###   _CF_API_TOKEN="..."     # API token: Zone:Read + Zone:Cache Purge
@@ -52,11 +55,35 @@
 ### named by absolute path under the webroot or relative to it. Freshness
 ### is judged on the local file's size and, where the origin's
 ### Last-Modified parses, on its not being older than the local file -- a
-### sidecar never changes size, so the size alone says nothing for it. The
+### sidecar never changes size, so the size alone says nothing for it. An
+### answer with no Content-Length is judged by its bytes. The
 ### verb takes its own lock: it never waits on, or cleans up after, a
 ### publish running beside it.
 ###
-### Usage: getboa {dev|lts|pro|all}
+### Signed publishing. Once boasign, the signing tool on the publisher's
+### own machine, has uploaded a signed tree manifest into
+### /var/lib/boasign/incoming/<tree>, that tree is published only from the
+### commit the newest signed manifest names, never the branch head: the
+### clone is checked against the manifest before anything is published, the
+### same clone also becomes versions/<tree>/boa (the job of the master's
+### get-boa-<tree> until then), and the manifest goes out beside it. A run
+### with no newer signed manifest publishes nothing new for that tree and
+### says so. A signed artifact list in /var/lib/boasign/incoming/artifacts
+### goes out as dev/artifacts.manifest. The signatures are checked with the
+### key list this server holds (/root/.boa-sign/keys). A master that holds
+### no key list or no check (/root/.boa-sign/boasig.inc) takes them as a
+### server does on first sight: from the boa tree it serves, the set's own
+### tree first (versions/<tree>/boa), else from the 5.x-dev head of the
+### repo; never from an upload, which is what they are to check. A tree
+### with no incoming folder is published as before, from its branch head,
+### until its first signed publish: from then on its published manifest
+### (versions/<tree>/boa.manifest) keeps it signed, and a run with no
+### folder publishes nothing new for it. The
+### uploads and the state stay under /var/lib: every barracuda and octopus
+### pass empties /var/opt, which would drop both. boasign reads _SIGN_IN
+### from this file to learn where to upload.
+###
+### Usage: getboa {dev|lts|pro|all|artifacts}
 ###        getboa purge <file> [<file> ...]
 ###
 
@@ -77,16 +104,235 @@ _CF_PURGE_BATCH=30
 _CF_CNF="/root/.cf-purge.cnf"
 _CF_API="https://api.cloudflare.com/client/v4"
 _CF_MIRROR_HOSTS_DEFAULT="files.boa.io files.o8.io files.host8.biz files.aegir.biz files.aoboshi.com"
+# Signed publishing (see the header)
+_SIGN_IN="/var/lib/boasign/incoming"
+_SIGN_ST="/var/lib/boasign/state"
+_SIGN_LIB="/root/.boa-sign/boasig.inc"
+_SIGN_KEYS="/root/.boa-sign/keys"
+_VER_DIR="${_WEB_ROOT}/versions"
+# Webroot paths published this run besides the tarballs, purged with them
+_PURGE_EXTRA=()
 
 _usage() {
-  echo "Usage: getboa {dev|lts|pro|all}"
+  echo "Usage: getboa {dev|lts|pro|all|artifacts}"
   echo "       getboa purge <file> [<file> ...]"
   echo "  dev|lts|pro  fetch 5.x-<tree> and publish ${_DEV_DIR}/<tree>/boa.tar.gz"
   echo "  all          fetch and publish all three trees"
+  echo "  artifacts    publish only a newer signed artifact list (every run does)"
   echo "  purge        purge the Cloudflare cache for files already published under"
   echo "               ${_WEB_ROOT} (absolute path, or relative to it), each host"
   echo "               only once its origin serves the local bytes"
   exit 1
+}
+
+# Is the set $1 (a tree, or artifacts) signed: an upload here or under way,
+# or, for a tree, its signed manifest already published? boasign swaps the
+# folder in with two renames, so for a moment only its old or its new copy
+# has the name. A tree once published signed stays signed when the folder
+# is gone (a wiped or new upload folder): nothing new goes out for it until
+# the next upload, never its unsigned branch head.
+_sign_present() {
+  [[ -d "${_SIGN_IN}/$1" ]] || [[ -d "${_SIGN_IN}/$1.old" ]] || [[ -d "${_SIGN_IN}/.up.$1" ]] \
+    || { [[ "$1" != "artifacts" ]] && [[ -s "${_VER_DIR}/$1/boa.manifest" ]]; }
+}
+
+# A copy of the signed set $1 (file name $2) in getboa's own folder, so the
+# check and the publish read one set even while boasign swaps a new one in.
+# Prints the copied manifest's path; 1 while a swap is under way, or when no
+# manifest was uploaded.
+_sign_snap() {
+  local _w="$1" _n="$2" _s="${_TMP_DIR}/sign-$1" _i _x
+  rm -rf "${_s}"
+  mkdir -p "${_s}" || return 1
+  _i="$(ls -di "${_SIGN_IN}/${_w}" 2> /dev/null | awk '{ print $1 }')"
+  [[ -n "${_i}" ]] || return 1
+  [[ -s "${_SIGN_IN}/${_w}/${_n}" ]] || return 1
+  for _x in "" .ed25519 .mldsa65; do
+    [[ -e "${_SIGN_IN}/${_w}/${_n}${_x}" ]] || continue
+    cp -f "${_SIGN_IN}/${_w}/${_n}${_x}" "${_s}/${_n}${_x}" || return 1
+  done
+  [[ "$(ls -di "${_SIGN_IN}/${_w}" 2> /dev/null | awk '{ print $1 }')" == "${_i}" ]] || return 1
+  echo "${_s}/${_n}"
+}
+
+# Does the boa tree $1 hold, in the shape a server takes them, what this
+# master lacks: the signature check, the key list, or both?
+_sign_first_ok() {
+  if [[ ! -s "${_SIGN_LIB}" ]]; then
+    [[ -s "$1/aegir/tools/system/boasig.inc" ]] \
+      && [[ "$(head -n 1 "$1/aegir/tools/system/boasig.inc")" == "#!/bin/bash" ]] \
+      && tail -c 4096 "$1/aegir/tools/system/boasig.inc" | grep -q '^_bsig_keys_take()' || return 1
+  fi
+  if [[ ! -s "${_SIGN_KEYS}" ]]; then
+    [[ -s "$1/aegir/conf/var/boa-sign.keys" ]] \
+      && [[ "$(head -n 1 "$1/aegir/conf/var/boa-sign.keys")" == "BOA-SIGN-KEYS 1" ]] || return 1
+  fi
+  return 0
+}
+
+# The key list and the signature check this master lacks (a new master, or
+# one whose /root/.boa-sign was lost), taken the way a server takes them on
+# first sight: from the boa tree this master already serves, the set's own
+# tree first (versions/<tree>/boa), else from the 5.x-dev head of _GIT_URL.
+# Never from an uploaded set or the commit it names: those are what the list
+# is to check. Says what it took on stderr (stdout is _sign_check's answer).
+# 0 both in place, 1 not, with an OOPS line that names the way out.
+_sign_first_sight() {
+  local _kind="$1" _tree="$2" _t _src="" _from="" _lr="" _st="" _w="${_TMP_DIR}/first-sight"
+  local _way="copy aegir/conf/var/boa-sign.keys of a BOA tree you checked to ${_SIGN_KEYS} and its aegir/tools/system/boasig.inc to ${_SIGN_LIB}, both mode 600"
+  if [[ "${_SIGN_KEYS##*/}" != "keys" ]]; then
+    echo "OOPS: ${_kind} ${_tree} is signed, but ${_SIGN_KEYS} is missing here and is not a key list a check reads (its name must be keys)" >&2
+    return 1
+  fi
+  for _t in "${_tree}" dev lts pro; do
+    [[ -d "${_VER_DIR}/${_t}/boa" ]] && _sign_first_ok "${_VER_DIR}/${_t}/boa" || continue
+    _src="${_VER_DIR}/${_t}/boa"
+    _from="${_src}"
+    _lr="${_WEB_ROOT}"
+    _st="${_t}"
+    break
+  done
+  if [[ -z "${_src}" ]]; then
+    rm -rf "${_w}"
+    if mkdir -p "${_w}" \
+      && git clone --quiet --depth 1 --branch 5.x-dev "${_GIT_URL}" "${_w}/boa" 2> /dev/null \
+      && _sign_first_ok "${_w}/boa"; then
+      _src="${_w}/boa"
+      _from="the 5.x-dev head of ${_GIT_URL}"
+      _st=dev
+    fi
+  fi
+  if [[ -z "${_src}" ]]; then
+    rm -rf "${_w}"
+    echo "OOPS: ${_kind} ${_tree} is signed, but this master holds no key list or signature check, and neither ${_VER_DIR}/<tree>/boa nor the 5.x-dev head of ${_GIT_URL} holds them: ${_way}" >&2
+    return 1
+  fi
+  if [[ ! -s "${_SIGN_LIB}" ]]; then
+    if ! { mkdir -p "${_SIGN_LIB%/*}" && chmod 700 "${_SIGN_LIB%/*}" \
+      && cp -f "${_src}/aegir/tools/system/boasig.inc" "${_SIGN_LIB}.new.$$" \
+      && chmod 600 "${_SIGN_LIB}.new.$$" && mv -f "${_SIGN_LIB}.new.$$" "${_SIGN_LIB}"; }; then
+      rm -rf "${_SIGN_LIB}.new.$$" "${_w}"
+      echo "OOPS: ${_SIGN_LIB} could not be written" >&2
+      return 1
+    fi
+    echo "INFO: this master held no signature check: ${_SIGN_LIB} installed from ${_from}" >&2
+  fi
+  if [[ ! -s "${_SIGN_KEYS}" ]]; then
+    mkdir -p "${_SIGN_ST}" && chmod 700 "${_SIGN_ST}"
+    # shellcheck disable=SC1090
+    if ! ( _BSIG_DIR="${_SIGN_KEYS%/*}"
+      _BSIG_LOG="${_SIGN_ST}/check.log"
+      _BOA_SIGN_CHECK=REPORT
+      source "${_SIGN_LIB}" || exit 1
+      _bsig_keys_take "${_src}/aegir/conf/var/boa-sign.keys" "${_st}" "" "${_lr}" ) \
+      || [[ ! -s "${_SIGN_KEYS}" ]]; then
+      rm -rf "${_w}"
+      echo "OOPS: the key list in ${_from} was refused (${_SIGN_ST}/check.log says why): ${_way}" >&2
+      return 1
+    fi
+    echo "INFO: this master held no key list: ${_SIGN_KEYS} pinned on first sight from ${_from}" >&2
+  fi
+  rm -rf "${_w}"
+  return 0
+}
+
+# Check a signed manifest ($1, kind $2, tree $3) with the key list this
+# server holds, in a check folder of getboa's own, and print "<published>
+# <commit>" (commit "-" for the artifact list). 0 good and newer than the one
+# getboa last published, 2 not newer, 1 refused.
+_sign_check() {
+  local _m="$1" _kind="$2" _tree="$3" _out _pub _last
+  if [[ ! -s "${_SIGN_LIB}" ]] || [[ ! -s "${_SIGN_KEYS}" ]]; then
+    _sign_first_sight "${_kind}" "${_tree}" || return 1
+  fi
+  mkdir -p "${_SIGN_ST}/check" && chmod 700 "${_SIGN_ST}" \
+    && cp -f "${_SIGN_KEYS}" "${_SIGN_ST}/check/keys" || return 1
+  # shellcheck disable=SC1090
+  _out="$( _BSIG_DIR="${_SIGN_ST}/check"
+    _BSIG_LOG="${_SIGN_ST}/check.log"
+    _BOA_SIGN_CHECK=REPORT
+    source "${_SIGN_LIB}" || exit 1
+    _bsig_accept "${_m}" "${_kind}" "${_tree}" || exit 1
+    [[ "${_BSIG_MLDSA}" == "YES" ]] \
+      || echo "NOTE: ${_BSIG_OSSL} has no ML-DSA; Ed25519 alone was checked" >&2
+    printf '%s %s\n' "$(_bsig_head "${_m}" published)" "$(_bsig_head "${_m}" commit)" )" || {
+    echo "OOPS: ${_m} is not a manifest a held key signed, or older than one already accepted" >&2
+    return 1
+  }
+  _pub="${_out%% *}"
+  _last="$(cat "${_SIGN_ST}/published-${_kind}-${_tree}" 2> /dev/null)"
+  echo "${_pub} ${_out#* }"
+  [[ "${_last}" =~ ^[0-9]+$ ]] && [[ "${_pub}" -le "${_last}" ]] && return 2
+  return 0
+}
+
+# The files of the clone $1 against the signed tree manifest $2: what
+# differs, one path a line, nothing when they match.
+_sign_tree_diff() {
+  # shellcheck disable=SC1090
+  ( _BSIG_DIR="${_SIGN_ST}/check"
+    _BSIG_LOG="${_SIGN_ST}/check.log"
+    source "${_SIGN_LIB}" || exit 1
+    _bsig_tree_diff "$1" "$2" )
+}
+
+# Put a signed manifest ($1) and its two signatures in place as $2, each
+# written whole under a temp name and renamed.
+_sign_put() {
+  local _x
+  for _x in "" .ed25519 .mldsa65; do
+    [[ -s "${1}${_x}" ]] || continue
+    cp -f "${1}${_x}" "${2}${_x}.new" && chmod 644 "${2}${_x}.new" \
+      && mv -f "${2}${_x}.new" "${2}${_x}" || { rm -f "${2}${_x}.new"; return 1; }
+  done
+  return 0
+}
+
+# versions/<tree>/boa from the signed clone $2, as get-boa-<tree> wrote it
+# from the branch head: the tree with .update.txt holding the time, the
+# copy it replaces kept as /tmp/boa-<time> for 3 days.
+_sign_versions_tree() {
+  local _tree="$1" _src="$2" _stg="${_VER_DIR}/.getboa.${1}" _old _keepFrom
+  rm -rf "${_stg}"
+  mkdir -p "${_stg}" "${_VER_DIR}/${_tree}" || return 1
+  cp -a "${_src}" "${_stg}/boa" || { rm -rf "${_stg}"; return 1; }
+  date > "${_stg}/boa/.update.txt"
+  if [[ -d "${_VER_DIR}/${_tree}/boa" ]]; then
+    mv -f "${_VER_DIR}/${_tree}/boa" "/tmp/boa-$(date +%y%m%d-%H%M%S)" || { rm -rf "${_stg}"; return 1; }
+  fi
+  mv -f "${_stg}/boa" "${_VER_DIR}/${_tree}/boa" || { rm -rf "${_stg}"; return 1; }
+  rm -rf "${_stg}"
+  _keepFrom="$(date -d '3 days ago' +%y%m%d-%H%M%S 2> /dev/null)"
+  for _old in /tmp/boa-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
+    [[ -n "${_keepFrom}" ]] && [[ -d "${_old}" ]] && [[ ! -L "${_old}" ]] || continue
+    [[ "${_old#/tmp/boa-}" < "${_keepFrom}" ]] && rm -rf "${_old}"
+  done
+  return 0
+}
+
+# A newer signed artifact list goes out as dev/artifacts.manifest.
+_sign_artifacts() {
+  local _m _got _rc
+  _sign_present artifacts || return 0
+  if ! _m="$(_sign_snap artifacts artifacts.manifest)"; then
+    echo "INFO: no complete signed artifact list uploaded (or one is being swapped in); nothing new published for it"
+    return 0
+  fi
+  _got="$(_sign_check "${_m}" artifacts all)"
+  _rc=$?
+  if [[ "${_rc}" -eq 2 ]]; then
+    echo "INFO: no newer signed artifact list; nothing new published for it"
+    return 0
+  fi
+  [[ "${_rc}" -eq 0 ]] || return 1
+  _sign_put "${_m}" "${_DEV_DIR}/artifacts.manifest" || {
+    echo "OOPS: Publish of ${_DEV_DIR}/artifacts.manifest failed"
+    return 1
+  }
+  echo "${_got%% *}" > "${_SIGN_ST}/published-artifacts-all"
+  _PURGE_EXTRA+=(dev/artifacts.manifest dev/artifacts.manifest.ed25519 dev/artifacts.manifest.mldsa65)
+  echo "INFO: Published ${_DEV_DIR}/artifacts.manifest (signed $(date -u -d "@${_got%% *}" '+%F %T' 2> /dev/null) UTC)"
+  return 0
 }
 
 _fetch_tree() {
@@ -95,20 +341,56 @@ _fetch_tree() {
   local _work_dir="${_TMP_DIR}/${_tree}"
   local _dst_dir="${_DEV_DIR}/${_tree}"
   local _head=""
+  local _sm="" _got="" _rc=0 _commit="" _diff=""
+
+  # signed mode: the commit the newest signed manifest names, or nothing
+  if _sign_present "${_tree}"; then
+    if ! _sm="$(_sign_snap "${_tree}" boa.manifest)"; then
+      echo "INFO: ${_tree} is signed but no complete signed manifest is uploaded (or one is being swapped in); nothing new published for it"
+      return 2
+    fi
+    _got="$(_sign_check "${_sm}" tree "${_tree}")"
+    _rc=$?
+    if [[ "${_rc}" -eq 2 ]]; then
+      echo "INFO: no newer signed manifest for ${_tree}; nothing new published for it"
+      return 2
+    fi
+    [[ "${_rc}" -eq 0 ]] || return 1
+    _commit="${_got#* }"
+    [[ "${_commit}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  fi
 
   rm -rf "${_work_dir}"
   mkdir -p "${_work_dir}" "${_dst_dir}"
 
-  echo "INFO: Fetching ${_branch} from ${_GIT_URL}"
-  if ! git clone --quiet --depth 1 --branch "${_branch}" \
-    "${_GIT_URL}" "${_work_dir}/boa" \
-    || [[ ! -d "${_work_dir}/boa/.git" ]]; then
-    echo "OOPS: Git clone of ${_branch} failed"
-    return 1
+  if [[ -n "${_commit}" ]]; then
+    echo "INFO: Fetching ${_branch} at the signed commit ${_commit:0:12} from ${_GIT_URL}"
+    if ! git init --quiet "${_work_dir}/boa" \
+      || ! git -C "${_work_dir}/boa" fetch --quiet --depth 1 "${_GIT_URL}" "${_commit}" \
+      || ! git -C "${_work_dir}/boa" checkout --quiet FETCH_HEAD \
+      || [[ "$(git -C "${_work_dir}/boa" rev-parse HEAD 2>/dev/null)" != "${_commit}" ]]; then
+      echo "OOPS: Git fetch of the signed commit ${_commit} failed"
+      return 1
+    fi
+  else
+    echo "INFO: Fetching ${_branch} from ${_GIT_URL}"
+    if ! git clone --quiet --depth 1 --branch "${_branch}" \
+      "${_GIT_URL}" "${_work_dir}/boa" \
+      || [[ ! -d "${_work_dir}/boa/.git" ]]; then
+      echo "OOPS: Git clone of ${_branch} failed"
+      return 1
+    fi
   fi
 
   _head="$(git -C "${_work_dir}/boa" rev-parse --short HEAD 2>/dev/null)"
   rm -rf "${_work_dir}/boa/.git"
+  if [[ -n "${_commit}" ]]; then
+    _diff="$(_sign_tree_diff "${_work_dir}/boa" "${_sm}")" || _diff="(the check did not run)"
+    if [[ -n "${_diff}" ]]; then
+      echo "OOPS: the clone of ${_commit:0:12} is not the signed tree; differs in: $(printf '%s\n' "${_diff}" | head -n 5 | tr '\n' ' ')"
+      return 1
+    fi
+  fi
   printf '%s\n%s %s\n' "$(date)" "${_branch}" "${_head}" \
     > "${_work_dir}/boa/.update.txt"
 
@@ -135,6 +417,20 @@ _fetch_tree() {
     echo "OOPS: Publish to ${_dst_dir}/boa.stamp failed"
     return 1
   fi
+  if [[ -n "${_commit}" ]]; then
+    if ! _sign_versions_tree "${_tree}" "${_work_dir}/boa"; then
+      echo "OOPS: Publish of ${_VER_DIR}/${_tree}/boa failed"
+      return 1
+    fi
+    if ! _sign_put "${_sm}" "${_VER_DIR}/${_tree}/boa.manifest"; then
+      echo "OOPS: Publish of ${_VER_DIR}/${_tree}/boa.manifest failed"
+      return 1
+    fi
+    echo "${_got%% *}" > "${_SIGN_ST}/published-tree-${_tree}"
+    _PURGE_EXTRA+=("versions/${_tree}/boa.manifest" "versions/${_tree}/boa.manifest.ed25519" \
+      "versions/${_tree}/boa.manifest.mldsa65")
+    echo "INFO: Published ${_VER_DIR}/${_tree}/boa and its signed manifest (${_commit:0:12})"
+  fi
   rm -rf "${_work_dir}"
 
   echo "INFO: Published ${_dst_dir}/boa.tar.gz and boa.stamp (${_branch} @ ${_head})"
@@ -155,6 +451,18 @@ _cf_zone_id() {
   echo "${_resp}" | grep -o '"id":"[0-9a-f]\{32\}"' | head -1 | cut -d'"' -f4
 }
 
+# Does <url> serve exactly the bytes of <local file>? Read whole, for an
+# answer with no Content-Length (an origin that compresses it for
+# Cloudflare) and for the signed lists. A failed or empty read never
+# matches.
+_cf_served_same() {
+  local _url="$1" _file="$2" _want="" _got=""
+  [[ -s "${_file}" ]] || return 1
+  _want="$( { sha256sum < "${_file}"; } 2>/dev/null | cut -d' ' -f1)"
+  _got="$(curl -sS -f --max-time 120 -A iCab "${_url}" 2>/dev/null | sha256sum | cut -d' ' -f1)"
+  [[ "${_want}" =~ ^[0-9a-f]{64}$ ]] && [[ "${_got}" == "${_want}" ]]
+}
+
 # Does this host's ORIGIN already serve the tarballs published this run?
 # Probed through Cloudflare with a per-round cache-busting query -- a new
 # query string is a new cache key, so CF forwards to the origin -- and
@@ -169,9 +477,18 @@ _cf_origin_fresh() {
     _url="https://${_host}/dev/${_tree}/boa.tar.gz?getboa=${_RUN_STAMP}-${_round}"
     _cl="$(curl -sSI --max-time 30 -A iCab "${_url}" 2>/dev/null \
       | tr -d '\r' | grep -i '^content-length:' | awk '{print $2}' | head -1)"
-    if [[ -z "${_cl}" ]] || [[ "${_cl}" != "${!_var}" ]]; then
+    if [[ -z "${_cl}" ]]; then
+      _cf_served_same "${_url}" "${_DEV_DIR}/${_tree}/boa.tar.gz" || return 1
+    elif [[ "${_cl}" != "${!_var}" ]]; then
       return 1
     fi
+  done
+  # the signed lists published this run (an artifacts-only run has no
+  # tarball to wait for): a new list is often the old one's size, so it
+  # is compared byte for byte with the copy put in place here
+  for _tree in "${_PURGE_EXTRA[@]}"; do
+    _url="https://${_host}/${_tree}?getboa=${_RUN_STAMP}-${_round}"
+    _cf_served_same "${_url}" "${_WEB_ROOT}/${_tree}" || return 1
   done
   return 0
 }
@@ -180,7 +497,7 @@ _cf_origin_fresh() {
 # hostname is a subdomain of its own zone).
 _cf_purge_host() {
   local _host="$1"
-  local _zone="" _zone_id="" _urls="" _tree="" _resp=""
+  local _zone="" _zone_id="" _urls="" _tree="" _resp="" _what=""
   _zone="${_host#*.}"
   _zone_id="$(_cf_zone_id "${_zone}")"
   if [[ -z "${_zone_id}" ]]; then
@@ -192,13 +509,20 @@ _cf_purge_host() {
     _urls="${_urls}\"https://${_host}/dev/${_tree}/boa.tar.gz\","
     _urls="${_urls}\"https://${_host}/dev/${_tree}/boa.stamp\","
   done
+  for _tree in "${_PURGE_EXTRA[@]}"; do
+    _urls="${_urls}\"https://${_host}/${_tree}\","
+  done
   _urls="${_urls%,}"
   _resp="$(curl -sS --max-time 30 --retry 2 -X POST -K "${_CF_HDR}" \
     -H "Content-Type: application/json" \
     --data "{\"files\":[${_urls}]}" \
     "${_CF_API}/zones/${_zone_id}/purge_cache" 2>&1)"
   if [[ "${_resp}" =~ \"success\":[[:space:]]*true ]]; then
-    echo "INFO: Cloudflare purge OK on ${_host} (trees:$(printf ' %s' "${_PUBLISHED[@]}"))"
+    # an artifacts-only run publishes no tree, only the signed lists
+    [[ "${#_PUBLISHED[@]}" -gt 0 ]] && _what="trees:$(printf ' %s' "${_PUBLISHED[@]}")"
+    [[ "${#_PURGE_EXTRA[@]}" -gt 0 ]] \
+      && _what="${_what:+${_what}, }signed lists: ${#_PURGE_EXTRA[@]} file(s)"
+    echo "INFO: Cloudflare purge OK on ${_host} (${_what})"
     return 0
   fi
   echo "OOPS: Cloudflare purge FAILED on ${_host}: $(echo "${_resp}" | head -c 300)"
@@ -207,9 +531,9 @@ _cf_purge_host() {
 
 # Purge every mirror host, each only once its origin serves the new bytes
 # (see the header). This automates the manual publish procedure: wait for
-# the mirrors' rsync (every ~5 minutes), only then purge. The 15-minute
-# bound covers three rsync cycles; hosts whose origin never freshens
-# within it fail the run loudly.
+# the mirrors' own pull from their cron (every few minutes), only then purge.
+# The 15-minute bound covers several pull cycles; hosts whose origin never
+# freshens within it fail the run loudly.
 _cf_purge_published() {
   local _pending=("${_CF_HOSTS_ARR[@]}")
   local _next=() _host=""
@@ -244,7 +568,8 @@ _cf_purge_published() {
 # the origin's Last-Modified parses (GNU date; an origin that pulled the
 # file without preserving times shows its pull time, which is later, so
 # "not older" holds for both kinds). A failed parse leaves the size alone
-# to decide, as it does for the tarballs.
+# to decide, as it does for the tarballs. An answer with no Content-Length
+# is compared byte for byte instead.
 _cf_paths_fresh() {
   local _host="$1"
   local _round="$2"
@@ -253,7 +578,11 @@ _cf_paths_fresh() {
     _url="https://${_host}/${_PURGE_PATHS[${_i}]}?getboa=${_RUN_STAMP}-${_round}"
     _hdr="$(curl -sSI --max-time 30 -A iCab "${_url}" 2>/dev/null | tr -d '\r')"
     _cl="$(echo "${_hdr}" | grep -i '^content-length:' | awk '{print $2}' | head -1)"
-    if [[ -z "${_cl}" ]] || [[ "${_cl}" != "${_PURGE_SIZES[${_i}]}" ]]; then
+    if [[ -z "${_cl}" ]]; then
+      _cf_served_same "${_url}" "${_WEB_ROOT}/${_PURGE_PATHS[${_i}]}" || return 1
+      continue
+    fi
+    if [[ "${_cl}" != "${_PURGE_SIZES[${_i}]}" ]]; then
       return 1
     fi
     _lm="$(echo "${_hdr}" | grep -i '^last-modified:' | cut -d' ' -f2- | head -1)"
@@ -419,6 +748,7 @@ fi
 case "$1" in
   dev|lts|pro) _TREES=("$1")        ;;
   all)         _TREES=(dev lts pro) ;;
+  artifacts)   _TREES=()            ;;
   *)           _usage               ;;
 esac
 
@@ -432,18 +762,20 @@ trap 'rm -rf "${_LOCK_DIR}" "${_TMP_DIR}"; [[ -n "${_CF_HDR}" ]] && rm -f "${_CF
 _FAILED=""
 _PUBLISHED=()
 for _TREE in "${_TREES[@]}"; do
-  if _fetch_tree "${_TREE}"; then
-    _PUBLISHED+=("${_TREE}")
-  else
-    _FAILED="${_FAILED} ${_TREE}"
-  fi
+  _fetch_tree "${_TREE}"
+  case $? in
+    0) _PUBLISHED+=("${_TREE}") ;;
+    2) ;;
+    *) _FAILED="${_FAILED} ${_TREE}" ;;
+  esac
 done
+_sign_artifacts || _FAILED="${_FAILED} artifacts"
 
 # Purge whatever DID publish, even when another tree failed -- a published
 # tarball hiding behind a stale edge is its own failure mode. Only a
 # genuinely absent config is the loud skip (see _cf_load_config).
 _PURGE_FAILED=""
-if [[ "${#_PUBLISHED[@]}" -gt 0 ]]; then
+if [[ "${#_PUBLISHED[@]}" -gt 0 ]] || [[ "${#_PURGE_EXTRA[@]}" -gt 0 ]]; then
   _cf_load_config
   if [[ "$?" -eq 2 ]]; then
     echo "INFO: No ${_CF_CNF} -- Cloudflare purge SKIPPED; edges may serve the previous tarball until TTL"

@@ -1,6 +1,6 @@
 
 export _tRee=lts
-export _rLsn="BOA-5.88.899"
+export _rLsn="BOA-5.88.900"
 export _rlsE="${_rLsn}-${_tRee}"
 export _bRnh="5.x-${_tRee}"
 # A test, not ||: tr exits 0 on an empty /etc/hostname
@@ -200,6 +200,9 @@ _get_core_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      if declare -F _boa_sign_dl > /dev/null; then
+        _boa_sign_dl "https://${_USE_MIR}/core/$1" "$1" || return 1
+      fi
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1639,6 +1642,53 @@ _master_heal_d7_error_handler() {
   return 0
 }
 
+# One value ($2, as root or uri) of a drushrc alias file ($1), as var_export
+# writes it: '  'key' => 'value','.
+_master_alias_value() {
+  sed -n "s/^ *'${2}' => '\(.*\)',\$/\1/p" "${1}" 2> /dev/null | head -n 1
+}
+
+# A Master panel alias whose root holds no copy of the panel (a migrate that
+# failed and whose rollback could not save it back) is put back on the root
+# the panel's vhost serves, through the platform alias of that root. Every
+# @hostmaster command fails while the alias names a root with no site: the
+# panel verify, the migrate's own validate, the database password store.
+# Returns 0 when the alias is good or was healed, 1 when it stays broken.
+_master_hm_alias_heal() {
+  local _hmAls="/var/aegir/.drush/hostmaster.alias.drushrc.php"
+  local _hmRoot _hmUri _hmVhost _hmVroot _hmPlat _hmPname
+  [ -e "${_hmAls}" ] || return 0
+  _hmRoot=$(_master_alias_value "${_hmAls}" root)
+  _hmRoot="${_hmRoot%/}"
+  _hmUri=$(_master_alias_value "${_hmAls}" uri)
+  [[ "${_hmUri}" =~ ^[A-Za-z0-9.-]+$ ]] || return 0
+  if [ -n "${_hmRoot}" ] && [ -e "${_hmRoot}/sites/${_hmUri}/settings.php" ]; then
+    return 0
+  fi
+  _hmVhost="/var/aegir/config/server_master/nginx/vhost.d/${_hmUri}"
+  _hmVroot=$(awk '$1 == "root" { sub(/;$/, "", $2); print $2; exit }' "${_hmVhost}" 2> /dev/null)
+  _hmVroot="${_hmVroot%/}"
+  if [ -z "${_hmVroot}" ] || [ ! -e "${_hmVroot}/sites/${_hmUri}/settings.php" ]; then
+    _msg "ALRT: the Master panel alias names ${_hmRoot:-no root}, which holds no copy of the panel, and its vhost names no root that does"
+    return 1
+  fi
+  _hmPlat=$(grep -l -F "'root' => '${_hmVroot}'," /var/aegir/.drush/platform_*.alias.drushrc.php 2> /dev/null | head -n 1)
+  _hmPname=$(basename "${_hmPlat}" .alias.drushrc.php 2> /dev/null)
+  if [[ ! "${_hmPname}" =~ ^platform_[A-Za-z0-9_]+$ ]]; then
+    _msg "ALRT: the Master panel alias names ${_hmRoot:-no root}, which holds no copy of the panel, and no platform alias names ${_hmVroot}"
+    return 1
+  fi
+  su -s /bin/bash - aegir -c "drush8 --root= --uri= provision-save @hostmaster --platform=@${_hmPname}" &> /dev/null
+  _hmRoot=$(_master_alias_value "${_hmAls}" root)
+  _hmRoot="${_hmRoot%/}"
+  if [ "${_hmRoot}" = "${_hmVroot}" ]; then
+    _msg "INFO: Master panel alias put back on ${_hmVroot}, the root its vhost serves"
+    return 0
+  fi
+  _msg "ALRT: the Master panel alias could not be put back on ${_hmVroot}; it names ${_hmRoot:-no root}"
+  return 1
+}
+
 _aegir_master_upgrade() {
   # Reached from the barracuda process, which exports no _ROOT: every
   # ${_ROOT}/... below then resolves against the filesystem root, and
@@ -1687,6 +1737,9 @@ _aegir_master_upgrade() {
       mkdir -p /var/aegir/.drush/{sys,xts,usr}
       ${_gCb} ${_BRANCH_PRN} ${_gitHub}/provision.git /var/aegir/.drush/sys/provision &> /dev/null
     fi
+    ### Before the first read of the panel's root: one that is gone would be
+    ### made anew below as an empty skeleton.
+    _master_hm_alias_heal
     _THIS_HM_ROOT=$(cat /var/aegir/.drush/hm.alias.drushrc.php \
       | grep "root'" \
       | cut -d: -f2 \
@@ -1750,7 +1803,7 @@ _aegir_master_upgrade() {
       _php_cli_drush_update "${_df}"
     done
 
-    export _xSrl=588899ltsT01
+    export _xSrl=588900ltsT01
     export _X_VERSION="${_X_VERSION}"
 
     # Refuse to hand off provably broken values: an empty front domain or
@@ -1836,8 +1889,10 @@ _aegir_master_upgrade() {
     ### (global-main.inc): deploy it before the Master's own migrate, so the
     ### first upgrade that brings it holds the Master too. Deployed again below.
     _global_inc_conf_update
+    _boa_sign_hand aegir
     su -s /bin/bash - aegir -c "/bin/bash ${AegirUpgrade} aegir"
     wait
+    _boa_sign_hand_back aegir
     ###
 
     if [ -e "/opt/tmp/state/aegir/status-AegirUpgrade-FAIL" ] \
@@ -2222,7 +2277,7 @@ ALTER USER '${_AEGIR_DB_USER}'@'%' IDENTIFIED BY '${_ESC_PASS}';
 EOFMYSQL
     fi
 
-    export _xSrl=588899ltsT01
+    export _xSrl=588900ltsT01
     export _X_VERSION="${_X_VERSION}"
 
     # Never serialize an empty PHP version: these appends shadow the
@@ -2332,6 +2387,7 @@ EOFMYSQL
     # TTL would let a tenant race the admin to redeem it as Hostmaster.
     chmod 0600 /var/log/boa/aegir_install.log
 
+    _boa_sign_hand aegir
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       su -s /bin/bash - aegir -c "/bin/bash ${AegirSetupM} ${_THIS_FRONT} \
         --http_service_type='nginx' \
@@ -2346,6 +2402,7 @@ EOFMYSQL
       >/var/log/boa/aegir_install.log 2>&1
     fi
     wait
+    _boa_sign_hand_back aegir
 
     _php_cli_local_dirs_update
 

@@ -81,8 +81,12 @@ if ($valkey_up && $use_valkey && !$custom_cache && defined('BACKDROP_ROOT')) {
     }
     if (isset($auth_pass) && $auth_pass !== '') {
       $settings['redis_client_password'] = $auth_pass;
+      if (function_exists('_valkey_client_shim')) {
+        _valkey_client_shim($auth_pass);
+      }
     }
-    $settings['redis_client_base'] = '8';
+    // The account's own database where it has a login (an array above).
+    $settings['redis_client_base'] = isset($valkey_db) ? (string) $valkey_db : '8';
 
     if ($all_ini['redis_lock_enable']) {
       $redis_lock = TRUE;

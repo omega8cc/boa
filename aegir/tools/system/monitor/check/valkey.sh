@@ -243,12 +243,14 @@ _valkey_is_answering() {
   if [ -r "/root/.valkey.pass.txt" ]; then
     _pass="$(head -n1 /root/.valkey.pass.txt 2>/dev/null | tr -d '\r\n')"
   fi
+  # The password goes in REDISCLI_AUTH, never on a command line, which /proc
+  # shows to the adm group.
   if [ -n "${_pass}" ]; then
-    _out="$(timeout 5 /usr/bin/valkey-cli -s /run/valkey/valkey.sock --no-auth-warning -a "${_pass}" ping 2>&1)"
+    _out="$(REDISCLI_AUTH="${_pass}" timeout 5 /usr/bin/valkey-cli -s /run/valkey/valkey.sock --no-auth-warning ping 2>&1)"
   else
     _out="$(timeout 5 /usr/bin/valkey-cli -s /run/valkey/valkey.sock ping 2>&1)"
   fi
-  # The cli's -a advice line goes to stderr BEFORE it even connects, so it is
+  # A cli's auth advice line goes to stderr BEFORE it even connects, so it is
   # the one thing a probe killed mid-hang has always managed to say -- left
   # in, it would satisfy the emptiness test below and disguise every wedged
   # server as an answering one. --no-auth-warning silences it at the source

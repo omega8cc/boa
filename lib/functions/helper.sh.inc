@@ -1228,6 +1228,136 @@ _extract_archive() {
 }
 
 #
+# Signed downloads: is a file fetched from a mirror the signed copy? $1 its
+# URL, $2 the file. A file under dev/, core/ or distro/ is checked against the
+# artifact manifest, one in versions/<tree>/boa against that tree's; anything
+# else is not covered. The check is the lib BOA.sh.txt keeps at /root/.boa-sign
+# (_BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default: check and log
+# only). 1: refused, the file removed. Kept in step with the barracuda.sh.cnf
+# and octopus.sh.cnf copies, which run as root only: run as another user, only
+# a phase root hands over checks (AegirSetupM, AegirUpgrade, AegirSetupB and
+# AegirSetupC set _BSIG_ACCT_REPORT), a file under dev/, core/ or distro/
+# against what root handed over for that phase alone (_boa_sign_hand), and
+# how each fared is written to ${_BSIG_ACCT_REPORT} for root to read.
+_boa_sign_dl() {
+  local _u="${1%\?*}" _b _p _k _t
+  [ -s "$2" ] || return 0
+  if [ "$(id -u)" != "0" ]; then
+    [ -n "${_BSIG_ACCT_REPORT:-}" ] || return 0
+    [[ "${_u}" =~ ^https?://[^/]+/((dev|core|distro)/.+)$ ]] || return 0
+    _p="${BASH_REMATCH[1]}"
+    [ -s "/var/lib/boasign/account/boasig.inc" ] || return 0
+    # shellcheck disable=SC1091
+    if ( source /var/lib/boasign/account/boasig.inc 2> /dev/null || exit 0
+      declare -F _bsig_held > /dev/null || exit 0
+      _bsig_held /var/lib/boasign/account "${_p}" "$2" "${_BSIG_ACCT_REPORT:-}" ); then
+      return 0
+    fi
+    rm -f "$2"
+    _msg "OOPS: ${_p} is not the signed copy; not used"
+    return 1
+  fi
+  [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  [[ "${_u}" =~ ^(https?://[^/]+)/(.+)$ ]] || return 0
+  _b="${BASH_REMATCH[1]}"
+  _p="${BASH_REMATCH[2]}"
+  if [[ "${_p}" =~ ^versions/([^/]+)/boa/(.+)$ ]]; then
+    _k=tree
+    _t="${BASH_REMATCH[1]}"
+    _p="${BASH_REMATCH[2]}"
+  elif [[ "${_p}" =~ ^(dev|core|distro)/ ]]; then
+    _k=artifacts
+    _t=all
+  else
+    return 0
+  fi
+  # shellcheck disable=SC1091
+  if ( source /root/.boa-sign/boasig.inc || exit 0
+    _bsig_gate "${_k}" "${_t}" "${_p}" "$2" "${_b}" ); then
+    return 0
+  fi
+  rm -f "$2"
+  _msg "OOPS: ${_p} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
+#
+# Signed downloads in a phase run as another user, which cannot read
+# /root/.boa-sign (a platform build's account phase, the account's Drush and
+# backend step, the master panel's install and upgrade as aegir): before it,
+# the artifact list this server accepts, with the check and its mode, goes
+# where that user can read it and not change it, /var/lib/boasign/account
+# (boasig.inc's _bsig_hand); after it, what the phase found is logged as
+# root's own checks are (_bsig_hand_back). A hand-over serves that one phase:
+# it goes when the phase ends, and one an interrupted build left goes before
+# the next build, whatever else that build lacks. $1 the account.
+_boa_sign_unhand() {
+  if [ ! -L "/var/lib/boasign" ] && [ ! -L "/var/lib/boasign/account" ]; then
+    rm -f /var/lib/boasign/account/state /var/lib/boasign/account/artifacts.manifest \
+      /var/lib/boasign/account/boasig.inc
+  fi
+  return 0
+}
+
+_boa_sign_hand() {
+  [ -n "${1}" ] || return 0
+  rm -f "/opt/tmp/state/${1}/boasign.report"
+  _boa_sign_unhand
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -n "${_USE_MIR}" ] || return 0
+  [ -L "/var/lib/boasign" ] && return 0
+  [ -d "/var/lib/boasign" ] || mkdir -m 0755 /var/lib/boasign 2> /dev/null || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_hand > /dev/null || exit 0
+    _bsig_hand /var/lib/boasign/account "https://${_USE_MIR}" ) > /dev/null 2>&1
+  return 0
+}
+
+_boa_sign_hand_back() {
+  [ -n "${1}" ] || return 0
+  if [ -s "/root/.boa-sign/boasig.inc" ]; then
+    # shellcheck disable=SC1091
+    ( source /root/.boa-sign/boasig.inc || exit 0
+      declare -F _bsig_hand_back > /dev/null || exit 0
+      _bsig_hand_back /var/lib/boasign/account "/opt/tmp/state/${1}/boasign.report" "${1}" ) > /dev/null 2>&1
+  fi
+  rm -f "/opt/tmp/state/${1}/boasign.report"
+  _boa_sign_unhand
+  return 0
+}
+
+#
+# An apt key fetched from its vendor's own address, which no signed list of
+# ours can vouch for: $2 (armoured or binary) becomes the keyring $3 only when
+# it holds the key whose full fingerprint is $4, and then with that key
+# alone, so a key added beside it is never trusted. $1 the gpg to use. 1: not
+# the known key, $3 left as it was.
+_apt_key_pinned() {
+  local _gpg="${1}" _src="${2}" _dst="${3}" _fpr="${4}" _gh _got _rc=1
+  [ -s "${_src}" ] && [ -n "${_fpr}" ] || return 1
+  _gh="$(mktemp -d /tmp/boa-aptkey-XXXXXX 2> /dev/null)" || return 1
+  if ${_gpg} --homedir "${_gh}" --batch --quiet --no-autostart \
+      --import "${_src}" > /dev/null 2>&1 \
+    && ${_gpg} --homedir "${_gh}" --batch --quiet --no-autostart \
+      --export "${_fpr}" > "${_gh}/key.gpg" 2> /dev/null \
+    && [ -s "${_gh}/key.gpg" ]; then
+    _got="$(${_gpg} --homedir "${_gh}" --batch --no-autostart --with-colons \
+      --import-options show-only --import "${_gh}/key.gpg" 2> /dev/null \
+      | awk -F: '$1 == "pub" { p = 1; next } p && $1 == "fpr" { print $10; p = 0 }')"
+    if [ "${_got}" = "${_fpr}" ] \
+      && cp -f "${_gh}/key.gpg" "${_dst}.boa-new" 2> /dev/null \
+      && chmod 0644 "${_dst}.boa-new" \
+      && mv -f "${_dst}.boa-new" "${_dst}"; then
+      _rc=0
+    fi
+  fi
+  rm -f "${_dst}.boa-new"
+  gpgconf --homedir "${_gh}" --kill all > /dev/null 2>&1
+  rm -rf "${_gh}"
+  return "${_rc}"
+}
+
+#
 # Download and extract archive from dev mirror.
 _get_dev_arch() {
   if [ ! -z "${1}" ]; then
@@ -1249,6 +1379,7 @@ _get_dev_arch() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1325,6 +1456,11 @@ _install_boa_deb() {
   if [ -z "${_debSum}" ] \
     || ! echo "${_debSum}  ${_debFile}.gz" | sha256sum -c - &> /dev/null; then
     _msg "NOTE: Checksum mismatch on ${_debFile}.gz; falling back to sources"
+    rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
+    return 1
+  fi
+  if ! _boa_sign_dl "${_urlDev}/${_debFile}.gz" "${_debFile}.gz"; then
+    _msg "NOTE: ${_debFile}.gz is not the signed copy; falling back to sources"
     rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
     return 1
   fi
@@ -1441,6 +1577,8 @@ _get_dev_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      # the boa archive is checked as a tree once unpacked
+      [ "$1" = "boa.tar.gz" ] || _boa_sign_dl "${_urlDev}/${_tRee}/$1${_dlQry}" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1451,6 +1589,34 @@ _get_dev_ext() {
       return 1  # Exit the function but continue the script
     fi
   fi
+}
+
+#
+# The backend a phase installs, fetched, checked and unpacked before the
+# phase moves the working one aside (AegirUpgrade, AegirSetupB): a download
+# that fails, or that the signed list refuses, then stops the phase with the
+# working backend in place. $1 is the phase user's home, which only that
+# user can write; the stage is a folder of its own there, outside .drush,
+# so no Drush run meanwhile finds its command files. 0 with _BE_STAGE
+# naming the stage when it holds a backend; 1 with the stage gone.
+_backend_stage() {
+  local _s
+  _BE_STAGE=""
+  [ -n "${1}" ] && [ -d "${1}" ] || return 1
+  # a stage a stopped phase left; a live phase's is never this old
+  find "${1}" -mindepth 1 -maxdepth 1 -name ".backend.new.*" -mmin +60 \
+    -exec rm -rf -- {} + &> /dev/null
+  _s="${1}/.backend.new.$$"
+  rm -rf -- "${_s}"
+  mkdir -m 0700 -- "${_s}" || return 1
+  if ( cd -- "${_s}" && _get_dev_ext "backend.tar.gz" ) \
+    && [ -e "${_s}/backend/sys/provision/provision.inc" ] \
+    && [ -d "${_s}/backend/xts" ] && [ -d "${_s}/backend/usr" ]; then
+    _BE_STAGE="${_s}"
+    return 0
+  fi
+  rm -rf -- "${_s}"
+  return 1
 }
 
 #
@@ -1475,6 +1641,7 @@ _get_dev_stc() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/${_tRee}/static/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1511,6 +1678,7 @@ _get_dev_contrib() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/${_tRee}/contrib/$1" "$1" || return 1
       # A module that did not unpack whole counts as a failed fetch, as in
       # the core and distro fetchers: the stages built from these (a shared
       # tree, a refreshed bundle) are never placed with it
@@ -1558,6 +1726,7 @@ _get_dev_src() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/src/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -1593,6 +1762,7 @@ _get_dev_src_wget() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      _boa_sign_dl "${_urlDev}/src/$1" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else

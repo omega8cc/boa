@@ -2,83 +2,57 @@ Hello,
 
 We are pleased to inform you that your Ægir instance has been successfully upgraded to [boa.version]
 
-This is the Centaur release, named for two natures in one body. Your control panel could already upgrade a Drupal 10 or later site onto a newer platform and keep the way back, but somebody still had to build that newer platform first. Now the panel builds it too, checks that it really is a newer version of the same code, and moves the site, all in one task. Beside that come security updates for Drupal 7, Pressflow 6 and Grav platforms, a current Adminer, and PHP that finds its files faster.
+This is the Sphinx release, and it is the quietest one we have made. The Sphinx guarded the gate of Thebes without a word, and most of this upgrade works the same way: it guards the connections to your sites, and the system under them, with nothing for you to switch on. A few things you will see, in your control panel and in the platforms you can build, and they are below too. It was made on Ægir's nineteenth birthday: the project's first commit is dated 7 December 2007, and the birthday has a site of its own at https://cheers.aegir.us
 
 ----------------------------------------
-BUILD A NEWER VERSION OF A PLATFORM
+YOUR VISITORS' CONNECTIONS
 ----------------------------------------
 
-Open a platform the panel built with Composer, on Drupal 10 or newer, and you will find a new button, Build newer version. It builds the platform again into a new folder beside the old one, the same way the panel built it the first time, at the version you pick. A plain Drupal platform, built from Drupal's own project template, offers the newest patch release, the newest minor release or the next major release (Drupal 11 from Drupal 10; Drupal 12 is not offered yet); any package takes a version you type; your own repository takes another branch or tag. When the build is done the panel judges it, and the new platform is kept only if it is a newer version of the same codebase. Nothing changes on the old platform or its sites meanwhile; a kept platform simply appears as a choice in their Upgrade. The guide is at https://docs.boa.io/using/deploying-code/building-a-newer-version
+In December 2026 the technology news was full of "post-quantum" encryption, the kind built to hold against quantum computers, and of calls to move to it. Your sites have offered it to browsers since early 2026, in the careful form called a hybrid: browser and server settle the keys of a connection by two methods together, a classical and a post-quantum one, so that breaking either of them alone opens nothing. From this upgrade on, a browser or system that asks for any of the three standard hybrids gets it, the strongest of them too, over HTTPS and over HTTP/3. Current browsers choose one silently. You can see it in Chrome or Edge, where the Security panel of the developer tools names the key exchange of your site's connection: X25519MLKEM768.
 
 ----------------------------------------
-UPGRADE A SITE BEFORE ITS NEW PLATFORM EXISTS
+THE ONE PART STILL TO COME
 ----------------------------------------
 
-The Upgrade dialog of a site has a new last choice: build a newer version of the platform first. Choose it and one task does the whole job in order. It checks what can be known beforehand (disk space, time, the PHP the newer Drupal asks for), builds the platform, judges it, then copies your site as the way back and moves it, exactly as an Upgrade always does. Nothing of the site is copied or moved before the build is kept, so a build that fails or is not kept leaves the site as it was. A build that is kept stays as a platform even when the site could not move this time, ready for the next try and for the other sites of the old platform. See https://docs.boa.io/using/deploying-code/upgrading-with-a-build
+One part is still classical, and it is better said plainly: the certificate that tells a browser your site is yours. As of December 2026 no public authority issues post-quantum certificates, to anybody. It is the smaller worry, because a certificate matters only while a visitor is connecting, and nobody can use it later to read traffic recorded today. Each service of your server, with what protects it, is listed at https://docs.boa.io/operating/security/encryption
 
 ----------------------------------------
-A WHOLE PLATFORM'S SITES IN ONE GO
+A FEW VERY OLD PROGRAMS ARE LEFT BEHIND
 ----------------------------------------
 
-Upgrade all sites, the platform task that upgrades every ready site of a platform one at a time, has the same choice. It builds the newer platform once, and when the build is kept it moves the sites onto it, each as its own Upgrade with its own way back. If the build is not kept, no site is touched.
-
-All of this belongs to the account's main login, like Upgrade and Go back; team members with the client, site operator or platform manager role do not see it.
+Your sites now accept HTTPS only with modern ciphers, all of them with forward secrecy, and that shuts out some browsers more than ten years old: Safari on iOS 5 to 8 and on OS X 10.9 and 10.10, Chrome 30 and Opera 17. Internet Explorer 11 on Windows 7 and 8.1 still opens every site on a Let's Encrypt certificate, but not a site on an RSA certificate you brought yourself. Where your host runs the hardened SSH profile, the same goes for very old SSH and SFTP programs, PuTTY before 0.68 and OpenSSH before 6.5 among them. Anything reasonably current is unaffected.
 
 ----------------------------------------
-YOUR LIMITS STILL DECIDE
+LIGHT, SYSTEM AND DARK
 ----------------------------------------
 
-The line in a platform's control file that limits which upgrades it accepts, drupal_upgrade_modes, now governs builds too: the dialog offers only what the line allows, a finished build the line refuses is not kept, and a kept build carries the line on. When a newer platform brings a security advisory the old one did not have, the Upgrade no longer refuses flatly: it names the advisory in its plan and its result and goes ahead, unless your line accepts security fixes only.
+There is a new switch in the header of your control panel. System, the default, follows your device's light or dark setting; pick Light or Dark and the panel remembers it in your browser. The light mode's text is a little darker than before, so it stays readable on a screen turned down low.
 
 ----------------------------------------
-BUILDS THAT EXPLAIN THEMSELVES
+BUILD A PLATFORM AGAIN FROM ITS OWN LOCK
 ----------------------------------------
 
-A platform built from your own Git repository on a server your account has not used before now builds at the first try: the server's key is stored at first contact, and a changed key is refused later. A build that fails inside Composer now shows Composer's closing lines at full width, where narrow wrapping used to push the line that names the cause out of sight. And a build step that hangs is stopped after 45 minutes and cleaned up.
+Build newer version, and the build an Upgrade can make first, now offer one more way: the platform's own composer.lock as the starting point of the new build. You choose how far it may go, only the core, only the modules and themes, or both, by patch or minor releases and never across a major one, and you can ask for nothing but what fixes a security advisory. It is there for the account's main login, on a platform the panel built from a published package and kept a record of, as long as its composer.json and composer.lock are the ones that build left. A platform built before the previous release has no such record: build its package once more, and the new platform has it. The guide is at https://docs.boa.io/using/deploying-code/building-from-its-own-lock
 
 ----------------------------------------
-THE UPGRADE TASK, WISER AFTER REAL USE
+THE WAY IN TO A NEW GRAV SITE
 ----------------------------------------
 
-The Upgrade task that arrived with the last release has been through real use since. It now tells codebases apart, so a site on a plain Drupal platform is not offered a distribution such as Drupal CMS as its newer version. It offers a site on a finished Drupal release only finished releases, never a beta or a release candidate. A site that an earlier, interrupted upgrade left something in the way of is shown as not ready, with the reason. And the dialog numbers its steps.
+When you install a Grav site, or reset its login, the panel makes a new admin password. Until now it showed you the address of the admin and nothing else. The log-in link on the site's page now shows the password once, for 24 hours after the task. It never goes into the task log or into any mail.
 
 ----------------------------------------
-YOUR OWN LOOK STILL COUNTS
+SECURITY RELEASES IN THE PLATFORMS YOU CAN BUILD
 ----------------------------------------
 
-After a move the panel looks at two simple things: whether Drupal's database updates completed, and whether the site's home page and login page respond as they used to. It runs no tests of your own and it has no staging step, so for an upgrade that matters, clone the site and upgrade the clone first. We are only starting here. Steps like these may join the panel later, with no dates promised, and the aim is clear: looking after a site's whole life almost the way continuous integration does, in a human-friendly way, where the panel's checks help your own testing and blind automation never takes its place. What the two checks cover is at https://docs.boa.io/using/deploying-code/upgrading-a-site#what-checked-means-and-what-it-does-not
+CiviCRM 6.21.1 is what new CiviCRM platforms are built on, on Drupal 11 as well as on Backdrop, and it holds the fixes for all eighteen security advisories CiviCRM published on 2 December. A CiviCRM site on an older catalogue platform should move soon: a Migrate to the new platform does it, database upgrade included. New OpenFed platforms are built on OpenFed 13.6.12. New Grav platforms are built on Grav 2.2.40 and new Textpattern platforms on Textpattern 4.9.3, both with security fixes, and the Upgrade Grav and Upgrade Textpattern tasks bring an existing site to them.
 
 ----------------------------------------
-A NOTICE WHEN A SITE FALLS BEHIND
+SMALL THINGS THAT ADD UP
 ----------------------------------------
 
-Drupal publishes security fixes only for its newest release lines. Your server can now tell you by mail, once for each site, when a Drupal 10 or later site of yours runs a release that no longer gets them. The notice is switched on by whoever runs the server, so ask your host if you would like it. What it says, and when, is at https://docs.boa.io/using/deploying-code/nightly-upgrade-report
+Every new site gets a database password of 32 random characters, and its first admin password is random too. Your account recognises the SSH keys of GitHub, GitLab, Bitbucket and git.drupal.org, each checked against the fingerprint the service publishes, so a build from a repository there works at the first try and a wrong key is refused. And the system under your sites now verifies the updates it fetches for itself against a published list that carries two signatures, a classical and a post-quantum one.
 
-----------------------------------------
-EVERY DRUPAL LINE, AND GRAV
-----------------------------------------
-
-New Drupal 10 and 11 platforms are built on Drupal's security releases of 25 November: 10.6.23, 11.3.23 and 11.4.14. New Drupal 7 platforms are built on core 7.108.2, whose session handling is ready for PHP 8.6, and new Pressflow 6 platforms on 6.60.5, where a logout no longer ends in an error page on PHP 8. New Grav platforms are built on Grav 2.2.35, a security release, and the Upgrade Grav task brings an existing Grav site to it.
-
-----------------------------------------
-PAGES THAT COST LESS
-----------------------------------------
-
-PHP checks every file a request opens against a list of folders it may read. The list has not changed, but it is now sorted in the order requests use it, and on a test server that alone took about a fifth off the processor time of a cached page and of the panel's own pages. Your sites have it already; there is nothing to switch on.
-
-----------------------------------------
-IN YOUR SHELL
-----------------------------------------
-
-vdrush @site updb runs again on a Drupal 10 or newer codebase after a Composer run has put Drush's own launcher back. dr finds its site when the address comes from a variable, as in a Composer script or a Git alias, and a Drush line with an option like --uri=$uri runs. Your command history survives a script or a single remote command.
-
-----------------------------------------
-EVERYDAY TASKS, STEADIER
-----------------------------------------
-
-A Backup or a Clone no longer fails on a file or folder one of your shell users closed to others inside a site's files. A task that runs inside another, such as the Verify at the end of a Clone, is no longer turned away as busy by its own parent. While your account is being upgraded, the tasks of a platform that runs on its own command-line PHP now wait for the upgrade to end, where they used to fail. And the database browser at /sqladmin/ is Adminer 6.3.1.
-
-Everything else this release changed, with the versions and the reasons, is at https://docs.boa.io/releases/boa-5-88-899
+Everything else this release changed, with the versions and the reasons, is at https://docs.boa.io/releases/boa-5-88-900
 
 ----------------------------------------
 YOU CAN ACCESS YOUR UPGRADED ÆGIR INSTANCE AT THE FOLLOWING URL

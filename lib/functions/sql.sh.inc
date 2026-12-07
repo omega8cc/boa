@@ -473,6 +473,8 @@ _sql_fetch_apt_key() {
   rm -f "${_tmp}" "${_tmp}.asc"
   if curl -fsSL "${_urlDev}/${_src}" -o "${_tmp}.asc" 2> /dev/null \
     && grep -q -- '-----BEGIN PGP PUBLIC KEY BLOCK-----' "${_tmp}.asc" \
+    && { ! declare -F _boa_sign_dl > /dev/null \
+      || _boa_sign_dl "${_urlDev}/${_src}" "${_tmp}.asc"; } \
     && ${_GPG} --dearmor -o "${_tmp}" 2> /dev/null < "${_tmp}.asc" \
     && [ -s "${_tmp}" ]; then
     mv -f "${_tmp}" "${_dst}"
@@ -1788,6 +1790,12 @@ _fetch_archived_sql_deb() {
   if [[ -z "${_debSum}" ]] \
     || ! echo "${_debSum}  ${_debFile}.gz" | sha256sum -c - &> /dev/null; then
     _msg "NOTE: Checksum mismatch on archived ${_debFile}.gz"
+    rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
+    return 1
+  fi
+  if declare -F _boa_sign_dl > /dev/null \
+    && ! _boa_sign_dl "${_urlDev}/${_debFile}.gz" "${_debFile}.gz"; then
+    _msg "NOTE: archived ${_debFile}.gz is not the signed copy"
     rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
     return 1
   fi

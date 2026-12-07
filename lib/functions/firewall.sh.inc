@@ -239,17 +239,17 @@ _csf_install() {
       ### daemon before swapping it in — a bad edit must never leave the box
       ### with an sshd that cannot restart (console-only recovery).
       _SSHD_CAND="/etc/ssh/.sshd_config.boa-cand"
+      ### Global lines only: a line of an operator's Match block, a comment
+      ### included, stays as it is; Port and TCPKeepAlive are refused there.
       cp -af /etc/ssh/sshd_config ${_SSHD_CAND}
-      sed -i "s/^Port.*/Port ${_SSH_PORT}/g"  ${_SSHD_CAND}
-      wait
-      sed -i "s/^#Port.*/Port ${_SSH_PORT}/g" ${_SSHD_CAND}
-      wait
-      sed -i "s/^UsePrivilegeSeparation.*//g" ${_SSHD_CAND}
-      wait
-      sed -i "s/^ClientAliveCountMax.*/ClientAliveCountMax 10000/g" ${_SSHD_CAND}
-      wait
-      sed -i "s/^#TCPKeepAlive.*/TCPKeepAlive yes/g" ${_SSHD_CAND}
-      wait
+      awk -v p="${_SSH_PORT}" '
+        { s = tolower($0); sub(/^[ \t]+/, "", s) }
+        !m && s ~ /^match([ \t=]|$)/ { m = 1 }
+        !m && /^#?Port/ { $0 = "Port " p }
+        /^UsePrivilegeSeparation/ { $0 = "" }
+        !m && /^ClientAliveCountMax/ { $0 = "ClientAliveCountMax 10000" }
+        !m && /^#TCPKeepAlive/ { $0 = "TCPKeepAlive yes" }
+        { print }' /etc/ssh/sshd_config > ${_SSHD_CAND}
       if [ ! -x "/usr/sbin/sshd" ] \
         || /usr/sbin/sshd -t -f ${_SSHD_CAND} &> /dev/null; then
         mv -f ${_SSHD_CAND} /etc/ssh/sshd_config
@@ -259,8 +259,8 @@ _csf_install() {
         _msg "OOPS: verify csf.conf TCP_IN matches the port sshd actually listens on (${_SSH_PORT} was not applied)"
       fi
     fi
-    pkill -9 -f '^(sshd: )?/usr/sbin/sshd( |$)' || true
-    _mrun "service ssh start"
+    ### system.sh.inc: mends the file and keeps a listener sshd cannot replace.
+    _sshd_listener_restart
     if [ "${_CSF_MODE}" = "install" ]; then
       if [ "${_DEBUG_MODE}" = "YES" ]; then
         _msg "INFO: csf/lfd firewall installed"

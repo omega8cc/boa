@@ -434,6 +434,53 @@ _VALKEY_MAJOR_RELEASE=9
 
 
 ###----------------------------------------###
+### VALKEY LOGIN PER ACCOUNT                ###
+###----------------------------------------###
+###
+### Every site on the server otherwise uses one
+### Valkey login and one database, so the PHP of
+### one account can read and change the cache
+### of every other account's sites. With YES,
+### valkeyacct gives each Octopus account, and
+### the master, a Valkey user that can use its
+### own database only; its pools and command
+### line get that login, and the shared password
+### becomes root's alone. Needs this server's own
+### Valkey 9.1 or newer (not a remote one).
+### Root's cron brings it in line each minute;
+### NO takes it all away again at the next
+### minute. See valkeyacct status.
+###
+###   _VALKEY_ACCT_LOGINS=YES
+###
+_VALKEY_ACCT_LOGINS=NO
+###
+### Valkey's memory limit stays one for the
+### whole server, so one account's large cache
+### evicts the others' keys, and its keys with
+### no expiry are never evicted at all. Every
+### five minutes valkeyacct writes each
+### account's keys and bytes to
+### /var/log/boa/valkey-share.txt. With
+### _VALKEY_ACCT_CAP=YES, on a server armed
+### above and at least 90% full, the account
+### over _VALKEY_ACCT_SHARE percent of
+### maxmemory (10 to 100, default 50) whose
+### emptying frees the most has its own
+### database emptied but its lock and
+### invalidation keys, and the log says so.
+### One a run. A server with one large site that
+### should keep its cache raises the share.
+### See valkeyacct share.
+###
+###   _VALKEY_ACCT_CAP=YES
+###   _VALKEY_ACCT_SHARE=50
+###
+_VALKEY_ACCT_CAP=NO
+_VALKEY_ACCT_SHARE=50
+
+
+###----------------------------------------###
 ### REDIS LISTEN MODE                      ###
 ###----------------------------------------###
 ###
@@ -796,8 +843,20 @@ _SMTP_RELAY_TEST=YES
 ### _SMTP_RELAY_USER="your-smtp-user"
 ### _SMTP_RELAY_PASS='your-smtp-password'
 ###
-### The login is sent only over TLS. All three
-### are applied on every barracuda upgrade.
+### The login is sent only over TLS, and only
+### to a relay whose certificate a public CA
+### signed for the name in _SMTP_RELAY_HOST.
+### All three are applied on every barracuda
+### upgrade.
+###
+### For a relay whose certificate cannot pass
+### that check (self-signed, or named for
+### another host), and only then, add:
+###
+### _SMTP_RELAY_VERIFY=NO
+###
+### TLS is then still required, but anyone on
+### the way to the relay can read the login.
 ###
 ### With local sendmail allowed for hosted sites
 ### (_ALLOW_SENDMAIL=YES) the relay is not used
@@ -813,6 +872,7 @@ _SMTP_RELAY_HOST=""
 _SMTP_RELAY_USER=""
 _SMTP_RELAY_PASS=""
 _SMTP_RELAY_SITES=NO
+_SMTP_RELAY_VERIFY=YES
 
 
 ###----------------------------------------###
@@ -1995,7 +2055,7 @@ _BOA_REPO_NAME="boa"
 _BOA_REPO_GIT_URL="${_gitHub}"
 
 export _tRee=lts
-export _xSrl=588899ltsT01
+export _xSrl=588900ltsT01
 
 
 ###
@@ -2076,7 +2136,9 @@ _find_fast_mirror_cnf() {
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         export _USE_MIR="${_CHECK_MIRROR}"
-        [[ "${_USE_MIR}" =~ "printf" ]] && export _USE_MIR="files.boa.io"
+        ### Anything but a mirror name (an empty answer from an older probe,
+        ### an error page) falls back as a broken probe does.
+        [[ "${_USE_MIR}" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]+$ ]] || export _USE_MIR="files.boa.io"
       else
         export _USE_MIR="files.boa.io"
       fi
@@ -2261,6 +2323,52 @@ _extract_archive() {
 
 
 #
+# Signed downloads: is a file fetched from a mirror the signed copy? $1 its
+# URL, $2 the file. A file under dev/, core/ or distro/ is checked against the
+# artifact manifest, one in versions/<tree>/boa against that tree's; anything
+# else is not covered. The check is the lib BOA.sh.txt keeps at /root/.boa-sign
+# (_BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default: check and log
+# only). 1: refused, the file removed. Kept in step with the helper.sh.inc
+# and octopus.sh.cnf copies.
+_boa_sign_dl() {
+  local _u="${1%\?*}" _b _p _k _t
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -s "$2" ] || return 0
+  [[ "${_u}" =~ ^(https?://[^/]+)/(.+)$ ]] || return 0
+  _b="${BASH_REMATCH[1]}"
+  _p="${BASH_REMATCH[2]}"
+  if [[ "${_p}" =~ ^versions/([^/]+)/boa/(.+)$ ]]; then
+    _k=tree
+    _t="${BASH_REMATCH[1]}"
+    _p="${BASH_REMATCH[2]}"
+  elif [[ "${_p}" =~ ^(dev|core|distro)/ ]]; then
+    _k=artifacts
+    _t=all
+  else
+    return 0
+  fi
+  # shellcheck disable=SC1091
+  if ( source /root/.boa-sign/boasig.inc || exit 0
+    _bsig_gate "${_k}" "${_t}" "${_p}" "$2" "${_b}" ); then
+    return 0
+  fi
+  rm -f "$2"
+  echo "OOPS: ${_p} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
+#
+# The unpacked boa tree $1 against the tree's signed manifest: every file
+# listed and matching, nothing else but .update.txt, which must name the
+# signed commit. 1: refused (_BOA_SIGN_CHECK=YES, once this box accepted a
+# signed list of the tree). Kept in step with the octopus.sh.cnf copy.
+_boa_sign_tree() {
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -d "$1" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    _bsig_tree_check "$1" "${_tRee}" "https://${_USE_MIR}" )
+}
+
+#
 # Download and extract from dev/version mirror.
 _get_dev_ext() {
   if [ ! -z "${1}" ]; then
@@ -2288,6 +2396,8 @@ _get_dev_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      # the boa archive is checked as a tree once unpacked
+      [ "$1" = "boa.tar.gz" ] || _boa_sign_dl "${_urlDev}/${_tRee}/$1${_dlQry}" "$1" || return 1
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -2398,7 +2508,8 @@ _boa_tree_stamp_check() {
   if [ "${_stGot}" = "${_stPub}" ] \
     && [ -e "${_stNew}/boa/aegir/helpers/apt.conf.noi.nrml" ] \
     && [ -e "${_stNew}/boa/aegir/helpers/apt.conf.noi.dist" ] \
-    && [ -e "${_stNew}/boa/lib/functions/helper.sh.inc" ]; then
+    && [ -e "${_stNew}/boa/lib/functions/helper.sh.inc" ] \
+    && _boa_sign_tree "${_stNew}/boa"; then
     rm -rf /opt/tmp/boa
     mv -f "${_stNew}/boa" /opt/tmp/boa
     chown -R root:root /opt/tmp/boa &> /dev/null
@@ -2421,7 +2532,7 @@ _download_boa_code() {
   # that kept its tree) otherwise runs the old tree's code while logging the
   # new one -- measured 2026-09. The marker probe below cannot tell trees
   # apart, so decide here, before it. Same-tree reuse stays as designed.
-  local _stgTree=""
+  local _stgTree="" _bxNew="" _bxOld=""
   if [ -n "${_tRee}" ] && [ -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     _stgTree=$(grep -m1 "^export _tRee=" /opt/tmp/boa/lib/functions/helper.sh.inc 2> /dev/null \
       | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' ')
@@ -2437,12 +2548,31 @@ _download_boa_code() {
     || [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.dist" ] \
     || [ ! -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     rm -rf /opt/tmp/boa
-    mkdir -p /opt/tmp
-    cd /opt/tmp
+    # Unpacked in a folder of its own, and only boa/ is moved in place:
+    # nothing else an archive carries lands in /opt/tmp, where the panel
+    # sources (make_local) are reused.
+    _bxNew="/opt/tmp/.boa-unpack.$$"
+    # a run killed before its move leaves its folder; none is swept by
+    # the /opt/tmp/* purges, so each run takes those of runs that ended
+    for _bxOld in /opt/tmp/.boa-unpack.*; do
+      [ -d "${_bxOld}" ] || continue
+      kill -0 "${_bxOld##*.}" 2> /dev/null || rm -rf "${_bxOld}"
+    done
+    rm -rf "${_bxNew}"
+    mkdir -p "${_bxNew}"
+    cd "${_bxNew}"
     _get_dev_ext "boa.tar.gz"
+    cd /opt/tmp
     # This tree is created entirely by this run, so assert the ownership
     # rather than inheriting whatever uids the archive happened to carry.
-    [ -d "/opt/tmp/boa" ] && chown -R root:root /opt/tmp/boa &> /dev/null
+    [ -d "${_bxNew}/boa" ] && chown -R root:root "${_bxNew}/boa" &> /dev/null
+    if ! _boa_sign_tree "${_bxNew}/boa"; then
+      rm -rf "${_bxNew}"
+      echo "ALRT: the boa tree fetched is not the signed one (/var/log/boa/boasign.log); stopped"
+      _clean_pid_exit _boa_tree_unsigned
+    fi
+    [ -d "${_bxNew}/boa" ] && mv -f "${_bxNew}/boa" /opt/tmp/boa
+    rm -rf "${_bxNew}"
   fi
   # Restore ownership rather than discarding the tree. Octopus batch upgrades
   # walk many instances against one fetched tree and must not re-fetch between
@@ -2566,3 +2696,67 @@ _download_helpers_libs() {
 _HM_CLI_FLOOR=7.4
 _HM_FPM_POOL=YES
 _HM_FPM_VERSION=
+
+
+###----------------------------------------###
+### XMASS REPLICATION PQ TUNNEL             ###
+###----------------------------------------###
+###
+### A mirror's MySQL replication runs TLS, but
+### MySQL picks only classical key exchanges
+### (P-256 to P-521, no setting changes that),
+### so a stream recorded now could be read once
+### those can be broken. With YES on the move's
+### source, xmass init carries the stream inside
+### an SSH forward the target keeps up, over a
+### hybrid post-quantum key exchange only, with
+### MySQL's own TLS still inside it. The forward
+### key opens this MySQL's port and nothing else.
+### A pair already syncing moves onto it with no
+### new init: xmass pq-tunnel <target-ip> on,
+### and back with off. A cutover takes it away.
+###
+###   _XMASS_PQ_TUNNEL=YES
+###
+_XMASS_PQ_TUNNEL=NO
+
+
+###----------------------------------------###
+### SIGNED BOA DOWNLOADS                    ###
+###----------------------------------------###
+###
+### The mirrors may serve a signed list of the
+### files in versions/<tree>/boa and of the
+### prebuilt packages and sources under dev/,
+### each signed with Ed25519 and ML-DSA-65.
+### Nothing is checked until this server holds
+### a key list (/root/.boa-sign/keys, taken on
+### the first signed list it sees). Then:
+###
+###   REPORT -- every download is checked, and a
+###             file that is not the signed one
+###             is logged in boasign.log under
+###             /var/log/boa and still used
+###             (the default)
+###   YES    -- such a file is refused: BOA.sh.txt
+###             is not run, a tool keeps its
+###             working copy, an upgrade stops,
+###             a prebuilt package gives way to
+###             a build from sources
+###   NO     -- nothing is checked
+###
+### Before OpenSSL 3.5 only the Ed25519
+### signature can be checked, and the log says
+### so.
+###
+###   _BOA_SIGN_CHECK=YES
+###
+### Not set here: the check reads it from
+### /root/.barracuda.cnf itself, also on the
+### steps that run before that file is read.
+### A server set up with the checked install
+### line (signed downloads, docs.boa.io)
+### while that file sets no mode runs with
+### YES from its first step, and its install
+### writes YES into that file.
+###
