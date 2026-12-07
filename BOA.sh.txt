@@ -6539,7 +6539,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/autoupboa "${_urlHmr}/${_tBn}/autoupboa" f97 --guard /local/bin/autoupboa
     # Backup family: guard on duplicity itself -- never replace a backup tool
     # while a backup run is in flight.
-    _fetch_versioned ${_optBin}/backboa "${_urlHmr}/${_tBn}/backboa" f36 --guard duplicity
+    _fetch_versioned ${_optBin}/backboa "${_urlHmr}/${_tBn}/backboa" f35 --guard duplicity
     _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f22 --guard /local/bin/barracuda
     _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f72 --guard /local/bin/boa
     # The shell login's build program: run by sudo as an account's <oN>.ftp, so
@@ -6547,7 +6547,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/boa-ftp-build "${_urlHmr}/${_tBn}/boa-ftp-build" f95 --mode 755 --guard /local/bin/boa-ftp-build
     _fetch_versioned ${_optBin}/dcysetup "${_urlHmr}/${_tBn}/dcysetup" f91 --guard duplicity
     _fetch_versioned ${_optBin}/dhcpfix "${_urlHmr}/${_tBn}/dhcpfix" f98 --guard /local/bin/dhcpfix
-    _fetch_versioned ${_optBin}/duobackboa "${_urlHmr}/${_tBn}/duobackboa" f37 --guard duplicity
+    _fetch_versioned ${_optBin}/duobackboa "${_urlHmr}/${_tBn}/duobackboa" f36 --guard duplicity
     # The remote-backups run scripts ride here with dcysetup, which drives
     # them from clear.sh every few minutes: on a _SKYNET_MODE=OFF box the
     # agents pass never runs, and a refreshed dcysetup calling a stale
@@ -6576,8 +6576,8 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/heavyslots "${_urlHmr}/${_tBn}/heavyslots" f01 --symlink ${_usrBin}/heavyslots --guard /local/bin/heavyslots
     _fetch_versioned ${_optBin}/loadreport "${_urlHmr}/${_tBn}/loadreport" f89 --symlink ${_usrBin}/loadreport --guard /local/bin/loadreport
     _fetch_versioned ${_optBin}/lock.inc "${_urlHmr}/${_tBn}/lock.inc" f84 --guard /local/bin/lock.inc
-    _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f66 --guard duplicity
-    _fetch_versioned ${_optBin}/mybackup "${_urlHmr}/${_tBn}/mybackup" f83 --mode 755 --guard duplicity
+    _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f64 --guard duplicity
+    _fetch_versioned ${_optBin}/mybackup "${_urlHmr}/${_tBn}/mybackup" f82 --mode 755 --guard duplicity
     _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f38 --guard /local/bin/octopus
     _fetch_versioned ${_optBin}/perftest "${_urlHmr}/${_tBn}/perftest" f91 --symlink ${_usrBin}/perftest --guard /local/bin/perftest
     _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f36 --guard /local/bin/renameaegirhost
@@ -6958,6 +6958,121 @@ _if_update_boa_key_tools_only() {
   fi
 }
 
+#
+# APT checks every signature, always. 99ignorestrict used to carry the Allow
+# pair (Acquire::AllowInsecureRepositories, APT::Get::AllowUnauthenticated)
+# for a day whenever a strict update failed, and a failure is what anyone on
+# the path to a plain HTTP source can cause: a cut connection, a 404, a
+# Release signed by another key or by none. While the pair was on, apt
+# stored that source's lists unverified and the --allow-unauthenticated of
+# every BOA install took packages from them. So the pair is never written,
+# and one left from before goes on the next run. The case it was written
+# for, a box that lost its distro keyring, is healed by the keyring ensure
+# in barracuda, one install at a time.
+#
+# The daily strict update stays: it doubles as the list refresh the run
+# needs, and it is the check. A source refused on its signature raises an
+# alarm and stays refused (apt keeps its last verified lists); a source it
+# could not reach is said once and tried again by the next update. The
+# stamp is shared by barracuda and BOA.sh.txt, so the two never probe
+# twice. The file itself always stays: its Fix-Broken line is load-bearing
+# for aptitude and has nothing to do with trust.
+#
+# Lists apt stored unverified (while the pair was on, or by a step that
+# allowed it once) stay usable after a strict update refuses their source,
+# so they are dropped on every run. A source line that opts in on its own
+# (allow-insecure=yes or trusted=yes) is the operator's choice and kept.
+_apt_untrusted_lists_drop() {
+  local _e _f _src _ln _x _n=0
+  while IFS="$(printf '\t')" read -r _e _f; do
+    [ -n "${_f}" ] || continue
+    _src="${_e%:*}"
+    _ln="${_e##*:}"
+    if [[ "${_src}" =~ \.sources$ ]]; then
+      grep -qiE "^(Allow-Insecure|Trusted):[[:space:]]*yes" "${_src}" 2> /dev/null && continue
+    elif [[ "${_ln}" =~ ^[0-9]+$ ]]; then
+      sed -n "${_ln}p" "${_src}" 2> /dev/null \
+        | grep -qE "(allow-insecure|trusted)=yes" && continue
+    fi
+    for _x in "" .gz .xz .bz2 .lzma .lz4 .zst; do
+      if [ -e "${_f}${_x}" ]; then
+        rm -f -- "${_f}${_x}"
+        _n=$((_n + 1))
+      fi
+    done
+  done < <(LC_ALL=C apt-get indextargets 2> /dev/null | awk -v RS= -F '\n' '{
+      f = ""; t = ""; e = ""
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^Filename: /) f = substr($i, 11)
+        else if ($i ~ /^Trusted: /) t = substr($i, 10)
+        else if ($i ~ /^Sourcesentry: /) e = substr($i, 15)
+      }
+      if (t == "no" && f != "") print e "\t" f
+    }')
+  if [ "${_n}" -gt 0 ]; then
+    _msg "INFO: Dropped ${_n} APT index file(s) stored without a verified signature"
+  fi
+  return 0
+}
+
+# A source refused on its signature: on the run's output every time, in
+# apt-trust.incident.log and by mail once for each set of sources, so a state
+# that lasts is not mailed again every day. A clean probe clears the marker.
+_apt_trust_alarm() {
+  local _k="${_pthLog}/apt-trust.alarm" _s="${1}" _m
+  _m="ALRT: APT refused a signature and keeps these sources at their last verified lists: ${_s}"
+  _msg "${_m}"
+  [ -d "${_pthLog}" ] || return 0
+  [ "$(cat -- "${_k}" 2> /dev/null)" = "${_s}" ] && return 0
+  printf '%s\n' "${_s}" > "${_k}.$$" && mv -f -- "${_k}.$$" "${_k}"
+  echo "$(date) ${_m}" >> "${_pthLog}/apt-trust.incident.log"
+  if [ -n "${_MY_EMAIL}" ] && [ "${_INCIDENT_REPORT}" != "OFF" ] \
+    && [ "${_INCIDENT_REPORT}" != "NO" ]; then
+    printf '%s\n\n%s\n' "${_m}" "${2}" \
+      | s-nail -s "APT signature refused on [${_hName:-$(hostname -f 2> /dev/null)}]" ${_MY_EMAIL} &> /dev/null
+  fi
+  return 0
+}
+
+_apt_trust_probe() {
+  local _cnf="/etc/apt/apt.conf.d/99ignorestrict"
+  local _stamp="${_pthLog}/.apt-trust-probe.stamp"
+  local _want='Aptitude::CmdLine::Fix-Broken "true";'
+  local _out _rc _sigl _sig
+  [ -d "${_pthLog}" ] || mkdir -p "${_pthLog}"
+  if grep -qE "AllowInsecureRepositories|AllowUnauthenticated" "${_cnf}" 2> /dev/null; then
+    _msg "INFO: Retiring the APT trust bypass, APT checks every signature"
+  fi
+  if [ "$(tr -d '[:space:]' 2> /dev/null < "${_cnf}")" != "$(echo "${_want}" | tr -d '[:space:]')" ]; then
+    echo "${_want}" > "${_cnf}"
+  fi
+  if [ ! -e "${_stamp}" ] \
+    || [ -n "$(find "${_stamp}" -mmin +1440 2> /dev/null)" ]; then
+    _out=$(LC_ALL=C apt-get update \
+      -o Acquire::AllowInsecureRepositories=false \
+      -o Acquire::AllowDowngradeToInsecureRepositories=false \
+      -o Acquire::AllowWeakRepositories=false 2>&1)
+    _rc=$?
+    touch "${_stamp}"
+    _apt_untrusted_lists_drop
+    _sigl=$(echo "${_out}" \
+      | grep -iE "NO_PUBKEY|is not signed|EXPKEYSIG|KEYEXPIRED|REVKEYSIG|BADSIG|signatures were invalid")
+    if [ -n "${_sigl}" ]; then
+      _sig=$(echo "${_sigl}" | grep -oE "https?://[^ ']+( [^ ':]+)?" | sort -u | tr '\n' ' ')
+      _sig="${_sig% }"
+      _apt_trust_alarm "${_sig:-a source apt did not name}" "$(echo "${_out}" | grep -E "^(E|W):")"
+    elif [ "${_rc}" != "0" ]; then
+      _msg "NOTE: APT could not refresh every source and stays strict; the next update tries again"
+      _msg "NOTE: $(echo "${_out}" | grep -m1 "^E:")"
+    else
+      rm -f "${_pthLog}/apt-trust.alarm"
+    fi
+  else
+    _apt_untrusted_lists_drop
+  fi
+  return 0
+}
+
 _boa_setup() {
   _BENG_VS=NO
   _VMFAMILY=NO
@@ -6984,73 +7099,7 @@ _boa_setup() {
     echo "APT::Sandbox::User \"root\";" > /etc/apt/apt.conf.d/00sandboxoff
   fi
 
-  _APT_CONFIG_FILE="/etc/apt/apt.conf.d/99ignorestrict"
-
-  # The Allow* pair is a belt for a box that still carries an index APT cannot
-  # verify -- it was never meant to be permanent, and while it is on nothing can
-  # tell a verified archive from an unverifiable one (that is what hid a missing
-  # devuan-keyring until unattended-upgrades had been inert for weeks). So probe
-  # for real, at most once a day -- a strict update is the only proof that also
-  # covers a repo added since the last check -- and carry the pair only while
-  # this box actually needs it. The stamp is shared with the barracuda-side copy
-  # of this block, so the two never probe twice.
-  #
-  # A box that needs it can never lose it: every failure direction -- probe
-  # error, unreachable mirror, any untrusted index -- writes the pair back. The
-  # file itself always stays; its Fix-Broken line is load-bearing for aptitude
-  # and has nothing to do with trust.
-  _APT_TRUST_STAMP="${_pthLog}/.apt-trust-probe.stamp"
-  if [ -e "${_APT_CONFIG_FILE}" ] \
-    && ! grep -q "AllowInsecureRepositories" "${_APT_CONFIG_FILE}" 2>/dev/null; then
-    _APT_TRUST_MODE=STRICT
-  else
-    _APT_TRUST_MODE=BYPASS
-  fi
-  if [ ! -e "${_APT_TRUST_STAMP}" ] \
-    || [ -n "$(find "${_APT_TRUST_STAMP}" -mmin +1440 2>/dev/null)" ]; then
-    _APT_TRUST_OUT=$(LC_ALL=C apt-get update \
-      -o Acquire::AllowInsecureRepositories=false \
-      -o Acquire::AllowDowngradeToInsecureRepositories=false \
-      -o Acquire::AllowWeakRepositories=false 2>&1)
-    _APT_TRUST_RET=$?
-    _APT_TRUST_BAD=$(LC_ALL=C apt-get indextargets 2>/dev/null | grep -c "^Trusted: no")
-    _APT_TRUST_BAD=${_APT_TRUST_BAD:-0}
-    if [ "${_APT_TRUST_RET}" = "0" ] \
-      && [ "${_APT_TRUST_BAD}" -eq 0 ] \
-      && ! echo "${_APT_TRUST_OUT}" | grep -qiE "NO_PUBKEY|is not signed|EXPKEYSIG|KEYEXPIRED|REVKEYSIG"; then
-      _APT_TRUST_MODE=STRICT
-    else
-      _APT_TRUST_MODE=BYPASS
-    fi
-    touch "${_APT_TRUST_STAMP}"
-  fi
-
-  # Desired configuration content
-  if [ "${_APT_TRUST_MODE}" = "STRICT" ]; then
-    _DESIRED_APT_CONFIG='Aptitude::CmdLine::Fix-Broken "true";'
-  else
-    _DESIRED_APT_CONFIG='Acquire::AllowInsecureRepositories "true";
-    APT::Get::AllowUnauthenticated "true";
-    Aptitude::CmdLine::Fix-Broken "true";'
-  fi
-
-  # Remove leading whitespace from each line
-  _CLEANED_DESIRED_APT_CONFIG=$(echo "${_DESIRED_APT_CONFIG}" | sed 's/^[[:space:]]\+//')
-
-  # Normalize the existing file content
-  if [[ -f "${_APT_CONFIG_FILE}" ]]; then
-    _CURRENT_APT_CONFIG=$(tr -d '[:space:]' < "${_APT_CONFIG_FILE}")
-  else
-    _CURRENT_APT_CONFIG=""
-  fi
-
-  # Normalize the cleaned desired configuration content
-  _NORMALIZED_DESIRED_APT_CONFIG=$(echo "${_CLEANED_DESIRED_APT_CONFIG}" | tr -d '[:space:]')
-
-  # Compare normalized contents and update if necessary
-  if [[ "${_CURRENT_APT_CONFIG}" != "${_NORMALIZED_DESIRED_APT_CONFIG}" ]]; then
-    echo "${_CLEANED_DESIRED_APT_CONFIG}" | tee "${_APT_CONFIG_FILE}" > /dev/null
-  fi
+  _apt_trust_probe
 
   if [ ! -e "/var/aegir/.drush/hm.alias.drushrc.php" ] && [ ! -e "/var/xdrago/manage_solr_config.sh" ]; then
 #     apt-get remove unscd -y --purge --auto-remove -qq &> /dev/null
