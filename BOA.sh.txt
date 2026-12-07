@@ -1099,8 +1099,9 @@ _boa_sign_prep() {
 # webroot it was copied from, if any. A file in a versions tree is checked
 # against that tree's manifest, one under dev/, core/ or distro/ against the
 # artifact manifest; anything else is not covered. 0: use it. 1: refused (only
-# with _BOA_SIGN_CHECK=YES once this box has accepted a signed list of that
-# kind): the file is removed and the caller keeps what it had.
+# with _BOA_SIGN_CHECK=YES, once this box has accepted a signed list of that
+# kind, or from the first step on a box the checked install line set up): the
+# file is removed and the caller keeps what it had.
 _boa_sign_url() {
   local _u="${1%%\?*}" _f="$2" _lr="${3:-}" _b _p
   [[ -s "${_f}" ]] || return 0
@@ -3275,7 +3276,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/mysql_repair.sh "${_urlHmr}/tools/system/mysql_repair.sh" f88
     _fetch_versioned /var/xdrago/purge_binlogs.sh "${_urlHmr}/tools/system/purge_binlogs.sh" f87
     _fetch_versioned /var/xdrago/checksql.sh "${_urlHmr}/tools/system/checksql.sh" f92
-    _fetch_versioned /var/xdrago/clear.sh "${_urlHmr}/tools/system/clear.sh" f51
+    _fetch_versioned /var/xdrago/clear.sh "${_urlHmr}/tools/system/clear.sh" f50
     _fetch_versioned /var/xdrago/night/night.inc.sh "${_urlHmr}/tools/system/night/night.inc.sh" f39
     _fetch_versioned /var/xdrago/night/20-sites.sh "${_urlHmr}/tools/system/night/20-sites.sh" f87
     _fetch_versioned /var/xdrago/night/10-account.sh "${_urlHmr}/tools/system/night/10-account.sh" f10

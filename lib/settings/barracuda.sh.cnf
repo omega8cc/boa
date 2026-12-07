@@ -2759,8 +2759,10 @@ _XMASS_PQ_TUNNEL=NO
 ### line (signed downloads, docs.boa.io)
 ### while that file sets no mode runs with
 ### YES from its first step, and its install
-### writes YES into that file. With YES such
-### a server refuses a missing signed list of
-### every tree, not only of a tree it has
-### accepted a list of.
+### writes YES into that file. With YES, a
+### server the line set up before BOA was
+### installed on it refuses a missing signed
+### list of every tree, not only of a tree it
+### has accepted a list of, whatever mode that
+### file set at the time.
 ###
