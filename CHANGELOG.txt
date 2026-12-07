@@ -1,4 +1,16 @@
 ###
+### In development - changes since BOA-5.88.900
+###
+
+@=> Important Fixes
+
+    * With _DL_MODE=GIT the master panel's upgrade and an account's backend
+      install clone the Drush extensions into a folder of their own first
+      and swap them in only when every part is there: a clone that fails
+      stops the step with its FAIL mark and the working backend in place,
+      where before the panel or the account was left without a working Drush.
+
+###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx
