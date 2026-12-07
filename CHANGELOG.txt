@@ -29,6 +29,12 @@
       a copy that is not the signed one stops the command; REPORT, the
       default, logs it.
 
+    * A server with _BOA_SIGN_CHECK=YES no longer refuses the same file on
+      every run, nor mails a notice for it: BOA.sh.txt still fetched an
+      Eldir patch the tree had dropped once the theme printed the site
+      footer itself, and the mirror's page for the missing file was
+      refused as not in the signed list. The fetch is gone.
+
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
