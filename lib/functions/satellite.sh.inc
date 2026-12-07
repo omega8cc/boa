@@ -8743,20 +8743,42 @@ _satellite_git_hk_fp() {
 # whose fingerprint is the published one, hashed and appended by the account
 # itself; a key already there is not added again and no other line is
 # touched. A key that does not match is refused and named. Runs for a new
-# key ($1 = new) and once for an existing account: root's record of the set
-# done is kept unless a service did not answer, so that pass is tried again.
+# key ($1 = new) and once for an existing account. Root's record holds the
+# set, the time of the scan and the services that did not answer: only
+# those are asked again, and not before _GIT_HK_WAIT seconds have passed,
+# so a server that cannot reach them does not wait for them on every pass.
+# A new key's scan that left a service silent keeps no time: the next pass
+# asks that service once more and the wait starts there, so one short
+# network fault does not leave a new account without the keys for a week.
+# Removing the record asks all of them on the next pass.
+_GIT_HK_WAIT=604800
 _satellite_git_hostkeys_seed() {
   local _hkS="/root/.${_USER}.git-hostkeys.txt" _hkD _hkH _hkN _hkT _hkB
-  local _hkW _hkE _hkF _hkA=YES
-  if [ "${1}" != "new" ] && [ -f "${_hkS}" ] \
-    && [ "$(cat "${_hkS}" 2> /dev/null)" = "${_GIT_HK_SET}" ]; then
-    return 0
+  local _hkW _hkE _hkF _hkRs _hkRe _hkRl _hkNow _hkAsk="" _hkOut=""
+  _hkNow="$(date +%s)"
+  # the record's fields are split on blanks: a time is always written
+  [[ "${_hkNow}" =~ ^[1-9][0-9]*$ ]] || _hkNow=0
+  if [ "${1}" != "new" ] && [ -f "${_hkS}" ]; then
+    read -r _hkRs _hkRe _hkRl < "${_hkS}"
+    if [ "${_hkRs}" = "${_GIT_HK_SET}" ]; then
+      [ -n "${_hkRl}" ] || return 0
+      # a time that cannot be read, or one ahead of the clock, does not wait
+      [[ "${_hkRe}" =~ ^[1-9][0-9]{0,11}$ ]] || _hkRe=0
+      if [ "${_hkRe}" -le "${_hkNow}" ] \
+        && [ "$(( _hkNow - _hkRe ))" -lt "${_GIT_HK_WAIT}" ]; then
+        return 0
+      fi
+      _hkAsk=" ${_hkRl} "
+    fi
   fi
   _hkD="$(mktemp -d /tmp/.git-hk.XXXXXX)" || return 0
   for _hkH in bitbucket.org codebasehq.com git.drupal.org github.com gitlab.com; do
+    if [ -n "${_hkAsk}" ]; then
+      case "${_hkAsk}" in *" ${_hkH} "*) ;; *) continue ;; esac
+    fi
     ssh-keyscan -T 10 -H -t ed25519,rsa "${_hkH}" > "${_hkD}/scan" 2> /dev/null
     if [ ! -s "${_hkD}/scan" ]; then
-      _hkA=NO
+      _hkOut="${_hkOut} ${_hkH}"
       continue
     fi
     while read -r _hkN _hkT _hkB <&3; do
@@ -8780,7 +8802,15 @@ _satellite_git_hostkeys_seed() {
     done 3< "${_hkD}/scan"
   done
   rm -rf "${_hkD}"
-  [ "${_hkA}" = "YES" ] && echo "${_GIT_HK_SET}" > "${_hkS}"
+  if [ -n "${_hkOut}" ]; then
+    if [ "${1}" = "new" ]; then
+      _hkNow=0
+      _msg "${_STATUS} A: NOTE: no host key answer from${_hkOut}, asked again on the next pass"
+    else
+      _msg "${_STATUS} A: NOTE: no host key answer from${_hkOut}, asked again after $(( _GIT_HK_WAIT / 86400 )) days"
+    fi
+  fi
+  echo "${_GIT_HK_SET} ${_hkNow}${_hkOut}" > "${_hkS}"
   return 0
 }
 

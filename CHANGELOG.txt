@@ -519,6 +519,19 @@
       its two files to the control panel in its own result, never in the
       task's log, which the steps it starts write into too.
 
+    * A barracuda pass that sets a relay with a login tests the relay's
+      certificate with one connection, checked as Postfix checks its own,
+      and prints two WARN lines when it does not pass: the reason, and that
+      relay mail waits until it does or _SMTP_RELAY_VERIFY=NO is set. A
+      relay that passes, or cannot be reached, gets no line.
+
+    * An Octopus pass asks the Git services for their host keys only when
+      it has to: root's record for the account keeps the services that did
+      not answer, only those are asked again, and not before a week has
+      passed, so a pass on a server that cannot reach them does not wait 10
+      seconds for each every time. A new account's silent service is asked
+      once more on the next pass.
+
 @=> Changes and Upgrades
 
     * Let's Encrypt certificates are renewed once a third of their own
