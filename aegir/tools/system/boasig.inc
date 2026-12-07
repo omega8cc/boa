@@ -24,6 +24,9 @@
 #   YES     refuse a file that fails, once a signed manifest of its kind and
 #           tree has verified on this server (the ratchet): from then on a
 #           missing manifest fails like a wrong one
+# Before /root/.barracuda.cnf exists, the mode the checked install line
+# recorded in /root/.boa-sign/mode (_bsig_seed); the install writes it into
+# that file.
 # Nothing is checked until a key list is pinned at /root/.boa-sign/keys.
 # Log: /var/log/boa/boasign.log. A mismatch that lasts, and a refused upgrade
 # tree, are also mailed to _MY_EMAIL, at most once a day for each kind
@@ -36,10 +39,15 @@ _BSIG_LOG="${_BSIG_LOG:-/var/log/boa/boasign.log}"
 _BSIG_LAG_MIN="${_BSIG_LAG_MIN:-60}"
 _BSIG_INCIDENT="${_BSIG_INCIDENT:-/var/log/boa/mirror.incident.log}"
 # The mode: the caller's, else the last line of /root/.barracuda.cnf that
-# sets it; anything but NO, REPORT or YES reads as REPORT.
+# sets it, else, until that file exists, the one the checked install line
+# recorded (_bsig_seed); anything but NO, REPORT or YES reads as REPORT.
 if [[ -z "${_BOA_SIGN_CHECK:-}" ]]; then
   _BOA_SIGN_CHECK="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=[\"']?([A-Za-z]+).*/\2/p" \
     "${_BSIG_CNF:-/root/.barracuda.cnf}" 2>/dev/null | tail -n 1 | tr '[:lower:]' '[:upper:]')"
+  if [[ -z "${_BOA_SIGN_CHECK}" ]] && [[ ! -e "${_BSIG_CNF:-/root/.barracuda.cnf}" ]]; then
+    _BOA_SIGN_CHECK="$(sed -n -E "s/^_BOA_SIGN_CHECK=([A-Z]+)$/\1/p" \
+      "${_BSIG_DIR}/mode" 2>/dev/null | tail -n 1)"
+  fi
 fi
 case "${_BOA_SIGN_CHECK}" in
   NO|REPORT|YES) ;;
@@ -720,6 +728,100 @@ _bsig_tree_check() {
   [[ "${_BSIG_ST}" == "ok" ]] \
     && _bsig_notice "tree-${_tree}-unpacked" NO "the ${_tree} tree an upgrade unpacked ${_what}"
   _bsig_say "report tree ${_tree} ${_d}: ${_what}"
+  return 0
+}
+
+# A new server set up from what the checked install line verified: the key
+# list whose fingerprint it checked, and this lib, which the tree's signed
+# list it checked names. The key list is pinned; the tree's and the artifact
+# signed lists are accepted from the mirror the line used, so a missing or
+# wrong list is refused from the first run; the key list and this lib must
+# be the ones the tree's list names. Then the lib is installed and, while
+# /root/.barracuda.cnf does not exist, _BOA_SIGN_CHECK=YES is recorded for
+# the install, which writes it into that file. The mode is recorded only when
+# every step passed; a server holding another key list is left as it is.
+#   _bsig_seed <tree> <https://mirror> <key list> <this lib> [local webroot]
+_bsig_seed() {
+  local _tree="$1" _base="$2" _keys="$3" _lib="$4" _lr="${5:-}" _sets _tk _what=""
+  local _cnf="${_BSIG_CNF:-/root/.barracuda.cnf}" _alg="Ed25519 and ML-DSA-65"
+  if [[ ! "${_tree}" =~ ^[a-z]+$ ]] || [[ ! -s "${_keys}" ]] || [[ ! -s "${_lib}" ]]; then
+    echo "OOPS: _bsig_seed <tree> <https://mirror> <key list> <boasig.inc> [local webroot]"
+    return 1
+  fi
+  if [[ -s "${_BSIG_DIR}/keys" ]] && ! cmp -s "${_keys}" "${_BSIG_DIR}/keys"; then
+    echo "OOPS: this server holds another key list, ${_BSIG_DIR}/keys; nothing changed"
+    return 1
+  fi
+  _tk="$(mktemp -d "${TMPDIR:-/tmp}/bsig.XXXXXX")" || return 1
+  _sets="$(_bsig_keys_split "${_keys}" "${_tk}/k" | tr '\n' ' ')"
+  rm -rf "${_tk}"
+  if [[ -z "${_sets// /}" ]]; then
+    echo "OOPS: ${_keys} is not a key list with a complete set; nothing changed"
+    return 1
+  fi
+  if ! _bsig_openssl; then
+    echo "OOPS: no OpenSSL here can check an Ed25519 signature; nothing changed"
+    return 1
+  fi
+  if ! mkdir -p "${_BSIG_DIR}" 2>/dev/null || ! chmod 700 "${_BSIG_DIR}" 2>/dev/null; then
+    echo "OOPS: ${_BSIG_DIR} cannot be written; nothing changed"
+    return 1
+  fi
+  if [[ ! -s "${_BSIG_DIR}/keys" ]]; then
+    if ! { cp -f "${_keys}" "${_BSIG_DIR}/keys.$$" && chmod 600 "${_BSIG_DIR}/keys.$$" \
+      && mv -f "${_BSIG_DIR}/keys.$$" "${_BSIG_DIR}/keys"; }; then
+      rm -f "${_BSIG_DIR}/keys.$$"
+      echo "OOPS: ${_BSIG_DIR}/keys cannot be written"
+      return 1
+    fi
+    _bsig_reset
+    _bsig_say "key list pinned by the checked install line: sets ${_sets}"
+  fi
+  _bsig_check tree "${_tree}" aegir/conf/var/boa-sign.keys "${_keys}" "${_base}" "${_lr}"
+  case "$?" in
+    0) ;;
+    1|2) _what="the key list is not the one the ${_tree} tree's signed list names" ;;
+    *) _what="the ${_tree} tree's signed list from ${_lr:-${_base}} is ${_BSIG_ST:-none}" ;;
+  esac
+  if [[ -z "${_what}" ]]; then
+    _bsig_check tree "${_tree}" aegir/tools/system/boasig.inc "${_lib}" "${_base}" "${_lr}"
+    case "$?" in
+      0) _bsig_floor keys raise; _bsig_floor lib raise ;;
+      1|2) _what="${_lib} is not the check the ${_tree} tree's signed list names (published since it was fetched: run the line again)" ;;
+      *) _what="the ${_tree} tree's signed list from ${_lr:-${_base}} is ${_BSIG_ST:-none}" ;;
+    esac
+  fi
+  if [[ -z "${_what}" ]]; then
+    _bsig_load artifacts all "${_base}" "${_lr}"
+    [[ "${_BSIG_ST}" == "ok" ]] || _what="the artifact signed list from ${_lr:-${_base}} is ${_BSIG_ST}"
+  fi
+  if [[ -n "${_what}" ]]; then
+    echo "OOPS: ${_what}; the check is not installed"
+    return 1
+  fi
+  if ! cmp -s "${_lib}" "${_BSIG_DIR}/boasig.inc"; then
+    if ! { cp -f "${_lib}" "${_BSIG_DIR}/boasig.inc.$$" && chmod 600 "${_BSIG_DIR}/boasig.inc.$$" \
+      && mv -f "${_BSIG_DIR}/boasig.inc.$$" "${_BSIG_DIR}/boasig.inc"; }; then
+      rm -f "${_BSIG_DIR}/boasig.inc.$$"
+      echo "OOPS: ${_BSIG_DIR}/boasig.inc cannot be written"
+      return 1
+    fi
+  fi
+  [[ "${_BSIG_MLDSA}" == "YES" ]] || _alg="Ed25519 alone (${_BSIG_OSSL} has no ML-DSA)"
+  echo "Signed downloads set up: key list sets ${_sets% } pinned, the check installed, the signed lists of the ${_tree} tree and of the artifacts accepted, checked with ${_alg}"
+  if [[ -e "${_cnf}" ]]; then
+    echo "BOA is installed here: _BOA_SIGN_CHECK in ${_cnf} sets the mode"
+    _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted"
+    return 0
+  fi
+  if ! { printf '%s\n' "_BOA_SIGN_CHECK=YES" > "${_BSIG_DIR}/mode.$$" \
+    && chmod 600 "${_BSIG_DIR}/mode.$$" && mv -f "${_BSIG_DIR}/mode.$$" "${_BSIG_DIR}/mode"; }; then
+    rm -f "${_BSIG_DIR}/mode.$$"
+    echo "OOPS: ${_BSIG_DIR}/mode cannot be written: the install runs in report mode"
+    return 1
+  fi
+  echo "_BOA_SIGN_CHECK=YES: a download that is not the signed one is refused; the install writes this into ${_cnf}"
+  _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted, _BOA_SIGN_CHECK=YES"
   return 0
 }
 

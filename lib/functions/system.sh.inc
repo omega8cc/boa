@@ -4383,6 +4383,18 @@ _db_broker_arm_seed() {
   fi
 }
 
+# The signed-download mode the checked install line recorded before this
+# install (boasig.inc's _bsig_seed); the check reads it only until
+# ${_barCnf} exists, so the new file carries it.
+_boa_sign_seeded_mode() {
+  local _m
+  _m="$(sed -n -E "s/^_BOA_SIGN_CHECK=([A-Z]+)$/\1/p" \
+    "${_BSIG_DIR:-/root/.boa-sign}/mode" 2> /dev/null | tail -n 1)"
+  case "${_m}" in
+    NO|REPORT|YES) echo "${_m}" ;;
+  esac
+}
+
 _barracuda_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _barracuda_cnf"
@@ -4527,6 +4539,10 @@ _barracuda_cnf() {
     echo "_DL_MODE=${_DL_MODE}"                               >> ${_barCnf}
     echo "_INCIDENT_REPORT=\"${_INCIDENT_REPORT}\""           >> ${_barCnf}
     echo "_MY_EMAIL=\"${_MY_EMAIL}\""                         >> ${_barCnf}
+    _bsigSeed="$(_boa_sign_seeded_mode)"
+    if [ -n "${_bsigSeed}" ]; then
+      echo "_BOA_SIGN_CHECK=${_bsigSeed}"                     >> ${_barCnf}
+    fi
 
     echo "###"                                                >> ${_barCnf}
     echo "_CPU_CRIT_RATIO=${_CPU_CRIT_RATIO}"                 >> ${_barCnf}

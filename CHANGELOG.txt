@@ -334,6 +334,18 @@
       fingerprint BOA pins, and then that key alone. Report mode, the
       default, still only logs.
 
+    * The checked install line on the signed downloads docs page now
+      covers the signature check too: it verifies boasig.inc against
+      the same signed list as BOA.sh.txt, and the check, before anything
+      else runs, pins the key list the line verified, accepts the tree's
+      and the artifact signed lists and records _BOA_SIGN_CHECK=YES,
+      which the install then writes into /root/.barracuda.cnf. A first
+      run that is offered a different check or key list refuses both.
+      Before, the line checked BOA.sh.txt alone, and the first run took
+      the check and the key list on the mirror's word. An install
+      started without the line, and every server already installed,
+      work as before.
+
     * perftest no longer downloads an ioping binary from a third-party
       site (over plain HTTP when its HTTPS failed) and runs it: ioping
       comes from the distribution's package alone, which Daedalus and
