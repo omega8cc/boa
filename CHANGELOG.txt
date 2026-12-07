@@ -23,6 +23,14 @@
 
 @=> Security
 
+    * Postfix sends the login set in _SMTP_RELAY_USER and _SMTP_RELAY_PASS
+      only to a relay whose certificate a CA in the system's bundle signed
+      for the relay's name (smtp_tls_security_level secure, smtp_tls_CAfile
+      the system's bundle where no CA file is set), not to any server that
+      offers TLS. Mail to a relay that fails the check waits in the queue.
+      _SMTP_RELAY_VERIFY=NO keeps the old level, encrypt, for a relay whose
+      certificate cannot pass.
+
     * An account's known hosts take the ed25519 and RSA host keys of
       Bitbucket, git.drupal.org, GitHub and GitLab, and Codebase's RSA
       key, only when each key's fingerprint is the one the service
