@@ -4384,15 +4384,35 @@ _db_broker_arm_seed() {
 }
 
 # The signed-download mode the checked install line recorded before this
-# install (boasig.inc's _bsig_seed); the check reads it only until
-# ${_barCnf} exists, so the new file carries it.
-_boa_sign_seeded_mode() {
+# install (boasig.inc's _bsig_seed, ${_BSIG_DIR}/mode) goes into the cnf when
+# the cnf sets none, the way the seeds above write a missing line, an
+# operator's own line, NO included, always kept. The file then goes, so from
+# here on the cnf alone sets the mode. A cnf that cannot be read is left
+# alone, and so is the file.
+_boa_sign_mode_seed() {
+  local _bsigMode="${_BSIG_DIR:-/root/.boa-sign}/mode"
   local _m
-  _m="$(sed -n -E "s/^_BOA_SIGN_CHECK=([A-Z]+)$/\1/p" \
-    "${_BSIG_DIR:-/root/.boa-sign}/mode" 2> /dev/null | tail -n 1)"
+  local _rc
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _boa_sign_mode_seed"
+  fi
+  [ -e "${_bsigMode}" ] || return 0
+  [ -f "${_barCnf}" ] || return 0
+  _m="$(sed -n -E "s/^_BOA_SIGN_CHECK=([A-Z]+)$/\1/p" "${_bsigMode}" 2> /dev/null | tail -n 1)"
   case "${_m}" in
-    NO|REPORT|YES) echo "${_m}" ;;
+    NO|REPORT|YES)
+      grep -q -E "^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=" "${_barCnf}" 2> /dev/null
+      _rc=$?
+      [ "${_rc}" = "2" ] && return 0
+      if [ "${_rc}" = "1" ]; then
+        [ -n "$(tail -c1 "${_barCnf}" 2> /dev/null)" ] && echo >> "${_barCnf}"
+        echo "_BOA_SIGN_CHECK=${_m}" >> "${_barCnf}" || return 0
+        _BOA_SIGN_CHECK="${_m}"
+        _msg "INFO: _BOA_SIGN_CHECK=${_m}, recorded by the checked install line, written to ${_barCnf}"
+      fi
+      ;;
   esac
+  rm -f "${_bsigMode}"
 }
 
 _barracuda_cnf() {
@@ -4539,10 +4559,6 @@ _barracuda_cnf() {
     echo "_DL_MODE=${_DL_MODE}"                               >> ${_barCnf}
     echo "_INCIDENT_REPORT=\"${_INCIDENT_REPORT}\""           >> ${_barCnf}
     echo "_MY_EMAIL=\"${_MY_EMAIL}\""                         >> ${_barCnf}
-    _bsigSeed="$(_boa_sign_seeded_mode)"
-    if [ -n "${_bsigSeed}" ]; then
-      echo "_BOA_SIGN_CHECK=${_bsigSeed}"                     >> ${_barCnf}
-    fi
 
     echo "###"                                                >> ${_barCnf}
     echo "_CPU_CRIT_RATIO=${_CPU_CRIT_RATIO}"                 >> ${_barCnf}
@@ -4814,6 +4830,7 @@ _barracuda_cnf() {
     _instgrp_web_arm_seed
     _nginx_link_guard_seed
     _db_broker_arm_seed
+    _boa_sign_mode_seed
   else
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: Reading your ${_barCnf} config file"
@@ -5642,6 +5659,7 @@ _barracuda_cnf() {
     _instgrp_web_arm_seed
     _nginx_link_guard_seed
     _db_broker_arm_seed
+    _boa_sign_mode_seed
     _hm_cli_floor_publish
 
     _ffList="/var/log/boa/devaun-fast-mirrors-list.txt"

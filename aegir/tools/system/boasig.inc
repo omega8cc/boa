@@ -24,9 +24,9 @@
 #   YES     refuse a file that fails, once a signed manifest of its kind and
 #           tree has verified on this server (the ratchet): from then on a
 #           missing manifest fails like a wrong one
-# Before /root/.barracuda.cnf exists, the mode the checked install line
+# While /root/.barracuda.cnf sets no mode, the one the checked install line
 # recorded in /root/.boa-sign/mode (_bsig_seed); the install writes it into
-# that file.
+# that file and removes the record.
 # Nothing is checked until a key list is pinned at /root/.boa-sign/keys.
 # Log: /var/log/boa/boasign.log. A mismatch that lasts, and a refused upgrade
 # tree, are also mailed to _MY_EMAIL, at most once a day for each kind
@@ -39,12 +39,13 @@ _BSIG_LOG="${_BSIG_LOG:-/var/log/boa/boasign.log}"
 _BSIG_LAG_MIN="${_BSIG_LAG_MIN:-60}"
 _BSIG_INCIDENT="${_BSIG_INCIDENT:-/var/log/boa/mirror.incident.log}"
 # The mode: the caller's, else the last line of /root/.barracuda.cnf that
-# sets it, else, until that file exists, the one the checked install line
-# recorded (_bsig_seed); anything but NO, REPORT or YES reads as REPORT.
+# sets it, else the one the checked install line recorded (_bsig_seed), which
+# the install moves into that file; anything but NO, REPORT or YES reads as
+# REPORT.
 if [[ -z "${_BOA_SIGN_CHECK:-}" ]]; then
   _BOA_SIGN_CHECK="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=[\"']?([A-Za-z]+).*/\2/p" \
     "${_BSIG_CNF:-/root/.barracuda.cnf}" 2>/dev/null | tail -n 1 | tr '[:lower:]' '[:upper:]')"
-  if [[ -z "${_BOA_SIGN_CHECK}" ]] && [[ ! -e "${_BSIG_CNF:-/root/.barracuda.cnf}" ]]; then
+  if [[ -z "${_BOA_SIGN_CHECK}" ]]; then
     _BOA_SIGN_CHECK="$(sed -n -E "s/^_BOA_SIGN_CHECK=([A-Z]+)$/\1/p" \
       "${_BSIG_DIR}/mode" 2>/dev/null | tail -n 1)"
   fi
@@ -736,9 +737,10 @@ _bsig_tree_check() {
 # list it checked names. The key list is pinned; the tree's and the artifact
 # signed lists are accepted from the mirror the line used, so a missing or
 # wrong list is refused from the first run; the key list and this lib must
-# be the ones the tree's list names. Then the lib is installed and, while
-# /root/.barracuda.cnf does not exist, _BOA_SIGN_CHECK=YES is recorded for
-# the install, which writes it into that file. The mode is recorded only when
+# be the ones the tree's list names. Then the lib is installed and, on a
+# server BOA is not installed on yet (no master panel alias) whose
+# /root/.barracuda.cnf sets no mode, _BOA_SIGN_CHECK=YES is recorded for the
+# install, which writes it into that file. The mode is recorded only when
 # every step passed; a server holding another key list is left as it is.
 #   _bsig_seed <tree> <https://mirror> <key list> <this lib> [local webroot]
 _bsig_seed() {
@@ -813,8 +815,13 @@ _bsig_seed() {
   fi
   [[ "${_BSIG_MLDSA}" == "YES" ]] || _alg="Ed25519 alone (${_BSIG_OSSL} has no ML-DSA)"
   echo "Signed downloads set up: key list sets ${_sets% } pinned, the check installed, the signed lists of the ${_tree} tree and of the artifacts accepted, checked with ${_alg}"
-  if [[ -e "${_cnf}" ]]; then
+  if [[ -e "${_BSIG_INSTALLED:-/var/aegir/.drush/hm.alias.drushrc.php}" ]]; then
     echo "BOA is installed here: _BOA_SIGN_CHECK in ${_cnf} sets the mode"
+    _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted"
+    return 0
+  fi
+  if grep -q -E "^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=" "${_cnf}" 2>/dev/null; then
+    echo "_BOA_SIGN_CHECK in ${_cnf} sets the mode, for the install too; nothing recorded"
     _bsig_say "set up by the checked install line: ${_tree} tree and artifact lists accepted"
     return 0
   fi

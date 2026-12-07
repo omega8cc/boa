@@ -2755,7 +2755,8 @@ _XMASS_PQ_TUNNEL=NO
 ### /root/.barracuda.cnf itself, also on the
 ### steps that run before that file is read.
 ### A server set up with the checked install
-### line (signed downloads, docs.boa.io) runs
-### with YES from its first step, and its
-### install writes YES into that file.
+### line (signed downloads, docs.boa.io)
+### while that file sets no mode runs with
+### YES from its first step, and its install
+### writes YES into that file.
 ###

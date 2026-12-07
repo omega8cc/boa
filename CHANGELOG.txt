@@ -339,8 +339,10 @@
       the same signed list as BOA.sh.txt, and the check, before anything
       else runs, pins the key list the line verified, accepts the tree's
       and the artifact signed lists and records _BOA_SIGN_CHECK=YES,
-      which the install then writes into /root/.barracuda.cnf. A first
-      run that is offered a different check or key list refuses both.
+      which the install then writes into /root/.barracuda.cnf unless
+      that file already sets the mode (a file made before the install
+      included). A first run that is offered a different check or key
+      list refuses both.
       Before, the line checked BOA.sh.txt alone, and the first run took
       the check and the key list on the mirror's word. An install
       started without the line, and every server already installed,
