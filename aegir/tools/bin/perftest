@@ -1310,17 +1310,29 @@ _net_apac_zone_from_city() {
 }
 
 _find_server_city() {
+  local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+  local _cityRe=$'^([A-Za-z .\x27-]|[\xc3-\xdf][\x80-\xbf]){1,64}$'
+  local _city _ip
+  ### Use or save only a plain city name: letters, spaces, dots, apostrophes
+  ### and hyphens, up to 64 characters, asked over HTTPS only. The name ends
+  ### up on root's screen and in a URL, so anything else is dropped.
+  _LOC_CITY=""
   if [ -e "/root/.found_correct_city.cnf" ]; then
-    _LOC_CITY=$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\n')
-  else
-    if [ -e "/root/.found_correct_ipv4.cnf" ]; then
-      _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '\n')
-      _LOC_CITY=$(curl ${_crlGet} ipinfo.io/${_LOC_IP}/city 2>&1)
-      _LOC_CITY=$(echo -n ${_LOC_CITY} | tr -d "\n" 2>&1)
+    _city="$(cat /root/.found_correct_city.cnf 2>/dev/null | tr -d '\r\n' | tr '+' ' ')"
+    if printf '%s\n' "${_city}" | LC_ALL=C grep -qxE "${_cityRe}"; then
+      _LOC_CITY="$(printf '%s' "${_city}" | tr ' ' '+')"
+    else
+      rm -f /root/.found_correct_city.cnf
     fi
-    if [ ! -z "${_LOC_CITY}" ]; then
-      _LOC_CITY=$(echo "${_LOC_CITY}" | tr ' ' '+' 2>&1)
-      echo ${_LOC_CITY} > /root/.found_correct_city.cnf
+  fi
+  if [ -z "${_LOC_CITY}" ] && [ -e "/root/.found_correct_ipv4.cnf" ]; then
+    _ip="$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')"
+    if [[ "${_ip}" =~ ${_ipv4Re} ]]; then
+      _city="$(curl -L --max-redirs 3 -s --fail --max-time 10 -A iCab https://ipinfo.io/${_ip}/city 2>/dev/null | tr -d '\r\n')"
+      if printf '%s\n' "${_city}" | LC_ALL=C grep -qxE "${_cityRe}"; then
+        _LOC_CITY="$(printf '%s' "${_city}" | tr ' ' '+')"
+        echo "${_LOC_CITY}" > /root/.found_correct_city.cnf
+      fi
     fi
   fi
 }
