@@ -76,6 +76,16 @@
       and dots were stripped was saved. A saved value that is no such
       address is dropped and asked again.
 
+    * The server's city is asked from https://ipinfo.io, not plain HTTP,
+      and used or saved in /root/.found_correct_city.cnf only when it is
+      a plain name of letters, spaces, dots, apostrophes and hyphens, up
+      to 64 characters; a saved value that is not one is dropped and
+      asked again. perftest's own copy of the lookup ran curl with no
+      options and could save curl's progress meter as the city. The
+      weather on root's login screen is asked from https://wttr.in, and
+      every control sequence in the reply but its colour codes is
+      dropped before it is printed.
+
     * Web TLS offers every hybrid post-quantum key exchange first where
       nginx is built with OpenSSL 3.5 or later: a client that lists
       X25519MLKEM768, SecP384r1MLKEM1024 or SecP256r1MLKEM768 gets one,
