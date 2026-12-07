@@ -828,6 +828,22 @@ _python_build_cleanup() {
   return 0
 }
 
+#
+# Signed downloads: is $2, fetched from the URL $1, the signed copy? The
+# check is the one BOA.sh.txt keeps at /root/.boa-sign (_bsig_url in
+# boasig.inc; _BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default:
+# check and log only). 1: refused, and the file is removed.
+_boa_sign_dl() {
+  [ -s "${2}" ] && [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_url > /dev/null || exit 0
+    _bsig_url "${1}" "${2}" ) && return 0
+  rm -f "${2}"
+  echo "OOPS: ${1%%\?*} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
 _python_stage_src() {
   mkdir -p /var/tmp
   rm -rf /var/opt/Python*
@@ -846,6 +862,8 @@ _python_stage_src() {
   # extraction doubles as the payload check
   wget ${_wgetGet} ${_urlDev}/src/Python-${_PTN_VRN}.tgz
   if [ ! -s "Python-${_PTN_VRN}.tgz" ] \
+    || ! _boa_sign_dl "${_urlDev}/src/Python-${_PTN_VRN}.tgz" \
+      "Python-${_PTN_VRN}.tgz" \
     || ! tar --no-same-owner -xzf "Python-${_PTN_VRN}.tgz"; then
     echo "Python ${_PTN_VRN} source archive missing or invalid on ${_urlDev}"
     return 1

@@ -29,6 +29,9 @@ _get_core_ext() {
       fi
     done
     if [ "${_success}" -eq 1 ]; then
+      if declare -F _boa_sign_dl > /dev/null; then
+        _boa_sign_dl "https://${_USE_MIR}/core/$1" "$1" || return 1
+      fi
       if [ ! -z "${2}" ]; then
         _extract_archive "${1}" "${2}"
       else
@@ -39,6 +42,23 @@ _get_core_ext() {
       return 1  # Exit the function but continue the script
     fi
   fi
+}
+
+# The first line of a version stamp on the mirror ($1, its path under the
+# webroot: core/backdrop.txt), once the stamp is the signed copy: it names
+# the release a platform build fetches, so a stamp a mirror changed could
+# hold a server on an older one. Nothing when it is not there or refused
+# (the caller then takes its fallback).
+_satellite_stamp() {
+  local _sT
+  _sT="$(mktemp /opt/tmp/.boa-stamp.XXXXXX 2> /dev/null)" || return 0
+  if curl ${_crlGet} "https://${_USE_MIR}/${1}" -o "${_sT}" 2> /dev/null \
+    && { ! declare -F _boa_sign_dl > /dev/null \
+      || _boa_sign_dl "https://${_USE_MIR}/${1}" "${_sT}" >&2; }; then
+    head -n 1 "${_sT}" 2> /dev/null
+  fi
+  rm -f "${_sT}"
+  return 0
 }
 
 # The first entry of the tree $1, $1 itself included, that is a link, is
@@ -162,7 +182,7 @@ _stage_grav_releases() {
   fi
   # A missing or malformed stamp (a mirror can answer a missing path with a
   # page) takes the fallback.
-  _gVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/grav.txt" 2>/dev/null \
+  _gVrn=$(_satellite_stamp core/grav.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_gVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _gVrn="${_GRAV_V_FALLBACK}"
   _gZip="grav-admin-v${_gVrn}.zip"
@@ -179,6 +199,9 @@ _stage_grav_releases() {
   rm -f -- "${_gTmp}"
   curl ${_crlGet} --max-time 600 -o "${_gTmp}" \
     "https://${_USE_MIR}/core/${_gZip}" 2> /dev/null
+  if declare -F _boa_sign_dl > /dev/null; then
+    _boa_sign_dl "https://${_USE_MIR}/core/${_gZip}" "${_gTmp}"
+  fi
   if [ -s "${_gTmp}" ] && unzip -l "${_gTmp}" > /dev/null 2>&1 \
     && chmod 0644 "${_gTmp}" && mv -f -T -- "${_gTmp}" "${_gDir}/${_gZip}"; then
     _msg "INFO: Grav admin bundle staged: ${_gDir}/${_gZip}"
@@ -2448,10 +2471,15 @@ _satellite_cnf() {
         else
           echo "${_seedLine}" >> ${_octCnf}
         fi
-        # this run reads the switch from the variable, not from the file
-        if [ "${_seedKey}" = "_INSTANCE_GROUP" ]; then
-          _INSTANCE_GROUP=$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')
-        fi
+        # this run reads these from the variables, not from the file: the
+        # switch, and the database server the install builds the account
+        # on, or the INIT built it on this box and its first upgrade then
+        # synced the account to the seeded server
+        case "${_seedKey}" in
+          _INSTANCE_GROUP|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+            printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')"
+            ;;
+        esac
       done <<< "${_octSeed}"
     fi
   else
@@ -4910,6 +4938,8 @@ _o_contrib_backdrop_webform_get() {
   for _try in 1 2 3; do
     rm -rf "${_dst}/webform" "${_dst}/${_tgz}"
     if curl ${_crlGet} "${_urlDev}/${_tRee}/contrib/${_tgz}" -o "${_dst}/${_tgz}" \
+      && { ! declare -F _boa_sign_dl > /dev/null \
+        || _boa_sign_dl "${_urlDev}/${_tRee}/contrib/${_tgz}" "${_dst}/${_tgz}"; } \
       && gzip -t "${_dst}/${_tgz}" &> /dev/null \
       && tar -xzf "${_dst}/${_tgz}" -C "${_dst}" --no-same-owner \
       && [ -e "${_dst}/webform/webform.info" ] \
@@ -7272,6 +7302,54 @@ _satellite_pre_heal_d7_panel() {
   _satellite_as_user "$(declare -f _satellite_heal_d7_error_handler); _satellite_heal_d7_error_handler $(printf '%q' "${_hmR}")"
 }
 
+# A panel alias whose root holds no copy of the panel (a migrate that failed
+# and whose rollback could not save it back) is put back on the root the
+# panel's vhost serves, through the platform alias of that root. Every
+# @hostmaster command fails while the alias names a root with no site. The
+# alias and the vhost are the account's files: read without following a
+# link, a root taken from them only inside its own hostmaster tree, and the
+# platform alias found and the save run as the account user.
+# Returns 0 when the alias is good or was healed, 1 when it stays broken.
+_satellite_hm_alias_heal() {
+  local _hmR _hmU _hmV _hmP _tCliPth=""
+  [ -e "${_ROOT}/.drush/hostmaster.alias.drushrc.php" ] || return 0
+  _hmR=$(_satellite_hm_alias_get "'root'")
+  _hmR="${_hmR%/}"
+  _hmU=$(_satellite_hm_alias_get "'uri'")
+  [[ "${_hmU}" =~ ^[A-Za-z0-9.-]+$ ]] || return 0
+  if _satellite_hm_path_ok "${_hmR}" \
+    && [ -e "${_hmR}/sites/${_hmU}/settings.php" ]; then
+    return 0
+  fi
+  _hmV=$(_acct_read_in "${_ROOT}/config/server_master/nginx/vhost.d" "${_hmU}" \
+    | awk '$1 == "root" { sub(/;$/, "", $2); print $2; exit }')
+  _hmV="${_hmV%/}"
+  if ! _satellite_hm_path_ok "${_hmV}" \
+    || [ ! -e "${_hmV}/sites/${_hmU}/settings.php" ]; then
+    _msg "${_STATUS} A: ALRT: the panel alias names ${_hmR:-no root}, which holds no copy of the panel, and its vhost names no root that does"
+    return 1
+  fi
+  _hmP=$(_satellite_as_user "grep -l -F -- $(printf '%q' "'root' => '${_hmV}',") .drush/platform_*.alias.drushrc.php 2> /dev/null | head -n 1")
+  _hmP="${_hmP##*/}"
+  _hmP="${_hmP%.alias.drushrc.php}"
+  if [[ ! "${_hmP}" =~ ^platform_[A-Za-z0-9_]+$ ]]; then
+    _msg "${_STATUS} A: ALRT: the panel alias names ${_hmR:-no root}, which holds no copy of the panel, and no platform alias names ${_hmV}"
+    return 1
+  fi
+  if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
+    _tCliPth="PATH=${_T_CLI}:\${PATH} "
+  fi
+  _satellite_as_user "${_tCliPth}drush8 --root= --uri= provision-save @hostmaster --platform=@${_hmP}" &> /dev/null
+  _hmR=$(_satellite_hm_alias_get "'root'")
+  _hmR="${_hmR%/}"
+  if [ "${_hmR}" = "${_hmV}" ]; then
+    _msg "${_STATUS} A: Panel alias put back on ${_hmV}, the root its vhost serves"
+    return 0
+  fi
+  _msg "${_STATUS} A: ALRT: the panel alias could not be put back on ${_hmV}; it names ${_hmR:-no root}"
+  return 1
+}
+
 _satellite_run_pre_install() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_run_pre_install"
@@ -7325,6 +7403,9 @@ _satellite_run_pre_install() {
     else
       mysql -u root -e "FLUSH NO_WRITE_TO_BINLOG HOSTS" &> /dev/null
     fi
+    ### Before the first command run on the panel: an alias left on a root
+    ### that holds no copy of it fails every one of them.
+    _satellite_hm_alias_heal
     ### syncpass and the password sync store the new password in the panel
     ### through Drush on PHP 8: an old panel core is healed first.
     _satellite_pre_heal_d7_panel
@@ -7568,6 +7649,7 @@ _satellite_run_child_b() {
     chown root:${_USRG} /data/u &> /dev/null
     chmod 0771 /data/u &> /dev/null
     _satellite_init_own_login
+    _boa_sign_hand "${_USER}"
     if [ "${_SAT_RDB_BORN}" = "YES" ]; then
       su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupB} ${_USER} own-login"
     else
@@ -7575,6 +7657,7 @@ _satellite_run_child_b() {
       su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupB} ${_USER}"
     fi
     wait
+    _boa_sign_hand_back "${_USER}"
     if [ "${_SAT_RDB_BORN}" = "YES" ]; then
       _satellite_init_own_login_end
     else
@@ -7719,8 +7802,10 @@ _satellite_run_child_b() {
       fi
       chown root:${_USRG} /data/u &> /dev/null
       chmod 0771 /data/u &> /dev/null
+      _boa_sign_hand "${_USER}"
       su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupB} ${_USER}"
       wait
+      _boa_sign_hand_back "${_USER}"
       _T_N=$(
         _acct_in_real_dir "${_ROOT}/tools/drush" \
           _satellite_reown_own_here "${_USER}:${_ACCG:-users}"
@@ -7923,8 +8008,10 @@ _satellite_run_child_c() {
     cd ${_ROOT}
     _AegirSetupC="${_bldPth}/aegir/scripts/AegirSetupC.sh.txt"
     _satellite_build_shared
+    _boa_sign_hand "${_USER}"
     su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupC} ${_USER}"
     wait
+    _boa_sign_hand_back "${_USER}"
     if [ -e "/opt/tmp/state/${_USER}/status-AegirSetupC-FAIL" ] \
       || [ ! -e "/opt/tmp/state/${_USER}/status-AegirSetupC-OK" ]; then
       _msg "${_STATUS} A: FATAL ERROR: AegirSetupC installer failed"
@@ -7949,8 +8036,10 @@ _satellite_run_child_c() {
         cd ${_ROOT}
         _AegirSetupC="${_bldPth}/aegir/scripts/AegirSetupC.sh.txt"
         _satellite_build_shared
+        _boa_sign_hand "${_USER}"
         su -s /bin/bash - ${_USER} -c "/bin/bash ${_AegirSetupC} ${_USER}"
         wait
+        _boa_sign_hand_back "${_USER}"
         if [ -e "/opt/tmp/state/${_USER}/status-AegirSetupC-FAIL" ] \
           || [ ! -e "/opt/tmp/state/${_USER}/status-AegirSetupC-OK" ]; then
           _msg "${_STATUS} A: FATAL ERROR: AegirSetupC installer failed"
@@ -9386,7 +9475,7 @@ _satellite_make() {
   # the platform build fetches the matching versioned backdrop-<ver>.tar.gz.
   # A missing or malformed stamp (a mirror can answer a missing path with a
   # page, which tr would turn into a long run of digits) takes the fallback.
-  _bdrVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/backdrop.txt" 2>/dev/null \
+  _bdrVrn=$(_satellite_stamp core/backdrop.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_bdrVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _bdrVrn="${_BACKDROP_V_FALLBACK}"
   echo "export _BACKDROP_V=\"${_bdrVrn}\""                   >> ${_writeTo}
@@ -9406,7 +9495,7 @@ _satellite_make() {
   # (a <civicrm>-<backdrop> pair), never one from it and one from backdrop.txt,
   # which moves on its own. A missing or malformed stamp (a mirror can answer a
   # missing path with a page) takes the fallback pair whole.
-  _bdcVrn=$(curl ${_crlGet} "https://${_USE_MIR}/distro/civicrm_backdrop.txt" 2>/dev/null \
+  _bdcVrn=$(_satellite_stamp distro/civicrm_backdrop.txt \
     | head -n 1 | tr -cd '0-9.-')
   [[ "${_bdcVrn}" =~ ^[0-9]+(\.[0-9]+)+-[0-9]+(\.[0-9]+)+$ ]] || _bdcVrn="${_BDC_V_FALLBACK}"
   echo "export _BDC_V=\"${_bdcVrn%-*}\""                     >> ${_writeTo}
@@ -9417,7 +9506,7 @@ _satellite_make() {
   # (fallback: _GRAV_V_FALLBACK); the platform build fetches the matching
   # versioned grav-<ver>.tar.gz.
   # A missing or malformed stamp takes the fallback, as for Backdrop above.
-  _gravVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/grav.txt" 2>/dev/null \
+  _gravVrn=$(_satellite_stamp core/grav.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_gravVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _gravVrn="${_GRAV_V_FALLBACK}"
   echo "export _GRAV_V=\"${_gravVrn}\""                      >> ${_writeTo}
@@ -9437,7 +9526,7 @@ _satellite_make() {
   # textpattern.txt is published LAST by staticbuild, so a version resolved
   # here always has its artefacts already on the mirror.
   # A missing or malformed stamp takes the fallback, as for Backdrop above.
-  _txpVrn=$(curl ${_crlGet} "https://${_USE_MIR}/core/textpattern.txt" 2>/dev/null \
+  _txpVrn=$(_satellite_stamp core/textpattern.txt \
     | head -n 1 | tr -cd '0-9.')
   [[ "${_txpVrn}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || _txpVrn="${_TXP_V_FALLBACK}"
   echo "export _TXP_V=\"${_txpVrn}\""                        >> ${_writeTo}
@@ -11246,24 +11335,8 @@ _satellite_letsencrypt_vhost_sync() {
     sed -i "s/ssl_certificate_key .*/ssl_certificate_key          ${_keyPath};/g" ${_Ssl}
     wait
   fi
-  _dhpWildPath="/etc/ssl/private/nginx-wild-ssl.dhp"
-  if [ -e "/etc/ssl/private/4096.dhp" ]; then
-    _dhpPath="/etc/ssl/private/4096.dhp"
-    _DIFF_T=$(diff -w -B ${_dhpPath} ${_dhpWildPath} 2>&1)
-    if [ ! -z "${_DIFF_T}" ]; then
-      cp -af ${_dhpPath} ${_dhpWildPath}
-    fi
-  elif [ -e "/etc/ssl/private/${_DOMAIN}.dhp" ]; then
-    _dhpPath="/etc/ssl/private/${_DOMAIN}.dhp"
-  elif [ -e "${_dhpWildPath}" ]; then
-    _dhpPath="${_dhpWildPath}"
-  fi
-  if [ -e "${_dhpPath}" ]; then
-    _dhpPath=${_dhpPath//\//\\\/}
-    sed -i "s/ssl_dhparam .*/ssl_dhparam                  ${_dhpPath};/g" ${_Ssl}
-  else
-    sed -i "s/.*ssl_dhparam .*//g" ${_Ssl}
-  fi
+  ### No DH parameters: no DHE suite is left in the TLS 1.2 list.
+  sed -i "/^[[:space:]]*ssl_dhparam[[:space:]]/d" ${_Ssl}
   ### Mirror xoct's KTLS opt-out strip here, at the tar-delivered layer:
   ### the fetched xoct can lag this lib, and a stale copy would regenerate
   ### the front with KTLS against the opt-out, re-triggering the update
@@ -11914,6 +11987,25 @@ _satellite_child_b_install_drush() {
   cd "${_ROOT}/tools/drush/" || return 1
 }
 
+# The new backend, fetched and checked before the Drush step and the
+# extension cleanup touch the working one: a download that fails, or that the
+# signed list refuses, stops the phase here with the account's backend as it
+# was.
+_satellite_child_b_backend_fetch() {
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _satellite_child_b_backend_fetch"
+    _debug_proc
+  fi
+  [ "${_DL_MODE}" = "BATCH" ] || return 0
+  if ! _backend_stage "${_ROOT}"; then
+    _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
+    _msg "${_STATUS} B: FATAL ERROR: The account keeps the backend it has"
+    _msg "${_STATUS} B: FATAL ERROR: Aborting AegirSetupB installer NOW!"
+    touch "/opt/tmp/state/${_USER}/status-AegirSetupB-FAIL"
+    exit 1
+  fi
+}
+
 _satellite_child_b_drush_xts_cleanup() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_drush_xts_cleanup"
@@ -11969,9 +12061,23 @@ _satellite_child_b_drush_xts_install() {
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "${_STATUS} B: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
     fi
+    # the stage _satellite_child_b_backend_fetch made, or a new one should it
+    # be gone: nothing is removed before a checked backend is at hand
+    if [ -z "${_BE_STAGE}" ] \
+      || [ ! -e "${_BE_STAGE}/backend/sys/provision/provision.inc" ]; then
+      if ! _backend_stage "${_ROOT}"; then
+        _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
+        _msg "${_STATUS} B: FATAL ERROR: Aborting AegirSetupB installer NOW!"
+        touch "/opt/tmp/state/${_USER}/status-AegirSetupB-FAIL"
+        exit 1
+      fi
+    fi
     rm -rf ${_ROOT}/.drush/{sys,xts,usr}
     rm -rf ${_ROOT}/.drush/{provision,drush_make}
-    _get_dev_ext "backend.tar.gz"
+    rm -rf ${_ROOT}/.drush/backend
+    mv -f "${_BE_STAGE}/backend" ${_ROOT}/.drush/backend
+    rm -rf -- "${_BE_STAGE}"
+    _BE_STAGE=""
     mv -f ${_ROOT}/.drush/backend/sys ${_ROOT}/.drush/
     mv -f ${_ROOT}/.drush/backend/xts ${_ROOT}/.drush/
     mv -f ${_ROOT}/.drush/backend/usr ${_ROOT}/.drush/
@@ -12601,6 +12707,9 @@ _satellite_child_b_letsencrypt() {
     cp -af ${_bldPth}/aegir/helpers/dehydrated ${_pthLe}
   else
     curl ${_crlGet} "${_urlHmr}/helpers/dehydrated" -o ${_pthLe}
+    if declare -F _boa_sign_dl > /dev/null; then
+      _boa_sign_dl "${_urlHmr}/helpers/dehydrated" "${_pthLe}"
+    fi
   fi
   if [ ! -e "${_leRoot}" ]; then
     _leSetup="YES"
@@ -13182,6 +13291,49 @@ _satellite_child_b_redis_enable_finalize() {
 }
 
 #
+# The account's sites served by PHP-FPM below 7.2, "<site> <N.N>" a line:
+# that PHP cannot open TLS to a server that allows only TLS 1.2 and later, so
+# their settings.php leaves the link plain. The version is the one nginx
+# gives the site, as the ltd worker judges it: its own include, else the last
+# platform rule holding its root, else the account's default include. The
+# root is the vhost's, or the alias's for a disabled site, whose vhost has
+# none of its own. The control panel has a pool of its own.
+_satellite_db_tls_old_php() {
+  local _inc="${_ROOT}/config/server_master/nginx/post.d"
+  local _vh="${_ROOT}/config/server_master/nginx/vhost.d"
+  local _al="${_ROOT}/.drush"
+  local _sed='s/.*user_socket "[^"]*\.\([0-9][0-9]\)".*/\1/p'
+  local _dv _rules _f _s _r _v _rr _rv
+  _dv=$(_acct_read_in "${_inc}" fpm_include_default.inc | sed -n "${_sed}" | head -n 1)
+  [ -n "${_dv}" ] || _dv="${_PHP_FPM_VERSION//[^0-9]/}"
+  _rules=$(_acct_read_in "${_inc}" fpm_include_platform.inc \
+    | sed -n 's/^# rule \(\/[A-Za-z0-9._\/-]*\) \([5-9][0-9]\)$/\1 \2/p' | head -n 1500)
+  while IFS= read -r _f; do
+    _s="${_f#./}"
+    [[ "${_s}" =~ ^[a-z0-9.-]+$ ]] && [ "${_s}" != "${_DOMAIN}" ] || continue
+    _v=$(_acct_read_in "${_inc}" "fpm_include_site_${_s}.inc" | sed -n "${_sed}" | head -n 1)
+    if [ -z "${_v}" ] && [ -n "${_rules}" ]; then
+      _r=$(_acct_read_in "${_vh}" "${_s}" \
+        | sed -n 's/^[[:space:]]*root[[:space:]]\{1,\}\([^;[:space:]]\{1,\}\);.*/\1/p' | head -n 1)
+      if [ -z "${_r}" ] || [ "${_r}" = "/var/www/nginx-default" ]; then
+        _r=$(_acct_read_in "${_al}" "${_s}.alias.drushrc.php" \
+          | sed -n "s/.*'root' => '\([^']*\)'.*/\1/p" | head -n 1)
+      fi
+      while read -r _rr _rv; do
+        [ -n "${_r}" ] && [ -n "${_rr}" ] || continue
+        if [ "${_r}" = "${_rr}" ] || [[ "${_r}" == "${_rr}/"* ]]; then
+          _v="${_rv}"
+        fi
+      done <<< "${_rules}"
+    fi
+    [ -n "${_v}" ] || _v="${_dv}"
+    if [[ "${_v}" =~ ^[5-9][0-9]$ ]] && [ "${_v}" -lt 72 ]; then
+      printf '%s %s.%s\n' "${_s}" "${_v:0:1}" "${_v:1}"
+    fi
+  done < <(_acct_in_real_dir "${_vh}" find . -maxdepth 1 -type f 2> /dev/null | sort | head -n 5000)
+}
+
+#
 # _THIS_DB_TLS=YES: the account's links to its remote database server run
 # over TLS with the server's certificate checked. provision reads the two
 # files this writes (provision_db_tls_ca()); both are public, root's and 0644
@@ -13195,13 +13347,15 @@ _satellite_child_b_redis_enable_finalize() {
 # box, takes both files away; a settings.php that still names the CA reads it
 # only while it is there. A change queues a Verify of every enabled site, so
 # their settings.php follow, and the queueing is tried again on each pass
-# until the frontend takes it.
+# until the frontend takes it. A disabled site takes no Verify; its Enable
+# writes its settings.php again when it names another CA. While armed, each
+# pass names the sites whose PHP leaves them on the plain link.
 _satellite_db_tls() {
   local _hf="/data/conf/${_USER}_db_tls_host.txt"
   local _cf="/data/conf/${_USER}_db_tls_ca.pem"
   local _src="/root/.${_USER}.db-tls-ca.pem"
   local _pend="/etc/boa/control/${_USER}.db-tls-verify.pending"
-  local _before _after _out _n _mode=keep
+  local _before _after _out _n _old _mode=keep
   local _hmDrush="${_DRUSHCMD:-drush8}"
   _before="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
   if [ "${_THIS_DB_TLS}" = "YES" ] && _satellite_db_head_remote; then
@@ -13239,6 +13393,15 @@ _satellite_db_tls() {
     rm -f "${_cf}" "${_hf}"
   fi
   _after="$(cat "${_hf}" 2> /dev/null)|$(md5sum 2> /dev/null < "${_cf}")"
+  if [ -s "${_hf}" ]; then
+    _old=$(_satellite_db_tls_old_php)
+    if [ -n "${_old}" ]; then
+      _n=$(printf '%s\n' "${_old}" | wc -l)
+      _old=$(printf '%s\n' "${_old}" | head -n 20 | sed 's/^\([^ ]*\) \(.*\)$/\1 (\2)/' | paste -sd ' ' -)
+      [ "${_n}" -gt 20 ] && _old="${_old} and $(( _n - 20 )) more"
+      _msg "INFO: ${_USER}: ${_n} site(s) stay on a plain link to ${_THIS_DB_HOST}, their PHP is below 7.2: ${_old}"
+    fi
+  fi
   if [ "${_before}" != "${_after}" ]; then
     if [ -s "${_hf}" ]; then
       _msg "INFO: ${_USER}: links to ${_THIS_DB_HOST} now run over TLS with its certificate checked"

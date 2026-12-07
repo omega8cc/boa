@@ -45,6 +45,9 @@ _bldPth="/opt/tmp/boa"
 # and owns this dir to aegir before the su.
 _stateDir="/opt/tmp/state/aegir"
 mkdir -p "${_stateDir}" 2> /dev/null
+# Each download this upgrade checks and how it fared, for root to read
+# after it (_boa_sign_dl, _boa_sign_hand_back)
+export _BSIG_ACCT_REPORT="${_stateDir}/boasign.report"
 _filIncB="barracuda.sh.cnf"
 _hndIncB="${_filIncB}.AegirUpgrade"
 _libFnc="${_bldPth}/lib/functions"
@@ -147,6 +150,23 @@ if [ -z "${TERM+x}" ]; then
   export TERM=vt100
 fi
 #
+# The new backend, fetched and checked before anything of the working one is
+# moved aside: a download that fails, or that the signed list refuses, stops
+# the upgrade here with the panel's backend as it was.
+_hostmaster_be_fetch() {
+  [ "${_DL_MODE}" = "BATCH" ] || return 0
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "INFO: Fetching the Ægir Provision backend before the upgrade..."
+  fi
+  if ! _backend_stage "${_ROOT}"; then
+    _msg "FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
+    _msg "FATAL ERROR: The panel keeps the backend it has"
+    _msg "FATAL ERROR: Aborting AegirUpgrade installer NOW!"
+    touch "${_stateDir}/status-AegirUpgrade-FAIL"
+    exit 1
+  fi
+}
+#
 _hostmaster_mv_up() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "INFO: Moving old directories"
@@ -194,9 +214,23 @@ _hostmaster_go_up() {
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
     fi
+    # the stage _hostmaster_be_fetch made, or a new one should it be gone:
+    # nothing is removed before a checked backend is at hand
+    if [ -z "${_BE_STAGE}" ] \
+      || [ ! -e "${_BE_STAGE}/backend/sys/provision/provision.inc" ]; then
+      if ! _backend_stage "${_ROOT}"; then
+        _msg "FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
+        _msg "FATAL ERROR: Aborting AegirUpgrade installer NOW!"
+        touch "${_stateDir}/status-AegirUpgrade-FAIL"
+        exit 1
+      fi
+    fi
     rm -rf ${_ROOT}/.drush/{sys,xts,usr}
     rm -rf ${_ROOT}/.drush/{provision,drush_make}
-    _get_dev_ext "backend.tar.gz"
+    rm -rf ${_ROOT}/.drush/backend
+    mv -f "${_BE_STAGE}/backend" ${_ROOT}/.drush/backend
+    rm -rf -- "${_BE_STAGE}"
+    _BE_STAGE=""
     mv -f ${_ROOT}/.drush/backend/sys ${_ROOT}/.drush/
     mv -f ${_ROOT}/.drush/backend/xts ${_ROOT}/.drush/
     mv -f ${_ROOT}/.drush/backend/usr ${_ROOT}/.drush/
@@ -588,6 +622,7 @@ if [ -e "${_PREV_HM_ROOT}/sites/${_DOMAIN}/settings.php" ]; then
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "INFO: Test OK, we can proceed with Hostmaster upgrade"
   fi
+  _hostmaster_be_fetch
   _hostmaster_mv_up
   _hostmaster_dr_up
   # The copy above replaces the tree the parent pinned before the hand-off:

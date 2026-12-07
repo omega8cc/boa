@@ -2782,6 +2782,22 @@ _find_fast_mirror_early() {
   _urlHmr="https://${_USE_MIR}/versions/${_tRee}/boa/aegir"
 }
 
+#
+# Signed downloads: is $2, fetched from the URL $1, the signed copy? The
+# check is the one BOA.sh.txt keeps at /root/.boa-sign (_bsig_url in
+# boasig.inc; _BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default:
+# check and log only). 1: refused, and the file is removed.
+_boa_sign_dl() {
+  [ -s "${2}" ] && [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_url > /dev/null || exit 0
+    _bsig_url "${1}" "${2}" ) && return 0
+  rm -f "${2}"
+  echo "OOPS: ${1%%\?*} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
 ###----------------------------###
 ##    Manage ltd shell users    ##
 ###----------------------------###
@@ -11113,8 +11129,17 @@ else
           fi
         fi
       fi
-      curl -s -A iCab "${_urlHmr}/tools/bin/websh" -o /opt/local/bin/websh
-      chmod 755 /opt/local/bin/websh
+      # Only websh itself (a mirror without the file answers with a page),
+      # and only the signed copy, replaces the one in place.
+      rm -f /opt/local/bin/websh.new
+      curl -s -A iCab "${_urlHmr}/tools/bin/websh" -o /opt/local/bin/websh.new
+      if grep -qi '_forward_to_dash' /opt/local/bin/websh.new 2> /dev/null \
+        && _boa_sign_dl "${_urlHmr}/tools/bin/websh" /opt/local/bin/websh.new; then
+        chmod 755 /opt/local/bin/websh.new
+        mv -f /opt/local/bin/websh.new /opt/local/bin/websh
+      else
+        rm -f /opt/local/bin/websh.new
+      fi
     fi
   fi
   rm -f ${_TMP}/*.txt

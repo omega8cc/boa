@@ -3769,15 +3769,25 @@ _rename_host_identity() {
     else
       cp -a "${_crt}" "${_PRIV_BK}/nginx-wild-ssl.crt_${_ts}"
       _tmp="${_crt}.rename.$$"
-      if openssl req -x509 -nodes -sha256 -days 7300 -new -key "${_key}" \
+      ### The profile barracuda gives a new one: 825 days, the names in
+      ### subjectAltName, serverAuth (Apple's clients take no TLS server
+      ### certificate without them).
+      printf '%s\n' "[req]" "distinguished_name = dn" "x509_extensions = v3" \
+        "[dn]" "[v3]" "basicConstraints = critical,CA:FALSE" \
+        "extendedKeyUsage = serverAuth" \
+        "subjectAltName = DNS:*.${_NEW_HOST},DNS:${_NEW_HOST}" \
+        "subjectKeyIdentifier = hash" > "${_tmp}.cnf"
+      if openssl req -x509 -nodes -sha384 -days 825 -new -key "${_key}" \
+          -config "${_tmp}.cnf" \
           -subj "/C=US/ST=New York/O=Aegir/OU=Cloud/L=New York/CN=*.${_NEW_HOST}" \
           -out "${_tmp}" -batch 2> /dev/null && [ -s "${_tmp}" ]; then
+        rm -f "${_tmp}.cnf"
         chown --reference="${_crt}" "${_tmp}"
         chmod --reference="${_crt}" "${_tmp}"
         mv -f "${_tmp}" "${_crt}"
         _HOST_NAMES_DONE="${_HOST_NAMES_DONE} fallback-certificate"
       else
-        rm -f "${_tmp}"
+        rm -f "${_tmp}" "${_tmp}.cnf"
         _alrt "§5b could not re-issue ${_crt} for *.${_NEW_HOST} -- left as it was"
         _HOST_NAMES_DONE="${_HOST_NAMES_DONE} fallback-certificate(FAILED)"
       fi
