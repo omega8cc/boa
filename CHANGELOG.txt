@@ -1,4 +1,23 @@
 ###
+### In development - changes since BOA-5.88.900
+###
+
+@=> Important Fixes
+
+    * With _DL_MODE=GIT the master panel's upgrade and an account's backend
+      install clone the Drush extensions into a folder of their own first
+      and swap them in only when every part is there: a clone that fails
+      stops the step with its FAIL mark and the working backend in place,
+      where before the panel or the account was left without a working Drush.
+
+    * A relay named with port 465 and no login now gets TLS from the first
+      byte, checked as a relay with a login is (secure, or encrypt with
+      _SMTP_RELAY_VERIFY=NO), where before Postfix spoke plain SMTP to it
+      and every mail waited in the queue. A TLS mode set by hand for such a
+      relay is kept, and BOA takes back only the mode it set itself when the
+      relay changes or local sendmail is allowed.
+
+###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx
@@ -128,6 +147,18 @@
       octopus.sh.cnf as boa in-lts, in-pro, in-dev, in-octopus and in-oct
       fetch them. With _BOA_SIGN_CHECK=YES a copy that is not the signed
       one stops the command; report mode logs it.
+
+    * With _BOA_SIGN_CHECK=YES the install commands and the barracuda and
+      octopus upgrade commands take a refused installer or settings file
+      once more from files.aegir.cc, with that mirror's signed list, as the
+      five-minute self-update does with BOA.sh.txt: a mirror minutes behind
+      a publish no longer stops the command, and only a copy refused there
+      too does.
+
+    * With _DL_MODE=GIT the tree cloned from GitHub is held to the signed
+      list as the mirror's archive is: it is taken at the commit the list
+      names, without its .git folder, and with _BOA_SIGN_CHECK=YES a tree
+      the list does not match stops the run; report mode logs it.
 
     * BOA.sh.txt fetches no Eldir patch: the theme prints the site footer
       itself and the tree holds no such patch, so a server with
@@ -489,6 +520,8 @@
       parts from the public branch heads, the panel core from the pinned
       Drupal 7 core, each part named in the archive's .boa-parts, so boasign
       checks it part by part against the publisher's own clones before it signs.
+      A missing core tarball stops the build with a message that says it is
+      published by hand with each Drupal 7 core release.
 
     * boasign runs a whole publish from the publisher's machine: boasign
       backend dev, or boasign make_local dev lts pro, builds, waits until
