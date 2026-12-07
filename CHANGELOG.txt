@@ -123,11 +123,12 @@
       server from its first pass, its panel's database included.
 
     * New CiviCRM platforms for Drupal 11 and for Backdrop are built on
-      CiviCRM 6.21.0, which fixes the eighteen CiviCRM security advisories
-      of 2 December 2026, among them an SMS callback through which an
-      anonymous visitor could include PHP files already on the server. A
-      site on an older CiviCRM catalogue platform gets the fixes with a
-      Migrate to the new one, which runs CiviCRM's database upgrade.
+      CiviCRM 6.21.1. It carries the fixes of 6.21.0 for the eighteen
+      CiviCRM security advisories of 2 December 2026, among them an SMS
+      callback through which an anonymous visitor could include PHP
+      files already on the server. A site on an older CiviCRM catalogue
+      platform gets the fixes with a Migrate to the new one, which runs
+      CiviCRM's database upgrade.
 
     * New OpenFed platforms are built on OpenFed 13.6.12. With it, no
       catalogue distribution carries the modules of drupal.org's contrib
