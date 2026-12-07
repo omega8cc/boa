@@ -4383,6 +4383,38 @@ _db_broker_arm_seed() {
   fi
 }
 
+# The signed-download mode the checked install line recorded before this
+# install (boasig.inc's _bsig_seed, ${_BSIG_DIR}/mode) goes into the cnf when
+# the cnf sets none, the way the seeds above write a missing line, an
+# operator's own line, NO included, always kept. The file then goes, so from
+# here on the cnf alone sets the mode. A cnf that cannot be read is left
+# alone, and so is the file.
+_boa_sign_mode_seed() {
+  local _bsigMode="${_BSIG_DIR:-/root/.boa-sign}/mode"
+  local _m
+  local _rc
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _boa_sign_mode_seed"
+  fi
+  [ -e "${_bsigMode}" ] || return 0
+  [ -f "${_barCnf}" ] || return 0
+  _m="$(sed -n -E "s/^_BOA_SIGN_CHECK=([A-Z]+)$/\1/p" "${_bsigMode}" 2> /dev/null | tail -n 1)"
+  case "${_m}" in
+    NO|REPORT|YES)
+      grep -q -E "^[[:space:]]*(export[[:space:]]+)?_BOA_SIGN_CHECK=" "${_barCnf}" 2> /dev/null
+      _rc=$?
+      [ "${_rc}" = "2" ] && return 0
+      if [ "${_rc}" = "1" ]; then
+        [ -n "$(tail -c1 "${_barCnf}" 2> /dev/null)" ] && echo >> "${_barCnf}"
+        echo "_BOA_SIGN_CHECK=${_m}" >> "${_barCnf}" || return 0
+        _BOA_SIGN_CHECK="${_m}"
+        _msg "INFO: _BOA_SIGN_CHECK=${_m}, recorded by the checked install line, written to ${_barCnf}"
+      fi
+      ;;
+  esac
+  rm -f "${_bsigMode}"
+}
+
 _barracuda_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _barracuda_cnf"
@@ -4798,6 +4830,7 @@ _barracuda_cnf() {
     _instgrp_web_arm_seed
     _nginx_link_guard_seed
     _db_broker_arm_seed
+    _boa_sign_mode_seed
   else
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: Reading your ${_barCnf} config file"
@@ -5626,6 +5659,7 @@ _barracuda_cnf() {
     _instgrp_web_arm_seed
     _nginx_link_guard_seed
     _db_broker_arm_seed
+    _boa_sign_mode_seed
     _hm_cli_floor_publish
 
     _ffList="/var/log/boa/devaun-fast-mirrors-list.txt"
@@ -7766,7 +7800,16 @@ _ssl_install_src() {
   fi
 
   if [ -x "${_THIS_SSL_BINARY}" ]; then
-    _ssl_paths_update "${_THIS_SSL_BINARY}"
+    if [ "${1}" = "Legacy" ] \
+      && [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
+      # Here the legacy build is a library for older PHP only: the openssl
+      # command stays the one that can check signed downloads (the distro's
+      # until the modern build takes it over), so the modern build's own
+      # downloads are still checked. Its library path is synced as it is.
+      _ssl_paths_sync
+    else
+      _ssl_paths_update "${_THIS_SSL_BINARY}"
+    fi
     _ssl_apt_locks_update
   else
     _msg "OOPS: OpenSSL version ${_OPENSSL_BUILD_VRN} was not installed!"
@@ -9553,9 +9596,9 @@ _finale() {
     fi
   fi
   if [[ "${_hName}" =~ ".aegir.cc"($) ]]; then
-    _MTD_VR="BOA-5.88.899-omm"
+    _MTD_VR="BOA-5.88.900-omm"
   elif [ -e "/root/.host8.cnf" ]; then
-    _MTD_VR="BOA-5.88.899-aln"
+    _MTD_VR="BOA-5.88.900-aln"
   else
     _MTD_VR="${_X_VERSION}"
   fi
@@ -9963,8 +10006,21 @@ _apt_trust_probe() {
   local _cnf="/etc/apt/apt.conf.d/99ignorestrict"
   local _stamp="${_pthLog}/.apt-trust-probe.stamp"
   local _want='Aptitude::CmdLine::Fix-Broken "true";'
+  local _fml="/etc/apt/sources.list.d/ffmpeg.list"
   local _out _rc _sigl _sig
   [ -d "${_pthLog}" ] || mkdir -p "${_pthLog}"
+  # The deb-multimedia list BOA's FFmpeg install wrote before never had its
+  # keyring, so apt refuses its signature on every update. It is BOA's own
+  # leftover, known by its first line: unless that keyring is installed it
+  # goes here and the probe runs at once, so the alarm below is not raised
+  # for it and one already raised for it is cleared.
+  if [ -f "${_fml}" ] && [ ! -L "${_fml}" ] \
+    && [ "$(head -n 1 "${_fml}" 2> /dev/null)" = "## deb-multimedia APT Repository for FFmpeg" ] \
+    && ! dpkg-query -W -f='${Status}' deb-multimedia-keyring 2> /dev/null \
+      | grep -qx 'install ok installed'; then
+    rm -f -- "${_fml}" "${_stamp}"
+    _msg "INFO: Unsigned deb-multimedia source removed"
+  fi
   if grep -qE "AllowInsecureRepositories|AllowUnauthenticated" "${_cnf}" 2> /dev/null; then
     _msg "INFO: Retiring the APT trust bypass, APT checks every signature"
   fi
