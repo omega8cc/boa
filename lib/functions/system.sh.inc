@@ -10418,6 +10418,7 @@ _if_proxysql_update() {
           rm -f ${_pNm}
         fi
         _tBn="tools/bin"
+        _tURL=""
         # Prefer the copy already shipped in the extracted batch tree;
         # the mirror fetch is the fallback when the tree is not available
         if [ -e "${_bldPth}/aegir/${_tBn}/proxysql_node_monitor" ] \
@@ -10442,6 +10443,10 @@ _if_proxysql_update() {
           rm -f ${_pNm}
           _msg "WARN: ProxySQL Node Monitor not fetched from ${_urlHmr}"
         fi
+        ### A copy from the mirror is checked against the tree's signed list
+        if [ -n "${_tURL}" ] && [ -e "${_pNm}" ] && declare -F _boa_sign_dl > /dev/null; then
+          _boa_sign_dl "${_tURL}" "${_pNm}"
+        fi
         ls -la ${_pNm}
         if [ -e "${_pNm}" ]; then
           chmod 755 ${_pNm}
@@ -10453,6 +10458,7 @@ _if_proxysql_update() {
           rm -f ${_pGc}
         fi
         _tBn="tools/bin"
+        _tURL=""
         # Prefer the copy already shipped in the extracted batch tree;
         # the mirror fetch is the fallback when the tree is not available
         if [ -e "${_bldPth}/aegir/${_tBn}/proxysql_galera_checker" ] \
@@ -10475,6 +10481,10 @@ _if_proxysql_update() {
         if [ -e "${_pGc}" ] && ! grep -q Maestro "${_pGc}"; then
           rm -f ${_pGc}
           _msg "WARN: ProxySQL Galera Checker not fetched from ${_urlHmr}"
+        fi
+        ### A copy from the mirror is checked against the tree's signed list
+        if [ -n "${_tURL}" ] && [ -e "${_pGc}" ] && declare -F _boa_sign_dl > /dev/null; then
+          _boa_sign_dl "${_tURL}" "${_pGc}"
         fi
         ls -la ${_pGc}
 
@@ -13896,10 +13906,55 @@ _smtp_spf_check() {
   return 0
 }
 
+###
+### TLS key exchange of the Postfix SMTP server and client. Empty
+### tls_eecdh_auto_curves and tls_ffdhe_auto_groups leave the groups to
+### OpenSSL, whose 3.5 defaults prefer the hybrid X25519MLKEM768 and send
+### two key shares (the hybrid and X25519), so a classical peer costs no
+### extra round trip. A Postfix list is one preference class even with the
+### hybrid named in it: the peer's classical key share wins. Postfix takes
+### the empty value from 3.6.17, 3.7.13, 3.8.8, 3.9.2 and 3.10 on; an older
+### one stops on it (bad string length), so it keeps its own list. A value
+### already in main.cf, set by hand or by an earlier pass, is never changed.
+### True when it changed anything.
+###
+_smtp_tls_groups_apply() {
+  local _ver _maj _min _pat _par _ok=NO _done=1
+  [ -e "/etc/postfix/main.cf" ] || return 1
+  command -v postconf > /dev/null 2>&1 || return 1
+  _ver="$(postconf -h mail_version 2>/dev/null)"
+  [[ "${_ver}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+  _maj="${BASH_REMATCH[1]}"
+  _min="${BASH_REMATCH[2]}"
+  _pat="${BASH_REMATCH[3]}"
+  if [ "${_maj}" -gt 3 ] || { [ "${_maj}" -eq 3 ] && [ "${_min}" -ge 10 ]; }; then
+    _ok=YES
+  elif [ "${_maj}" -eq 3 ]; then
+    case "${_min}" in
+      6) [ "${_pat}" -ge 17 ] && _ok=YES ;;
+      7) [ "${_pat}" -ge 13 ] && _ok=YES ;;
+      8) [ "${_pat}" -ge 8 ] && _ok=YES ;;
+      9) [ "${_pat}" -ge 2 ] && _ok=YES ;;
+    esac
+  fi
+  [ "${_ok}" = "YES" ] || return 1
+  for _par in tls_eecdh_auto_curves tls_ffdhe_auto_groups; do
+    # Postfix 3.6 and 3.7 have no tls_ffdhe_auto_groups.
+    postconf -d 2>/dev/null | grep -q "^${_par} =" || continue
+    [ -n "$(postconf -n "${_par}" 2>/dev/null)" ] && continue
+    postconf -e "${_par} =" &> /dev/null && _done=0
+  done
+  if [ "${_done}" = "0" ] && [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "INFO: Postfix ${_ver} TLS groups left to OpenSSL"
+  fi
+  return "${_done}"
+}
+
 _smtp_check() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _smtp_check"
   fi
+  _smtp_tls_groups_apply && postfix reload &> /dev/null
   ###
   ### Diagnostic only: when no relay host is configured, test whether outgoing
   ### port 25 works and warn if it doesn't. _SMTP_RELAY_TEST=NO skips it. This
@@ -15187,29 +15242,25 @@ _if_install_ftpd() {
       # _mrun's own bash -c would not have the helper
       _mrun_here _sys_user_add high useradd -r -d /var/ftp -s /sbin/nologin -m ftp
     fi
+    ### Pure-FTPd takes its DH parameters from OpenSSL itself and reads no
+    ### file for them. Its certificate is made again on every build and when
+    ### it ends within 30 days.
     if [ ! -e "/etc/ssl/private/pure-ftpd.pem" ] \
       || [ ! -e "/usr/local/sbin/pure-ftpd" ] \
       || [ ! -e "${_pthLog}/pure-ftpd-build-${_PURE_FTPD_VRN}-${_xSrl}-${_X_VERSION}.log" ] \
-      || [ ! -e "/etc/ssl/private/pure-ftpd-dhparams.pem" ] \
+      || ! openssl x509 -in /etc/ssl/private/pure-ftpd.pem -noout -checkend 2592000 &> /dev/null \
       || [ "${_FULL_FORCE_REINSTALL}" = "YES" ]; then
       sed -i "/^$/d" /etc/ld.so.conf.d/libc.conf &> /dev/null
-      if [ ! -e "/etc/ssl/private/pure-ftpd-dhparams.pem" ]; then
-        if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "INFO: Generating DH parameters, 2048 bit..."
-        fi
-        _mrun "openssl dhparam -out /etc/ssl/private/pure-ftpd-dhparams.pem 2048"
-        wait
-      fi
       if [ ! -e "/usr/local/sbin/pure-config.pl" ]; then
         echo "/bin/false" >> /etc/shells
         echo "/bin/true" >> /etc/shells
       fi
       mkdir -p /etc/ssl/private/
-      rm -f /etc/ssl/private/pure-ftpd.pem
       rm -f /usr/local/sbin/pure-ftpd
-      openssl req -x509 -nodes -sha256 -days 7300 -newkey rsa:2048 \
-        -keyout /etc/ssl/private/pure-ftpd.pem \
-        -out /etc/ssl/private/pure-ftpd.pem -batch &> /dev/null
+      _ftpCertHost="${_THISHOST:-$(uname -n)}"
+      _selfsigned_cert_make /etc/ssl/private/pure-ftpd.pem /etc/ssl/private/pure-ftpd.pem \
+        "/CN=${_ftpCertHost}" "DNS:${_ftpCertHost}" \
+        || _msg "ALRT: The Pure-FTPd certificate could not be made, the old one stays"
       chmod 600 /etc/ssl/private/pure-ftpd.pem &> /dev/null
       # Prebuilt package path (_USE_PREBUILT_PKGS): replaces only the source
       # fetch + compile; the certs above and the config/PAM/restart tail

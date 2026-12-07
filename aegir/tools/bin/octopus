@@ -1489,6 +1489,22 @@ _find_fast_mirror_early() {
   export _urlHmr="https://${_USE_MIR}/versions/${_tRee}/boa/aegir"
 }
 
+#
+# Signed downloads: is $2, fetched from the URL $1, the signed copy? The
+# check is the one BOA.sh.txt keeps at /root/.boa-sign (_bsig_url in
+# boasig.inc; _BOA_SIGN_CHECK in /root/.barracuda.cnf, REPORT by default:
+# check and log only). 1: refused, and the file is removed.
+_boa_sign_dl() {
+  [ -s "${2}" ] && [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    declare -F _bsig_url > /dev/null || exit 0
+    _bsig_url "${1}" "${2}" ) && return 0
+  rm -f "${2}"
+  echo "OOPS: ${1%%\?*} is not the signed copy; not used (/var/log/boa/boasign.log)"
+  return 1
+}
+
 _if_reinstall_curl() {
   _CURL_VRN=8.23.0
   if ! command -v lsb_release &> /dev/null; then
@@ -1523,7 +1539,9 @@ _if_reinstall_curl() {
       rm -rf /var/opt/curl*
       cd /var/opt
       wget ${_wgetGet} https://files.boa.io/dev/src/curl-${_CURL_VRN}.tar.gz &> /dev/null
-      tar --no-same-owner -xzf curl-${_CURL_VRN}.tar.gz &> /dev/null
+      _boa_sign_dl "https://files.boa.io/dev/src/curl-${_CURL_VRN}.tar.gz" \
+        "curl-${_CURL_VRN}.tar.gz" \
+        && tar --no-same-owner -xzf curl-${_CURL_VRN}.tar.gz &> /dev/null
       if [ -e "/root/.install.modern.openssl.cnf" ] \
         && [ -x "/usr/local/ssl3/bin/openssl" ]; then
         _SSL_BINARY=/usr/local/ssl3/bin/openssl
@@ -1864,6 +1882,25 @@ _fetch_boa_file() {
     echo "  (no response, or not a valid BOA file), exit"
     echo
     _clean_pid_exit _fetch_boa_file
+  fi
+  # The file against the tree's signed manifest, by the check BOA.sh.txt
+  # keeps at /root/.boa-sign (REPORT, the default, logs a mismatch only); a
+  # refused copy stops the run, as a bad fetch does.
+  local _fSb="" _fSt="" _fSr=""
+  if [ -s "/root/.boa-sign/boasig.inc" ] \
+    && [[ "${_fUrl%%\?*}" =~ ^(https?://[^/]+)/versions/([^/]+)/boa/(.+)$ ]]; then
+    _fSb="${BASH_REMATCH[1]}"
+    _fSt="${BASH_REMATCH[2]}"
+    _fSr="${BASH_REMATCH[3]}"
+    # shellcheck disable=SC1091
+    if ! ( source /root/.boa-sign/boasig.inc || exit 0
+      _bsig_gate tree "${_fSt}" "${_fSr}" "${_fTmp}" "${_fSb}" ); then
+      rm -f "${_fTmp}"
+      echo
+      echo "  ${_fUrl} is not the signed copy (/var/log/boa/boasign.log), exit"
+      echo
+      _clean_pid_exit _fetch_boa_file_unsigned
+    fi
   fi
   mv -f "${_fTmp}" "${_fDst}"
 }
