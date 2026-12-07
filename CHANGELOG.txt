@@ -64,9 +64,20 @@
       replaces it only with a list one of its held keys signed; a signed
       list older than the last one it accepted is refused.
 
+    * A server keeps each signed list with a time not later than its own
+      clock, so a list a mirror dates ahead cannot hold it on that list: a
+      kept list dated later than the clock is fetched whole, and every list
+      is fetched whole at least once a day. The same goes for the
+      installer's own copies of the check and its key list.
+
     * A signed-download mismatch older than 60 minutes and an upgrade tree
       that differs from its signed list are mailed to _MY_EMAIL, once a day
       for each kind (none with _INCIDENT_REPORT=OFF).
+
+    * The 60-minute wait before a mismatch is mailed counts from the file's
+      latest run of failures: a failure more than a day after its last one
+      starts the wait again, so a short lag on a later build is not read as
+      days of failure.
 
     * With _BOA_SIGN_CHECK=YES a download whose signed list has gone
       missing, after one of its kind and tree was accepted, is refused and
