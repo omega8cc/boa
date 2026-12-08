@@ -31,6 +31,11 @@
 ### master over ssh (_BS_PUBLISH=NO leaves that to a getboa run there).
 ### A changed file the mirror does not serve yet is waited for, up to
 ### _BS_WAIT seconds, since the mirror pulls from the master on its own.
+### A new or rebuilt file the build tools put in the master's staging
+### folder (getboa's _STAGE_ROOT, laid out as the webroot, which no mirror
+### serves) is listed in its place in the webroot, over any copy there, and
+### read from that folder over ssh; getboa puts it in place once the list
+### that names it is out, so no server meets a file the list does not name.
 ### A run that stops before its signing keeps the hashes of the files it read
 ### (~/.boasign/state/artifacts.pending): the next run reads again only what
 ### changed since or was never read, and checks those hashes against the
@@ -42,10 +47,11 @@
 ### with the getboa purge command to run for it.
 ###
 ### backend and make_local build that archive on the master first (pkgbuild
-### there, its options passed on: --branch, --keep, --put), place it into
-### the trees named, wait until the mirror serves the new bytes, then sign
-### the artifact list, publish it and purge the archives from the cache.
-### restore puts the previous archive back the same way.
+### there, its options passed on: --branch, --keep, --put), stage it for the
+### trees named (an older pkgbuild places it in the webroot, and the mirror
+### is then waited for), then sign the artifact list, publish it and purge
+### the archives from the cache. restore stages the previous archive the
+### same way.
 ###
 ### A tree is signed at its public branch as fetched at the start of the run,
 ### never at an older copy the clone fetched before. dev first brings public
@@ -83,6 +89,9 @@
 ###   _BS_MASTER=                            ssh destination of the master
 ###   _BS_WEBROOT=/var/www/static            its webroot
 ###   _BS_FETCH=https://files.aegir.cc       where changed artifacts are read
+###   _BS_STAGED=                            the master's staging folder, read
+###                                          from its getboa (_STAGE_ROOT);
+###                                          set it only for a local: master
 ###   _BS_SET=main                           the key set to sign with
 ###   _BS_PUBLISH=YES                        run getboa after signing
 ###   _BS_WAIT=900                           seconds to wait for the mirror
@@ -107,6 +116,8 @@ _BS_GETBOA="/opt/local/bin/getboa"
 _BS_PKGBUILD="/opt/local/bin/pkgbuild"
 # read from the master's getboa (_bs_incoming), never set here
 _BS_INCOMING=""
+# read from the master's getboa (_bs_staged) unless set for a local: master
+_BS_STAGED=""
 # commit lists print to the terminal, never into a pager waiting for a key
 export GIT_PAGER=cat
 # shellcheck disable=SC1090
@@ -286,6 +297,29 @@ _bs_incoming() {
   [[ "${_d}" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "${_d}" != *..* ]] \
     || _die "cannot read the upload folder (_SIGN_IN) from ${_BS_GETBOA} on ${_BS_MASTER}${1:+; $1}"
   _BS_INCOMING="${_d}"
+}
+
+# The folder new files wait in on the master until signed: its getboa's own
+# _STAGE_ROOT line. None when that getboa has no such line (an older
+# release, whose build tools write into the webroot). A local: master has
+# the one beside its webroot when it exists, as a local pkgbuild makes it.
+_bs_staged() {
+  local _r _d
+  [[ "${_BS_STAGED_READ:-NO}" == "YES" ]] && return 0
+  [[ -n "${_BS_STAGED}" ]] && { _BS_STAGED_READ=YES; return 0; }
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    # read again on each call until it exists: a local pkgbuild makes it
+    [[ -d "${_BS_WEBROOT}-staged" ]] && _BS_STAGED="${_BS_WEBROOT}-staged" && _BS_STAGED_READ=YES
+    return 0
+  fi
+  _BS_STAGED_READ=YES
+  _r="$(ssh "${_BS_MASTER}" "sed -n 's/^_STAGE_ROOT=\"\\(.*\\)\"\$/\\1/p' ${_BS_GETBOA} && echo ok")" \
+    || _die "cannot read ${_BS_GETBOA} on ${_BS_MASTER}"
+  _d="$(printf '%s\n' "${_r}" | sed -n '1{/^ok$/!p;}')"
+  [[ -n "${_d}" ]] || return 0
+  [[ "${_d}" =~ ^/[A-Za-z0-9._/-]+$ ]] && [[ "${_d}" != *..* ]] \
+    || _die "the staging folder (_STAGE_ROOT) in ${_BS_GETBOA} on ${_BS_MASTER} is not a plain path: ${_d}"
+  _BS_STAGED="${_d}"
 }
 
 _bs_upload() {
@@ -605,17 +639,19 @@ _bs_pending_drop() {
 # The bytes read from _BS_FETCH must be the master's own: a mirror behind the
 # master with a file of the same size would otherwise have its old bytes signed
 # under the master's size and time, and kept at every later signing. $1 holds
-# "<sha256> <path>" for each file read this run.
+# "<sha256> <path>" for each file read this run, $2 the folder they were read
+# from when it is the staging folder: there it catches a file rebuilt while
+# this run read it.
 _bs_master_bytes() {
-  local _got="$1" _m="${_BS_WORK}/got.master" _p
+  local _got="$1" _root="${2:-${_BS_WEBROOT}}" _m="$1.master" _p
   [[ -s "${_got}" ]] || return 0
   cut -d' ' -f2- "${_got}" > "${_got}.p"
   if [[ "${_BS_MASTER}" == local:* ]]; then
-    ( cd "${_BS_WEBROOT}" && while IFS= read -r _p; do
+    ( cd "${_root}" && while IFS= read -r _p; do
         printf '%s %s\n' "$(_bsig_sha256 "${_p}")" "${_p}"
       done ) < "${_got}.p" > "${_m}"
   else
-    ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && tr '\\n' '\\0' | xargs -0 sha256sum --" < "${_got}.p" \
+    ssh "${_BS_MASTER}" "cd ${_root} && tr '\\n' '\\0' | xargs -0 sha256sum --" < "${_got}.p" \
       | sed -e 's/^\([0-9a-f]\{64\}\)  /\1 /' > "${_m}"
     [[ "${PIPESTATUS[0]}" == "0" ]] \
       || _die "artifacts: the master's checksums could not be read on ${_BS_MASTER}"
@@ -626,8 +662,23 @@ _bs_master_bytes() {
     LC_ALL=C comm -3 "${_got}.s" "${_m}.s" | awk '{ sub(/^\t/, ""); print substr($0, 66) }' | LC_ALL=C sort -u > "${_got}.differs"
     sed 's/^/DIFFERS  /' "${_got}.differs"
     _bs_pending_drop "${_got}.differs"
+    [[ -n "${2:-}" ]] \
+      && _die "artifacts: a staged file changed on ${_BS_MASTER} while it was read (a build still running?); nothing signed"
     _die "artifacts: what ${_BS_FETCH} served is not the master's bytes (not caught up yet?); nothing signed"
   fi
+}
+
+# Read the staged file $1 (a webroot path) from the master's staging folder
+# into $3, at the size listed ($2).
+_bs_read_staged() {
+  local _p="$1" _sz="$2" _f="$3"
+  rm -f "${_f}"
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    cp "${_BS_STAGED}/${_p}" "${_f}" 2> /dev/null || return 1
+  else
+    ssh "${_BS_MASTER}" "cat -- $(printf '%q' "${_BS_STAGED}/${_p}")" > "${_f}" || return 1
+  fi
+  [[ "$(wc -c < "${_f}" | tr -d ' ')" == "${_sz}" ]]
 }
 
 # A webroot path as a URL path: every byte but A-Z a-z 0-9 . _ ~ - and /
@@ -671,7 +722,7 @@ _bs_fetch_listed() {
 _bs_artifacts() {
   local _list="${_BS_WORK}/listing" _idx="${_BS_STATE}/artifacts.index" _new="${_BS_WORK}/index.new"
   local _out="${_BS_WORK}/out-artifacts" _act _sz _mt _h _p _f _rc _pub _chg=0 _whole=""
-  local _pend="${_BS_STATE}/artifacts.pending" _k _had=0
+  local _pend="${_BS_STATE}/artifacts.pending" _k _g _had=0
   [[ -n "${_BS_MASTER}" ]] || _die "no _BS_MASTER set in ${_BS_CNF}"
   _msg "artifacts: listing ${_BS_WEBROOT}/{dev,core,distro} on ${_BS_MASTER}"
   if [[ "${_BS_MASTER}" == local:* ]]; then
@@ -681,6 +732,26 @@ _bs_artifacts() {
   else
     ssh "${_BS_MASTER}" "cd ${_BS_WEBROOT} && find -L dev core distro \\( -path dev/.tmp -o -path dev/DEV \\) -prune -o -type f -printf '%s %T@ %p\\n'" \
       > "${_list}" || _die "listing on ${_BS_MASTER} failed"
+  fi
+  # a staged file is listed in its place, over the webroot's copy of it
+  _bs_staged
+  : > "${_BS_WORK}/staged"
+  if [[ -n "${_BS_STAGED}" ]]; then
+    _msg "artifacts: listing the staged files in ${_BS_STAGED} on ${_BS_MASTER}"
+    if [[ "${_BS_MASTER}" == local:* ]]; then
+      ( cd "${_BS_STAGED}" 2> /dev/null || exit 0
+        find dev core distro -type f ! -name '.*' -print 2> /dev/null \
+        | while IFS= read -r _p; do printf '%s %s\n' "$(stat -c '%s %Y' "${_p}" 2>/dev/null || stat -f '%z %m' "${_p}")" "${_p}"; done ) \
+        > "${_list}.stg" || _die "listing of ${_BS_STAGED} failed"
+    else
+      ssh "${_BS_MASTER}" "cd ${_BS_STAGED} 2> /dev/null || exit 0; for _d in dev core distro; do [ ! -d \"\${_d}\" ] || find -H \"\${_d}\" -type f ! -name '.*' -printf '%s %T@ %p\\n' || exit 1; done" \
+        > "${_list}.stg" || _die "listing of ${_BS_STAGED} on ${_BS_MASTER} failed"
+    fi
+    awk '{ print substr($0, length($1) + length($2) + 3) }' "${_list}.stg" | LC_ALL=C sort -u > "${_BS_WORK}/staged"
+    awk 'FILENAME == ARGV[1] { s[substr($0, length($1) + length($2) + 3)] = 1; print; next }
+      !(substr($0, length($1) + length($2) + 3) in s)' "${_list}.stg" "${_list}" > "${_list}.m" \
+      && mv -f "${_list}.m" "${_list}" || _die "artifacts: cannot merge the staged files into the listing"
+    _msg "artifacts: $(wc -l < "${_BS_WORK}/staged" | tr -d ' ') staged files"
   fi
   grep -Ev ' dev/[^/]+/boa\.(tar\.gz|stamp)$|\.manifest(\.ed25519|\.mldsa65)?$' "${_list}" \
     | LC_ALL=C sort -k 3 > "${_list}.s"
@@ -709,21 +780,24 @@ _bs_artifacts() {
       if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || length($3) != 64 || $3 ~ /[^0-9a-f]/) next
       k = substr($0, length($1) + length($2) + length($3) + 4); d[k] = $1 " " $2 " " $3; next
     }
+    FILENAME == ARGV[3] { st[$0] = 1; next }
     {
       t = $2; sub(/\.[0-9]*$/, "", t)
       p = substr($0, length($1) + length($2) + 3)
       if (p in o) { split(o[p], a, " "); if (a[1] == $1 && a[2] == t) { print "KEEP", $1, t, a[3], p; next } }
       w = ((p in o) ? "changed" : "new")
+      if (p in st) w = w "+staged"
       if (p in d) { split(d[p], b, " "); if (b[1] == $1 && b[2] == t) { print "HAVE", $1, t, w ":" b[3], p; next } }
       print "GET", $1, t, w, p
     }
-  ' "${_idx}" "${_pend}" "${_list}.s" > "${_BS_WORK}/plan"
+  ' "${_idx}" "${_pend}" "${_BS_WORK}/staged" "${_list}.s" > "${_BS_WORK}/plan"
   # the kept reads still listed as they were; this run adds its own as it goes
-  awk '$1 == "HAVE" { h = $4; sub(/^[a-z]*:/, "", h); print $2, $3, h, substr($0, length($1) + length($2) + length($3) + length($4) + 5) }' \
+  awk '$1 == "HAVE" { h = $4; sub(/^[a-z+]*:/, "", h); print $2, $3, h, substr($0, length($1) + length($2) + length($3) + length($4) + 5) }' \
     "${_BS_WORK}/plan" > "${_pend}.new" && mv -f "${_pend}.new" "${_pend}" \
     || _die "artifacts: cannot write ${_pend}"
   : > "${_new}"
   : > "${_BS_WORK}/got"
+  : > "${_BS_WORK}/got.stg"
   : > "${_BS_WORK}/changed"
   mkdir -p "${_BS_WORK}/dl"
   _f="${_BS_WORK}/dl/f"
@@ -733,15 +807,25 @@ _bs_artifacts() {
       continue
     fi
     _k="${_h%%:*}"
-    printf '%-8s %s\n' "$(echo "${_k}" | tr '[:lower:]' '[:upper:]')" "${_p}"
+    _g=""
+    if [[ "${_k}" == *+staged ]]; then
+      _k="${_k%+staged}"
+      _g=".stg"
+    fi
+    printf '%-8s %s%s\n' "$(echo "${_k}" | tr '[:lower:]' '[:upper:]')" "${_p}" "${_g:+ (staged)}"
     [[ "${_k}" == "changed" ]] && echo "${_p}" >> "${_BS_WORK}/changed"
     if [[ "${_act}" == "HAVE" ]]; then
       _h="${_h#*:}"
       _had=$(( _had + 1 ))
     else
       rm -f "${_f}"
-      _bs_fetch_listed "${_p}" "${_sz}" "${_f}" \
-        || _die "artifacts: ${_BS_FETCH} did not serve ${_p} at the size the master lists within ${_BS_WAIT}s; nothing signed"
+      if [[ -n "${_g}" ]]; then
+        _bs_read_staged "${_p}" "${_sz}" "${_f}" \
+          || _die "artifacts: ${_p} could not be read from ${_BS_STAGED} on ${_BS_MASTER} at the size listed; nothing signed"
+      else
+        _bs_fetch_listed "${_p}" "${_sz}" "${_f}" \
+          || _die "artifacts: ${_BS_FETCH} did not serve ${_p} at the size the master lists within ${_BS_WAIT}s; nothing signed"
+      fi
       case "${_p}" in
         dev/*/make_local.tar.gz|dev/*/backend.tar.gz)
           _bs_parts_check "${_f}" "${_p}"
@@ -760,9 +844,10 @@ _bs_artifacts() {
     fi
     _chg=$(( _chg + 1 ))
     echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_new}"
-    echo "${_h} ${_p}" >> "${_BS_WORK}/got"
+    echo "${_h} ${_p}" >> "${_BS_WORK}/got${_g}"
   done < "${_BS_WORK}/plan"
   _bs_master_bytes "${_BS_WORK}/got"
+  _bs_master_bytes "${_BS_WORK}/got.stg" "${_BS_STAGED}"
   awk '{ print substr($0, length($1) + length($2) + length($3) + 4) }' "${_idx}" | LC_ALL=C sort > "${_BS_WORK}/old.p"
   awk '{ print substr($0, length($1) + length($2) + length($3) + 4) }' "${_new}" | LC_ALL=C sort > "${_BS_WORK}/new.p"
   LC_ALL=C comm -23 "${_BS_WORK}/old.p" "${_BS_WORK}/new.p" | sed 's/^/GONE     /'
@@ -910,6 +995,16 @@ _bs_wait_served() {
   done
 }
 
+# Is the webroot path $1 a file in the master's staging folder?
+_bs_is_staged() {
+  [[ -n "${_BS_STAGED}" ]] || return 1
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    [[ -f "${_BS_STAGED}/$1" ]]
+  else
+    ssh "${_BS_MASTER}" "test -f $(printf '%q' "${_BS_STAGED}/$1")"
+  fi
+}
+
 # Build (or restore) an archive on the master with pkgbuild, its arguments
 # in $@, then sign and publish what it placed.
 _bs_pkg() {
@@ -918,17 +1013,22 @@ _bs_pkg() {
   _msg "pkgbuild $* on ${_BS_MASTER}"
   if [[ "${_BS_MASTER}" == local:* ]]; then
     # pkgbuild needs bash 4, which a Mac's /bin/bash is not
-    _PB_WEBROOT="${_BS_WEBROOT}" "${_BS_PKGBUILD_BASH:-bash}" "${_BS_PKGBUILD_LOCAL:-$(_bs_self_dir)/pkgbuild}" "$@" | tee "${_out}"
+    _PB_WEBROOT="${_BS_WEBROOT}" _PB_STAGE="${_BS_STAGED:-${_BS_WEBROOT}-staged}" "${_BS_PKGBUILD_BASH:-bash}" "${_BS_PKGBUILD_LOCAL:-$(_bs_self_dir)/pkgbuild}" "$@" | tee "${_out}"
     _rc="${PIPESTATUS[0]}"
   else
     ssh "${_BS_MASTER}" "${_BS_PKGBUILD} $(printf '%q ' "$@")" | tee "${_out}"
     _rc="${PIPESTATUS[0]}"
   fi
   [[ "${_rc}" == "0" ]] || _die "pkgbuild failed on ${_BS_MASTER}; nothing signed"
+  _bs_staged
   while read -r _ _sha _p; do
     [[ "${_sha}" =~ ^[0-9a-f]{64}$ ]] || continue
-    _bs_wait_served "${_p}" "${_sha}" \
-      || _die "${_BS_FETCH} does not serve the new ${_p} within ${_BS_WAIT}s; run boasign artifacts once it does"
+    # a staged archive is read from the staging folder; one an older
+    # pkgbuild placed in the webroot is read once the mirror serves it
+    if ! _bs_is_staged "${_p}"; then
+      _bs_wait_served "${_p}" "${_sha}" \
+        || _die "${_BS_FETCH} does not serve the new ${_p} within ${_BS_WAIT}s; run boasign artifacts once it does"
+    fi
     _paths+=("${_p}")
   done < <(grep '^BUILT ' "${_out}")
   [[ "${#_paths[@]}" -gt 0 ]] || _die "pkgbuild placed nothing; nothing signed"
