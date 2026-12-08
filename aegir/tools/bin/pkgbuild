@@ -2,11 +2,11 @@
 
 ###
 ### pkgbuild: build make_local.tar.gz or backend.tar.gz on the mirror master
-### and put it into the named trees, with the .boa-parts list boasign checks
+### and stage it for the named trees, with the .boa-parts list boasign checks
 ### part by part before it signs the archive.
 ###
-### The archive the first named tree publishes now is the base. Its parts are
-### kept as they are, except:
+### The archive staged for the first named tree and not signed yet, else the
+### one it publishes now, is the base. Its parts are kept as they are, except:
 ###
 ###   git parts    cloned again from the public repo at the head of
 ###                5.x-<branch> (provision in backend; hosting, its modules,
@@ -18,11 +18,14 @@
 ###   --put        a folder replaced from a tarball under the webroot or an
 ###                https URL, holding one top folder (a new contrib release)
 ###
-### Each tree's file is replaced in one rename; the copy it replaces is kept
-### in /var/lib/pkgbuild/prev (the last ten), and "restore" puts the newest
-### back. Never under /var/opt: every barracuda and octopus pass empties it.
-### Every placed file is printed as "BUILT <sha256> <path>", the line boasign
-### reads to wait for the mirror before it signs.
+### Each tree's archive is staged in one rename into the staging folder
+### (/var/www/static-staged/dev/<tree>/, which no mirror serves); getboa
+### puts it in place once the signed artifact list that names it is out. The
+### copy it replaces (the staged one, else the published one) is kept in
+### /var/lib/pkgbuild/prev (the last ten), and "restore" stages the newest
+### again. Never under /var/opt: every barracuda and octopus pass empties it.
+### Every staged file is printed as "BUILT <sha256> <path>", its path in the
+### webroot: the line boasign reads to sign it.
 ###
 ### Usage: pkgbuild {backend|make_local} [--branch <dev|lts|pro>]
 ###          [--keep <part>[,<part>...]] [--put <folder>=<source>]...
@@ -39,6 +42,8 @@ umask 022
 export LC_ALL=C
 
 _PB_WEBROOT="${_PB_WEBROOT:-/var/www/static}"
+# laid out as the webroot; getboa's _STAGE_ROOT
+_PB_STAGE="${_PB_STAGE:-${_PB_WEBROOT}-staged}"
 _PB_GIT="${_PB_GIT:-https://github.com/omega8cc}"
 _PB_URL="${_PB_URL:-https://files.aegir.cc}"
 _PB_VAR="${_PB_VAR:-/var/lib/pkgbuild}"
@@ -150,22 +155,33 @@ _pb_fetch_source() {
   esac
 }
 
-# Put the archive $1 into tree $2 as <$3>.tar.gz, keeping the copy it replaces.
+# The archive <$2>.tar.gz of tree $1 as it stands now: the staged copy not
+# signed yet, else the published one.
+_pb_current() {
+  if [[ -s "${_PB_STAGE}/dev/$1/$2.tar.gz" ]]; then
+    echo "${_PB_STAGE}/dev/$1/$2.tar.gz"
+  else
+    echo "${_PB_WEBROOT}/dev/$1/$2.tar.gz"
+  fi
+}
+
+# Stage the archive $1 for tree $2 as <$3>.tar.gz, keeping the copy it replaces.
 _pb_place() {
-  local _new="$1" _t="$2" _arc="$3" _dst _stg _prev _sha _p
-  _dst="${_PB_WEBROOT}/dev/${_t}/${_arc}.tar.gz"
-  # staged on the trees' filesystem, so the rename is atomic; boasign never
-  # signs dev/.tmp
-  _stg="${_PB_WEBROOT}/dev/.tmp/pkgbuild"
+  local _new="$1" _t="$2" _arc="$3" _dst _cur _tmp _prev _sha _p
+  _dst="${_PB_STAGE}/dev/${_t}/${_arc}.tar.gz"
+  _cur="$(_pb_current "${_t}" "${_arc}")"
+  # beside its staged name, so the rename is atomic; a hidden name is never
+  # listed or signed
+  _tmp="${_dst%/*}/.${_arc}.tar.gz.pkgbuild-tmp"
   _prev="${_PB_VAR}/prev/${_t}"
-  mkdir -p "${_stg}" "${_prev}" || _die "cannot make ${_stg} or ${_prev}"
-  if [[ -s "${_dst}" ]]; then
-    cp -p "${_dst}" "${_prev}/${_arc}.tar.gz.$(date +%Y%m%d-%H%M%S)" || _die "cannot keep ${_dst}"
+  mkdir -p "${_dst%/*}" "${_prev}" || _die "cannot make ${_dst%/*} or ${_prev}"
+  if [[ -s "${_cur}" ]]; then
+    cp -p "${_cur}" "${_prev}/${_arc}.tar.gz.$(date +%Y%m%d-%H%M%S)" || _die "cannot keep ${_cur}"
     ls -1 "${_prev}/${_arc}.tar.gz."* 2>/dev/null | sort -r | tail -n +$(( _PB_KEEP_PREV + 1 )) \
       | while IFS= read -r _p; do rm -f "${_p}"; done
   fi
-  cp -f "${_new}" "${_stg}/${_t}-${_arc}.tar.gz" && chmod 644 "${_stg}/${_t}-${_arc}.tar.gz" \
-    && mv -f "${_stg}/${_t}-${_arc}.tar.gz" "${_dst}" || _die "cannot place ${_dst}"
+  cp -f "${_new}" "${_tmp}" && chmod 644 "${_tmp}" \
+    && mv -f "${_tmp}" "${_dst}" || { rm -f "${_tmp}"; _die "cannot stage ${_dst}"; }
   _sha="$(_pb_sha "${_dst}")"
   echo "BUILT ${_sha} dev/${_t}/${_arc}.tar.gz"
 }
@@ -186,7 +202,7 @@ _pb_build() {
   case "${_br}" in dev|lts|pro) ;; *) _die "--branch is dev, lts or pro" ;; esac
   [[ "${#_trees[@]}" -gt 0 ]] || _usage
   for _t in "${_trees[@]}"; do _pb_check_tree "${_t}"; done
-  _base="${_PB_WEBROOT}/dev/${_trees[0]}/${_arc}.tar.gz"
+  _base="$(_pb_current "${_trees[0]}" "${_arc}")"
   [[ -s "${_base}" ]] || _die "no base archive ${_base}"
   _pb_lock
   _PB_W="${_PB_VAR}/work"
@@ -291,6 +307,7 @@ _pb_build() {
     _pb_place "${_out}" "${_t}" "${_arc}"
   done
   rm -rf "${_PB_W}"
+  _msg "staged in ${_PB_STAGE}: served once signed (boasign backend or make_local signs it in the same run; else run boasign artifacts)"
 }
 
 _pb_restore() {
@@ -309,6 +326,7 @@ _pb_restore() {
     _pb_place "${_w}/${_arc}.tar.gz" "${_t}" "${_arc}"
     rm -f "${_w}/${_arc}.tar.gz"
   done
+  _msg "staged in ${_PB_STAGE}: served once signed (boasign restore signs it in the same run; else run boasign artifacts)"
 }
 
 case "$1" in
