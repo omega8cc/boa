@@ -50,36 +50,36 @@
 # Usage:
 #   stackbuild check                report installed versions vs published packages
 #   stackbuild package [name ...]   build the missing/stale (or named) packages
-#   stackbuild publish              gzip + sha256 sidecar into the mirror tree,
-#                                   then the peer sync, the check that every
-#                                   file still holds its bytes, the purge hook
-#   stackbuild sync                 rsync fresh packages to the peer active mirror
+#   stackbuild publish              gzip + sha256 sidecar into the staging
+#                                   folder, then the peer sync and the check
+#                                   that every file still holds its bytes
+#   stackbuild sync                 rsync this box's staged packages to the
+#                                   peer builder's staging folder
 #   stackbuild all                  package missing + stale + publish + sync
 #   stackbuild force [name ...]     rebuild named (all installed if none given)
 #                                   regardless of state + publish + sync
 # Component names: ssl3 ssl-legacy icu curl valkey nginx unbound pure-ftpd php56 php70 .. php86
 #
-# A published file can go back. A builder mirror that pulls the mirror
-# master's tree on a timer takes the master's older copy over a package
-# published here whenever a pull falls between the publish and the peer sync:
-# content, sidecar and mtime alike, so the pair looks consistent, and the
-# sync, which never moves a file backwards, then leaves the master on the old
-# build while the run reports success. 'publish', 'all' and 'force' therefore
-# compare every file they published with the bytes they wrote, after the peer
-# sync and again after the purge hook, and publish and sync again any that
-# differ. The summary says so (REVERTED), never OK; a file that keeps going
-# back is a FAIL and the run ends with status 1, its build left pending, so
-# the next 'publish' or 'all' publishes it again.
+# Signed downloads: a package is never written into the webroot. 'publish'
+# stages it, .gz and sidecar, in its webroot place under the staging folder
+# (/var/www/static-staged, laid out as the webroot, which no mirror serves),
+# and the cross-sync hands the peer builder only the packages this box built,
+# into the peer's staging folder. The signing run on the signing workstation
+# (boasign artifacts) reads the mirror master's staging folder, and the
+# master's getboa puts each package in place with the signed list that names
+# it, the sidecar after its package, then purges the CDN's copy of a file it
+# replaced (a package rebuilt at an unchanged version keeps its filename). A
+# published package stays served until its successor is signed. 'check',
+# 'package' and 'all' count a staged package as published, so it is not built
+# again while it waits, and a staged pair the webroot already holds (signed
+# and put in place since) is dropped at the next publish. The summary ends
+# with the number of packages waiting and the command that publishes them.
 #
-# A package rebuilt at an unchanged version is republished under the SAME
-# filename, and a CDN in front of the mirrors keeps the previous .gz for its
-# full TTL while the sidecar beside it, which such caches do not hold, is
-# already the new one: every consumer behind that edge then fails the
-# checksum and falls back to a source build, for as long as the edge entry
-# lives. stackbuild knows nothing about any CDN; it hands the files it just
-# published to an optional hook, _PURGE_HOOK in /root/.stackbuild.cnf (a
-# command, called with their absolute paths), and without one it names the
-# replaced files so the purge is not forgotten.
+# 'publish', 'all' and 'force' compare every file they staged with the bytes
+# they wrote, after the peer sync, and stage and sync again any that differ.
+# The summary says so (REVERTED), never OK; a file that keeps changing is a
+# FAIL and the run ends with status 1, its build left pending, so the next
+# 'publish' or 'all' stages it again.
 #
 # The builder box MUST keep _USE_PREBUILT_PKGS=NO in /root/.barracuda.cnf
 # (it must always compile from source, or it would install its own packages
@@ -99,31 +99,27 @@ _PUB_DIR=""
 # beside it (/var/www/static-history) hold older packages of the same name.
 _PUB_ROOT="/var/www/static"
 
+# Where a package waits for its signature: the webroot's sibling, laid out as
+# the webroot (the master's getboa reads the same folder, its _STAGE_ROOT).
+# Empty = _PUB_ROOT with -staged.
+_STAGE_ROOT=""
+
 # Peer ACTIVE builder mirror to cross-sync fresh packages to (rsync-over-ssh
 # target, e.g. "root@excalibur-mirror:/var/www/...dev/"). Set it in
 # /root/.stackbuild.cnf (sourced below), never by editing this copy. Empty =
-# skip sync with a WARNING. Passive mirrors keep syncing from the
-# authoritative mirror exactly as they do today - that is not stackbuild's job.
+# skip sync with a WARNING. The packages go to the same place under the peer's
+# staging folder (the webroot part of the path, _PUB_ROOT, swapped for the
+# staging folder), or to _PEER_STAGE when that is set. Passive mirrors keep
+# syncing from the authoritative mirror exactly as they do today - that is
+# not stackbuild's job.
 _PEER_MIRROR=""
+_PEER_STAGE=""
 
-# Optional command run after publish (and after the cross-sync, in 'all' and
-# 'force') with the absolute paths of every file published in this run, e.g.
-# a tool that purges a CDN's copies once the mirrors serve the new bytes. Set
-# it in /root/.stackbuild.cnf; its words are split on whitespace, with no
-# quoting. Empty = no hook; replaced files are then named in the output
-# instead. A failing hook, or one still running after _PURGE_TIMEOUT seconds
-# (it is stopped), is reported, never fatal: the packages are published
-# either way.
-_PURGE_HOOK=""
-_PURGE_TIMEOUT=3600
-
-# Every file published in a run is compared with the bytes written, after the
-# cross-sync and again after the purge hook. One that holds other bytes is
-# published again from its kept build and synced again, at most
-# _REPUBLISH_MAX times a run, and compared again _REPUBLISH_WAIT seconds
-# later (a copy still on its way in lands meanwhile); the run's last
-# comparison comes no sooner than that wait after its last sync. A bad value
-# in the cnf never switches the check off: the default applies.
+# Every file staged in a run is compared with the bytes written, after the
+# cross-sync. One that holds other bytes is staged again from its kept build
+# and synced again, at most _REPUBLISH_MAX times a run, and compared again
+# _REPUBLISH_WAIT seconds later. A bad value in the cnf never switches the
+# check off: the default applies.
 _REPUBLISH_MAX=3
 _REPUBLISH_WAIT=15
 
@@ -148,18 +144,15 @@ fi
 _OS_CODE=""
 _LOCK_HELD=0
 _RESULTS=()
-_PUBLISHED_FILES=()
-_REPLACED_FILES=()
-# Per package published in this run, same index: the .deb name (its build is
+_STG_DIR=""
+# Per package staged in this run, same index: the .deb name (its build is
 # kept in ${_WORK_DIR}/.published until the run ends), the sha256 of the .gz
-# as written, and how many times an older copy came back over it.
+# as written, and how many times other bytes came over it.
 _KEPT_DEBS=()
 _KEPT_SUMS=()
 _KEPT_BACK=()
 _WENT_BACK=()
 _REPUBLISH_TRY=0
-_SYNCED_AT=0
-_PURGE_RAN=0
 _PUBLISH_LOST=0
 
 # ---------------------------------------------------------------------------
@@ -230,6 +223,48 @@ _detect_pub_dir() {
   fi
   [[ -n "${_PUB_DIR}" && -d "${_PUB_DIR}" ]] \
     || _die "cannot resolve the /dev/ publish dir; set _PUB_DIR in the configuration block"
+  # Its place in the staging folder, laid out as the webroot. A _PUB_DIR given
+  # by the path a linked webroot leads to is placed by both resolved paths; one
+  # outside the webroot has no place there, and the signing run never serves it.
+  local _pd="${_PUB_DIR%/}" _pr="${_PUB_ROOT%/}" _rd _rr
+  case "${_pd}/" in
+    "${_pr}/"*) ;;
+    *)
+      _rd="$(readlink -f -- "${_pd}" 2>/dev/null)"
+      _rr="$(readlink -f -- "${_pr}" 2>/dev/null)"
+      if [[ -n "${_rd}" && -n "${_rr}" && "${_rd}/" == "${_rr}/"* ]]; then
+        _pd="${_pr}${_rd#"${_rr}"}"
+      else
+        _die "the publish dir ${_PUB_DIR} is not under the webroot ${_PUB_ROOT}, so the signing run cannot serve it; set _PUB_ROOT in /root/.stackbuild.cnf to the webroot that holds it"
+      fi
+      ;;
+  esac
+  _STG_DIR="${_STAGE_ROOT:-${_pr}-staged}${_pd#"${_pr}"}"
+}
+
+_pub_gz() {
+  # $1 = a .deb name. Its .gz as it stands: staged and waiting for its
+  # signature, else published.
+  if [[ -e "${_STG_DIR}/$1.gz" ]]; then
+    printf '%s\n' "${_STG_DIR}/$1.gz"
+  else
+    printf '%s\n' "${_PUB_DIR}/$1.gz"
+  fi
+}
+
+_stage_tidy() {
+  # A staged pair the webroot already holds byte for byte was signed and put in
+  # place since (on the mirror master by getboa, on a peer by its pull of the
+  # master's tree): it no longer waits for anything.
+  local _g
+  for _g in "${_STG_DIR}"/boa-*.deb.gz; do
+    [[ -e "${_g}" ]] || continue
+    if cmp -s "${_g}" "${_PUB_DIR}/${_g##*/}" \
+      && cmp -s "${_g}.sha256" "${_PUB_DIR}/${_g##*/}.sha256"; then
+      rm -f "${_g}" "${_g}.sha256"
+    fi
+  done
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -577,9 +612,9 @@ _package_one() {
 # ---------------------------------------------------------------------------
 
 do_check() {
-  local _comp _ver _deb _state _ref
+  local _comp _ver _deb _state _ref _gz
   _detect_pub_dir
-  _msg "codename: ${_OS_CODE}   publish dir: ${_PUB_DIR}"
+  _msg "codename: ${_OS_CODE}   publish dir: ${_PUB_DIR}   staging: ${_STG_DIR}"
   for _comp in $(_all_components); do
     _ver="$(_comp_version "${_comp}")"
     if [[ -z "${_ver}" ]]; then
@@ -592,9 +627,13 @@ do_check() {
     fi
     _deb="$(_deb_name "${_comp}" "${_ver}")"
     _ref="$(_comp_mtime_ref "${_comp}")"
-    if [[ -e "${_PUB_DIR}/${_deb}.gz" ]]; then
+    _gz="$(_pub_gz "${_deb}")"
+    if [[ -e "${_gz}" ]]; then
       _state="published"
-      if [[ -n "${_ref}" && -e "${_ref}" && "${_ref}" -nt "${_PUB_DIR}/${_deb}.gz" ]]; then
+      if [[ "${_gz}" == "${_STG_DIR}/"* ]] && ! cmp -s "${_gz}" "${_PUB_DIR}/${_deb}.gz"; then
+        _state="STAGED, waits for its signature"
+      fi
+      if [[ -n "${_ref}" && -e "${_ref}" && "${_ref}" -nt "${_gz}" ]]; then
         _state="STALE (tree rebuilt since publish)"
       fi
     elif [[ -e "${_WORK_DIR}/${_deb}" ]]; then
@@ -615,23 +654,24 @@ _missing_components() {
     _ver="$(_comp_version "${_comp}")"
     [[ -n "${_ver}" ]] || continue
     _deb="$(_deb_name "${_comp}" "${_ver}")"
-    [[ -e "${_PUB_DIR}/${_deb}.gz" ]] && continue
+    [[ -e "$(_pub_gz "${_deb}")" ]] && continue
     printf '%s ' "${_comp}"
   done
 }
 
 _stale_components() {
-  # Published but rebuilt on this box since (see _comp_mtime_ref). A missing
-  # probe file means staleness cannot be judged - never guess, skip.
-  local _comp _ver _deb _ref
+  # Published (or staged) but rebuilt on this box since (see _comp_mtime_ref). A
+  # missing probe file means staleness cannot be judged - never guess, skip.
+  local _comp _ver _deb _ref _gz
   for _comp in $(_all_components); do
     _ver="$(_comp_version "${_comp}")"
     [[ -n "${_ver}" ]] || continue
     _deb="$(_deb_name "${_comp}" "${_ver}")"
-    [[ -e "${_PUB_DIR}/${_deb}.gz" ]] || continue
+    _gz="$(_pub_gz "${_deb}")"
+    [[ -e "${_gz}" ]] || continue
     _ref="$(_comp_mtime_ref "${_comp}")"
     [[ -n "${_ref}" && -e "${_ref}" ]] || continue
-    if [[ "${_ref}" -nt "${_PUB_DIR}/${_deb}.gz" ]]; then
+    if [[ "${_ref}" -nt "${_gz}" ]]; then
       printf '%s ' "${_comp}"
     fi
   done
@@ -663,12 +703,14 @@ do_package() {
 }
 
 do_publish() {
-  # Move every built .deb into the mirror tree as .deb.gz + sha256 sidecar.
-  # The sidecar hashes the COMPRESSED file (the installer verifies before
-  # gunzip). Old versions are never deleted - mirrors keep them so slower
-  # trees and older pins keep finding their exact filename.
-  local _t _base _comp _ref _n=0 _was="" _sum _gz _i _at
+  # Stage every built .deb as .deb.gz + sha256 sidecar in the staging folder,
+  # where it waits for its signature (see the header). The sidecar hashes the
+  # COMPRESSED file (the installer verifies before gunzip). Old versions are
+  # never deleted - mirrors keep them so slower trees and older pins keep
+  # finding their exact filename.
+  local _t _base _comp _ref _n=0 _sum _gz _i _at _s
   _detect_pub_dir
+  mkdir -p "${_STG_DIR}" || _die "cannot create the staging folder ${_STG_DIR}"
   for _t in "${_WORK_DIR}"/boa-*.deb; do
     [[ -e "${_t}" ]] || continue
     _base="${_t##*/}"
@@ -687,13 +729,10 @@ do_publish() {
       rm -f "${_t}"
       continue
     fi
-    # Compressed and hashed outside the mirror tree. The checksum written to
-    # the sidecar, and compared later (do_verify), is the one of these bytes,
-    # never one read back from a tree another copy may be writing into: a
-    # sidecar or a sum taken from the tree an instant after the publish can
-    # already be an older copy's. The tree sees the temporary name only for
-    # the copy, not for the whole compression, so a mirror that pulls this
-    # tree rarely takes a half-written one along, to keep it for good.
+    # Compressed and hashed outside the staging folder. The checksum written
+    # to the sidecar, and compared later (do_verify), is the one of these
+    # bytes, never one read back from a folder another copy may be writing
+    # into.
     _gz="${_WORK_DIR}/.publish.${_base}.gz"
     if ! gzip -9 -c "${_t}" > "${_gz}"; then
       _alrt "gzip failed: ${_base}"
@@ -707,38 +746,34 @@ do_publish() {
       rm -f "${_gz}"
       continue
     fi
-    _was=""
-    [[ -e "${_PUB_DIR}/${_base}.gz" ]] && _was="YES"
-    # Checked: on a same-version republish the target already exists, and a
+    # Checked: a package staged earlier may already hold the name, and a
     # refused overwrite (immutable bit, permissions) would otherwise leave the
     # old bytes in place under a new sidecar while the run still reports
-    # success.
-    if ! { cp -f "${_gz}" "${_PUB_DIR}/${_base}.gz.tmp" \
-      && mv -f "${_PUB_DIR}/${_base}.gz.tmp" "${_PUB_DIR}/${_base}.gz"; }; then
-      _alrt "publish failed (cannot replace): ${_base}.gz"
-      rm -f "${_PUB_DIR}/${_base}.gz.tmp" "${_gz}"
+    # success. The temporary names are hidden: the signing run and getboa
+    # never take a hidden name.
+    _s="${_STG_DIR}/${_base}.gz"
+    if ! { cp -f "${_gz}" "${_STG_DIR}/.${_base}.gz.tmp" \
+      && mv -f "${_STG_DIR}/.${_base}.gz.tmp" "${_s}"; }; then
+      _alrt "staging failed (cannot replace): ${_base}.gz"
+      rm -f "${_STG_DIR}/.${_base}.gz.tmp" "${_gz}"
       continue
     fi
     rm -f "${_gz}"
-    # Sidecar gets the same tmp+mv treatment as the .gz: an in-place rewrite
-    # would expose a new-.gz/old-sidecar window on a same-version republish,
-    # tripping spurious checksum-mismatch source fallbacks fleet-wide. Its
-    # line is sha256sum's own: the sum, two blanks, the name.
-    if ! { printf '%s  %s\n' "${_sum}" "${_base}.gz" > "${_PUB_DIR}/${_base}.gz.sha256.tmp" \
-      && mv -f "${_PUB_DIR}/${_base}.gz.sha256.tmp" "${_PUB_DIR}/${_base}.gz.sha256"; }; then
+    # Its line is sha256sum's own: the sum, two blanks, the name.
+    if ! { printf '%s  %s\n' "${_sum}" "${_base}.gz" > "${_STG_DIR}/.${_base}.gz.sha256.tmp" \
+      && mv -f "${_STG_DIR}/.${_base}.gz.sha256.tmp" "${_s}.sha256"; }; then
       # Fail closed: no sidecar means the installer will not use the package.
-      _alrt "sha256 sidecar failed: ${_base}.gz; removing the package"
-      rm -f "${_PUB_DIR}/${_base}.gz" "${_PUB_DIR}/${_base}.gz.sha256" \
-        "${_PUB_DIR}/${_base}.gz.sha256.tmp"
+      _alrt "sha256 sidecar failed: ${_base}.gz; removing the staged package"
+      rm -f "${_s}" "${_s}.sha256" "${_STG_DIR}/.${_base}.gz.sha256.tmp"
       continue
     fi
     # The build is kept until the run ends, with that checksum: a file that
-    # goes back to an older copy is published again from it (do_verify). A
-    # package published a second time in the run keeps its one entry in
-    # every list.
+    # comes to hold other bytes is staged again from it (do_verify). A
+    # package staged a second time in the run keeps its one entry in every
+    # list.
     mkdir -p "${_WORK_DIR}/.published"
     mv -f "${_t}" "${_WORK_DIR}/.published/${_base}" || rm -f "${_t}"
-    _msg "published: ${_base}.gz (+ sha256)"
+    _msg "staged: ${_base}.gz (+ sha256), served once signed"
     _at=""
     for _i in "${!_KEPT_DEBS[@]}"; do
       [[ "${_KEPT_DEBS[${_i}]}" == "${_base}" ]] && _at="${_i}"
@@ -750,112 +785,62 @@ do_publish() {
       _KEPT_SUMS+=("${_sum}")
       _KEPT_BACK+=(0)
     fi
-    _at=""
-    for _i in "${!_PUBLISHED_FILES[@]}"; do
-      [[ "${_PUBLISHED_FILES[${_i}]}" == "${_PUB_DIR}/${_base}.gz" ]] && _at="${_i}"
-    done
-    [[ -n "${_at}" ]] \
-      || _PUBLISHED_FILES+=("${_PUB_DIR}/${_base}.gz" "${_PUB_DIR}/${_base}.gz.sha256")
-    if [[ -n "${_was}" ]]; then
-      _at=""
-      for _i in "${!_REPLACED_FILES[@]}"; do
-        [[ "${_REPLACED_FILES[${_i}]}" == "${_base}.gz" ]] && _at="${_i}"
-      done
-      [[ -n "${_at}" ]] || _REPLACED_FILES+=("${_base}.gz")
-    fi
     _n=$((_n + 1))
   done
-  [[ "${_n}" -gt 0 ]] || _msg "nothing to publish (run 'package' first)"
+  [[ "${_n}" -gt 0 ]] || _msg "nothing to stage (run 'package' first)"
 }
 
-_name_replaced_files() {
-  # Whoever ends up purging by hand (no hook, a missing one, a failed one)
-  # needs the names, not a count.
-  local _f
-  [[ "${#_REPLACED_FILES[@]}" -gt 0 ]] || return 0
-  _alrt "republished under an existing filename; a CDN edge in front of the"
-  _alrt "mirrors may keep the previous bytes beside the new sidecar until its"
-  _alrt "TTL, and consumers behind it fall back to sources. Purge there:"
-  for _f in "${_REPLACED_FILES[@]}"; do
-    _alrt "  ${_f}"
-  done
-}
-
-do_purge_hook() {
-  # Hand the files published in this run to the operator's hook, or, with no
-  # hook, name the ones that replaced an existing file: only those can have
-  # an older copy cached in front of the mirrors.
-  local _hook=() _rc=0 _t0 _limit="${_PURGE_TIMEOUT:-}"
-  [[ "${#_PUBLISHED_FILES[@]}" -gt 0 ]] || return 0
-  # A bad limit in the cnf never switches the bound off: the default applies.
-  [[ "${_limit}" =~ ^[1-9][0-9]{0,8}$ ]] || _limit=3600
-  # Every word of every line (an array from the cnf as one line), never globbed.
-  read -r -d '' -a _hook <<< "${_PURGE_HOOK[*]}" || true
-  if [[ "${#_hook[@]}" -eq 0 ]]; then
-    if [[ "${#_REPLACED_FILES[@]}" -gt 0 ]]; then
-      _name_replaced_files
-      _RESULTS+=("NOTE  ${#_REPLACED_FILES[@]} republished file(s) need a CDN purge (no _PURGE_HOOK set)")
-    fi
+_peer_stage() {
+  # The peer's staging place for the packages: _PEER_STAGE, else _PEER_MIRROR
+  # with its webroot part (_PUB_ROOT) swapped for the staging folder. Empty when
+  # neither says it.
+  local _host="" _path="${_PEER_MIRROR}"
+  if [[ -n "${_PEER_STAGE}" ]]; then
+    printf '%s\n' "${_PEER_STAGE}"
     return 0
   fi
-  # An executable file, as timeout runs it (never a shell function or builtin).
-  if ! type -P "${_hook[0]}" >/dev/null 2>&1; then
-    _alrt "purge hook not found: ${_hook[0]} (packages are published; purge by hand)"
-    _RESULTS+=("WARN  purge hook not found: ${_hook[0]}")
-    _name_replaced_files
-    return 0
+  if [[ "${_PEER_MIRROR}" == *:* ]]; then
+    _host="${_PEER_MIRROR%%:*}:"
+    _path="${_PEER_MIRROR#*:}"
   fi
-  _msg "purge hook: ${_hook[*]} (${#_PUBLISHED_FILES[@]} file(s))"
-  # A hook that waits for the mirrors holds the run's lock meanwhile: at most the
-  # limit (plus a minute for a hook that ignores the first signal), with no stdin.
-  # It stays in the foreground, so Ctrl-C stops it and the run alike; a child it
-  # leaves behind is not stopped at the limit.
-  _t0="${SECONDS}"
-  _PURGE_RAN=1
-  timeout --foreground -k 60 "${_limit}" "${_hook[@]}" "${_PUBLISHED_FILES[@]}" < /dev/null
-  _rc=$?
-  if [[ "${_rc}" -eq 0 ]]; then
-    _RESULTS+=("PURGE ${#_PUBLISHED_FILES[@]} file(s) handed to the purge hook")
-  elif [[ "${_rc}" -eq 124 || "${_rc}" -eq 137 ]] && [[ "$(( SECONDS - _t0 ))" -ge "${_limit}" ]]; then
-    _alrt "purge hook timed out after ${_limit} s; packages are published, edges may serve the previous bytes"
-    _RESULTS+=("WARN  purge hook timed out after ${_limit} s")
-    _name_replaced_files
-  else
-    _alrt "purge hook failed (rc ${_rc}); packages are published, edges may serve the previous bytes"
-    _RESULTS+=("WARN  purge hook failed (rc ${_rc})")
-    _name_replaced_files
-  fi
+  case "${_path}/" in
+    "${_PUB_ROOT}/"*) printf '%s\n' "${_host}${_STAGE_ROOT:-${_PUB_ROOT}-staged}${_path#"${_PUB_ROOT}"}" ;;
+  esac
   return 0
 }
 
 do_sync() {
-  # Cross-sync to the peer ACTIVE mirror so both hold the complete package
-  # tree; never delete on the peer (keep-old-versions applies there too).
+  # Cross-sync the packages this box built (its codename) from its staging
+  # folder to the peer ACTIVE builder's, so the mirror master's signing run
+  # finds both codenames whichever box built them; never delete on the peer
+  # (keep-old-versions applies there too). Each box sends only its own
+  # codename, so neither ever sends the other's files back.
+  local _peer
   _detect_pub_dir
-  if [[ -z "${_PEER_MIRROR}" ]]; then
+  if [[ -z "${_PEER_MIRROR}" && -z "${_PEER_STAGE}" ]]; then
     _alrt "SKIPPED cross-sync: _PEER_MIRROR is not set, so freshly built"
-    _alrt "packages exist ONLY on this mirror. On a paired builder set"
+    _alrt "packages are staged ONLY on this box. On a paired builder set"
     _alrt "_PEER_MIRROR in /root/.stackbuild.cnf and re-run: stackbuild sync"
     return 0
   fi
+  _peer="$(_peer_stage)"
+  if [[ -z "${_peer}" ]]; then
+    _alrt "cross-sync not run: _PEER_MIRROR (${_PEER_MIRROR}) is not under ${_PUB_ROOT},"
+    _alrt "so the peer's staging folder is unknown; set _PEER_STAGE in /root/.stackbuild.cnf"
+    return 1
+  fi
+  [[ -d "${_STG_DIR}" ]] || return 0
   # --delay-updates moves every transferred file into place at the end of the
-  # run, keeping the .gz/.sha256 pair window on the peer as small as possible.
-  # --update is load-bearing, not tidiness: this box carries its own copies of
-  # the PEER's codename files, and a same-version republish now rewrites an
-  # existing filename rather than only adding new ones. Without it, a sync
-  # overlapping the peer's publish window pushes our older copy of a file the
-  # peer just republished, reverting it - content and mtime alike, so the
-  # reverted pair looks consistent and staleness detection never fires again
-  # (observed: two components published at the head of a peer's loop reverted
-  # while everything published after it survived). Never move a file backwards
-  # in time on the peer; a deliberate rollback goes through 'force', which
-  # republishes with a current mtime.
-  if rsync -a --update --delay-updates \
-    --include='boa-*_amd64.deb.gz' --include='boa-*_amd64.deb.gz.sha256' \
-    --exclude='*' "${_PUB_DIR}/" "${_PEER_MIRROR}/"; then
-    _msg "cross-synced boa-* packages to ${_PEER_MIRROR}"
+  # run, keeping the .gz/.sha256 pair window on the peer as small as possible;
+  # --update never moves a file backwards in time on the peer (a deliberate
+  # rollback goes through 'force', which stages with a current mtime);
+  # --mkpath makes the peer's staging folder on the first sync.
+  if rsync -a --update --delay-updates --mkpath \
+    --include="boa-*.${_OS_CODE}_amd64.deb.gz" --include="boa-*.${_OS_CODE}_amd64.deb.gz.sha256" \
+    --exclude='*' "${_STG_DIR}/" "${_peer}/"; then
+    _msg "cross-synced the staged ${_OS_CODE} packages to ${_peer}"
   else
-    _alrt "cross-sync to ${_PEER_MIRROR} failed"
+    _alrt "cross-sync to ${_peer} failed"
     return 1
   fi
 }
@@ -877,20 +862,23 @@ _result_set() {
 }
 
 _went_back() {
-  # Fills _WENT_BACK with the index of every package published in this run
-  # whose .gz or sidecar no longer holds the bytes written; a missing file
-  # counts. Bytes, never mtimes: the copy that comes back carries a time and
-  # a sidecar of its own, and looks as consistent as the one it replaced.
-  local _i _base _now _side _rest
+  # Fills _WENT_BACK with the index of every package staged in this run whose
+  # .gz or sidecar no longer holds the bytes written; a missing file counts,
+  # unless the webroot holds the pair (signed and put in place meanwhile).
+  # Bytes, never mtimes: a copy that comes over it carries a time and a sidecar
+  # of its own, and looks as consistent as the one it replaced.
+  local _i _base _now _side _rest _d
   _WENT_BACK=()
   for _i in "${!_KEPT_DEBS[@]}"; do
     _base="${_KEPT_DEBS[${_i}]}"
     [[ -n "${_base}" ]] || continue
-    _now="$(sha256sum "${_PUB_DIR}/${_base}.gz" 2>/dev/null)"
+    _d="${_STG_DIR}"
+    [[ -e "${_d}/${_base}.gz" ]] || _d="${_PUB_DIR}"
+    _now="$(sha256sum "${_d}/${_base}.gz" 2>/dev/null)"
     _now="${_now%% *}"
     _side=""
-    [[ -r "${_PUB_DIR}/${_base}.gz.sha256" ]] \
-      && read -r _side _rest < "${_PUB_DIR}/${_base}.gz.sha256"
+    [[ -r "${_d}/${_base}.gz.sha256" ]] \
+      && read -r _side _rest < "${_d}/${_base}.gz.sha256"
     if [[ -z "${_KEPT_SUMS[${_i}]}" || "${_now}" != "${_KEPT_SUMS[${_i}]}" \
       || "${_side}" != "${_KEPT_SUMS[${_i}]}" ]]; then
       _WENT_BACK+=("${_i}")
@@ -899,51 +887,38 @@ _went_back() {
 }
 
 _publish_lost() {
-  # The packages in _WENT_BACK stay on an older copy: say so, fail the run,
+  # The packages in _WENT_BACK hold other bytes again: say so, fail the run,
   # and leave each kept build pending, so the next publish needs no rebuild.
   local _i _base _next _state
   _PUBLISH_LOST=1
-  _alrt "PUBLISH LOST: ${#_WENT_BACK[@]} package(s) published in this run hold an"
-  _alrt "older copy again and the mirror serves the OLD build:"
+  _alrt "PUBLISH LOST: ${#_WENT_BACK[@]} package(s) staged in this run hold other"
+  _alrt "bytes again, and the signing run would sign those:"
   for _i in "${_WENT_BACK[@]}"; do
     _base="${_KEPT_DEBS[${_i}]}"
     _alrt "  ${_base}.gz"
-    # The copy that came back keeps its own, older time, so the staleness
-    # check names the component on the next run.
-    _state="the mirror holds the OLD build; 'check' reads it STALE"
-    [[ -e "${_PUB_DIR}/${_base}.gz" ]] || _state="the mirror holds no such file now"
+    _state="the staging folder holds other bytes"
+    [[ -e "${_STG_DIR}/${_base}.gz" ]] || _state="the staging folder holds no such file now"
     _next="no build kept: 'force' rebuilds it"
     if [[ -e "${_WORK_DIR}/.published/${_base}" ]] \
       && mv -f "${_WORK_DIR}/.published/${_base}" "${_WORK_DIR}/${_base}"; then
-      _next="its build stays pending: the next 'publish' or 'all' publishes it again"
+      _next="its build stays pending: the next 'publish' or 'all' stages it again"
     fi
-    _result_set "${_base}" "FAIL  ${_base}.gz (keeps going back to an older copy, ${_state}; ${_next})"
+    _result_set "${_base}" "FAIL  ${_base}.gz (keeps changing after it was staged, ${_state}; ${_next})"
     _KEPT_DEBS[${_i}]=""
   done
-  _alrt "Something keeps writing older copies into ${_PUB_DIR} (a timed pull"
-  _alrt "of another mirror's tree is the known case). Then: stackbuild publish"
+  _alrt "Something keeps writing other copies into ${_STG_DIR}. Then: stackbuild publish"
 }
 
 do_verify() {
-  # Every file published in this run must still hold the bytes written. An
-  # older copy that came back over one (see the header) is published again
-  # from its kept build and synced again, and all are compared once more
-  # after a short wait, since a copy already on its way in can land after the
-  # first repair. $1 = "purged" once the purge hook has run: what is
-  # published again after that goes to the hook again, alone. Returns 1 when
-  # a file is lost.
-  local _purged="${1:-}" _max="${_REPUBLISH_MAX:-}" _wait="${_REPUBLISH_WAIT:-}"
-  local _i _base _again=() _all=() _left
+  # Every file staged in this run must still hold the bytes written. One that
+  # holds other bytes is staged again from its kept build and synced again,
+  # and all are compared once more after a short wait. Returns 1 when a file
+  # is lost.
+  local _max="${_REPUBLISH_MAX:-}" _wait="${_REPUBLISH_WAIT:-}"
+  local _i _base _again=()
   [[ "${#_KEPT_DEBS[@]}" -gt 0 ]] || return 0
   [[ "${_max}" =~ ^[0-9]{1,2}$ ]] || _max=3
   [[ "${_wait}" =~ ^[0-9]{1,4}$ ]] || _wait=15
-  # The last comparison of a run comes no sooner than the wait after the last
-  # sync, however fast the purge hook returned: a copy that was on its way in
-  # while the first comparison ran has landed by then.
-  if [[ -n "${_purged}" ]]; then
-    _left=$(( _wait - (SECONDS - _SYNCED_AT) ))
-    [[ "${_left}" -gt 0 ]] && sleep "${_left}"
-  fi
   while :; do
     _went_back
     [[ "${#_WENT_BACK[@]}" -gt 0 ]] || return 0
@@ -959,59 +934,51 @@ do_verify() {
       return 1
     fi
     _REPUBLISH_TRY=$((_REPUBLISH_TRY + 1))
-    _alrt "an older copy came back over ${#_again[@]} package(s) published in this"
-    _alrt "run; publishing again (try ${_REPUBLISH_TRY} of ${_max}):"
+    _alrt "other bytes came over ${#_again[@]} package(s) staged in this run;"
+    _alrt "staging again (try ${_REPUBLISH_TRY} of ${_max}):"
     for _i in "${_again[@]}"; do
       _base="${_KEPT_DEBS[${_i}]}"
       _alrt "  ${_base}.gz"
       _KEPT_BACK[${_i}]=$(( ${_KEPT_BACK[${_i}]:-0} + 1 ))
       mv -f "${_WORK_DIR}/.published/${_base}" "${_WORK_DIR}/${_base}"
-      _result_set "${_base}" "REVERTED ${_base}.gz (an older copy came back over it, ${_KEPT_BACK[${_i}]} time(s); published again and holds the new build)"
+      _result_set "${_base}" "REVERTED ${_base}.gz (other bytes came over it, ${_KEPT_BACK[${_i}]} time(s); staged again and holds the new build)"
     done
     do_publish
     do_sync
-    _SYNCED_AT="${SECONDS}"
-    if [[ -n "${_purged}" && "${_PURGE_RAN}" == "1" ]]; then
-      _all=("${_PUBLISHED_FILES[@]}")
-      _PUBLISHED_FILES=()
-      for _i in "${_again[@]}"; do
-        _base="${_KEPT_DEBS[${_i}]}"
-        _PUBLISHED_FILES+=("${_PUB_DIR}/${_base}.gz" "${_PUB_DIR}/${_base}.gz.sha256")
-      done
-      do_purge_hook
-      _PUBLISHED_FILES=("${_all[@]}")
-    fi
     sleep "${_wait}"
   done
 }
 
 do_deliver() {
-  # Publish, cross-sync, purge: the tail of 'publish', 'all' and 'force'.
-  # The peer gets the files before anything is purged: a builder that pulls
-  # the mirror master's tree every few minutes would otherwise take the
-  # master's older copy back over the file just published while the purge
-  # hook waits, and the purge would serve it. The same pull can still fall
-  # between the publish and the sync, so the files are compared with the
-  # bytes written before the hook gets them, and once more after it.
+  # Stage, cross-sync, compare: the tail of 'publish', 'all' and 'force'. The
+  # CDN purge of a package that replaced a published one belongs to the signing
+  # run, once the package is in place.
+  _detect_pub_dir
   rm -rf "${_WORK_DIR}/.published"
   rm -f "${_WORK_DIR}"/.publish.boa-*.gz
+  _stage_tidy
   do_publish
   do_sync
-  _SYNCED_AT="${SECONDS}"
   do_verify
-  do_purge_hook
-  do_verify purged
   rm -rf "${_WORK_DIR}/.published"
 }
 
 print_summary() {
-  [[ "${#_RESULTS[@]}" -gt 0 ]] || return 0
+  # The run's results, then the packages waiting in the staging folder (this
+  # run's and any an earlier run left) and the one command that publishes them.
+  local _r _n=0
+  [[ -n "${_STG_DIR}" ]] \
+    && _n="$(find "${_STG_DIR}" -maxdepth 1 -type f -name 'boa-*.deb.gz' 2>/dev/null | wc -l | tr -d ' ')"
+  [[ "${#_RESULTS[@]}" -gt 0 || "${_n}" -gt 0 ]] || return 0
   _msg ""
   _info "=== stackbuild summary (${_OS_CODE}) ==="
-  local _r
   for _r in "${_RESULTS[@]}"; do
     _msg "  ${_r}"
   done
+  if [[ "${_n}" -gt 0 ]]; then
+    _msg "  STAGED ${_n} package(s) wait in ${_STG_DIR} for their signature, served"
+    _msg "         once signed. On the signing workstation run: boasign artifacts"
+  fi
 }
 
 usage() {

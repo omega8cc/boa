@@ -4,6 +4,16 @@
 
 @=> Important Fixes
 
+    * staticbuild, stackbuild and pkgbuild put a new or rebuilt package in
+      the mirror master's staging folder, /var/www/static-staged, laid out
+      as the webroot, and the signing run (boasign artifacts) puts it in
+      place with the signed list that names it. Before, the mirrors served
+      it until the next signing run, and a server with _BOA_SIGN_CHECK=YES
+      refused it in that window. A package already listed stays served
+      while its successor waits, and each tool's last message names the
+      command to run. _PURGE_HOOK and _PURGE_TIMEOUT are no longer read:
+      the signing run purges the names whose bytes it changed.
+
     * With _DL_MODE=GIT the master panel's upgrade and an account's backend
       install clone the Drush extensions into a folder of their own first
       and swap them in only when every part is there: a clone that fails
