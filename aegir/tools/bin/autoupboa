@@ -1229,6 +1229,59 @@ _rm_xdrago_off() {
   done
 }
 
+# On a hosted server the csf cleanup below drops, once a serial, every line
+# of csf.allow and csf.ignore that holds Legacy (but not Legacy Proxy),
+# Manually or Temporary. No BOA tool writes those words and csf -a writes
+# "Manually allowed", so each such line is an operator's own: an address
+# allowed with csf -a lost its allow in silence and the web abuse guard later
+# banned it. Never in silence: both files are copied first, and each line
+# about to go is logged as an ALERT and mailed. Called from the hosted block
+# only, so the mail goes where the other hosted notices go.
+_csf_cleanup_report() {
+  local _bak="/var/backups/csf/cleanup" _log="/var/log/boa/system.incident.log"
+  local _stamp _fle _hit _lne _cnt=0 _list="" _hostN _mailTo
+  _stamp="$(date +%y%m%d-%H%M%S 2>/dev/null)"
+  _hostN="$(cat /etc/hostname 2>/dev/null | tr -d '\n')"
+  [ -n "${_hostN}" ] || _hostN="$(hostname -f 2>/dev/null)"
+  for _fle in csf.allow csf.ignore; do
+    [ -s "/etc/csf/${_fle}" ] || continue
+    # The same lines the cleanup's sed expressions blank
+    _hit="$(awk '(/Legacy/ && !/Legacy Proxy/) || /Manually/ || /Temporary/' \
+      "/etc/csf/${_fle}" 2>/dev/null)"
+    [ -n "${_hit}" ] || continue
+    [ -d "${_bak}" ] || mkdir -p "${_bak}"
+    cp -af "/etc/csf/${_fle}" "${_bak}/${_fle}.${_xSrl}.${_stamp}"
+    [ -d "${_log%/*}" ] || mkdir -p "${_log%/*}"
+    while IFS= read -r _lne; do
+      [ -n "${_lne}" ] || continue
+      _cnt=$(( _cnt + 1 ))
+      echo "$(date) ALERT: csf cleanup on ${_hostN} removes from /etc/csf/${_fle}: ${_lne} (copy: ${_bak}/${_fle}.${_xSrl}.${_stamp})" >> "${_log}"
+      _list="${_list}/etc/csf/${_fle}: ${_lne}"$'\n'
+    done <<< "${_hit}"
+  done
+  (( _cnt > 0 )) || return 0
+  echo "ALERT: csf cleanup removes ${_cnt} operator line(s), listed in ${_log}"
+  _mailTo="$(basename "$0")@omega8.cc"
+  if [ -x "$(command -v s-nail)" ]; then
+    {
+      echo "The csf cleanup that autoupboa runs on a hosted server once a BOA serial"
+      echo "removed ${_cnt} line(s) from csf.allow and csf.ignore on ${_hostN}: every line"
+      echo "that holds Legacy (but not Legacy Proxy), Manually or Temporary. csf -a writes"
+      echo "\"Manually allowed\", so an address allowed with csf -a is among them."
+      echo
+      echo "${_list}" | head -n 200
+      echo "Copies from before the cleanup: ${_bak}/*.${_xSrl}.${_stamp}"
+      echo
+      echo "To keep an address allowed, write its line again by hand with a comment"
+      echo "free of those three words, for web access only like this, then csf -r:"
+      echo
+      echo "tcp|in|d=80|s=203.0.113.10 # crawler of the site owner"
+      echo "tcp|in|d=443|s=203.0.113.10 # crawler of the site owner"
+    } | s-nail -S ttycharset=utf-8 -S sendcharsets=utf-8 \
+        -s "CSF CLEANUP: ${_cnt} line(s) removed on ${_hostN}" "${_mailTo}" &> /dev/null
+  fi
+}
+
 _send_boa_system_report() {
   if [ -e "${_barCnf}" ]; then
     _RCPT_EMAIL=
@@ -2234,6 +2287,7 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
   	  rm -f /etc/csf/csf.conf-pre*
   	else
   	  if [ ! -e "/var/log/boa/.csf_legacy_cleanup.${_xSrl}.pid" ]; then
+  	    _csf_cleanup_report
   	    ### A move's own trust, "<source ip> # Legacy Proxy" as xoct asks for it
   	    ### on the target, stays until the operator removes it once the proxy is
   	    ### no longer needed: a release in the middle of a move must not end it.
