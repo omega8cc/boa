@@ -223,11 +223,23 @@ _detect_pub_dir() {
   fi
   [[ -n "${_PUB_DIR}" && -d "${_PUB_DIR}" ]] \
     || _die "cannot resolve the /dev/ publish dir; set _PUB_DIR in the configuration block"
-  # its place in the staging folder
-  case "${_PUB_DIR}/" in
-    "${_PUB_ROOT}/"*) _STG_DIR="${_STAGE_ROOT:-${_PUB_ROOT}-staged}${_PUB_DIR#"${_PUB_ROOT}"}" ;;
-    *) _die "the publish dir ${_PUB_DIR} is not under ${_PUB_ROOT}, so its place in the staging folder is unknown" ;;
+  # Its place in the staging folder, laid out as the webroot. A _PUB_DIR given
+  # by the path a linked webroot leads to is placed by both resolved paths; one
+  # outside the webroot has no place there, and the signing run never serves it.
+  local _pd="${_PUB_DIR%/}" _pr="${_PUB_ROOT%/}" _rd _rr
+  case "${_pd}/" in
+    "${_pr}/"*) ;;
+    *)
+      _rd="$(readlink -f -- "${_pd}" 2>/dev/null)"
+      _rr="$(readlink -f -- "${_pr}" 2>/dev/null)"
+      if [[ -n "${_rd}" && -n "${_rr}" && "${_rd}/" == "${_rr}/"* ]]; then
+        _pd="${_pr}${_rd#"${_rr}"}"
+      else
+        _die "the publish dir ${_PUB_DIR} is not under the webroot ${_PUB_ROOT}, so the signing run cannot serve it; set _PUB_ROOT in /root/.stackbuild.cnf to the webroot that holds it"
+      fi
+      ;;
   esac
+  _STG_DIR="${_STAGE_ROOT:-${_pr}-staged}${_pd#"${_pr}"}"
 }
 
 _pub_gz() {
