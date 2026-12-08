@@ -9,7 +9,8 @@
 #
 # Runs on the mirror SOURCE VM only. Builds happen as the Octopus build user
 # (o8 unless -u USER says otherwise) under /data/disk/<user>/static/<MM-DD>/;
-# packaging + publishing to /var/www/static/{distro,core,dev/{dev,lts,pro}} and the
+# packaging + publishing to /var/www/static/{distro,core,dev/{dev,lts,pro}} (staged
+# in /var/www/static-staged until signed, see "Signed downloads" below) and the
 # per-build /usr/bin/php switch need root, so run this as root.
 #
 # Versions are NOT hardcoded. Each distribution is built from its Composer spec (or,
@@ -45,14 +46,15 @@
 # under /var/backups/reports/staticbuild/<user>/<MM-DD>/. --debug streams it all
 # instead, as before, and makes "advisories" list every advisory id.
 #
-# CDN purge: distribute, all and the family actions rewrite files under unchanged
-# names (a replaced tarball, and the compat tarballs and version stamps every
-# release), and a CDN in front of the mirrors keeps the previous bytes of such a file
-# until its TTL runs out. staticbuild knows nothing about any CDN; it hands every
-# file it put on a shelf with new bytes to an optional hook, _PURGE_HOOK in
-# /root/.staticbuild.cnf (a command, called once per run with their absolute paths,
-# compat tarballs and stamps last), and without one it names the files that replaced
-# a published one below the summary, so the purge is not forgotten.
+# Signed downloads: distribute, all and the family actions never write a tarball or
+# stamp into the webroot. A file with new bytes is staged in its shelf's place under
+# /var/www/static-staged (laid out as the webroot), which no mirror serves; the
+# signing run on the signing workstation (boasign artifacts) signs it, and the
+# master's getboa puts it in place with the signed list that names it, then purges
+# the CDN's copy of a file it replaced. A copy the webroot already holds is not
+# staged (and a successor staged for it earlier is withdrawn), so a published file
+# stays served until its successor is signed. The summary ends with the number of
+# files waiting and the command that publishes them.
 #
 # Usage:
 #   staticbuild backdrop            build+package+publish ONLY the Backdrop family
@@ -479,38 +481,6 @@ _UA="staticbuild version-check"
 _CRL_Z=""
 curl -V 2>/dev/null | grep -q '^Features:.* libz' && _CRL_Z="--compressed"
 
-# Optional command called once at the end of distribute, all and the family actions
-# with the absolute paths of every file the run put on a shelf with new bytes (a new
-# name or a replaced file; an identical copy is left out), compat tarballs and version
-# stamps last: e.g. a tool that purges a CDN's copies once the mirrors serve the new
-# bytes. The command and its arguments are split on whitespace, with no quoting. Set
-# it in /root/.staticbuild.cnf, never by editing this copy, which every barracuda run
-# redeploys; nothing else is read from that file. Empty = no hook; the files that
-# replaced a published one are then named below the summary. A missing, failing or
-# timed-out hook (_PURGE_TIMEOUT seconds) is reported there and never changes the
-# exit code: the files are published either way.
-_PURGE_HOOK=""
-_PURGE_TIMEOUT=3600
-_CNF="/root/.staticbuild.cnf"
-if [[ -r "${_CNF}" ]]; then
-  if _CNF_OUT="$(mktemp /tmp/.staticbuild-cnf.XXXXXX)"; then
-    # Sourced in a subshell: only _PURGE_HOOK leaves it, through a file its EXIT
-    # trap writes, so an exit in the cnf does not lose it and a process the cnf
-    # leaves running holds nothing up; the trap is set again after the cnf, in case
-    # it set one of its own. An array value arrives as one command line.
-    # shellcheck source=/dev/null disable=SC2064  # the path is meant to expand now
-    ( trap "IFS=' '; builtin printf '%s' \"\${_PURGE_HOOK[*]}\" >| '${_CNF_OUT}'" EXIT
-      source "${_CNF}"
-      trap "IFS=' '; builtin printf '%s' \"\${_PURGE_HOOK[*]}\" >| '${_CNF_OUT}'" EXIT
-    ) > /dev/null 2>&1 < /dev/null
-    _PURGE_HOOK="$(cat "${_CNF_OUT}" 2> /dev/null)"
-    rm -f "${_CNF_OUT}"
-  else
-    printf 'cannot read %s (no temporary file): no purge hook this run\n' "${_CNF}" >&2
-  fi
-  unset _CNF_OUT
-fi
-
 # Runtime state.
 _DAY_DIR=""
 _PHP_ORIG=""
@@ -536,10 +506,7 @@ _FIX_MOVED=""                                    # what a rejected fix resolve w
 declare -gA _HELD_TREES=()                       # workdirs _composer_prepare gave the held releases
 _TAIL_FROM=0                                    # run log size when the current target started
 _ACTION=""
-_PURGE_FILES=()                                  # shelf files this run wrote, for the hook
-_PURGE_LAST=()                                   # the compat tarballs and stamps among them
-declare -gA _PURGE_OLD=()                        # those that replaced a published file
-_PURGE_STATE=""                                  # the hook's outcome: ok, failed, not found
+_STAGED_RUN=0                                    # files this run staged for signing
 
 # The run record: one summary row per key -- a platform (its tarball name without
 # .tar.gz), or a build target that failed before it had a name -- in the order the
@@ -3697,6 +3664,17 @@ _txp_day_version() {
   _sb_in_real_dir "${_DAY_DIR}" _sb_read_here textpattern.txt | tr -cd '0-9.'
 }
 
+_stage_dir() {
+  # $1 = a shelf. Its place in the staging folder, the webroot's sibling laid out as
+  # the webroot (getboa's _STAGE_ROOT): a new file waits there until it is signed.
+  printf '%s\n' "${_DISTRO_OUT%/*}-staged${1#"${_DISTRO_OUT%/*}"}"
+}
+
+_shelf_has() {
+  # $1 = shelf dir, $2 = name: published, or staged and waiting for its signature.
+  [[ -f "$1/$2" || -f "$(_stage_dir "$1")/$2" ]]
+}
+
 build_civicrm_backdrop() {
   # Backdrop core with CiviCRM: the day's backdrop-<ver>/ tree (backdrop builds
   # first) and the official CiviCRM for Backdrop release tarball, checked against the
@@ -3718,8 +3696,8 @@ build_civicrm_backdrop() {
   [[ -n "${_cv}" ]] || { _record_fail "civicrm_backdrop (no CiviCRM release)"; return 1; }
   _name="civicrm_backdrop-${_cv}-${_bv}"
   _tgz="civicrm-${_cv}-backdrop.tar.gz"
-  if [[ "${_FORCE}" != "1" && -f "${_DISTRO_OUT}/${_name}.tar.gz" ]]; then
-    _msg "SKIP: ${_name} is already on ${_DISTRO_OUT} (use -f to rebuild)"
+  if [[ "${_FORCE}" != "1" ]] && _shelf_has "${_DISTRO_OUT}" "${_name}.tar.gz"; then
+    _msg "SKIP: ${_name} is already on ${_DISTRO_OUT} or staged for it (use -f to rebuild)"
     _rec "${_name}" BUILD skip
     _rec_note "${_name}" "already published (-f rebuilds)"
   elif _begin_build "${_name}" "civicrm_backdrop"; then
@@ -3991,20 +3969,22 @@ _shelf_reown() {
 _sweep_shelf_tmp() {
   # A copy killed outright (SIGKILL, a crash) leaves its temporary file on the shelf;
   # the lock is held, so no other run is writing one now.
-  find "${_DISTRO_OUT}" "${_CORE_OUT}" "${_DEVEXT_BASE}" -maxdepth 3 -type f \
-    -name '.*.staticbuild-tmp' -delete 2>/dev/null
+  find "${_DISTRO_OUT}" "${_CORE_OUT}" "${_DEVEXT_BASE}" "${_DISTRO_OUT%/*}-staged" \
+    -maxdepth 4 -type f -name '.*.staticbuild-tmp' -delete 2>/dev/null
   return 0
 }
 
 _shelf_take() {
   # $1 = file in the build-day dir, $2 = shelf dir. Root reads what the build user's
-  # day dir holds exactly once, inside the real day dir, into a temporary name on
-  # the shelf (_SHELF_TMP): only a plain file, never a symlink or a FIFO planted in
-  # its place. Every check (cmp, the lock digest, the audit) and the publish then
-  # use that root copy, never the day-dir name again. 0 = taken, 2 = not a regular
-  # file, 3 = the copy failed.
-  local _src="$1" _out="$2" _rc
-  _SHELF_TMP="${_out}/.${_src##*/}.staticbuild-tmp"
+  # day dir holds exactly once, inside the real day dir, into a temporary name in
+  # the shelf's staging place (_SHELF_TMP): only a plain file, never a symlink or a
+  # FIFO planted in its place. Every check (cmp, the lock digest, the audit) and the
+  # staging then use that root copy, never the day-dir name again. 0 = taken, 2 = not
+  # a regular file, 3 = the copy failed.
+  local _src="$1" _out="$2" _rc _stg
+  _stg="$(_stage_dir "${_out}")"
+  _SHELF_TMP="${_stg}/.${_src##*/}.staticbuild-tmp"
+  mkdir -p "${_stg}" || { _SHELF_TMP=""; return 3; }
   rm -f "${_SHELF_TMP}"
   _sb_in_real_dir "${_src%/*}" _sb_take_here "${_src##*/}" "${_SHELF_TMP}"
   _rc=$?
@@ -4016,32 +3996,37 @@ _shelf_take() {
 
 _shelf_put() {
   # $1 = shelf dir, $2 = published name. The taken copy becomes root's 0644 file and
-  # is renamed over the destination, so a copy that fails part-way (a full disk)
-  # never leaves a truncated tarball under the published name, a symlink already at
-  # the destination is replaced, never written through, and the build user cannot
-  # rewrite a published file after its checks.
+  # is renamed over its staging place, so a copy that fails part-way (a full disk)
+  # never leaves a truncated tarball under the name getboa publishes, a symlink
+  # already there is replaced, never written through, and the build user cannot
+  # rewrite a staged file after its checks.
   if chown root:root "${_SHELF_TMP}" && chmod 0644 "${_SHELF_TMP}" \
-    && mv -fT "${_SHELF_TMP}" "$1/$2"; then
+    && mv -fT "${_SHELF_TMP}" "$(_stage_dir "$1")/$2"; then
     _SHELF_TMP=""
+    _STAGED_RUN=$((_STAGED_RUN + 1))
     return 0
   fi
   _shelf_drop
   return 1
 }
 
-_purge_rec() {
-  # $1 = a shelf file this run just wrote, $2 = its publish outcome, $3 = "companion"
-  # for a compat tarball or a version stamp: those reach the hook after the tarballs
-  # they describe. An identical copy changed nothing a cache could hold; any outcome
-  # but new replaced a published file, whose old bytes an edge may still serve.
-  [[ "$2" == "same" ]] && return 0
-  if [[ "${3:-}" == "companion" ]]; then
-    _PURGE_LAST+=("$1")
-  else
-    _PURGE_FILES+=("$1")
+_shelf_same() {
+  # $1 = shelf dir, $2 = name. 0 when the taken copy holds the bytes the shelf
+  # already publishes, or the bytes already staged for it: the copy is dropped, and
+  # in the first case a successor staged earlier is withdrawn, so the published file
+  # stays the one served. 1 otherwise.
+  local _stg
+  _stg="$(_stage_dir "$1")/$2"
+  if [[ -f "$1/$2" ]] && cmp -s "${_SHELF_TMP}" "$1/$2"; then
+    rm -f "${_stg}"
+    _shelf_drop
+    return 0
   fi
-  [[ "$2" == "new" ]] || _PURGE_OLD["$1"]=1
-  return 0
+  if [[ -f "${_stg}" ]] && cmp -s "${_SHELF_TMP}" "${_stg}"; then
+    _shelf_drop
+    return 0
+  fi
+  return 1
 }
 
 _publish_plain() {
@@ -4075,12 +4060,13 @@ _publish_plain() {
     _rec_note "${_k}" "${_what}changed after its check"
     return 1
   fi
-  if [[ -e "${_out}/${_src##*/}" ]]; then
-    if cmp -s "${_SHELF_TMP}" "${_out}/${_src##*/}"; then _st="same"; else _st="updated"; fi
+  if _shelf_same "${_out}" "${_src##*/}"; then
+    [[ "${4:-}" == "companion" ]] || _rec_pub "${_k}" same
+    return 0
   fi
+  _shelf_has "${_out}" "${_src##*/}" && _st="updated"
   if _shelf_put "${_out}" "${_src##*/}"; then
     [[ "${4:-}" == "companion" ]] || _rec_pub "${_k}" "${_st}"
-    _purge_rec "${_out}/${_src##*/}" "${_st}" "${4:-}"
     return 0
   fi
   _rec_pub "${_k}" FAILED
@@ -4179,7 +4165,7 @@ _civicrm_backdrop_stamp() {
   # (a name built on an earlier day and skipped since counts), never when this
   # run's own copy of it failed, and only as the pair checked here.
   local _k="civicrm_backdrop-$1"
-  if [[ "$2" == "1" || ! -f "${_DISTRO_OUT}/${_k}.tar.gz" ]]; then
+  if [[ "$2" == "1" ]] || ! _shelf_has "${_DISTRO_OUT}" "${_k}.tar.gz"; then
     _alrt "civicrm_backdrop.txt held: ${_k}.tar.gz is not on ${_DISTRO_OUT}"
     _rec_note "${_k}" "stamp held"
     return 1
@@ -4228,28 +4214,16 @@ package_backdrop_compat() {
   fi
 }
 
-_purge_footer() {
-  # Nothing when the hook took the files. Otherwise why not, and the files that
-  # replaced a published one, by their path under the mirror webroot: only those can
-  # have older bytes cached in front of the mirrors (a new name has none).
-  local _f _old="" _hook=()
-  [[ "$(( ${#_PURGE_FILES[@]} + ${#_PURGE_LAST[@]} ))" -gt 0 ]] || return 0
-  [[ "${_PURGE_STATE}" == "ok" ]] && return 0
-  for _f in "${_PURGE_FILES[@]}" "${_PURGE_LAST[@]}"; do
-    [[ -n "${_PURGE_OLD[${_f}]:-}" ]] && _old+=" ${_f#"${_DISTRO_OUT%/*}/"}"
-  done
-  read -r -d '' -a _hook <<< "${_PURGE_HOOK}" || true
-  if [[ -n "${_PURGE_STATE}" ]]; then
-    _say ""
-    _say "purge hook ${_PURGE_STATE}"
-  elif [[ "${#_hook[@]}" -gt 0 ]]; then
-    # A fatal error stopped the run before the hook.
-    _say ""
-    _say "purge hook not run: the run stopped before it"
-  elif [[ -n "${_old}" ]]; then
-    _say ""
-  fi
-  [[ -n "${_old}" ]] && _say "republished under the same name, purge at the CDN:${_old}"
+_stage_footer() {
+  # The files waiting for their signature in the staging folder, this run's and any
+  # an earlier run left, and the one command that publishes them: nothing staged is
+  # served before the signing run signs it.
+  local _n
+  _n="$(find "${_DISTRO_OUT%/*}-staged" -type f ! -name '.*' 2> /dev/null | wc -l | tr -d ' ')"
+  [[ "${_n}" -gt 0 ]] || return 0
+  _say ""
+  _say "${_n} file(s) wait in ${_DISTRO_OUT%/*}-staged for their signature (${_STAGED_RUN} staged by this run);"
+  _say "they are served once signed. On the signing workstation run: boasign artifacts"
   return 0
 }
 
@@ -4281,7 +4255,7 @@ print_summary() {
     _say ""
     _say "to publish the refused anyway: staticbuild -u ${_O8_USER} -d ${_DAY} -O distribute${_refused}"
   fi
-  _purge_footer
+  _stage_footer
   for _k in "${_P_KEYS[@]}"; do
     [[ "${_P_BUILD[${_k}]:-}" == "FAIL" && -n "${_P_TAIL[${_k}]:-}" ]] || continue
     _say ""
@@ -4686,13 +4660,15 @@ _publish_locked() {
   # locks are audited now, against today's advisories, and the new one replaces the
   # published one unless it adds advisories the published one lacks, or either audit
   # did not finish or cannot be compared: those are refused and the published copy
-  # stays, unless -O names the platform.
+  # stays, unless -O names the platform. A successor staged earlier and not signed
+  # yet counts as the published copy: the new build is judged against it.
   local _src="$1" _out="$2" _base _key _dst _old _new _st="new" _ra _rb _on _nn _vd _rc
   _base="${_src##*/}"
   _key="${_base%.tar.gz}"
   _dst="${_out}/${_base}"
+  [[ -f "$(_stage_dir "${_out}")/${_base}" ]] && _dst="$(_stage_dir "${_out}")/${_base}"
   # Root reads the file once, into its own copy (_SHELF_TMP), before anything
-  # compares, digests or audits it; the copy is what gets published.
+  # compares, digests or audits it; the copy is what gets staged.
   _shelf_take "${_src}" "${_out}"
   _rc=$?
   if [[ "${_rc}" == "2" ]]; then
@@ -4705,6 +4681,11 @@ _publish_locked() {
     _rec_pub "${_key}" FAILED
     _rec_note "${_key}" "copy failed"
     return 1
+  fi
+  if _shelf_same "${_out}" "${_base}"; then
+    _msg "$(printf '%-6s' "${_out##*/}") == ${_base} (the bytes already published or staged)"
+    _rec_pub "${_key}" same
+    return 0
   fi
   if [[ -e "${_dst}" ]]; then
     _st="same"
@@ -4724,7 +4705,7 @@ _publish_locked() {
           if _replaces_published "${_vd}"; then
             _st="replaced"
           else
-            _alrt "REFUSED: ${_base} is already published and its lock differs"
+            _alrt "REFUSED: ${_base} is already published (or staged) and its lock differs"
             _alrt "  published lock sha256: ${_old:-none (no composer.lock found)}"
             _alrt "  new lock sha256:       ${_new:-none (no composer.lock found)}"
             _alrt "  advisories: published ${_on:-unknown}, this build ${_nn:-unknown} (refused when it adds some or either side cannot be audited or compared)"
@@ -4751,9 +4732,8 @@ _publish_locked() {
     _rec_note "${_key}" "copy failed"
     return 1
   fi
-  _msg "$(printf '%-6s' "${_out##*/}") <- ${_base}"
+  _msg "$(printf '%-6s' "${_out##*/}") <- ${_base} (staged)"
   _rec_pub "${_key}" "${_st}"
-  _purge_rec "${_dst}" "${_st}"
   case "${_st}" in
     replaced)
       if [[ "${_vd}" == "fix" ]]; then
@@ -5297,47 +5277,6 @@ do_advisories() {
 # Summary + dispatch.
 # ---------------------------------------------------------------------------
 
-do_purge_hook() {
-  # Once per run, after every copy: hand the files the run wrote to the shelves to the
-  # operator's hook, compat tarballs and stamps last. Its outcome only reaches the
-  # footer (_purge_footer): the files are published either way.
-  local _hook=() _n _rc _t0
-  _n=$(( ${#_PURGE_FILES[@]} + ${#_PURGE_LAST[@]} ))
-  [[ "${_n}" -gt 0 ]] || return 0
-  # Every word of every line, never globbed.
-  read -r -d '' -a _hook <<< "${_PURGE_HOOK}" || true
-  [[ "${#_hook[@]}" -gt 0 ]] || return 0
-  # An executable file, as timeout runs it (never a shell function or builtin).
-  if ! type -P "${_hook[0]}" > /dev/null 2>&1; then
-    _alrt "purge hook not found: ${_hook[0]}"
-    _PURGE_STATE="not found: ${_hook[0]}"
-    return 0
-  fi
-  # A hook is expected to wait for the mirrors: the builds are over, so the build's
-  # interpreter does not stay switched in the meantime, and the lock is held for at
-  # most the timeout (plus a minute for a hook that ignores the first signal). The
-  # hook stays in the foreground, so Ctrl-C stops it and the run alike; a child it
-  # leaves behind is not stopped at the timeout. It gets no stdin and never the
-  # console descriptors, which such a child would keep open under cron.
-  _restore_php
-  _msg "purge hook: ${_PURGE_HOOK} (${_n} file(s))"
-  _progress "purge hook: ${_n} file(s)"
-  _t0="${SECONDS}"
-  timeout --foreground -k 60 "${_PURGE_TIMEOUT}" "${_hook[@]}" "${_PURGE_FILES[@]}" "${_PURGE_LAST[@]}" \
-    < /dev/null 3>&- 4>&-
-  _rc=$?
-  _progress_end
-  if [[ "${_rc}" -eq 0 ]]; then
-    _PURGE_STATE="ok"
-  elif [[ "${_rc}" -eq 124 || "${_rc}" -eq 137 ]] && [[ "$(( SECONDS - _t0 ))" -ge "${_PURGE_TIMEOUT}" ]]; then
-    _PURGE_STATE="timed out after ${_PURGE_TIMEOUT} s"
-  else
-    _PURGE_STATE="failed (rc ${_rc})"
-  fi
-  [[ "${_rc}" -eq 0 ]] || _alrt "purge hook ${_PURGE_STATE}; the files are published, edges may serve their previous bytes"
-  return 0
-}
-
 usage() {
   # Print the leading comment block (from line 3) up to the first non-comment line.
   awk 'NR<3{next} !/^#/{exit} {sub(/^# ?/,""); print}' "$0"
@@ -5422,7 +5361,6 @@ main() {
       _start_log backdrop
       _say "staticbuild backdrop: ${_DAY_DIR}${_LOG:+ (log: ${_LOG})}"
       do_backdrop_family
-      do_purge_hook
       print_summary
       ;;
     grav)
@@ -5435,7 +5373,6 @@ main() {
       _start_log grav
       _say "staticbuild grav: ${_DAY_DIR}${_LOG:+ (log: ${_LOG})}"
       do_grav_family
-      do_purge_hook
       print_summary
       ;;
     txp|textpattern)
@@ -5448,7 +5385,6 @@ main() {
       _start_log txp
       _say "staticbuild txp: ${_DAY_DIR}${_LOG:+ (log: ${_LOG})}"
       do_txp_family
-      do_purge_hook
       print_summary
       ;;
     build|package|distribute|all)
@@ -5483,7 +5419,6 @@ main() {
         distribute) do_distribute ;;
         all)        do_build "$@"; do_package; do_distribute ;;
       esac
-      do_purge_hook
       print_summary
       # A refusal is the guard working: its own status, apart from a fatal error (1).
       # Per-target FAIL rows are reported in the summary only, as before.
