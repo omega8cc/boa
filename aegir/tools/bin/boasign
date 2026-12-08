@@ -669,14 +669,15 @@ _bs_master_bytes() {
 }
 
 # Read the staged file $1 (a webroot path) from the master's staging folder
-# into $3, at the size listed ($2).
+# into $3, at the size listed ($2). Called inside the plan's read loop: ssh
+# without -n reads the loop's input and ends it after this file.
 _bs_read_staged() {
   local _p="$1" _sz="$2" _f="$3"
   rm -f "${_f}"
   if [[ "${_BS_MASTER}" == local:* ]]; then
     cp "${_BS_STAGED}/${_p}" "${_f}" 2> /dev/null || return 1
   else
-    ssh "${_BS_MASTER}" "cat -- $(printf '%q' "${_BS_STAGED}/${_p}")" > "${_f}" || return 1
+    ssh -n "${_BS_MASTER}" "cat -- $(printf '%q' "${_BS_STAGED}/${_p}")" > "${_f}" || return 1
   fi
   [[ "$(wc -c < "${_f}" | tr -d ' ')" == "${_sz}" ]]
 }
@@ -846,6 +847,13 @@ _bs_artifacts() {
     echo "${_sz} ${_mt} ${_h} ${_p}" >> "${_new}"
     echo "${_h} ${_p}" >> "${_BS_WORK}/got${_g}"
   done < "${_BS_WORK}/plan"
+  # every listed file must reach the new list: a command in the loop that
+  # reads stdin ends the loop early, and the files after it would be signed
+  # as gone
+  _sz="$(wc -l < "${_new}" | tr -d ' ')"
+  _mt="$(wc -l < "${_list}.s" | tr -d ' ')"
+  [[ "${_sz}" == "${_mt}" ]] \
+    || _die "artifacts: ${_sz} of the ${_mt} files listed reached the new list (the read stopped early); nothing signed"
   _bs_master_bytes "${_BS_WORK}/got"
   _bs_master_bytes "${_BS_WORK}/got.stg" "${_BS_STAGED}"
   awk '{ print substr($0, length($1) + length($2) + length($3) + 4) }' "${_idx}" | LC_ALL=C sort > "${_BS_WORK}/old.p"
@@ -995,13 +1003,14 @@ _bs_wait_served() {
   done
 }
 
-# Is the webroot path $1 a file in the master's staging folder?
+# Is the webroot path $1 a file in the master's staging folder? Called
+# inside a read loop: ssh without -n reads the loop's input.
 _bs_is_staged() {
   [[ -n "${_BS_STAGED}" ]] || return 1
   if [[ "${_BS_MASTER}" == local:* ]]; then
     [[ -f "${_BS_STAGED}/$1" ]]
   else
-    ssh "${_BS_MASTER}" "test -f $(printf '%q' "${_BS_STAGED}/$1")"
+    ssh -n "${_BS_MASTER}" "test -f $(printf '%q' "${_BS_STAGED}/$1")"
   fi
 }
 
@@ -1032,6 +1041,9 @@ _bs_pkg() {
     _paths+=("${_p}")
   done < <(grep '^BUILT ' "${_out}")
   [[ "${#_paths[@]}" -gt 0 ]] || _die "pkgbuild placed nothing; nothing signed"
+  _rc="$(grep -cE '^BUILT [0-9a-f]{64} ' "${_out}")"
+  [[ "${_rc}" == "${#_paths[@]}" ]] \
+    || _die "pkgbuild built ${_rc} archives but ${#_paths[@]} were read (the read stopped early); nothing signed"
   _bs_artifacts
   _bs_publish_purge artifacts "${_paths[@]}"
 }
