@@ -83,6 +83,20 @@
 ### pass empties /var/opt, which would drop both. boasign reads _SIGN_IN
 ### from this file to learn where to upload.
 ###
+### Staged files. staticbuild, stackbuild and pkgbuild never write a new or
+### rebuilt file into the webroot: it waits in /var/www/static-staged, laid
+### out as the webroot, which no mirror pulls, so no server meets a file the
+### signed artifact list does not name. boasign lists and reads that folder
+### with the webroot (it reads _STAGE_ROOT from this file), and each run
+### that publishes the artifact list, or finds the published one current,
+### then puts in place every staged file the published list names with its
+### bytes, under a temporary name beside it and renamed over it. A sidecar
+### (.sha256) goes in only after its package, a version stamp (.txt) only
+### when nothing else in its folder still waits: both name the file servers
+### fetch next. A staged copy the webroot already holds is dropped; any
+### other waits for the next signing, and the run names it. A file already
+### listed stays served while its successor waits.
+###
 ### Usage: getboa {dev|lts|pro|all|artifacts}
 ###        getboa purge <file> [<file> ...]
 ###
@@ -109,6 +123,9 @@ _SIGN_IN="/var/lib/boasign/incoming"
 _SIGN_ST="/var/lib/boasign/state"
 _SIGN_LIB="/root/.boa-sign/boasig.inc"
 _SIGN_KEYS="/root/.boa-sign/keys"
+# New and rebuilt files wait here until signed (see the header); boasign
+# reads this line
+_STAGE_ROOT="/var/www/static-staged"
 _VER_DIR="${_WEB_ROOT}/versions"
 # Webroot paths published this run besides the tarballs, purged with them
 _PURGE_EXTRA=()
@@ -118,7 +135,8 @@ _usage() {
   echo "       getboa purge <file> [<file> ...]"
   echo "  dev|lts|pro  fetch 5.x-<tree> and publish ${_DEV_DIR}/<tree>/boa.tar.gz"
   echo "  all          fetch and publish all three trees"
-  echo "  artifacts    publish only a newer signed artifact list (every run does)"
+  echo "  artifacts    publish only a newer signed artifact list (every run does),"
+  echo "               and put in place the staged files the published list names"
   echo "  purge        purge the Cloudflare cache for files already published under"
   echo "               ${_WEB_ROOT} (absolute path, or relative to it), each host"
   echo "               only once its origin serves the local bytes"
@@ -310,7 +328,79 @@ _sign_versions_tree() {
   return 0
 }
 
-# A newer signed artifact list goes out as dev/artifacts.manifest.
+# Put the staged file $1 (a webroot path) in place: copied with its time
+# under a temporary name beside its place, renamed over it, then dropped
+# from the staging folder. 1 leaves the staged copy where it was.
+_sign_stage_put() {
+  local _src="${_STAGE_ROOT}/$1" _dst="${_WEB_ROOT}/$1" _t
+  _t="${_dst%/*}/.${_dst##*/}.getboa-new"
+  if mkdir -p "${_dst%/*}" && cp -p "${_src}" "${_t}" && chown root:root "${_t}" \
+    && chmod 644 "${_t}" && mv -f "${_t}" "${_dst}"; then
+    rm -f "${_src}"
+    return 0
+  fi
+  rm -f "${_t}"
+  return 1
+}
+
+# Every staged file the artifact list $1 names with its bytes goes into the
+# webroot, sidecars and version stamps after the files they name (see the
+# header). 1 when one could not be put in place: it waits for the next run.
+_sign_staged_in() {
+  local _l="$1" _p _h _exp _rc=0 _in=() _late=()
+  local -A _waitp=() _waitd=()
+  [[ -d "${_STAGE_ROOT}" ]] || return 0
+  # a temporary copy left by a run that was killed
+  find -H "${_WEB_ROOT}/dev" "${_WEB_ROOT}/core" "${_WEB_ROOT}/distro" -maxdepth 4 -type f \
+    -name '.*.getboa-new' -delete 2> /dev/null
+  while LC_ALL=C IFS= read -r -d '' _p; do
+    _h="$(sha256sum 2> /dev/null < "${_STAGE_ROOT}/${_p}")"
+    _h="${_h%% *}"
+    if [[ -f "${_WEB_ROOT}/${_p}" ]] && cmp -s "${_STAGE_ROOT}/${_p}" "${_WEB_ROOT}/${_p}"; then
+      rm -f "${_STAGE_ROOT}/${_p}"
+      echo "INFO: Staged copy dropped, ${_WEB_ROOT} holds the same bytes: ${_p}"
+      continue
+    fi
+    _exp="$(awk -v p="${_p}" 'f && substr($0, 68) == p { print substr($0, 1, 64); exit } $0 == "--" { f = 1 }' "${_l}")"
+    if [[ ! "${_h}" =~ ^[0-9a-f]{64}$ ]] || [[ "${_exp}" != "${_h}" ]]; then
+      _waitp["${_p}"]=1
+      _waitd["${_p%/*}"]=1
+      echo "INFO: Waits for its signature (boasign artifacts): ${_STAGE_ROOT}/${_p}"
+      continue
+    fi
+    case "${_p}" in
+      *.sha256|*.txt) _late+=("${_p}") ;;
+      *) _in+=("${_p}") ;;
+    esac
+  done < <(cd "${_STAGE_ROOT}" 2> /dev/null && find -H dev core distro -type f ! -name '.*' -print0 2> /dev/null)
+  for _p in "${_in[@]}"; do
+    if _sign_stage_put "${_p}"; then
+      echo "INFO: Signed and in place: ${_p}"
+    else
+      _waitp["${_p}"]=1
+      _waitd["${_p%/*}"]=1
+      echo "OOPS: ${_p} could not be put in place; it waits in ${_STAGE_ROOT}"
+      _rc=1
+    fi
+  done
+  for _p in "${_late[@]}"; do
+    if { [[ "${_p}" == *.sha256 ]] && [[ -n "${_waitp[${_p%.sha256}]:-}" ]]; } \
+      || { [[ "${_p}" == *.txt ]] && [[ -n "${_waitd[${_p%/*}]:-}" ]]; }; then
+      echo "INFO: Held until the file it names is in place: ${_STAGE_ROOT}/${_p}"
+      continue
+    fi
+    if _sign_stage_put "${_p}"; then
+      echo "INFO: Signed and in place: ${_p}"
+    else
+      echo "OOPS: ${_p} could not be put in place; it waits in ${_STAGE_ROOT}"
+      _rc=1
+    fi
+  done
+  return "${_rc}"
+}
+
+# A newer signed artifact list goes out as dev/artifacts.manifest, then the
+# staged files it names.
 _sign_artifacts() {
   local _m _got _rc
   _sign_present artifacts || return 0
@@ -322,6 +412,10 @@ _sign_artifacts() {
   _rc=$?
   if [[ "${_rc}" -eq 2 ]]; then
     echo "INFO: no newer signed artifact list; nothing new published for it"
+    # the list already out: what a run that stopped after publishing it left
+    if cmp -s "${_m}" "${_DEV_DIR}/artifacts.manifest"; then
+      _sign_staged_in "${_m}" || return 1
+    fi
     return 0
   fi
   [[ "${_rc}" -eq 0 ]] || return 1
@@ -332,6 +426,7 @@ _sign_artifacts() {
   echo "${_got%% *}" > "${_SIGN_ST}/published-artifacts-all"
   _PURGE_EXTRA+=(dev/artifacts.manifest dev/artifacts.manifest.ed25519 dev/artifacts.manifest.mldsa65)
   echo "INFO: Published ${_DEV_DIR}/artifacts.manifest (signed $(date -u -d "@${_got%% *}" '+%F %T' 2> /dev/null) UTC)"
+  _sign_staged_in "${_m}" || return 1
   return 0
 }
 
