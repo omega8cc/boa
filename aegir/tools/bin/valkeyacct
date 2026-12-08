@@ -70,7 +70,10 @@
 ### (its bytes less the lock and invalidation keys it keeps, as BOA's own
 ### recovery of a site's cache keeps them) has its database emptied, said in
 ### the log; one account a run, and none whose emptying would free less than
-### a quarter of its share, which the report names. Not armed,
+### a quarter of its share, which the report names. An account on a dedicated
+### system's plan (_CLIENT_OPTION CLUSTER, MONSTER, PHANTOM or ULTRA in root's
+### cnf of it) is the server's tenant: all of maxmemory is its share, so it is
+### never over it and never emptied, and the report says so. Not armed,
 ### every site shares one database, so the report gives the server's totals
 ### only.
 ###
@@ -96,6 +99,8 @@ _die() { echo "valkeyacct: ERROR: $*" >&2; exit 2; }
 [ "$(id -u)" = "0" ] || [ "${VKA_TEST}" = "1" ] || _die "run as root"
 
 _VKA_CNF="/root/.barracuda.cnf"
+# where root's cnf of each account is, .<account>.octopus.cnf
+_VKA_OCNF_DIR="/root"
 _VKA_STATE_DIR="/root/.valkey.acct"
 _VKA_DIR="/data/conf/valkey"
 _VKA_VCONF="/etc/valkey/valkey.conf"
@@ -131,6 +136,7 @@ _VKA_ROWN="root:root"
 _VKA_TOWN=""
 if [ "${VKA_TEST}" = "1" ]; then
   _VKA_CNF="${VKA_CNF:-${_VKA_CNF}}"
+  _VKA_OCNF_DIR="${_VKA_CNF%/*}"
   _VKA_STATE_DIR="${VKA_STATE_DIR:-${_VKA_STATE_DIR}}"
   _VKA_DIR="${VKA_DIR:-${_VKA_DIR}}"
   _VKA_VCONF="${VKA_VCONF:-${_VKA_VCONF}}"
@@ -177,6 +183,8 @@ _VKA_DATABASES=1024
 _VKA_KEYS='~* resetchannels'
 _VKA_CMDS='+@all -@admin -@dangerous +keys +info +flushdb -function -script|flush -client|tracking -client|caching'
 _VKA_NAME_RE='^[a-z0-9][a-z0-9_-]{0,31}$'
+# the plans of a dedicated system, whose one tenant may use all of Valkey
+_VKA_DEDICATED_RE='^(CLUSTER|MONSTER|PHANTOM|ULTRA)$'
 
 declare -A _VKA_DB=()
 declare -A _VKA_PASS=()
@@ -1110,6 +1118,18 @@ _vka_cap_on() {
   [ "$(_vka_cnf _VALKEY_ACCT_CAP)" = "YES" ]
 }
 
+# The plan of account $1 in root's cnf of it, printed when it is a dedicated
+# system's (_VKA_DEDICATED_RE): such an account is the server's tenant and may
+# use all of Valkey's memory. The master has no plan.
+_vka_dedicated() {
+  local _o
+  [ "${1}" != "aegir" ] && [[ "${1}" =~ ${_VKA_NAME_RE} ]] || return 1
+  _o="$(sed -n "s/^[[:space:]]*_CLIENT_OPTION=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*$/\1/p" \
+    "${_VKA_OCNF_DIR}/.${1}.octopus.cnf" 2> /dev/null | tail -n 1)"
+  [[ "${_o}" =~ ${_VKA_DEDICATED_RE} ]] || return 1
+  echo "${_o}"
+}
+
 # Each account's share of maxmemory in percent: 50 when unset or not a whole
 # number from 10 to 100.
 _vka_share_pct() {
@@ -1280,7 +1300,7 @@ _vka_share_due() {
 _vka_share() {
   local _apply="${1:-}" _l1="" _l2="" _l _max _used _share _cap=off _full=NO _pct=0 _lim=0
   local _a _db _keys _noexp _sz _rc _bytes _n _kept _rem _note _rep _big="" _bigdb="" _bigb=0 _bigr=0
-  local _rm _now _slice _nk=0 _t0="${_VKA_T0:-${SECONDS}}" _tl _stall=NO _ks=NO
+  local _rm _now _slice _nk=0 _t0="${_VKA_T0:-${SECONDS}}" _tl _stall=NO _ks=NO _opt
   local -a _order=()
   local -A _k=()
   local -A _e=()
@@ -1387,7 +1407,10 @@ _vka_share() {
     _row["${_a}"]+=" bytes ${_bytes}"
     [ "${_max}" -gt 0 ] || { _row["${_a}"]+=" kept ${_kept}${_note}"; continue; }
     _row["${_a}"]+=" ($(( _bytes * 100 / _max ))%) kept ${_kept}${_note}"
-    if [ "${_bytes}" -gt "${_lim}" ]; then
+    if _opt="$(_vka_dedicated "${_a}")"; then
+      # a dedicated system's tenant: all of maxmemory is its share
+      _row["${_a}"]+=", ${_opt} plan: a dedicated system, all of maxmemory its share"
+    elif [ "${_bytes}" -gt "${_lim}" ]; then
       _row["${_a}"]+=" over its share"
       _rem=$(( _bytes - _kept ))
       if [ $(( _rem * 4 )) -lt "${_lim}" ]; then
