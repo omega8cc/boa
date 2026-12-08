@@ -63,7 +63,8 @@
 ### evicted at all (maxmemory-policy volatile-lfu keeps the cache-tag
 ### checksums that have none). Every five minutes the sync writes
 ### /var/log/boa/valkey-share.txt, root's only: each account's keys, keys
-### with no expiry and bytes. With _VALKEY_ACCT_CAP=YES on an armed server
+### with no expiry and bytes (Valkey's MEMORY USAGE of each key, every field
+### of a cache entry counted). With _VALKEY_ACCT_CAP=YES on an armed server
 ### at least 90% full, the account over _VALKEY_ACCT_SHARE percent of
 ### maxmemory (50 when unset or not 10 to 100) whose emptying frees the most
 ### (its bytes less the lock and invalidation keys it keeps, as BOA's own
@@ -1129,8 +1130,12 @@ _vka_share_pct() {
 # with whose loss an entry written meanwhile would count as valid, and the
 # recovery's own lease. SIZE: the batch's bytes (MEMORY USAGE), keys, and the
 # bytes of the keys KEEP keeps. CLEAR: the batch's other keys removed.
+# MEMORY USAGE sizes a hashtable hash from its first SAMPLES fields scaled to
+# the whole hash (5 by default), so a cache entry whose large data field falls
+# in or out of those five counts 1.7 times high or 3.4 times low; 128 sizes
+# every field of an entry of up to 128 and keeps a large one's count bounded.
 _VKA_LUA_KEEP="local function keep(k) if string.sub(k,1,19)=='boa_window_recover_' then return true end local c=string.find(k,':',1,true) if not c then return false end local s=string.sub(k,c+1) return (string.find(s,'^lock:') or string.find(s,'^flood:') or string.find(s,'^cachetags:') or string.find(s,'^[^:]*:_last_flush$') or string.find(s,'^[^:]*:_redis_last_delete_all$')) ~= nil end "
-_VKA_LUA_SIZE="${_VKA_LUA_KEEP}local r=redis.call('SCAN',ARGV[1],'COUNT',ARGV[2]) local b=0 local p=0 for _,k in ipairs(r[2]) do local m=redis.call('MEMORY','USAGE',k) or 0 b=b+m if keep(k) then p=p+m end end return {r[1],b,#r[2],p}"
+_VKA_LUA_SIZE="${_VKA_LUA_KEEP}local r=redis.call('SCAN',ARGV[1],'COUNT',ARGV[2]) local b=0 local p=0 for _,k in ipairs(r[2]) do local m=redis.call('MEMORY','USAGE',k,'SAMPLES','128') or 0 b=b+m if keep(k) then p=p+m end end return {r[1],b,#r[2],p}"
 _VKA_LUA_CLEAR="${_VKA_LUA_KEEP}local r=redis.call('SCAN',ARGV[1],'COUNT',ARGV[2]) local n=0 for _,k in ipairs(r[2]) do if not keep(k) then redis.call('UNLINK',k) n=n+1 end end return {r[1],n}"
 _VKA_SHARE_BATCH=1000
 
