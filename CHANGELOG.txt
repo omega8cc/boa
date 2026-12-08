@@ -510,9 +510,10 @@
       caching or make another account's sites switch Valkey off.
 
     * valkeyacct share says how much of Valkey's memory each account's
-      database holds (the server's totals only where valkeyacct is not
-      armed), and every five minutes the sync writes that to
-      /var/log/boa/valkey-share.txt, root's only: Valkey has one memory
+      database holds, by Valkey's own MEMORY USAGE of each key with every
+      field of a cache entry counted (the server's totals only where
+      valkeyacct is not armed), and every five minutes the sync writes that
+      to /var/log/boa/valkey-share.txt, root's only: Valkey has one memory
       limit for the whole server, so one account's large cache could push
       the other accounts' keys out.
 
