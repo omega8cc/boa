@@ -32,6 +32,9 @@
       .sql.zst, .mysql.gz, .sql.zip and the like), as a plain .sql already
       was. Other .gz and .zip files are still served.
 
+    * A Textpattern site refuses a PHP file left as .php.orig or .php.save,
+      as a Drupal site does, where before it served the file's source.
+
     * On hosted servers the firewall cleanup that runs once a BOA serial,
       removing every csf.allow and csf.ignore line that holds Legacy (but
       not Legacy Proxy), Manually or Temporary, now copies both files to
