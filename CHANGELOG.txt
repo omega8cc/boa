@@ -19,6 +19,16 @@
       what each file holds and why one is refused. Its first run after this
       update rebuilds each set once.
 
+    * With the account nginx store switched on, an Octopus pass no longer
+      makes the store's minute run fail its nginx test now and then. The
+      pass writes an account's panel proxy in root's config in steps, its
+      certificate lines last. A run that read root's config before those
+      lines were written and rewrote it after pointed them at a certificate
+      copy the store did not hold yet, so its test failed with every new
+      set off and a TEST-FAILS notice was mailed, until the next minute's
+      run put it right. A run now leaves a root file that changed while it
+      ran as it is and reads root's config again before it rewrites it.
+
     * staticbuild, stackbuild and pkgbuild put a new or rebuilt package in
       the mirror master's staging folder, /var/www/static-staged, laid out
       as the webroot, and the signing run (boasign artifacts) puts it in

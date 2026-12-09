@@ -19,7 +19,9 @@
 ###                         root's config pointed at it, tested, an account's
 ###                         previous set put back when the test names it;
 ###                         not armed: the account paths put back if a switch
-###                         is found, else nothing
+###                         is found, else nothing; a root file that changed
+###                         while a run read it is read again (exit 4 when it
+###                         has not settled after three runs)
 ###   ngxstore unarm        the account paths again, whatever the setting
 ###
 ### Armed when /root/.barracuda.cnf sets _NGINX_ACCT_STORE=YES.
@@ -70,6 +72,7 @@ my %O = (
   maxsz    => 4194304,
   psl      => '/usr/share/publicsuffix/public_suffix_list.dat',
   test_owner => '',
+  pause    => '',
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
   for my $k (keys %O) {
@@ -895,20 +898,23 @@ sub acct_walk {
 # count as [link, 0, 'link', target]. Also the server names root's files
 # hold, in @ROOT_NAMES: [name, account], the account a file belongs to when it
 # reaches one account alone (an account's panel proxy, by its paths or its
-# marker line), else ''.
-our (@ROOT_SKIP, @ROOT_NAMES);
+# marker line), else ''. %ROOT_MD5: each file's text as read, so a rewrite
+# can tell it changed since.
+our (@ROOT_SKIP, @ROOT_NAMES, %ROOT_MD5, @ROOT_MOVED);
 sub root_walk {
   my (%seen, @refs);
   my @queue = ($O{conf});
   my $base = $O{conf} =~ m{^(.*)/[^/]+$} ? $1 : '/etc/nginx';
   @ROOT_SKIP = ();
   @ROOT_NAMES = ();
+  %ROOT_MD5 = ();
   while (defined(my $f = shift @queue)) {
     next if $seen{$f}++;
     my $fh;
     if (!open($fh, '<', $f)) { push @ROOT_SKIP, "$f: cannot read: $!"; next; }
     my $text = do { local $/; <$fh> };
     close $fh;
+    $ROOT_MD5{$f} = md5_hex($text);
     my $tree = eval { ngx_parse($text) };
     if (!$tree) { (my $e = $@) =~ s/\n$//; push @ROOT_SKIP, "$f: $e"; next; }
     my (%whose, @names);
@@ -1528,7 +1534,11 @@ sub build_acct {
 }
 
 # The root lines of root's own files pointed at the store ($way 'in') or back
-# at the accounts ('out'), for the accounts in %$only (all when undef).
+# at the accounts ('out'), for the accounts in %$only (all when undef). A file
+# whose text is no longer what the walk read is left as it is and named in
+# @ROOT_MOVED: its new lines name files the sets were not built from (the
+# octopus pass writes the panel front in steps, the certificate lines last),
+# and a line pointed at the store for a file no set holds fails the test.
 sub rewrite_root {
   my ($refs, $way, $only) = @_;
   my ($from, $to) = $way eq 'in' ? ($O{disk}, $O{store}) : ($O{store}, $O{disk});
@@ -1537,6 +1547,10 @@ sub rewrite_root {
   my $n = 0;
   for my $f (sort keys %files) {
     my $text = slurp($f) // next;
+    if (defined $ROOT_MD5{$f} && md5_hex($text) ne $ROOT_MD5{$f}) {
+      push @ROOT_MOVED, $f;
+      next;
+    }
     my $out = '';
     for my $line (split /(?<=\n)/, $text) {
       if ($line =~ m{^(\s*(?:include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate)\s+["']?)\Q$from\E/([^/\s"';]+)(/.*)$}s) {
@@ -1548,6 +1562,7 @@ sub rewrite_root {
     next if $out eq $text;
     my @st = stat $f or next;
     put_file($f, $out, $st[4], $st[5], $st[2] & 07777) or die "cannot rewrite $f: $!\n";
+    $ROOT_MD5{$f} = md5_hex($out) if defined $ROOT_MD5{$f};
     $n++;
   }
   return $n;
@@ -1613,7 +1628,33 @@ sub ngx_test {
   return ($? == 0, $out);
 }
 
+# A run that found a root file changed since its walk (@ROOT_MOVED) walks
+# again, three runs at most; one still unsettled then returns 4, so the
+# cron run reloads nothing and the next minute's run tries again.
 sub cmd_sync {
+  my $rc = 0;
+  for my $run (1 .. 3) {
+    @ROOT_MOVED = ();
+    $rc = sync_once();
+    return $rc unless @ROOT_MOVED;
+    my %u = map { $_ => 1 } @ROOT_MOVED;
+    print "ROOT-MOVED $_: changed while it was read, read again\n" for sort keys %u;
+  }
+  return $rc || 4;
+}
+
+# NGXS_TEST only: wait at the point a root file can move under a run, between
+# the account sets and root's rewrite, until <pause>.go is there (30 s at
+# most); <pause>.at says the run is there. Once a process.
+my $PAUSED = 0;
+sub test_pause {
+  return if !$O{pause} || $PAUSED++;
+  put_file("$O{pause}.at", "$$\n", -1, -1, 0600);
+  for (1 .. 300) { last if -e "$O{pause}.go"; select(undef, undef, undef, 0.1); }
+  unlink "$O{pause}.go";
+}
+
+sub sync_once {
   die "the store $O{store} is not root's alone\n"
     if -e $O{store} && !root_chain_ok($O{store});
   mkdirs_0700($O{store}) or die "cannot make $O{store}\n";
@@ -1672,6 +1713,7 @@ sub cmd_sync {
     }
     put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
   }
+  test_pause();
   $changed += rewrite_root($refs, 'in', \%built);
   $changed += switch_platd($refs, \%built);
   print "NEW-REFUSAL $_\n" for @news;
