@@ -1938,6 +1938,30 @@ _valkey_conf_floor() {
   return 1
 }
 
+# maxmemory-policy volatile-lfu and save "" (no RDB snapshots) in
+# /etc/valkey/valkey.conf, each line added when the file has none; status 0
+# only when the file changed, so an edit that changes nothing never restarts
+# Valkey. sed -i writes a new file and renames it over the old one.
+_valkey_policy_nosave() {
+  local _vCnf="/etc/valkey/valkey.conf"
+  local _vSum
+  [ -e "${_vCnf}" ] || return 1
+  _vSum="$(md5sum < "${_vCnf}")"
+  if ! grep -qE '^maxmemory-policy[[:space:]]*volatile-lfu' "${_vCnf}"; then
+    sed -i -E "s/^maxmemory-policy([[:space:]].*)?$/maxmemory-policy volatile-lfu/" "${_vCnf}" &> /dev/null
+    grep -qE '^maxmemory-policy[[:space:]]*volatile-lfu' "${_vCnf}" \
+      || sed -i '$a maxmemory-policy volatile-lfu' "${_vCnf}" &> /dev/null
+  fi
+  if ! grep -qE '^[[:space:]]*save\b' "${_vCnf}"; then
+    sed -i 's/^# save ""/save ""/' "${_vCnf}" &> /dev/null
+  fi
+  if ! grep -qE '^[[:space:]]*save\b' "${_vCnf}"; then
+    sed -i -e '$a # Cache-only instance: disable persistence (no RDB snapshots)' \
+      -e '$a save ""' "${_vCnf}" &> /dev/null
+  fi
+  [ "$(md5sum < "${_vCnf}")" != "${_vSum}" ]
+}
+
 _tune_memory_limits() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _tune_memory_limits"
@@ -2310,16 +2334,7 @@ _tune_memory_limits() {
       fi
     fi
     _NEEDS_VALKEY_RESTART=
-    if ! grep -qE '^maxmemory-policy[[:space:]]*volatile-lfu' /etc/valkey/valkey.conf; then
-      sed -i "s/^maxmemory-policy .*/maxmemory-policy volatile-lfu/g" /etc/valkey/valkey.conf &> /dev/null
-      _NEEDS_VALKEY_RESTART=YES
-    fi
-    if ! grep -qE '^[[:space:]]*save\b' /etc/valkey/valkey.conf; then
-      sed -i "s/^# save \"\"/save \"\"/g" /etc/valkey/valkey.conf &> /dev/null
-      _NEEDS_VALKEY_RESTART=YES
-    fi
-    if ! grep -qE '^[[:space:]]*save\b' /etc/valkey/valkey.conf; then
-      printf '\n# Cache-only instance: disable persistence (no RDB snapshots)\nsave ""\n' >> /etc/valkey/valkey.conf
+    if _valkey_policy_nosave; then
       _NEEDS_VALKEY_RESTART=YES
     fi
     if _valkey_conf_floor; then

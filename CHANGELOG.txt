@@ -69,6 +69,18 @@
       running. With more accounts than the 1024 databases it gives Valkey,
       it says so and no longer restarts Valkey for them each day.
 
+    * autoupboa sets valkey.conf's eviction policy and its no-snapshot line
+      only when no barracuda or octopus pass runs, and then under
+      valkeyacct's lock. A pass and valkeyacct write the same file, each by
+      a new copy renamed over it, so an edit made beside either could put
+      back what it had just written, the default user's password among it.
+      autoupboa and the pass's memory tuning now restart Valkey for these
+      two lines only when the file changed: a custom valkey.conf with no
+      active maxmemory-policy line, or a tab after its name, was edited to
+      nothing and Valkey restarted, its cache emptied, on every autoupboa
+      run and every pass. The line is added once instead, and a line with
+      the name alone, which Valkey refuses at start, is replaced.
+
     * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
       nginx no longer reloads every three minutes. The store told a changed
       account file by its inode and times, and the limited shell worker
