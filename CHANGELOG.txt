@@ -26,8 +26,26 @@
       lines were written and rewrote it after pointed them at a certificate
       copy the store did not hold yet, so its test failed with every new
       set off and a TEST-FAILS notice was mailed, until the next minute's
-      run put it right. A run now leaves a root file that changed while it
-      ran as it is and reads root's config again before it rewrites it.
+      run put it right. A run that finds a root file changed since it read
+      it now takes back the copies it built, untested, and reads root's
+      config again, twice at most; the third pass rewrites the file as it
+      then stands.
+
+    * With the account nginx store switched on, an account whose new copies
+      fail the nginx test no longer leaves the test failing on every later
+      run when root's own config names a copy only the new set held (a
+      panel's first certificate). Its previous copies came back without
+      that one, root's line named nothing, and each later run reported no
+      change while nginx could neither reload nor start. That copy now
+      stays beside the previous ones.
+
+    * With the account nginx store switched on, an account's first copies
+      that fail the nginx test no longer have nginx read every account's
+      own front access files unjudged until the next run: pointing that
+      one account's lines back at its own files pointed the wildcard
+      front's lines for every account there too. Those stay on the store,
+      and the account's notice now says that its own access rules for the
+      wildcard front are not loaded until its copies pass.
 
     * staticbuild, stackbuild and pkgbuild put a new or rebuilt package in
       the mirror master's staging folder, /var/www/static-staged, laid out

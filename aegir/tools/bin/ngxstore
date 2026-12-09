@@ -20,8 +20,9 @@
 ###                         previous set put back when the test names it;
 ###                         not armed: the account paths put back if a switch
 ###                         is found, else nothing; a root file that changed
-###                         while a run read it is read again (exit 4 when it
-###                         has not settled after three runs)
+###                         while a run read it takes that run back untested
+###                         and is read again, twice at most; the third run
+###                         rewrites it as it then stands
 ###   ngxstore unarm        the account paths again, whatever the setting
 ###
 ### Armed when /root/.barracuda.cnf sets _NGINX_ACCT_STORE=YES.
@@ -73,6 +74,7 @@ my %O = (
   psl      => '/usr/share/publicsuffix/public_suffix_list.dat',
   test_owner => '',
   pause    => '',
+  pause_runs => 1,
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
   for my $k (keys %O) {
@@ -901,6 +903,10 @@ sub acct_walk {
 # marker line), else ''. %ROOT_MD5: each file's text as read, so a rewrite
 # can tell it changed since.
 our (@ROOT_SKIP, @ROOT_NAMES, %ROOT_MD5, @ROOT_MOVED);
+# $CARRIED: a run taken back after a root file moved under it (sync_once)
+# changed root's config, and the next run tests that even when it changes
+# nothing more.
+our $CARRIED = 0;
 sub root_walk {
   my (%seen, @refs);
   my @queue = ($O{conf});
@@ -1436,13 +1442,14 @@ sub mkdirs_0700 {
   return 1;
 }
 
+# A file that could not be written whole is not left behind.
 sub write_new {
   my ($path, $content) = @_;
   my ($dir) = $path =~ m{^(.*)/[^/]+$};
   mkdirs_0700($dir) or return 0;
   sysopen(my $fh, $path, O_WRONLY | O_CREAT | O_EXCL, 0600) or return 0;
-  print {$fh} $content or return 0;
-  close $fh or return 0;
+  print {$fh} $content or do { close $fh; unlink $path; return 0 };
+  close $fh or do { unlink $path; return 0 };
   return 1;
 }
 
@@ -1534,20 +1541,25 @@ sub build_acct {
 }
 
 # The root lines of root's own files pointed at the store ($way 'in') or back
-# at the accounts ('out'), for the accounts in %$only (all when undef). A file
-# whose text is no longer what the walk read is left as it is and named in
-# @ROOT_MOVED: its new lines name files the sets were not built from (the
-# octopus pass writes the panel front in steps, the certificate lines last),
-# and a line pointed at the store for a file no set holds fails the test.
+# at the accounts ('out'), for the accounts in %$only (all when undef). With
+# $check, a file whose text is no longer what the walk read is left as it is
+# and named in @ROOT_MOVED: its new lines name files the sets were not built
+# from (the octopus pass writes the panel front in steps, the certificate
+# lines last), and a line pointed at the store for a file no set holds fails
+# the test. Only a sync's own rewrite checks: the judge's rewrites follow a
+# walk of their own, and going out a line pointed back at the account is
+# always one nginx can read. A line for every account (the front's '*'
+# includes) goes in with any account and out only with all of them: one
+# account's lines put back must not hand nginx every account's own files.
 sub rewrite_root {
-  my ($refs, $way, $only) = @_;
+  my ($refs, $way, $only, $check) = @_;
   my ($from, $to) = $way eq 'in' ? ($O{disk}, $O{store}) : ($O{store}, $O{disk});
   my %files;
   for my $r (@$refs) { $files{ $r->[0] } = 1 unless $r->[2] eq 'link'; }
   my $n = 0;
   for my $f (sort keys %files) {
     my $text = slurp($f) // next;
-    if (defined $ROOT_MD5{$f} && md5_hex($text) ne $ROOT_MD5{$f}) {
+    if ($check && defined $ROOT_MD5{$f} && md5_hex($text) ne $ROOT_MD5{$f}) {
       push @ROOT_MOVED, $f;
       next;
     }
@@ -1555,7 +1567,7 @@ sub rewrite_root {
     for my $line (split /(?<=\n)/, $text) {
       if ($line =~ m{^(\s*(?:include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate)\s+["']?)\Q$from\E/([^/\s"';]+)(/.*)$}s) {
         my ($pre, $who, $rest) = ($1, $2, $3);
-        $line = "$pre$to/$who$rest" if !$only || $who eq '*' || $only->{$who};
+        $line = "$pre$to/$who$rest" if !$only || $only->{$who} || ($who eq '*' && $way eq 'in');
       }
       $out .= $line;
     }
@@ -1628,33 +1640,39 @@ sub ngx_test {
   return ($? == 0, $out);
 }
 
-# A run that found a root file changed since its walk (@ROOT_MOVED) walks
-# again, three runs at most; one still unsettled then returns 4, so the
-# cron run reloads nothing and the next minute's run tries again.
+# A run that found a root file changed since its walk (@ROOT_MOVED) tested
+# nothing and walks again. The third run does not check: it rewrites what it
+# finds, as every run did before the check, so a file still changing can fail
+# its test (nothing reloads) but is never left on the account's own files.
+# Only the last run tests, so its result is the sync's.
 sub cmd_sync {
   my $rc = 0;
   for my $run (1 .. 3) {
     @ROOT_MOVED = ();
-    $rc = sync_once();
+    $rc = sync_once($run < 3);
     return $rc unless @ROOT_MOVED;
     my %u = map { $_ => 1 } @ROOT_MOVED;
     print "ROOT-MOVED $_: changed while it was read, read again\n" for sort keys %u;
   }
-  return $rc || 4;
+  return $rc;
 }
 
 # NGXS_TEST only: wait at the point a root file can move under a run, between
-# the account sets and root's rewrite, until <pause>.go is there (30 s at
-# most); <pause>.at says the run is there. Once a process.
+# the account sets and root's rewrite (unarm: its walk and its rewrite), until
+# <pause>.go is there (30 s at most); <pause>.at holds the number of the run
+# that is there. The first NGXS_PAUSE_RUNS runs of a process wait, one by
+# default.
 my $PAUSED = 0;
 sub test_pause {
-  return if !$O{pause} || $PAUSED++;
-  put_file("$O{pause}.at", "$$\n", -1, -1, 0600);
+  return if !$O{pause} || $PAUSED >= $O{pause_runs};
+  $PAUSED++;
+  put_file("$O{pause}.at", "$PAUSED\n", -1, -1, 0600);
   for (1 .. 300) { last if -e "$O{pause}.go"; select(undef, undef, undef, 0.1); }
-  unlink "$O{pause}.go";
+  unlink "$O{pause}.go", "$O{pause}.at";
 }
 
 sub sync_once {
+  my ($check) = @_;
   die "the store $O{store} is not root's alone\n"
     if -e $O{store} && !root_chain_ok($O{store});
   mkdirs_0700($O{store}) or die "cannot make $O{store}\n";
@@ -1714,21 +1732,55 @@ sub sync_once {
     put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
   }
   test_pause();
-  $changed += rewrite_root($refs, 'in', \%built);
-  $changed += switch_platd($refs, \%built);
+  my $rootchg = rewrite_root($refs, 'in', \%built, $check);
+  $rootchg += switch_platd($refs, \%built);
+  $changed += $rootchg;
   print "NEW-REFUSAL $_\n" for @news;
-  if (!$changed) { print "UNCHANGED\n"; return 0; }
+  if (!$changed && !$CARRIED) { print "UNCHANGED\n"; return 0; }
+
+  # A previous set put back keeps the new set's copy of each file a root
+  # line names by its exact path and the previous set never held (an
+  # account's first panel certificate): this run pointed the line in, and
+  # without the copy the previous set fails the test too. Each copy is a
+  # judged one; a bad one fails the test as the account's own file would.
+  # A set so completed is no longer the one its manifest names: the manifest
+  # goes, so the account's next change builds a whole set again. A copy that
+  # cannot be written is left out: the test that follows says what it means.
+  my $complete = sub {
+    my ($acct, $from) = @_;
+    my $cur = "$O{store}/$acct";
+    my $n = 0;
+    for my $r (@$refs) {
+      next if $r->[2] eq 'link';
+      for my $pre ($O{disk}, $O{store}) {
+        my $b = "$pre/$acct/";
+        next unless index($r->[3], $b) == 0;
+        my $rel = substr($r->[3], length $b);
+        next if $rel =~ /[*?\[]/ || $rel =~ m{(?:^|/)\.\.?(?:/|$)};
+        next if -e "$cur/$rel" || -l "$cur/$rel" || -l "$from/$rel" || !-f "$from/$rel";
+        my $t = slurp("$from/$rel") // next;
+        write_new("$cur/$rel", $t) or next;
+        $n++;
+      }
+    }
+    return $n;
+  };
 
   # An account's new set taken off (its previous set back, or on a first
-  # build nginx reading its own files again) and put on again.
+  # build nginx reading its own files again) and put on again. Taken off
+  # after a test, the previous set is completed; taken back untested, the
+  # store is left as the run found it.
   my $off = sub {
-    my ($acct) = @_;
+    my ($acct, $tested) = @_;
     my $s = $st{$acct};
     return unless $s->{on};
     my $cur = "$O{store}/$acct";
     $s->{aside} = "$O{store}/.$acct.aside.$$";
     rename($cur, $s->{aside}) or die "cannot set aside $cur: $!\n";
-    if ($s->{old}) { rename($s->{old}, $cur) or die "cannot put back $cur: $!\n"; }
+    if ($s->{old}) {
+      rename($s->{old}, $cur) or die "cannot put back $cur: $!\n";
+      $s->{completed} = 1 if $tested && $complete->($acct, $s->{aside});
+    }
     else {
       my $r = root_walk();
       rewrite_root($r, 'out', { $acct => 1 });
@@ -1752,24 +1804,40 @@ sub sync_once {
     $s->{on} = 1;
   };
 
+  # A root file moved under this run kept lines the run did not point in, so
+  # a test now would judge the new sets without them and could keep one that
+  # fails once they are: the new sets come off untested, their previous sets
+  # and manifests back, and the next run builds them again.
+  if (@ROOT_MOVED) {
+    for my $acct (sort keys %st) {
+      my $s = $st{$acct};
+      $off->($acct);
+      if (defined $s->{oldman}) { put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600); }
+      else { unlink "$O{store}/.$acct.manifest"; }
+      rmtree($s->{aside}) if $s->{aside};
+    }
+    $CARRIED = 1 if $rootchg;
+    return 0;
+  }
+
   my $rc = 0;
   my ($ok, $out) = ngx_test();
   if (!$ok) {
     $rc = 3;
     # the accounts the test names come off first
     my %named = map { $_ => 1 } grep { $st{$_} } ($out =~ m{\Q$O{store}\E/([^/\s"']+)/}g);
-    $off->($_) for sort keys %named;
+    $off->($_, 1) for sort keys %named;
     ($ok, $out) = ngx_test() if %named;
     if (!$ok) {
       # nginx named no file: every new set off, then back one at a time
       my @rest = sort grep { $st{$_}{on} } keys %st;
-      $off->($_) for @rest;
+      $off->($_, 1) for @rest;
       ($ok, $out) = ngx_test();
       if ($ok) {
         for my $acct (@rest) {
           $on->($acct);
           my ($ok2) = ngx_test();
-          $off->($acct) unless $ok2;
+          $off->($acct, 1) unless $ok2;
         }
       } else {
         # not ours: the server fails with every new set off too
@@ -1782,14 +1850,14 @@ sub sync_once {
       my $s = $st{$acct};
       next if $s->{on};
       put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600);
-      if (defined $s->{oldman}) { put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600); }
+      if (defined $s->{oldman} && !$s->{completed}) { put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600); }
       else { unlink "$O{store}/.$acct.manifest"; }
       my $bad = "$O{store}/.$acct.bad";
       rmtree($bad);
       rename($s->{aside}, $bad) if $s->{aside};
       print $s->{old}
         ? "REVERTED $acct: its new set fails the test, the previous one is back; see $bad\n"
-        : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again; see $bad\n";
+        : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
     }
   }
   for my $acct (keys %st) {
@@ -1803,6 +1871,7 @@ sub sync_once {
 
 sub cmd_unarm {
   my $refs = root_walk();
+  test_pause();
   my $n = rewrite_root($refs, 'out', undef);
   $n += unswitch_platd($_, undef) for platd_dirs($refs);
   if (!$n) { print "UNCHANGED\n"; return 0; }
@@ -1959,7 +2028,7 @@ case "${1:-}" in
     _ngxs_perl "$@"
     ;;
   *)
-    sed -n '2,/^###$/p' "$0" | sed 's/^### \{0,1\}//'
+    sed -n '3,/^### Armed when/p' "$0" | sed 's/^### \{0,1\}//'
     exit 2
     ;;
 esac
