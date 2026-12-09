@@ -1071,6 +1071,275 @@ _fpm_sockets_healing() {
   fi
 }
 
+# An account can update a codebase of its own in place (Composer, or a tree
+# built elsewhere and copied up with its file times kept) and get files whose
+# new content keeps the old file's mtime: Composer keeps the times a package
+# archive carries, and two releases of one package can carry the same ones.
+# OPcache reads a file again only when its mtime changed, so each PHP-FPM
+# version keeps running the old compiled copy until it is reloaded, on a .dev.
+# name too, and a cache the command line rebuilt from the new code then meets
+# the old compiled files on the web. So when the content of the
+# vendor/composer/installed.json of a platform the panel knows under an
+# account's static/ changes, each running version drops the compiled files it
+# holds from under that codebase whose file was written since the earlier
+# installed.json, through its wwwNN pool: that pool shares its master's OPcache
+# and runs from /var/www, where opcache.restrict_api lets a script call the API.
+# A write sets a file's ctime, which no copy keeps. Nothing is reloaded, and
+# neither the files the update left alone nor any other codebase lose their
+# compiled copies. A copy can still be writing when the change is seen, so the
+# codebase stays watched: each later pass drops the compiled files written
+# since the one before, until none of its PHP files was written for five
+# minutes. The state lives in /run, which a reboot empties with OPcache.
+_OCD_RUN="/run/boa-opcache-drop"
+_OCD_LOG="/var/log/boa/php-opcache-drop.log"
+_OCD_DIR="/var/www/fpm-ops"
+_OCD_PHP="${_OCD_DIR}/boa-fpm-ops.php"
+_OCD_VER=1
+
+# The helper the wwwNN pools run: root's, world-readable, never written by a
+# pool user; PHP 5.6 and later. BOA_FPM_OP names the operation, so other work
+# that has to reach a version's shared memory can be added beside this one.
+_ocd_helper_ensure() {
+  if [ -L "${_OCD_DIR}" ] || { [ -e "${_OCD_DIR}" ] && [ ! -d "${_OCD_DIR}" ]; }; then
+    rm -f "${_OCD_DIR}"
+  fi
+  if [ -f "${_OCD_PHP}" ] && [ ! -L "${_OCD_PHP}" ] \
+    && grep -q "boa-fpm-ops v${_OCD_VER} (php.sh)" "${_OCD_PHP}" 2> /dev/null; then
+    return 0
+  fi
+  mkdir -p "${_OCD_DIR}" || return 1
+  chown root:root "${_OCD_DIR}" && chmod 0755 "${_OCD_DIR}" || return 1
+  rm -f "${_OCD_PHP}.tmp"
+  cat > "${_OCD_PHP}.tmp" <<'BOAFPMOPS'
+<?php
+/* boa-fpm-ops v1 (php.sh) - written by php.sh, do not edit */
+error_reporting(0);
+ini_set('display_errors', '0');
+if (!headers_sent()) {
+  header('Content-Type: text/plain');
+}
+$op = isset($_SERVER['BOA_FPM_OP']) ? (string) $_SERVER['BOA_FPM_OP'] : '';
+if ($op !== 'opcache-drop') {
+  echo "BOAOPS bad-op\n";
+  return;
+}
+/* The compiled files OPcache holds from under BOA_FPM_ROOT are dropped; with
+   BOA_FPM_SINCE above 0, only those whose file changed at that time or later
+   (ctime), and those whose file cannot be read. */
+$root = isset($_SERVER['BOA_FPM_ROOT']) ? (string) $_SERVER['BOA_FPM_ROOT'] : '';
+$since = isset($_SERVER['BOA_FPM_SINCE']) ? (string) $_SERVER['BOA_FPM_SINCE'] : '';
+if (!preg_match('#^(/[A-Za-z0-9._+@-]+){3,}$#', $root)
+  || strpos($root . '/', '/../') !== FALSE || strpos($root . '/', '/./') !== FALSE
+  || !preg_match('/^[0-9]{1,12}$/', $since)) {
+  echo "BOAOPS bad-args\n";
+  return;
+}
+if (!function_exists('opcache_get_status') || !function_exists('opcache_invalidate')) {
+  echo "BOAOPS no-api\n";
+  return;
+}
+$s = opcache_get_status(TRUE);
+if (!is_array($s)) {
+  echo "BOAOPS no-status\n";
+  return;
+}
+$since = (int) $since;
+$pfx = $root . '/';
+$len = strlen($pfx);
+$n = 0;
+$changed = 0;
+$unknown = 0;
+$dropped = 0;
+if (isset($s['scripts']) && is_array($s['scripts'])) {
+  foreach ($s['scripts'] as $path => $e) {
+    $path = (string) $path;
+    if (strncmp($path, $pfx, $len) !== 0) {
+      continue;
+    }
+    $n++;
+    if ($since > 0) {
+      $c = @filectime($path);
+      if ($c === FALSE) {
+        $unknown++;
+      }
+      elseif ($c < $since) {
+        continue;
+      }
+      else {
+        $changed++;
+      }
+    }
+    if (opcache_invalidate($path, TRUE)) {
+      $dropped++;
+    }
+  }
+}
+echo 'BOAOPS ok cached=' . $n . ' changed=' . $changed . ' unknown=' . $unknown . ' dropped=' . $dropped . "\n";
+BOAFPMOPS
+  chown root:root "${_OCD_PHP}.tmp" && chmod 0644 "${_OCD_PHP}.tmp" \
+    && mv -f "${_OCD_PHP}.tmp" "${_OCD_PHP}"
+}
+
+# The codebase roots to watch, one a line: the folder holding
+# vendor/composer/installed.json, the docroot of a platform the panel knows
+# or the folder above it, below an account's own static/.
+_ocd_roots() {
+  local _r _d _a _rp
+  declare -A _seen=()
+  while IFS= read -r _r; do
+    _r="${_r#\'root\' => \'}"
+    _r="${_r%\'}"
+    _r="${_r%/}"
+    [[ "${_r}" =~ ^/data/disk/([a-z0-9_-]+)/static/[A-Za-z0-9._+@/-]+$ ]] || continue
+    _a="${BASH_REMATCH[1]}"
+    [[ "/${_r}/" == */../* || "/${_r}/" == */./* ]] && continue
+    for _d in "${_r}" "${_r%/*}"; do
+      [[ "${_d}" == "/data/disk/${_a}/static/"?* ]] || continue
+      [ -f "${_d}/vendor/composer/installed.json" ] || continue
+      # the codebase as OPcache names its files, still below that static/
+      _rp="$(realpath -e -- "${_d}" 2> /dev/null)"
+      [[ "${_rp}" =~ ^(/[A-Za-z0-9._+@-]+){3,}$ ]] || continue
+      [[ "${_rp}" == "/data/disk/${_a}/static/"?* ]] || continue
+      if [ -z "${_seen[${_rp}]:-}" ]; then
+        _seen[${_rp}]=1
+        echo "${_rp}"
+      fi
+      break
+    done
+  done < <(grep -h -o -s "'root' => '/data/disk/[^']*'" \
+    /data/disk/*/.drush/platform_*.alias.drushrc.php 2> /dev/null)
+}
+
+# One drop under the codebase $2 by every running version, the files changed
+# at or after $3 (0: every compiled file), with cgi-fcgi at $1; $4 names it.
+_ocd_sweep() {
+  local _fcgi="${1}" _r="${2}" _s="${3}" _sock _v _out _sum=""
+  _ocd_helper_ensure || {
+    echo "$(date) ${_r}: helper not written; nothing dropped" >> "${_OCD_LOG}"
+    return 1
+  }
+  for _sock in /run/www[0-9]*.fpm.socket; do
+    [ -S "${_sock}" ] || continue
+    _v="${_sock#/run/www}"
+    _v="${_v%.fpm.socket}"
+    _out="$(env -i SCRIPT_FILENAME="${_OCD_PHP}" SCRIPT_NAME=/boa-fpm-ops.php \
+      REQUEST_METHOD=GET BOA_FPM_OP=opcache-drop BOA_FPM_ROOT="${_r}" \
+      BOA_FPM_SINCE="${_s}" /usr/bin/timeout 20 "${_fcgi}" -bind -connect "${_sock}" \
+      2> /dev/null | tr -d '\r' | grep -m 1 '^BOAOPS ')"
+    _out="${_out#BOAOPS }"
+    _sum="${_sum} ${_v}:[${_out:-no answer}]"
+  done
+  echo "$(date) ${_r}: ${4} drop, files changed since ${_s}:${_sum}" >> "${_OCD_LOG}"
+}
+
+# Each root's line in roots: installed.json's ctime when last read, the ctime
+# it had when its content last changed (a chmod changes the first alone) and
+# the md5 of that content.
+_ocd_pass() {
+  local _fcgi="${1}" _now _r _ij _c _b _m _oc _ob _om _s _k _a _hit _rc
+  declare -A _oldC=() _oldB=() _oldM=() _arm=() _live=()
+  _now=$(date +%s)
+  if [ -f "${_OCD_RUN}/roots" ]; then
+    while read -r _c _b _m _r; do
+      [ -n "${_r}" ] || continue
+      _oldC[${_r}]="${_c}"
+      _oldB[${_r}]="${_b}"
+      _oldM[${_r}]="${_m}"
+    done < "${_OCD_RUN}/roots"
+  fi
+  if [ -f "${_OCD_RUN}/armed" ]; then
+    while read -r _s _k _a _r; do
+      [ -n "${_r}" ] || continue
+      _arm[${_r}]="${_s} ${_k} ${_a}"
+    done < "${_OCD_RUN}/armed"
+  fi
+  : > "${_OCD_RUN}/roots.new" || return 1
+  for _r in $(_ocd_roots); do
+    _ij="${_r}/vendor/composer/installed.json"
+    [ -f "${_ij}" ] && [ ! -L "${_ij}" ] || continue
+    _c="$(stat -c %Z -- "${_ij}" 2> /dev/null)"
+    [[ "${_c}" =~ ^[0-9]+$ ]] || continue
+    _live[${_r}]=1
+    _oc="${_oldC[${_r}]:-}"
+    _ob="${_oldB[${_r}]:-}"
+    _om="${_oldM[${_r}]:-}"
+    _b="${_ob}"
+    _m="${_om}"
+    if [ "${_c}" != "${_oc}" ]; then
+      # its time changed: read the content
+      _m="$(timeout 10 md5sum -- "${_ij}" 2> /dev/null)"
+      _m="${_m%% *}"
+      if [[ ! "${_m}" =~ ^[0-9a-f]{32}$ ]]; then
+        # unread this pass: asked again on the next
+        [ -n "${_oc}" ] && echo "${_oc} ${_ob} ${_om} ${_r}" >> "${_OCD_RUN}/roots.new"
+        continue
+      fi
+      # the first sight of a codebase only records it; a change is first
+      # dropped from the time the earlier content was written
+      if [ -z "${_om}" ]; then
+        _b="${_c}"
+      elif [ "${_m}" != "${_om}" ]; then
+        _arm[${_r}]="${_ob} 0 ${_now}"
+        _b="${_c}"
+        echo "$(date) ${_r}: installed.json changed; watching" >> "${_OCD_LOG}"
+      fi
+    fi
+    echo "${_c} ${_b} ${_m} ${_r}" >> "${_OCD_RUN}/roots.new"
+  done
+  : > "${_OCD_RUN}/armed.new" || return 1
+  for _r in "${!_arm[@]}"; do
+    [ -n "${_live[${_r}]:-}" ] || continue
+    read -r _s _k _a <<< "${_arm[${_r}]}"
+    [[ "${_s}" =~ ^[0-9]+$ && "${_k}" =~ ^[0-9]+$ && "${_a}" =~ ^[0-9]+$ ]] || continue
+    if [ "${_k}" = "0" ]; then
+      _ocd_sweep "${_fcgi}" "${_r}" "${_s}" first
+      echo "${_now} ${_now} ${_a} ${_r}" >> "${_OCD_RUN}/armed.new"
+    elif [ $(( _now - _k )) -lt 30 ]; then
+      echo "${_s} ${_k} ${_a} ${_r}" >> "${_OCD_RUN}/armed.new"
+    elif [ $(( _now - _a )) -gt 21600 ]; then
+      echo "$(date) ${_r}: still written to after 6 hours; no longer watched" >> "${_OCD_LOG}"
+    else
+      # a PHP file written since the last drop began (in its second too):
+      # drop again; the Drush lock's closed folders are never opened
+      _hit="$(timeout 60 find "${_r}" -xdev \( -name .git -o -name node_modules \
+        -o -path '*/sites/*/files' -o -path '*/sites/*/private' \
+        -o -path "*/vendor/drush" -o -path "*/vendor/symfony/console/Input" \
+        -o -path "*/vendor/symfony/console/Style" \) -prune -o -type f \
+        \( -name '*.php' -o -name '*.inc' -o -name '*.module' -o -name '*.theme' \
+        -o -name '*.install' -o -name '*.profile' -o -name '*.engine' \) \
+        -newerct "@$(( _s - 1 ))" -print -quit 2> /dev/null)"
+      _rc=$?
+      if [ -n "${_hit}" ]; then
+        _ocd_sweep "${_fcgi}" "${_r}" "${_s}" again
+        echo "${_now} ${_now} ${_a} ${_r}" >> "${_OCD_RUN}/armed.new"
+      elif [ "${_rc}" -eq 124 ] || [ $(( _now - _s )) -lt 300 ]; then
+        echo "${_s} ${_now} ${_a} ${_r}" >> "${_OCD_RUN}/armed.new"
+      else
+        echo "$(date) ${_r}: no PHP file written for 5 minutes; no longer watched" >> "${_OCD_LOG}"
+      fi
+    fi
+  done
+  mv -f "${_OCD_RUN}/roots.new" "${_OCD_RUN}/roots"
+  mv -f "${_OCD_RUN}/armed.new" "${_OCD_RUN}/armed"
+}
+
+_fpm_opcache_drop_changed() {
+  # a passive mirror serves nothing; its static/ is the active box's copy
+  [ -e "/root/.standby.cnf" ] && return 0
+  [ -e "/run/fmp_wait.pid" ] && return 0
+  local _fcgi
+  _fcgi="$(command -v cgi-fcgi 2> /dev/null)"
+  [ -n "${_fcgi}" ] || return 0
+  if [ ! -d "${_OCD_RUN}" ] || [ -L "${_OCD_RUN}" ]; then
+    rm -f "${_OCD_RUN}"
+    mkdir -m 0700 "${_OCD_RUN}" 2> /dev/null || return 0
+  fi
+  (
+    flock -n 9 || exit 0
+    _ocd_pass "${_fcgi}"
+  ) 9> "${_OCD_RUN}/lock"
+}
+
 _fpm_health_check_fix() {
   _thisErrLog=
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
@@ -1205,6 +1474,7 @@ if [ ! -e "/run/max_load.pid" ] && [ ! -e "/run/critical_load.pid" ] \
     && [ ! -e "/root/.giant_traffic.cnf" ]; then
     _spawn_detached 'bash /var/xdrago/monitor/check/segfault_alert.sh'
   fi
+  _fpm_opcache_drop_changed
 fi
 
 echo DONE!

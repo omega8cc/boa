@@ -298,6 +298,17 @@
       other requests fell back to their database and the recovery then
       emptied the cache. A prefix clear now marks its whole bin as flushed.
 
+    * PHP-FPM no longer keeps running the old compiled code of a codebase
+      updated in place with files that keep their old modification times,
+      as a Composer update does when two releases of a package carry the
+      same file times; on .dev. names too. Once the
+      vendor/composer/installed.json of a platform in an account's ~/static
+      changes, the PHP monitor drops the compiled copies of the files the
+      update wrote from every PHP-FPM version's opcache, with no reload and
+      no other codebase touched, and keeps watching the codebase until none
+      of its PHP files was written for five minutes. A site could answer
+      "Cannot redeclare" errors until PHP-FPM was restarted.
+
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
