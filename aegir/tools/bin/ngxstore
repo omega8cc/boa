@@ -2084,6 +2084,15 @@ sub sync_once {
       rmtree($st{$acct}{old}) if $st{$acct}{old};
       unlink "$O{store}/.$acct.failed";
     }
+    # A run whose first test failed changed what nginx reads all the same (the
+    # sets judged good, the previous ones back): what it leaves is tested once
+    # more and, when it passes, the wrapper reloads as for a clean run, since
+    # every later run is UNCHANGED. Not while nginx fails elsewhere, and a test
+    # that cannot run is no reason to undo judged sets.
+    if ($rc == 3 && !grep { $st{$_}{elsewhere} } keys %st) {
+      my $fin = eval { (ngx_test())[0] };
+      print "SETTLED\n" if $fin;
+    }
     print "CHANGED\n";
     return $rc;
   };
@@ -2287,7 +2296,7 @@ _ngxs_sync() {
   if [ "${_rc}" = "0" ] || [ "${_rc}" = "3" ]; then
     rm -f "${_NGXS_LOCK}.stopped"
   else
-    _why=$(echo "${_out}" | grep -vE '^(CHANGED|UNCHANGED|ROOT-MOVED|NEW-REFUSAL|REVERTED|UNSWITCHED|TEST-FAILS)( |$)' \
+    _why=$(echo "${_out}" | grep -vE '^(CHANGED|UNCHANGED|SETTLED|ROOT-MOVED|NEW-REFUSAL|REVERTED|UNSWITCHED|TEST-FAILS)( |$)' \
       | sed -E 's/\.(new|old|aside|ngxstore)\.[0-9]+/.\1.N/g' | tail -n 1)
     _why="STOPPED ${_mode}: ${_why:-exit ${_rc}}"
     [ "${_mode}" = "sync" ] && _why="${_why}; the copies it put in place are off again"
@@ -2318,8 +2327,11 @@ _ngxs_sync() {
   fi
   _ngxs_note "${_new}"
   rm -f "${_new}" "${_NGXS_STORE}/.untold"
-  [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -v '^NEW-REFUSAL '
-  if [ "${_reload}" = "YES" ] && [ "${_rc}" = "0" ] && echo "${_out}" | grep -qx CHANGED; then
+  [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -vE '^(NEW-REFUSAL |SETTLED$)'
+  # reloaded for a run that changed what nginx reads and left it passing: a
+  # clean run, or one whose first test failed and whose result passes
+  if [ "${_reload}" = "YES" ] && echo "${_out}" | grep -qx CHANGED \
+    && { [ "${_rc}" = "0" ] || { [ "${_rc}" = "3" ] && echo "${_out}" | grep -qx SETTLED; }; }; then
     _ngxs_hup || _msg "no nginx master to reload"
   fi
   exec 9>&-

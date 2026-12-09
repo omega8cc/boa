@@ -65,6 +65,15 @@
       files may be what fails, and when the test then passes the others are
       judged on that.
 
+    * With the account nginx store switched on, a minute run whose nginx
+      test failed on one account's new copies now reloads nginx once what
+      it leaves passes a test of its own, so the new copies it judged good
+      for the other accounts, and the failing account's previous ones, are
+      what nginx serves. Only a run whose first test passed reloaded, and
+      every later run found nothing changed, so those copies waited for a
+      reload some other step started. A run that finds the failure
+      elsewhere still reloads nothing.
+
     * With the account nginx store switched on, when an account's previous
       copies come back short of one they could not take (a full disk), its
       own new copies, which hold that file, are now tried back on first,
