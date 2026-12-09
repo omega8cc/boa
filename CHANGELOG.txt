@@ -55,13 +55,17 @@
       copies fail on their own stays off.
 
     * With the account nginx store switched on, when an account's previous
-      copies come back short of one they could not take (a full disk), the
-      other accounts rebuilt in the same run are no longer put back on
-      their new copies untested. The test failed with every new set off, on
-      the short account, so it judged none of them: one whose new copies
-      were bad went back on, its previous ones were removed, and nginx
-      could not reload or start. They now stay on their previous copies and
-      the next run tests them again.
+      copies come back short of one they could not take (a full disk), its
+      own new copies, which hold that file, are now tried back on first,
+      and they stay on when the test then passes. They stayed off, the
+      account was said to fail, and nginx could not reload or start for as
+      long as the disk stayed full. When they fail too, the other accounts
+      rebuilt in the same run are no longer put back on their new copies
+      untested. The test failed with every new set off, on the short
+      account, so it judged none of them: one whose new copies were bad
+      went back on, its previous ones were removed, and nginx could not
+      reload or start. They now stay on their previous copies and the next
+      run tests them again.
 
     * With the account nginx store switched on, a run that stops after it
       put an account's new copies in place (a full disk while it builds the
@@ -71,6 +75,15 @@
       saying they were current, so no later run tested them and a reload by
       any other step served them. Such a stop is now named in the store's
       incident log and mail, once until a run ends again; it said nothing.
+      A run ended by a signal (a reboot's TERM, a closed output) and a test
+      nginx cannot be started for (no memory left) are undone the same
+      way. A file refused in such a run is named before it stops; it was
+      recorded as named and never told. The previous copies put back keep
+      the files nginx was already pointed at in the new ones, and a step
+      of the undo that cannot be done leaves copies in the account's place
+      for the next run to test, never none. A record of new copies that
+      cannot be written is removed, so the next run tests the account
+      again instead of taking its copies as current.
 
     * With the account nginx store switched on, an account's first copies
       that fail the nginx test no longer have nginx read every account's
