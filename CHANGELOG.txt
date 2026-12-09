@@ -7,6 +7,10 @@
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
       9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
 
+    * cURL 8.24.0, with the upstream security fixes of 9 December 2026.
+      Upstream dropped NTLM authentication and the certificate common name
+      fallback in this release.
+
 @=> Important Fixes
 
     * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
