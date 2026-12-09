@@ -9,6 +9,160 @@
 
 @=> Important Fixes
 
+    * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
+      nginx no longer reloads every three minutes. The store told a changed
+      account file by its inode and times, and the limited shell worker
+      sets every account file's mode again on each run, which moves the
+      file's change time and nothing else: each run rebuilt every account's
+      set and reloaded nginx, and a set that failed its test was tried and
+      reported again every three minutes. The store now tells a change by
+      what each file holds and why one is refused. Its first run after this
+      update rebuilds each set once.
+
+    * With the account nginx store switched on, an Octopus pass no longer
+      makes the store's minute run fail its nginx test now and then. The
+      pass writes an account's panel proxy in root's config in steps, its
+      certificate lines last. A run that read root's config before those
+      lines were written and rewrote it after pointed them at a certificate
+      copy the store did not hold yet, so its test failed with every new
+      set off and a TEST-FAILS notice was mailed, until the next minute's
+      run put it right. A run that finds a root file changed since it read
+      it now takes back the copies it built, untested, and reads root's
+      config again, twice at most; the third pass rewrites the file as it
+      then stands.
+
+    * With the account nginx store switched on, an account whose new copies
+      fail the nginx test no longer leaves the test failing on every later
+      run when root's own config names a copy only the new set held (a
+      panel's first certificate). Its previous copies came back without
+      that one, root's line named nothing, and each later run reported no
+      change while nginx could neither reload nor start. That copy now
+      stays beside the previous ones. When it cannot be written (a full
+      disk), the previous copies stay without it and the next run builds
+      and tests the account again, instead of putting the failing copies
+      back on. The same goes for the record of the previous copies: one
+      that cannot be written back is removed, so no later run mistakes the
+      previous copies for the new ones and skips the account.
+
+    * With the account nginx store switched on, when one account's new
+      copies fail the nginx test, another account rebuilt in the same run
+      now keeps its new copies when nginx only warns about them (a file
+      type listed twice, say), or when the failing account's own text,
+      which nginx repeats in its error, names them. It was put back to its
+      previous ones, and its new ones were kept out until its files
+      changed. The accounts nginx names in an error come off first, and
+      each goes back on alone once the test passes: only an account whose
+      copies fail on their own stays off. When nginx also fails on
+      something no account's copies hold, no test judged the new copies:
+      the accounts it named are no longer marked as failing, and no
+      account's new copies go back on untested, which could leave a bad
+      set in place, its previous one removed, once that failure passed.
+      Each account keeps its previous copies, the run says the failure is
+      elsewhere (once while it lasts; a warning that changes from run to
+      run, such as a name nginx resolves, does not make it new, and a
+      failure nginx gives no error line for is named too), and each run
+      tests the new copies again until it is gone. An account's first copies
+      go back on first, with every other first build, since its own files
+      may be what fails: those nginx then names come off again, and when the
+      test passes the others are judged on that. The failure named is what
+      fails with every new set off, never an account's own copies.
+
+    * With the account nginx store switched on, a minute run whose nginx
+      test failed on one account's new copies now reloads nginx once what
+      it leaves passes a test of its own, so the new copies it judged good
+      for the other accounts, and the failing account's previous ones, are
+      what nginx serves. Only a run whose first test passed reloaded, and
+      every later run found nothing changed, so those copies waited for a
+      reload some other step started. A run that finds the failure
+      elsewhere still reloads nothing.
+
+    * With the account nginx store switched on, when an account's previous
+      copies come back short of one they could not take (a full disk), its
+      own new copies, which hold that file, are now tried back on first,
+      and they stay on when the test then passes. They stayed off, the
+      account was said to fail, and nginx could not reload or start for as
+      long as the disk stayed full. When they fail too, the other accounts
+      rebuilt in the same run are no longer put back on their new copies
+      untested. The test failed with every new set off, on the short
+      account, so it judged none of them: one whose new copies were bad
+      went back on, its previous ones were removed, and nginx could not
+      reload or start. They now stay on their previous copies and the next
+      run tests them again.
+
+    * With the account nginx store switched on, a run that stops after it
+      put an account's new copies in place (a full disk while it builds the
+      next account's copies, points nginx at them or tests them) now takes
+      off every new set it placed and points nginx back at each first
+      build's own files. They stayed in place untested, with a record
+      saying they were current, so no later run tested them and a reload by
+      any other step served them. Such a stop is now named in the store's
+      incident log and mail, once until a run ends again; it said nothing.
+      A run ended by a signal (a reboot's TERM, a closed output) and a test
+      nginx cannot be started for (no memory left, no process left) are
+      undone the same way; a test that could not start waited for a process
+      for as long as there was none, its signals held. A signal that comes
+      once the run has judged the new copies waits for it to end: the undo
+      put back previous copies it was removing, half gone, and removed the
+      judged ones. A file refused in such a run is named by the next run
+      when this one could not (a timeout or a reboot ends its output too);
+      it was recorded as named and never told. When even the store's note
+      of the refusal cannot be written, the run names it from its own
+      output, and a later run that can write the note names it once more
+      without building the account again, since nobody may have read that
+      output; so does a run that keeps the account's failed copies off. The
+      note stays when its lines could be neither logged nor mailed, and a
+      notice not given is never recorded as given: the next run gives it.
+      A refusal names the account's own text with its line breaks and
+      other control bytes escaped, one line each, so a quoted word in an
+      account's file cannot print a line of its own in the run's output.
+      The previous copies put back keep the files nginx was already
+      pointed at in the new ones, and a step of the undo that cannot be
+      done leaves copies where nginx is pointed, never none, which the next
+      run takes off before it tests the account again; it took them as the
+      account's judged copies. A record of new copies that cannot be
+      written is removed, so the next run tests the account again instead
+      of taking its copies as current.
+
+    * With the account nginx store switched on, a run killed outright
+      (no signal it can catch, or the power lost) after it put an
+      account's new copies in place is undone by the next run: the
+      previous copies go back and the new ones are tested again, and
+      folders a dead run left behind are removed. The run's note of each
+      account is on disk before its copies change; one a power loss left
+      unreadable puts back the newest previous copies the dead run set
+      aside, and an account's first copies are taken off with nginx
+      pointed back at its own files whether they were in place or set
+      aside. The new copies were taken as current and never tested, and
+      a bad set failed nginx's test until the account's files changed.
+      The copies a run keeps are on disk before the previous ones are
+      removed, so a power loss right after a run cannot leave them empty
+      with nothing to put back. Copies that cannot be written to disk keep
+      the previous ones and a note of what they hold: the run says so once
+      while it lasts, and later runs neither build nor reload the account,
+      whose changes wait. Once the disk takes writes again they are written
+      again from what they hold and stay. When they no longer hold what was
+      judged, or nginx's config gains a line for a file of the account's
+      they lack (a first panel certificate), they are undone and built
+      again from new files, keeping the server names they held. Previous
+      copies put back are kept the same way when they cannot be written to
+      disk; when they no longer hold what was judged, the account is built
+      and tested again and what fails is named. A run stopped while it
+      wrote copies again leaves them for the next run, which puts them back.
+      Root's own files the store rewrites are on disk before the run's note
+      of them goes. A run killed while it wrote a file leaves no
+      half-written file for nginx to read: the next run removes it, even
+      when a reboot gave the killed run's number to another process. The
+      run keeps its list of notices beside its lock, where a full disk
+      does not stop it.
+
+    * With the account nginx store switched on, an account's first copies
+      that fail the nginx test no longer have nginx read every account's
+      own front access files unjudged until the next run: pointing that
+      one account's lines back at its own files pointed the wildcard
+      front's lines for every account there too. Those stay on the store,
+      and the account's notice now says that its own access rules for the
+      wildcard front are not loaded until its copies pass.
+
     * staticbuild, stackbuild and pkgbuild put a new or rebuilt package in
       the mirror master's staging folder, /var/www/static-staged, laid out
       as the webroot, and the signing run (boasign artifacts) puts it in
