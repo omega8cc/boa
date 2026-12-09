@@ -2,6 +2,11 @@
 ### In development - changes since BOA-5.88.900
 ###
 
+@=> Changes and Upgrades
+
+    * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
+      9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
+
 @=> Important Fixes
 
     * staticbuild, stackbuild and pkgbuild put a new or rebuilt package in
