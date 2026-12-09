@@ -1745,11 +1745,12 @@ sub sync_once {
   # judged one; a bad one fails the test as the account's own file would.
   # A set so completed is no longer the one its manifest names: the manifest
   # goes, so the account's next change builds a whole set again. A copy that
-  # cannot be written is left out: the test that follows says what it means.
+  # cannot be read or written (a full store) leaves the set short: it stays
+  # off with no failed mark, so the next sync builds and tests it again.
   my $complete = sub {
     my ($acct, $from) = @_;
     my $cur = "$O{store}/$acct";
-    my $n = 0;
+    my ($n, $short) = (0, 0);
     for my $r (@$refs) {
       next if $r->[2] eq 'link';
       for my $pre ($O{disk}, $O{store}) {
@@ -1758,12 +1759,12 @@ sub sync_once {
         my $rel = substr($r->[3], length $b);
         next if $rel =~ /[*?\[]/ || $rel =~ m{(?:^|/)\.\.?(?:/|$)};
         next if -e "$cur/$rel" || -l "$cur/$rel" || -l "$from/$rel" || !-f "$from/$rel";
-        my $t = slurp("$from/$rel") // next;
-        write_new("$cur/$rel", $t) or next;
-        $n++;
+        my $t = slurp("$from/$rel");
+        if (defined $t && write_new("$cur/$rel", $t)) { $n++; }
+        else { $short = 1; }
       }
     }
-    return $n;
+    return ($n, $short);
   };
 
   # An account's new set taken off (its previous set back, or on a first
@@ -1779,7 +1780,11 @@ sub sync_once {
     rename($cur, $s->{aside}) or die "cannot set aside $cur: $!\n";
     if ($s->{old}) {
       rename($s->{old}, $cur) or die "cannot put back $cur: $!\n";
-      $s->{completed} = 1 if $tested && $complete->($acct, $s->{aside});
+      if ($tested) {
+        my ($n, $short) = $complete->($acct, $s->{aside});
+        $s->{completed} = 1 if $n;
+        $s->{short} = 1 if $short;
+      }
     }
     else {
       my $r = root_walk();
@@ -1824,8 +1829,10 @@ sub sync_once {
   my ($ok, $out) = ngx_test();
   if (!$ok) {
     $rc = 3;
-    # the accounts the test names come off first
-    my %named = map { $_ => 1 } grep { $st{$_} } ($out =~ m{\Q$O{store}\E/([^/\s"']+)/}g);
+    # the accounts the test names in an error come off first; a warning
+    # names a file too, but fails nothing
+    my @err = grep { /\[(?:error|crit|alert|emerg)\]/ } split /\n/, $out;
+    my %named = map { $_ => 1 } grep { $st{$_} } map { m{\Q$O{store}\E/([^/\s"']+)/}g } @err;
     $off->($_, 1) for sort keys %named;
     ($ok, $out) = ngx_test() if %named;
     if (!$ok) {
@@ -1840,23 +1847,25 @@ sub sync_once {
           $off->($acct, 1) unless $ok2;
         }
       } else {
-        # not ours: the server fails with every new set off too
-        $on->($_) for @rest;
+        # not ours: the server fails with every new set off too, unless a
+        # previous set put back is short, which stays off for the next sync
+        $on->($_) for grep { !$st{$_}{short} } @rest;
         (my $o = $out) =~ s/\n/ | /g;
-        print "TEST-FAILS-ELSEWHERE $o\n";
+        print "TEST-FAILS-ELSEWHERE $o\n" unless grep { $st{$_}{short} } keys %st;
       }
     }
     for my $acct (sort keys %st) {
       my $s = $st{$acct};
       next if $s->{on};
-      put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600);
+      put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600) unless $s->{short};
       if (defined $s->{oldman} && !$s->{completed}) { put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600); }
       else { unlink "$O{store}/.$acct.manifest"; }
       my $bad = "$O{store}/.$acct.bad";
       rmtree($bad);
       rename($s->{aside}, $bad) if $s->{aside};
+      my $why = $s->{short} ? ', short of a copy it could not take; the next sync tries again' : '';
       print $s->{old}
-        ? "REVERTED $acct: its new set fails the test, the previous one is back; see $bad\n"
+        ? "REVERTED $acct: its new set fails the test, the previous one is back$why; see $bad\n"
         : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
     }
   }

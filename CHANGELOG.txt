@@ -37,7 +37,17 @@
       panel's first certificate). Its previous copies came back without
       that one, root's line named nothing, and each later run reported no
       change while nginx could neither reload nor start. That copy now
-      stays beside the previous ones.
+      stays beside the previous ones. When it cannot be written (a full
+      disk), the previous copies stay without it and the next run builds
+      and tests the account again, instead of putting the failing copies
+      back on.
+
+    * With the account nginx store switched on, when one account's new
+      copies fail the nginx test, another account rebuilt in the same run
+      whose copies nginx only warns about (a file type listed twice, say)
+      now keeps its new copies. It was put back to its previous ones, and
+      its new ones were kept out until its files changed. Only the
+      accounts nginx names in an error come off first.
 
     * With the account nginx store switched on, an account's first copies
       that fail the nginx test no longer have nginx read every account's
