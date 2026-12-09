@@ -110,9 +110,10 @@
       output, and a later run that can write the note names it once more
       without building the account again, since nobody may have read that
       output; so does a run that keeps the account's failed copies off. The
-      note stays when its lines could be neither logged nor mailed. A
-      refusal names the account's own text with its line breaks and other
-      control bytes escaped, one line each, so a quoted word in an
+      note stays when its lines could be neither logged nor mailed, and a
+      notice not given is never recorded as given: the next run gives it.
+      A refusal names the account's own text with its line breaks and
+      other control bytes escaped, one line each, so a quoted word in an
       account's file cannot print a line of its own in the run's output.
       The previous copies put back keep the files nginx was already
       pointed at in the new ones, and a step of the undo that cannot be
@@ -138,10 +139,21 @@
       with nothing to put back. Copies that cannot be written to disk keep
       the previous ones and a note of what they hold: the run says so once
       while it lasts, and later runs neither build nor reload the account,
-      whose changes wait. Once the disk takes writes again, or when the
-      copies no longer hold what was judged, they are undone and built
-      again from new files. Previous copies put back, and root's own files
-      the store rewrites, are on disk before the run's note of them goes.
+      whose changes wait. Once the disk takes writes again they are written
+      again from what they hold and stay. When they no longer hold what was
+      judged, or nginx's config gains a line for a file of the account's
+      they lack (a first panel certificate), they are undone and built
+      again from new files, keeping the server names they held. Previous
+      copies put back are kept the same way when they cannot be written to
+      disk; when they no longer hold what was judged, the account is built
+      and tested again and what fails is named. A run stopped while it
+      wrote copies again leaves them for the next run, which puts them back.
+      Root's own files the store rewrites are on disk before the run's note
+      of them goes. A run killed while it wrote a file leaves no
+      half-written file for nginx to read: the next run removes it, even
+      when a reboot gave the killed run's number to another process. The
+      run keeps its list of notices beside its lock, where a full disk
+      does not stop it.
 
     * With the account nginx store switched on, an account's first copies
       that fail the nginx test no longer have nginx read every account's
