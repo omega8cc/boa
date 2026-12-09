@@ -21,6 +21,8 @@ _filIncO="octopus.sh.cnf"
 _octName="OCTOPUS.sh.txt"
 _pthIncB="lib/settings/${_filIncB}"
 _pthIncO="lib/settings/${_filIncO}"
+_OCT_COPY_PHP=""
+_OCT_COPY_NODNS=""
 _vBs="/var/backups"
 
 _LOG_IN_DIR="${_vBs}/reports/in/$(basename "$0")/${_TODAY}"
@@ -1653,6 +1655,29 @@ _octopus_install() {
   fi
 }
 
+# The edits a bundle install makes to its Octopus settings copy for the
+# extra option given (a PHP version, nodns) and the debug switches, kept in
+# one place: the Octopus step takes that copy from the tree again when the
+# system pass put a newer publish in place (_octopus_copy_retake).
+_octopus_copy_edit() {
+  [ -e "${_vBs}/${_filIncO}" ] || return 0
+  if [ -e "/root/.debug-boa-installer.cnf" ] \
+    || [ -e "/root/.debug-octopus-installer.cnf" ]; then
+    sed -i "s/^_DEBUG_MODE=.*/_DEBUG_MODE=YES/g"             ${_vBs}/${_filIncO}
+    wait
+  fi
+  if [ -n "${_OCT_COPY_PHP}" ]; then
+    sed -i "s/^_PHP_FPM_V.*/_PHP_FPM_VERSION=${_OCT_COPY_PHP}/g" ${_vBs}/${_filIncO}
+    wait
+    sed -i "s/^_PHP_CLI_V.*/_PHP_CLI_VERSION=${_OCT_COPY_PHP}/g" ${_vBs}/${_filIncO}
+    wait
+  fi
+  if [ "${_OCT_COPY_NODNS}" = "YES" ]; then
+    sed -i "s/^_DNS_SETUP_TES.*/_DNS_SETUP_TEST=NO/g"        ${_vBs}/${_filIncO}
+    wait
+  fi
+}
+
 _barracuda_install() {
   if [ -e "${_vBs}/${_barName}" ] && [ -e "${_vBs}/${_filIncB}" ]; then
 
@@ -1714,10 +1739,7 @@ _barracuda_install() {
         wait
         sed -i "s/^_PHP_CLI_V.*/_PHP_CLI_VERSION=${_pI}/g"   ${_vBs}/${_filIncB}
         wait
-        sed -i "s/^_PHP_FPM_V.*/_PHP_FPM_VERSION=${_pI}/g"   ${_vBs}/${_filIncO}
-        wait
-        sed -i "s/^_PHP_CLI_V.*/_PHP_CLI_VERSION=${_pI}/g"   ${_vBs}/${_filIncO}
-        wait
+        _OCT_COPY_PHP="${_pI}"
       elif [ "${_eXtr}" = "php-all" ] \
         || [ "${_eXtr}" = "php-min" ] \
         || [ "${_eXtr}" = "php-max" ]; then
@@ -1734,17 +1756,13 @@ _barracuda_install() {
         wait
         sed -i "s/^_PHP_CLI_VER.*/_PHP_CLI_VERSION=${_pI}/g" ${_vBs}/${_filIncB}
         wait
-        sed -i "s/^_PHP_FPM_VER.*/_PHP_FPM_VERSION=${_pI}/g" ${_vBs}/${_filIncO}
-        wait
-        sed -i "s/^_PHP_CLI_VER.*/_PHP_CLI_VERSION=${_pI}/g" ${_vBs}/${_filIncO}
-        wait
+        _OCT_COPY_PHP="${_pI}"
       elif [ "${_eXtr}" = "nodns" ]; then
         sed -i "s/^_SMTP_RELAY_TES.*/_SMTP_RELAY_TEST=NO/g"  ${_vBs}/${_filIncB}
         wait
         sed -i "s/^_DNS_SETUP_TES.*/_DNS_SETUP_TEST=NO/g"    ${_vBs}/${_filIncB}
         wait
-        sed -i "s/^_DNS_SETUP_TES.*/_DNS_SETUP_TEST=NO/g"    ${_vBs}/${_filIncO}
-        wait
+        _OCT_COPY_NODNS=YES
       elif [[ "${_eXtr}" =~ "percona" ]]; then
         if [ "${_eXtr}" = "percona-8.4" ]; then
           sed -i "s/^_DB_SERIES=.*/_DB_SERIES=8.4/g"         ${_vBs}/${_filIncB}
@@ -1765,6 +1783,7 @@ _barracuda_install() {
         sed -i "s/^_NEWRELIC.*/_NEWRELIC_KEY=\"${_eXtr}\"/g" ${_vBs}/${_filIncB}
         wait
       fi
+      _octopus_copy_edit
     fi
 
     ###
@@ -2332,6 +2351,20 @@ _boa_tree_take() {
   mv -f "${_ttTmp}" "${2}"
 }
 
+# The system pass of a bundle install can put a newer publish in place:
+# the Octopus step then takes its installer and settings from that tree
+# again, with this install's edits, so the three still come from one
+# publish. The tree is held to the published stamp as on every run.
+_octopus_copy_retake() {
+  local _ocWas="${_BOA_TREE_TAKEN}"
+  _boa_tree_fetch
+  [ "${_BOA_TREE_TAKEN}" = "${_ocWas}" ] && return 0
+  echo "NOTE: the boa tree changed during the system pass; taking the Octopus installer from it again"
+  _boa_tree_take "${_octName}" "${_vBs}/${_octName}" '_vBs="/var/backups"'
+  _boa_tree_take "${_pthIncO}" "${_vBs}/${_filIncO}" "^_X_VERSION="
+  _octopus_copy_edit
+}
+
 ### Whether $1, given in the public form's user slot, is the {extra} word:
 ### that slot holds a php-* word or the account name (the install docs'
 ### rule), so an account named php, ophp1 or myphp keeps its name, and a
@@ -2695,6 +2728,7 @@ _init_setup() {
     # the [ ! -e ] form let it age into runner.sh staleness mid-chain
     _BOA_LOCK_OCT_I=$(_boa_lock_take /run/octopus_install_run.pid "${_BOA_LOCK_OCT_I}")
     sleep 3
+    [ "${_OCTOPUS_ONLY}" = "YES" ] || _octopus_copy_retake
     _octopus_install
     if [ ! -e "/data/disk/${_usEr}/config/includes/nginx_vhost_common.conf" ] \
       || [ ! -e "/data/disk/${_usEr}/log/octopus_log.txt" ]; then
