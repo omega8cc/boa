@@ -16,11 +16,70 @@
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
       9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
 
+    * Valkey 9 is the only major release built on Devuan Daedalus and
+      Excalibur, also with _CUSTOM_CONFIG_VALKEY=YES: a server there set to
+      Valkey 7 or 8 moves to 9 at its next barracuda upgrade and keeps its
+      own valkey.conf (Valkey 9 accepts and ignores the settings it
+      dropped). Other systems keep 7 and 8 with a custom config.
+
     * cURL 8.24.0, with the upstream security fixes of 9 December 2026.
       Upstream dropped NTLM authentication and the certificate common name
       fallback in this release.
 
 @=> Important Fixes
+
+    * A valkey.conf with fewer than 16 databases gets 16 at the next
+      barracuda upgrade, a custom one included. BOA's Valkey 7 and 8
+      templates, and the Valkey 9 one until 29 May 2026, wrote 8, so
+      database 8, the sites' shared one, did not exist and their caches fell
+      into database 0, the one BOA keeps for the shared leases.
+
+    * On Valkey 8 and 9 every maxmemory-samples line above 64, which Valkey
+      7 accepted and 8 and 9 refuse at start, becomes 64 before the first
+      start of a Valkey upgrade, so a custom valkey.conf kept on a move from
+      7 starts at once.
+
+    * valkeyacct writes valkey.conf whole beside it and renames it into
+      place when it changes the shared password, when it raises databases
+      for the accounts and when it adds or takes out the account logins'
+      include. It wrote the file over in place before, so a write that
+      failed partway, as on a full disk, left it cut short for Valkey's next
+      restart; a write that fails now leaves it as it was and is reported.
+      A sync run while a barracuda or octopus pass runs leaves the file
+      alone; barracuda's own sync after its writes, or the first sync after
+      the pass, makes the change. A copy a killed run left beside the file,
+      which holds the default user's password, is removed by the next run,
+      as a killed pass's is by the next pass.
+
+    * valkeyacct raises every databases line Valkey reads for the accounts,
+      a name in capitals or after blanks among them, and when a file
+      valkey.conf includes still sets fewer it restarts Valkey once, says so
+      and restarts again only when one of those files changes, or after a
+      day; also when Valkey answers late after the restart. It raised only
+      lines starting "databases " before, and while the count stayed short
+      restarted Valkey, its cache emptied, on every sync, each minute.
+
+    * valkeyacct never restarts Valkey onto a valkey.conf Valkey cannot
+      start with: an include that is missing, a pipe or device, the file
+      itself, or one the valkey user cannot read, or a dir line naming a
+      folder it cannot enter, says so once and leaves Valkey running with
+      the count it has. It reads includes as Valkey does, a relative name
+      from the folder of the last dir line, and opens no pipe while it
+      holds its lock. Before, such a conf got a restart that left no Valkey
+      running. With more accounts than the 1024 databases it gives Valkey,
+      it says so and no longer restarts Valkey for them each day.
+
+    * autoupboa sets valkey.conf's eviction policy and its no-snapshot line
+      only when no barracuda or octopus pass runs, and then under
+      valkeyacct's lock. A pass and valkeyacct write the same file, each by
+      a new copy renamed over it, so an edit made beside either could put
+      back what it had just written, the default user's password among it.
+      autoupboa and the pass's memory tuning now restart Valkey for these
+      two lines only when the file changed: a custom valkey.conf with no
+      active maxmemory-policy line, or a tab after its name, was edited to
+      nothing and Valkey restarted, its cache emptied, on every autoupboa
+      run and every pass. The line is added once instead, and a line with
+      the name alone, which Valkey refuses at start, is replaced.
 
     * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
       nginx no longer reloads every three minutes. The store told a changed
