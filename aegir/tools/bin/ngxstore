@@ -1909,8 +1909,9 @@ sub sync_once {
         # set and no failed mark, and the next sync tries them all again
         $st{$_}{retry} = 1 for grep { !$st{$_}{short} } keys %st;
       } else {
-        # not ours: the server fails with every new set off too
-        $on->($_) for @rest;
+        # not ours: the server fails with every new set off too, so no test
+        # judged a set, named or not: each goes back on, with no failed mark
+        $on->($_) for @back, @rest;
         (my $o = $out) =~ s/\n/ | /g;
         print "TEST-FAILS-ELSEWHERE $o\n";
       }
