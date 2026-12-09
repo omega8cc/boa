@@ -371,6 +371,12 @@ our $MANUAL = 0;
 
 sub why { push @WHY, sprintf('line %d: %s', $_[0]{line}, $_[1]); }
 
+# A refusal quotes the account's own text (a file name, a directive, a server
+# name; a quoted word may hold a real line break), so each is printed as one
+# line with its control bytes escaped: an account could otherwise print a
+# line of its own in the run's output (CHANGED, SETTLED, a REVERTED notice).
+sub one_line { (my $s = $_[0]) =~ s/([\x00-\x1f\x7f])/sprintf('\\x%02x', ord $1)/ge; return $s; }
+
 # An include or certificate path in an account's file: the account's own path
 # of the right kind (recorded, so it is copied too), else a reason. In a
 # hand-written file a path of the account's own tree that is no place BOA
@@ -1381,7 +1387,7 @@ sub cmd_judge {
   my $text = do { local $/; <$fh> };
   close $fh;
   my $tree = judge_text($kind, $text);
-  if (@WHY) { print "REFUSED $acct $rel: $_\n" for @WHY; return 1; }
+  if (@WHY) { print 'REFUSED ' . one_line("$acct $rel: $_") . "\n" for @WHY; return 1; }
   print "KEPT $acct $rel ($kind)\n";
   print "REF $_->[1] $_->[0]\n" for @REFS;
   if ($tree && $kind =~ /^(vhost|srv|msrv)$/) {
@@ -1516,6 +1522,38 @@ sub sync_tree {
     return 0 unless $r;
   }
   return 1;
+}
+
+# What a set holds, by path, kind and content, so a set a power loss emptied
+# is told from the one judged. undef when one cannot be read.
+sub tree_digest {
+  my ($top) = @_;
+  return undef unless -d $top && !-l $top;
+  my @l;
+  my @dirs = ('');
+  while (defined(my $d = shift @dirs)) {
+    opendir(my $dh, "$top$d") or return undef;
+    my @e = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    for my $e (@e) {
+      my $r = "$d/$e";
+      my @ls = lstat "$top$r" or return undef;
+      if (S_ISDIR($ls[2])) { push @l, "d $r"; push @dirs, $r; next; }
+      if (S_ISLNK($ls[2])) {
+        my $t = readlink "$top$r";
+        return undef unless defined $t;
+        push @l, "l $r $t";
+        next;
+      }
+      if (!S_ISREG($ls[2])) { push @l, "o $r"; next; }
+      sysopen(my $fh, "$top$r", O_RDONLY | O_NOFOLLOW) or return undef;
+      my $t = do { local $/; <$fh> };
+      close $fh;
+      return undef unless defined $t;
+      push @l, "f $r " . md5_hex($t);
+    }
+  }
+  return md5_hex(join("\n", @l));
 }
 
 sub rmtree {
@@ -1750,6 +1788,12 @@ sub sync_once {
   # set goes back, or on a first build root's lines go back to the account's
   # own files and the set goes; its record goes too, so this run builds and
   # tests the account again. Then the folders of runs no longer running go.
+  # A set judged and left on whose files could not be synced to disk is on
+  # trial with what it held: it settles once it syncs, stays as it is while it
+  # cannot (named, and not built again, so nginx is not reloaded for it every
+  # minute), and is undone like an untested one when it no longer holds what
+  # was judged (the power lost before its files reached the disk).
+  my %kept;
   if (opendir(my $dh, $O{store})) {
     my @ents = readdir $dh;
     closedir $dh;
@@ -1763,8 +1807,24 @@ sub sync_once {
     for my $acct (sort map { /^\.([^\/]+)\.trial\z/ ? $1 : () } @ents) {
       my $cur = "$O{store}/$acct";
       my $gone = "$O{store}/.$acct.aside.$$";
-      my $p = slurp("$O{store}/.$acct.trial") // '';
-      chomp $p;
+      my @rec = split /\n/, (slurp("$O{store}/.$acct.trial") // '');
+      my $p = $rec[0] // '';
+      my ($jd) = ($rec[1] // '') =~ /^judged ([0-9a-f]{32})\z/;
+      if (defined $jd && ($p eq 'first' || $p =~ m{^\Q$O{store}\E/\.\Q$acct\E\.old\.\d+\z})) {
+        my $dg = tree_digest($cur);
+        if (defined $dg && $dg eq $jd) {
+          if (sync_tree($cur)) {
+            unlink "$O{store}/.$acct.trial";
+            rmtree($p) if $p ne 'first';
+            unlink "$O{store}/.$acct.failed";
+          }
+          else {
+            $kept{$p} = 1;
+            print "UNSYNCED $acct: its judged set cannot be written to disk; each sync tries again\n";
+          }
+          next;
+        }
+      }
       unlink "$O{store}/.$acct.manifest";
       my $path = $p =~ m{^\Q$O{store}\E/\.\Q$acct\E\.old\.\d+\z};
       my $old = $path && -d $p && !-l $p ? $p : undef;
@@ -1793,7 +1853,7 @@ sub sync_once {
     }
     for my $e (@ents) {
       next unless $e =~ /^\.[^\/]+\.(?:new|old|aside)\.(\d+)\z/;
-      next if $1 == $$ || kill(0, $1) || $!{EPERM};
+      next if $1 == $$ || kill(0, $1) || $!{EPERM} || $kept{"$O{store}/$e"};
       rmtree("$O{store}/$e") if -e "$O{store}/$e" || -l "$O{store}/$e";
     }
   }
@@ -1842,6 +1902,54 @@ sub sync_once {
     return ($n, $short);
   };
 
+  # Each refusal is named once: what was refused and why, by its content. The
+  # keys of an account's refusals named so far are in its .refused; the text
+  # goes to the store's .untold, which the wrapper names and removes, and
+  # which outlasts a run whose output nobody read (a TERM to the whole group,
+  # a reboot). One that .untold cannot keep (a full disk) is not recorded as
+  # named: a build prints it all the same, and a later sync that finds the
+  # account unchanged names it once .untold takes it. Building the account
+  # again for it would rebuild and reload it every minute while the write
+  # keeps failing.
+  my $tell = sub {
+    my ($acct, $set, $plan, $prev, $build) = @_;
+    my $seenf = "$O{store}/.$acct.refused";
+    my $was = slurp($seenf) // '';
+    my %seen = map { $_ => 1 } split /\n/, $was;
+    my %pv = map { $_ => 1 } @$prev;
+    my (@keep, @tell, %new);
+    for my $rel (sort grep { @{ $set->{$_}{why} } } keys %$set) {
+      my $f = $set->{$rel};
+      my $key = one_line($rel) . "\t" . md5_hex(($f->{text} // '') . join("\n", @{ $f->{why} }));
+      push @keep, $key;
+      next if $seen{$key};
+      $new{$key} = 1;
+      push @tell, one_line("$acct $rel ($f->{kind}) " . ($pv{$rel} ? 'previous copy kept' : 'left out')
+        . ': ' . join('; ', @{ $f->{why} }));
+    }
+    for my $rel (sort keys %$plan) {
+      for my $x (sort keys %{ $plan->{$rel} }) {
+        my $why = $plan->{$rel}{$x};
+        my $key = join("\t", one_line($rel), 'name', one_line($x), md5_hex($why));
+        push @keep, $key;
+        next if $seen{$key};
+        $new{$key} = 1;
+        push @tell, one_line("$acct $rel ($set->{$rel}{kind}) server name \"$x\" left out: $why");
+      }
+    }
+    return () if !$build && !@tell;
+    if (@tell) {
+      my $u = "$O{store}/.untold";
+      if (!put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600, 1)) {
+        return () if !$build;
+        @keep = grep { !$new{$_} } @keep;
+      }
+    }
+    my $k = join("\n", @keep) . "\n";
+    put_file($seenf, $k, 0, 0, 0600) if $k ne $was;
+    return @tell;
+  };
+
   # refusals this run recorded as named, printed before it stops if not yet
   my $told = 0;
   my $res = eval {
@@ -1856,7 +1964,11 @@ sub sync_once {
       my $plan = name_plan($acct, $set, $old, $rix, $oix, $own);
       my $man = manifest($set, $plan);
       my $mf = "$O{store}/.$acct.manifest";
-      if (-d $cur && (slurp($mf) // '') eq $man) { $built{$acct} = 1; next; }
+      if (-d $cur && (slurp($mf) // '') eq $man) {
+        $built{$acct} = 1;
+        push @news, $tell->($acct, $set, $plan, [grep { -f "$cur/$_" && !-l "$cur/$_" } keys %$set], 0);
+        next;
+      }
       # a set that failed the test stays out until the account's files change
       if ((slurp("$O{store}/.$acct.failed") // '') eq $man) { $built{$acct} = 1 if -d $cur; next; }
       my ($new, $refused, $prev, $names) = build_acct($acct, $set, -d $cur ? $cur : undef, $plan);
@@ -1877,45 +1989,7 @@ sub sync_once {
       put_file($mf, $man, 0, 0, 0600) or unlink $mf;
       $built{$acct} = 1;
       $changed++;
-      # each refusal named once: what was refused and why, by its content
-      my $seenf = "$O{store}/.$acct.refused";
-      my %seen = map { $_ => 1 } split /\n/, (slurp($seenf) // '');
-      my (@keep, @tell, %new);
-      for my $rel (@$refused) {
-        my $f = $set->{$rel};
-        my $key = $rel . "\t" . md5_hex(($f->{text} // '') . join("\n", @{ $f->{why} }));
-        push @keep, $key;
-        next if $seen{$key};
-        $new{$key} = 1;
-        my $was_prev = grep { $_ eq $rel } @$prev;
-        push @tell, "$acct $rel ($f->{kind}) " . ($was_prev ? 'previous copy kept' : 'left out')
-          . ': ' . join('; ', @{ $f->{why} });
-      }
-      for my $rel (sort keys %$plan) {
-        for my $x (sort keys %{ $plan->{$rel} }) {
-          my $why = $plan->{$rel}{$x};
-          my $key = join("\t", $rel, 'name', $x, md5_hex($why));
-          push @keep, $key;
-          next if $seen{$key};
-          $new{$key} = 1;
-          push @tell, "$acct $rel ($set->{$rel}{kind}) server name \"$x\" left out: $why";
-        }
-      }
-      # The wrapper names them from the store's .untold, which outlasts a
-      # run whose output nobody read (a TERM to the whole group, a reboot),
-      # and from the run's output, and removes .untold once named. One that
-      # cannot be kept there (a full disk) is named from the output alone and
-      # not recorded as named, so the account's next build names it again;
-      # building the account again for it would rebuild and reload it every
-      # minute while the write keeps failing.
-      if (@tell) {
-        my $u = "$O{store}/.untold";
-        if (!put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600, 1)) {
-          @keep = grep { !$new{$_} } @keep;
-        }
-        push @news, @tell;
-      }
-      put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
+      push @news, $tell->($acct, $set, $plan, $prev, 1);
     }
     test_pause();
     my $rootchg = rewrite_root($refs, 'in', \%built, $check);
@@ -2125,10 +2199,17 @@ sub sync_once {
     }
     # A set left on is on disk before its record and its previous set go: a
     # power loss could leave its files empty with nothing to put back. One
-    # that cannot be synced keeps both, and the next sync judges it again.
+    # that cannot be synced keeps both, its record naming what it holds, and
+    # the next sync settles it when it syncs (above).
     if (sysopen(my $sd, $O{store}, O_RDONLY)) { $sd->sync; close $sd; }
-    for my $acct (keys %st) {
-      next if $st{$acct}{on} && !sync_tree("$O{store}/$acct");
+    for my $acct (sort keys %st) {
+      if ($st{$acct}{on} && !sync_tree("$O{store}/$acct")) {
+        my $dg = tree_digest("$O{store}/$acct");
+        put_file("$O{store}/.$acct.trial", ($st{$acct}{old} || 'first') . "\njudged $dg\n", 0, 0, 0600, 1)
+          if defined $dg;
+        print "UNSYNCED $acct: its judged set cannot be written to disk; each sync tries again\n";
+        next;
+      }
       # settled: the set in place is judged, or the previous one is back
       unlink "$O{store}/.$acct.trial";
       next unless $st{$acct}{on};
@@ -2342,13 +2423,26 @@ _ngxs_sync() {
   { sed -n 's/^NEW-REFUSAL //p' "${_NGXS_STORE}/.untold" 2> /dev/null
     echo "${_out}" | sed -n 's/^NEW-REFUSAL //p'; } | awk '!_s[$0]++' > "${_new}"
   echo "${_out}" | grep -E '^(REVERTED|UNSWITCHED|TEST-FAILS)' >> "${_new}"
+  # A judged set that cannot be written to disk is named once while it
+  # lasts: each sync tries it again and says so.
+  _uns=$(echo "${_out}" | grep -E '^UNSYNCED ')
+  if [ -n "${_uns}" ]; then
+    if [ -f "${_NGXS_LOCK}.unsynced" ]; then
+      echo "${_uns}" | grep -vxF -f "${_NGXS_LOCK}.unsynced" >> "${_new}"
+    else
+      echo "${_uns}" >> "${_new}"
+    fi
+    echo "${_uns}" > "${_NGXS_LOCK}.unsynced"
+  elif [ "${_rc}" = "0" ] || [ "${_rc}" = "3" ]; then
+    rm -f "${_NGXS_LOCK}.unsynced"
+  fi
   # A run that stops (a full disk) is named once, until a run ends: the same
   # stop every minute is one notice. A sync that stops has taken the copies
   # it put in place off again.
   if [ "${_rc}" = "0" ] || [ "${_rc}" = "3" ]; then
     rm -f "${_NGXS_LOCK}.stopped"
   else
-    _why=$(echo "${_out}" | grep -vE '^(CHANGED|UNCHANGED|SETTLED|ROOT-MOVED|NEW-REFUSAL|REVERTED|UNSWITCHED|TEST-FAILS)( |$)' \
+    _why=$(echo "${_out}" | grep -vE '^(CHANGED|UNCHANGED|SETTLED|ROOT-MOVED|NEW-REFUSAL|REVERTED|UNSWITCHED|UNSYNCED|TEST-FAILS)( |$)' \
       | sed -E 's/\.(new|old|aside|ngxstore)\.[0-9]+/.\1.N/g' | tail -n 1)
     _why="STOPPED ${_mode}: ${_why:-exit ${_rc}}"
     [ "${_mode}" = "sync" ] && _why="${_why}; the copies it put in place are off again"
