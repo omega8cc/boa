@@ -42,7 +42,9 @@ _valkey_acct_armed() {
 # config was put again from the template: the users are set live again.
 _valkey_acct_resync() {
   if [ -e "/opt/local/bin/valkeyacct" ]; then
-    bash /opt/local/bin/valkeyacct sync --quiet &> /dev/null
+    # the pass's own sync: it may write valkey.conf, which a sync run beside
+    # a pass leaves alone
+    VKA_FROM_PASS=YES bash /opt/local/bin/valkeyacct sync --quiet &> /dev/null
   fi
 }
 # The password put as /data/conf/valkey/pass.inc, root's and 0644 (every
@@ -436,6 +438,9 @@ _install_valkey_src() {
       cp -af ${_locCnf}/valkey/${_valkeyCnfTpl} /etc/valkey/valkey.conf
     fi
   fi
+  # before any restart, the password update's included: a kept conf may
+  # hold a value the new release refuses at start
+  _valkey_conf_floor
   _valkey_password_update
   touch ${_pthLog}/valkey-${_VALKEY_VRN}-${_xSrl}-${_X_VERSION}.log
   _disable_redis
@@ -447,8 +452,14 @@ _valkey_install_upgrade() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _valkey_install_upgrade"
   fi
+  # Daedalus and Excalibur build Valkey 9 only, a custom config included;
+  # 7 and 8 stay for the other releases. Valkey 9 accepts and ignores the
+  # config names 7 and 8 dropped, so a kept custom valkey.conf still loads
+  # (_valkey_conf_floor settles the one value 9 refuses at start).
   if [ "${_CUSTOM_CONFIG_VALKEY}" = "NO" ] \
-    || [ -z "${_CUSTOM_CONFIG_VALKEY}" ]; then
+    || [ -z "${_CUSTOM_CONFIG_VALKEY}" ] \
+    || [ "${_OS_CODE}" = "daedalus" ] \
+    || [ "${_OS_CODE}" = "excalibur" ]; then
     if [ "${_VALKEY_MAJOR_RELEASE}" != "9" ]; then
       export _VALKEY_MAJOR_RELEASE=9
       sed -i "s/^_VALKEY_MAJOR_.*/_VALKEY_MAJOR_RELEASE=9/g" ${_barCnf}

@@ -430,6 +430,12 @@ _VALKEY_LISTEN_MODE=SOCKET
 ###
 ### Supported values: 9, 8, 7
 ###
+### 8 and 7 are kept only with
+### _CUSTOM_CONFIG_VALKEY=YES, and never on
+### Devuan Daedalus or Excalibur, which build
+### Valkey 9 only: there a barracuda upgrade
+### writes 9 into /root/.barracuda.cnf.
+###
 _VALKEY_MAJOR_RELEASE=9
 
 
