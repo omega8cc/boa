@@ -7797,7 +7797,7 @@ _PHP_SEC_FLOOR="8.2.36 8.3.37 8.4.28 8.5.13 8.6.0 7.4.33+cve-2026-109618-109619 
 # share one state, one log and the launcher's override, so one pass serves
 # both: /etc/boa/control/sec-floor.<sum>.txt, /var/log/boa/sec-floor.log
 # and the pass's own /var/log/boa/barracuda-sec-floor.log.
-_NGINX_SEC_FLOOR="1.31.9"
+_NGINX_SEC_FLOOR="1.31.11"
 
 # One line per state: a wait repeated on every run is logged once, until
 # something else is logged. TRUE only when it wrote the line, so a mail can
