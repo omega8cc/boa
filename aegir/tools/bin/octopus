@@ -1506,7 +1506,7 @@ _boa_sign_dl() {
 }
 
 _if_reinstall_curl() {
-  _CURL_VRN=8.23.0
+  _CURL_VRN=8.24.0
   if ! command -v lsb_release &> /dev/null; then
     apt-get update -qq &> /dev/null
     apt-get install lsb-release ${_aptYesUnth} -qq &> /dev/null
