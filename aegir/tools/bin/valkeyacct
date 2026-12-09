@@ -329,7 +329,7 @@ _vka_prov_warn() {
 # restart, a busy server, a shared password changed ahead of the restart that
 # loads it).
 _vka_cannot() {
-  local _v _maj _min _mode _try _old
+  local _v _maj _min _mode _try _old _os
   _mode="$(_vka_cnf _VALKEY_LISTEN_MODE)"
   case "${_mode}" in
     ""|SOCKET|PORT|127.0.0.1) ;;
@@ -361,8 +361,12 @@ _vka_cannot() {
   _min="${_v#*.}"
   _min="${_min%%.*}"
   if [ "${_maj}" -lt 9 ] || { [ "${_maj}" -eq 9 ] && [ "${_min}" -lt 1 ]; }; then
+    # Daedalus and Excalibur build Valkey 9 whatever the major says
+    _os="$(lsb_release -ar 2> /dev/null | grep -i codename | cut -s -f2)"
     if [ "$(_vka_cnf _CUSTOM_CONFIG_VALKEY)" = "YES" ] \
-      && [ "$(_vka_cnf _VALKEY_MAJOR_RELEASE)" != "9" ]; then
+      && [ "$(_vka_cnf _VALKEY_MAJOR_RELEASE)" != "9" ] \
+      && [ "${_os}" != "daedalus" ] \
+      && [ "${_os}" != "excalibur" ]; then
       echo "Valkey ${_v} has no per-database rule (9.1 or newer has): set _VALKEY_MAJOR_RELEASE=9, then a barracuda pass builds it"
     else
       echo "Valkey ${_v} has no per-database rule (9.1 or newer has): a barracuda pass builds it"

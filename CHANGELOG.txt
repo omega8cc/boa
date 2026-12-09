@@ -16,6 +16,12 @@
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
       9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
 
+    * Valkey 9 is the only major release built on Devuan Daedalus and
+      Excalibur, also with _CUSTOM_CONFIG_VALKEY=YES: a server there set to
+      Valkey 7 or 8 moves to 9 at its next barracuda upgrade and keeps its
+      own valkey.conf (Valkey 9 accepts and ignores the settings it
+      dropped). Other systems keep 7 and 8 with a custom config.
+
     * cURL 8.24.0, with the upstream security fixes of 9 December 2026.
       Upstream dropped NTLM authentication and the certificate common name
       fallback in this release.
