@@ -436,6 +436,9 @@ _install_valkey_src() {
       cp -af ${_locCnf}/valkey/${_valkeyCnfTpl} /etc/valkey/valkey.conf
     fi
   fi
+  # before any restart, the password update's included: a kept conf may
+  # hold a value the new release refuses at start
+  _valkey_conf_floor
   _valkey_password_update
   touch ${_pthLog}/valkey-${_VALKEY_VRN}-${_xSrl}-${_X_VERSION}.log
   _disable_redis

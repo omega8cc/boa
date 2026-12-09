@@ -1874,6 +1874,70 @@ _ram_reserve_derive() {
   fi
 }
 
+# What any valkey.conf needs for BOA, a custom one or one an older template
+# wrote: room for database 8, the sites' shared one (the 7 and 8 templates,
+# and the 9 one until 29 May 2026, had 8 databases, 0 to 7, so the sites'
+# caches fell into database 0), and, on Valkey 8 and 9, a maxmemory-samples
+# they accept (7 took any value; 8 and 9 refuse to start on any line above
+# 64). Names in any case and values with or without quotes, as Valkey reads
+# them. The new file is written beside the old one at mktemp's 0600 (it holds
+# the default user's password), checked whole, given the old one's owner and
+# mode and renamed over it, so a write that fails or is cut short leaves the
+# old file as it was. Status 0 when it changed the file.
+_valkey_conf_floor() {
+  local _vCnf="/etc/valkey/valkey.conf"
+  local _tmp _rc _cap=64
+  [ -e "${_vCnf}" ] || return 1
+  if [ "${_VALKEY_MAJOR_RELEASE}" = "7" ]; then
+    _cap=0
+  fi
+  # one pass runs at a time: a copy left beside the conf is a killed pass's
+  # (it holds the default user's password)
+  rm -f -- "${_vCnf%/*}"/.floor.*
+  _tmp="$(mktemp "${_vCnf%/*}/.floor.XXXXXX")" || return 1
+  awk -v cap="${_cap}" '
+    {
+      _n = tolower($1)
+      _v = $2
+      gsub(/"/, "", _v)
+      gsub("\047", "", _v)
+      if (NF == 2 && _n == "databases" && _v ~ /^[0-9]+$/ && _v + 0 < 16) {
+        print "databases 16"
+        _chg = 1
+        next
+      }
+      if (cap > 0 && NF == 2 && _n == "maxmemory-samples" &&
+        _v ~ /^[0-9]+$/ && _v + 0 > cap) {
+        print "maxmemory-samples " cap
+        _chg = 1
+        next
+      }
+      print
+    }
+    END { exit (_chg ? 0 : 1) }' "${_vCnf}" > "${_tmp}" 2> /dev/null
+  _rc=$?
+  if [ "${_rc}" = "1" ]; then
+    rm -f -- "${_tmp}"
+    return 1
+  fi
+  # one ended line out for each line in: a write cut short has fewer
+  if [ "${_rc}" = "0" ] \
+    && [ "$(( $(wc -l < "${_tmp}") ))" = "$(awk 'END { print NR }' "${_vCnf}")" ] \
+    && chown --reference="${_vCnf}" -- "${_tmp}" \
+    && chmod --reference="${_vCnf}" -- "${_tmp}" \
+    && mv -f -- "${_tmp}" "${_vCnf}"; then
+    return 0
+  fi
+  rm -f -- "${_tmp}"
+  if [ "${_rc}" = "0" ]; then
+    _msg "ALRT: ${_vCnf} needs databases 16 or maxmemory-samples 64 but could not be rewritten; it is left as it was"
+  else
+    # awk itself failed (a read or write error): what the file needs is unknown
+    _msg "ALRT: ${_vCnf} could not be checked for databases 16 and maxmemory-samples 64 (awk status ${_rc}); it is left as it was"
+  fi
+  return 1
+}
+
 _tune_memory_limits() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _tune_memory_limits"
@@ -2256,6 +2320,9 @@ _tune_memory_limits() {
     fi
     if ! grep -qE '^[[:space:]]*save\b' /etc/valkey/valkey.conf; then
       printf '\n# Cache-only instance: disable persistence (no RDB snapshots)\nsave ""\n' >> /etc/valkey/valkey.conf
+      _NEEDS_VALKEY_RESTART=YES
+    fi
+    if _valkey_conf_floor; then
       _NEEDS_VALKEY_RESTART=YES
     fi
     if [ -n "${_NEEDS_VALKEY_RESTART}" ]; then

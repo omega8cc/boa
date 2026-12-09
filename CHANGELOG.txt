@@ -22,6 +22,17 @@
 
 @=> Important Fixes
 
+    * A valkey.conf with fewer than 16 databases gets 16 at the next
+      barracuda upgrade, a custom one included. BOA's Valkey 7 and 8
+      templates, and the Valkey 9 one until 29 May 2026, wrote 8, so
+      database 8, the sites' shared one, did not exist and their caches fell
+      into database 0, the one BOA keeps for the shared leases.
+
+    * On Valkey 8 and 9 every maxmemory-samples line above 64, which Valkey
+      7 accepted and 8 and 9 refuse at start, becomes 64 before the first
+      start of a Valkey upgrade, so a custom valkey.conf kept on a move from
+      7 starts at once.
+
     * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
       nginx no longer reloads every three minutes. The store told a changed
       account file by its inode and times, and the limited shell worker
