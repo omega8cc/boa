@@ -39,6 +39,36 @@
       start of a Valkey upgrade, so a custom valkey.conf kept on a move from
       7 starts at once.
 
+    * valkeyacct writes valkey.conf whole beside it and renames it into
+      place when it changes the shared password, when it raises databases
+      for the accounts and when it adds or takes out the account logins'
+      include. It wrote the file over in place before, so a write that
+      failed partway, as on a full disk, left it cut short for Valkey's next
+      restart; a write that fails now leaves it as it was and is reported.
+      A sync run while a barracuda or octopus pass runs leaves the file
+      alone; barracuda's own sync after its writes, or the first sync after
+      the pass, makes the change. A copy a killed run left beside the file,
+      which holds the default user's password, is removed by the next run,
+      as a killed pass's is by the next pass.
+
+    * valkeyacct raises every databases line Valkey reads for the accounts,
+      a name in capitals or after blanks among them, and when a file
+      valkey.conf includes still sets fewer it restarts Valkey once, says so
+      and restarts again only when one of those files changes, or after a
+      day; also when Valkey answers late after the restart. It raised only
+      lines starting "databases " before, and while the count stayed short
+      restarted Valkey, its cache emptied, on every sync, each minute.
+
+    * valkeyacct never restarts Valkey onto a valkey.conf Valkey cannot
+      start with: an include that is missing, a pipe or device, the file
+      itself, or one the valkey user cannot read, or a dir line naming a
+      folder it cannot enter, says so once and leaves Valkey running with
+      the count it has. It reads includes as Valkey does, a relative name
+      from the folder of the last dir line, and opens no pipe while it
+      holds its lock. Before, such a conf got a restart that left no Valkey
+      running. With more accounts than the 1024 databases it gives Valkey,
+      it says so and no longer restarts Valkey for them each day.
+
     * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
       nginx no longer reloads every three minutes. The store told a changed
       account file by its inode and times, and the limited shell worker

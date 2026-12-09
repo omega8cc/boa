@@ -42,7 +42,9 @@ _valkey_acct_armed() {
 # config was put again from the template: the users are set live again.
 _valkey_acct_resync() {
   if [ -e "/opt/local/bin/valkeyacct" ]; then
-    bash /opt/local/bin/valkeyacct sync --quiet &> /dev/null
+    # the pass's own sync: it may write valkey.conf, which a sync run beside
+    # a pass leaves alone
+    VKA_FROM_PASS=YES bash /opt/local/bin/valkeyacct sync --quiet &> /dev/null
   fi
 }
 # The password put as /data/conf/valkey/pass.inc, root's and 0644 (every

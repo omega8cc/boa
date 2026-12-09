@@ -114,7 +114,11 @@ _VKA_GLOBAL="/data/conf/global"
 _VKA_POOLS="/opt"
 _VKA_LOCK="/run/valkeyacct.lock"
 _VKA_RUNS="/run/boa_run.pid /run/octopus_install_run.pid"
+# YES from barracuda's own sync, run between its writes of valkey.conf
+_VKA_FROM_PASS="${VKA_FROM_PASS:-NO}"
 _VKA_OWNER_VK="valkey:valkey"
+# seconds a restart of Valkey may take
+_VKA_RESTART_TO=120
 _VKA_LOGF="/var/log/boa/valkeyacct.log"
 _VKA_KEEPPASS="/root/.valkey.no.new.password.cnf"
 _VKA_GRACE=3
@@ -151,6 +155,7 @@ if [ "${VKA_TEST}" = "1" ]; then
   _VKA_LOCK="${VKA_LOCK:-${_VKA_LOCK}}"
   _VKA_RUNS="${VKA_RUNS-${_VKA_RUNS}}"
   _VKA_OWNER_VK="${VKA_OWNER_VK:-${_VKA_OWNER_VK}}"
+  _VKA_RESTART_TO="${VKA_RESTART_TO:-${_VKA_RESTART_TO}}"
   _VKA_LOGF="${VKA_LOG-}"
   _VKA_KEEPPASS="${VKA_KEEPPASS-}"
   _VKA_GRACE=0
@@ -476,23 +481,283 @@ _vka_dir() {
   chown "${_VKA_ROWN}" "${1}" && chmod "${2}" "${1}"
 }
 
+# Whether a barracuda or octopus pass runs.
+_vka_pass_runs() {
+  local _r
+  for _r in ${_VKA_RUNS}; do
+    [ -e "${_r}" ] && return 0
+  done
+  return 1
+}
+
+# $1, a new valkey.conf written beside it at mktemp's 0600 and checked whole,
+# given the old one's owner and mode and renamed over it; removed when a step
+# fails. A write that fails or is cut short so leaves the old file, and the
+# default user's password in it, as they were.
+_vka_conf_swap() {
+  if chown --reference="${_VKA_VCONF}" -- "${1}" \
+    && chmod --reference="${_VKA_VCONF}" -- "${1}" \
+    && mv -f -- "${1}" "${_VKA_VCONF}"; then
+    return 0
+  fi
+  rm -f -- "${1}"
+  return 1
+}
+
+# valkey.conf ($1 when given) as Valkey reads it: every line, each included
+# file's lines in its place, then "databases-read <n>", the last databases
+# value read (16, Valkey's default, when none). A line's first word, quotes
+# off and in any case, names it; the blanks before it and a closing carriage
+# return are left out. An include is read as Valkey's config.c reads it: from
+# /, or from the folder the last dir line named (Valkey moves there as it
+# reads it); a name with a wildcard is a pattern, its matches read in order,
+# none matching no error; a name without one must open. Each file and folder
+# is tested as the user Valkey runs as, never by opening it. What Valkey could
+# not start with is named on a line of its own: "include-unreadable <name>"
+# (missing, unreadable to Valkey, a pipe, a device, or not one name as
+# Valkey splits the line), "include-loop <name>" (included inside its own
+# read), "include-joined <name>" (a pattern's match with no closing line end:
+# Valkey reads the next match on from that line), "dir-unreadable <dir>". A
+# folder reads as nothing, as in Valkey, and so does /dev/null. A pattern
+# with a match whose name holds a line end, which this read by line cannot
+# name, is "include-unnamed <pattern>". A file that fails as it is read is
+# "include-unreadable" too. The read stops after ten include levels,
+# 100000 lines or 10 seconds, its last line then not "databases-read".
+_vka_conf_read() {
+  local _vu="${_VKA_OWNER_VK%%:*}" _vg="${_VKA_OWNER_VK#*:}" _rt=""
+  if [ "$(id -u)" = "0" ] && [ "${_vu}" != "root" ] && command -v setpriv > /dev/null; then
+    _rt="setpriv --reuid=${_vu} --regid=${_vg} --init-groups --"
+  fi
+  ( cd / && timeout 10 awk -v rt="${_rt}" '
+    # r, the rest of an include or dir line: its one name as Valkey splits
+    # it (sdssplitargs), or "\001" for none, more than one, or quotes this
+    # read does not follow (an escape, a quote inside a name)
+    function arg(r, q, i) {
+      if (r == "") return "\001"
+      q = substr(r, 1, 1)
+      if (q == "\"" || q == "\047") {
+        i = index(substr(r, 2), q)
+        if (i == 0 || substr(r, i + 2) != "") return "\001"
+        r = substr(r, 2, i - 1)
+        if (r ~ /[\\"\047]/) return "\001"
+        return r
+      }
+      if (r ~ /[ \t"\047]/) return "\001"
+      return r
+    }
+    function rd(f, l, a, n, k, r, v, c, g, e) {
+      if (f in _on) { print "include-loop " f; return }
+      if (_d >= 10) { _cut = 1; return }
+      _d++
+      _on[f] = 1
+      while (!_cut && (e = (getline l < f)) > 0) {
+        if (++_lines > 100000) { _cut = 1; break }
+        print l
+        sub(/^[ \t]+/, "", l)
+        sub(/\r$/, "", l)
+        n = split(l, a, /[ \t]+/)
+        k = a[1]
+        gsub(/["\047]/, "", k)
+        k = tolower(k)
+        if (k == "databases" && n >= 2) {
+          v = a[2]
+          gsub(/["\047]/, "", v)
+          _v = v
+        } else if (k == "include" || k == "dir") {
+          r = l
+          sub(/^[^ \t]+[ \t]*/, "", r)
+          sub(/[ \t]+$/, "", r)
+          v = arg(r)
+          if (v == "\001" || v == "") { print k "-unreadable " r; continue }
+          if (v !~ /^\//) v = _cwd "/" v
+          if (k == "include") { inc(v); continue }
+          # v holds no quote (arg): safe between single quotes
+          c = "g=\047" v "\047; [ -d \"$g\" ] && " rt " test -x \"$g\" && echo ok"
+          g = ""
+          c | getline g
+          close(c)
+          if (g == "ok") _cwd = v
+          else print "dir-unreadable " v
+        }
+      }
+      if (e < 0) print "include-unreadable " f
+      close(f)
+      delete _on[f]
+      _d--
+    }
+    # p holds no quote (arg): safe between single quotes, and a pattern is
+    # only ever expanded as a word, never run
+    function inc(p, c, g, m, i, gl, ty) {
+      if (p ~ /[*?[]/) {
+        c = "p=\047" p "\047; IFS=; for g in $p; do [ \"$g\" = \"$p\" ] && continue; case $g in *\"\n\"*) printf \"w %s\\n\" \"$p\"; continue ;; esac; if [ -f \"$g\" ] && " rt " test -r \"$g\"; then if [ -n \"$(tail -c 1 \"$g\")\" ]; then printf \"n %s\\n\" \"$g\"; else printf \"f %s\\n\" \"$g\"; fi; elif ! { [ -d \"$g\" ] && " rt " test -r \"$g\"; }; then printf \"x %s\\n\" \"$g\"; fi; done"
+      } else {
+        c = "g=\047" p "\047; if { [ -f \"$g\" ] || [ \"$g\" = /dev/null ]; } && " rt " test -r \"$g\"; then printf \"f %s\\n\" \"$g\"; elif ! { [ -d \"$g\" ] && " rt " test -r \"$g\"; }; then printf \"x %s\\n\" \"$g\"; fi"
+      }
+      m = 0
+      while ((c | getline g) > 0) {
+        if (substr(g, 1, 2) == "x ") print "include-unreadable " substr(g, 3)
+        else if (substr(g, 1, 2) == "w ") print "include-unnamed " substr(g, 3)
+        else { gl[++m] = substr(g, 3); ty[m] = substr(g, 1, 1) }
+      }
+      close(c)
+      for (i = 1; i <= m; i++) {
+        if (ty[i] == "n" && i < m) print "include-joined " gl[i]
+        rd(gl[i])
+      }
+    }
+    BEGIN { _v = 16; _cwd = ""; rd(ARGV[1]); if (_cut) exit; print "databases-read " _v; exit }' "${1:-${_VKA_VCONF}}" < /dev/null ) 9>&-
+}
+
+# The cksum of that read, taken the same way wherever it is compared.
+_vka_conf_sum() {
+  local _r
+  _r="$(_vka_conf_read "$@")"
+  printf '%s\n' "${_r}" | cksum
+}
+
+# room.held, a line each argument: $1 the cksum of a read of valkey.conf and
+# its includes, or a reason; then, when given, its kind ("restarted" once a
+# restart for databases was made, "refused <what>", "past"), then "said"
+# once that was alerted. Status 1 when it could not be written.
+_vka_room_hold() {
+  local _held="${_VKA_STATE_DIR}/room.held"
+  { [ -d "${_VKA_STATE_DIR}" ] || { mkdir -p "${_VKA_STATE_DIR}" && chmod 700 "${_VKA_STATE_DIR}"; }; } \
+    && { printf '%s\n' "$@" > "${_held}"; } 2> /dev/null \
+    && [ -s "${_held}" ]
+}
+
+# $3 said while room.held holds $1 and $2: alerted the first time, on the
+# screen only after, for a day at most.
+_vka_room_say() {
+  local _held="${_VKA_STATE_DIR}/room.held"
+  if [ -n "$(find "${_held}" -mmin -1440 2> /dev/null)" ] \
+    && [ "$(sed -n 1p "${_held}" 2> /dev/null)" = "${1}" ] \
+    && [ "$(sed -n 2p "${_held}" 2> /dev/null)" = "${2}" ] \
+    && [ "$(sed -n 3p "${_held}" 2> /dev/null)" = "said" ]; then
+    _msg "${3}"
+  else
+    _alrt "${3}"
+    _vka_room_hold "${1}" "${2}" said \
+      || _alrt "${_held} could not be written: this is said again each sync"
+  fi
+}
+
+# Valkey's run_id: a new one each time the server starts.
+_vka_run_id() {
+  _vka_cli INFO server 2> /dev/null | tr -d '\r' | sed -n 's/^run_id://p'
+}
+
 # Valkey has room for database $1: databases raised in its config and the
-# server restarted when it has not (a cache: it comes back empty).
+# server restarted when it has not (a cache: it comes back empty). Every
+# databases line Valkey reads in the config (a name in any case, blanks
+# before it) is raised, or one added; the config is written whole beside it
+# and renamed over it, never while a pass runs (the pass writes it itself;
+# the first sync after the pass raises it): status 2 then. A config that
+# holds what Valkey could not start with, or reads past the reader's bounds,
+# is never restarted onto, and a database past the count valkeyacct gives
+# never restarts Valkey. The read of the new config and the files it
+# includes is kept (room.held) before it is renamed into place, and marked
+# once Valkey was restarted; while they read the same and Valkey is still
+# short, for a day at most, it is not restarted again. Each of these is
+# alerted once and said on the screen on each later sync: status 3. A config
+# not written, or a hold that cannot be kept (no restart then), is alerted on
+# each sync: status 3. Status 1: Valkey did not answer.
 _vka_room() {
-  local _have
+  local _have _t _n _id _id2 _read _sum _bad _why _held="${_VKA_STATE_DIR}/room.held"
   _have="$(_vka_cli CONFIG GET databases 2> /dev/null | tr -d '\r' | sed -n 2p)"
   [[ "${_have}" =~ ^[0-9]+$ ]] || return 1
-  [ "${1}" -lt "${_have}" ] && return 0
-  if grep -q "^databases " "${_VKA_VCONF}"; then
-    sed -i "s/^databases .*/databases ${_VKA_DATABASES}/" "${_VKA_VCONF}"
-  else
-    echo "databases ${_VKA_DATABASES}" >> "${_VKA_VCONF}"
+  if [ "${1}" -lt "${_have}" ]; then
+    rm -f -- "${_held}"
+    return 0
   fi
-  _info "Valkey restarted for ${_VKA_DATABASES} databases"
-  service valkey-server restart > /dev/null 2>&1 9>&-
+  if [ "${1}" -ge "${_VKA_DATABASES}" ]; then
+    _vka_room_say "past ${1} ${_VKA_DATABASES}" past \
+      "Valkey has ${_have} databases and valkeyacct gives it ${_VKA_DATABASES}, short of database ${1}: more accounts than databases, so Valkey is not restarted for them"
+    return 3
+  fi
+  _read="$(_vka_conf_read)"
+  _sum="$(printf '%s\n' "${_read}" | cksum)"
+  # held first: a pass that runs now changes nothing for it
+  if [ -n "$(find "${_held}" -mmin -1440 2> /dev/null)" ] \
+    && [ "$(sed -n 1p "${_held}" 2> /dev/null)" = "${_sum}" ] \
+    && [ "$(sed -n 2p "${_held}" 2> /dev/null)" = "restarted" ]; then
+    if [ "$(sed -n 3p "${_held}" 2> /dev/null)" = "said" ]; then
+      _msg "Valkey has ${_have} databases, short of database ${1}: not restarted again until ${_VKA_VCONF} or a file it includes changes, or for a day"
+    else
+      _alrt "Valkey has ${_have} databases after a restart for ${_VKA_DATABASES}: ${_VKA_VCONF} or a file it includes sets fewer, or the restart did not take; not restarted again until one changes, or for a day"
+      echo said >> "${_held}"
+    fi
+    return 3
+  fi
+  if [ "${_VKA_FROM_PASS}" != "YES" ] && _vka_pass_runs; then
+    _msg "Valkey has ${_have} databases: raised to ${_VKA_DATABASES} after the pass"
+    return 2
+  fi
+  # a config Valkey would not start with: a restart would leave no Valkey
+  _bad="$(printf '%s\n' "${_read}" | grep -m 1 -E '^(include-unreadable|include-loop|include-joined|include-unnamed|dir-unreadable) ')"
+  if [ -z "${_bad}" ] && [ "$(printf '%s\n' "${_read}" | tail -n 1 | cut -d ' ' -f 1)" != "databases-read" ]; then
+    _bad="cut more than ten include levels, 100000 lines or 10 seconds"
+  fi
+  if [ -n "${_bad}" ]; then
+    case "${_bad%% *}" in
+      include-unreadable) _why="includes ${_bad#* }, which Valkey cannot start with (it cannot open it as ${_VKA_OWNER_VK%%:*})" ;;
+      include-loop) _why="includes ${_bad#* }, which Valkey cannot start with (a file inside its own read)" ;;
+      include-joined) _why="includes ${_bad#* }, which Valkey cannot start with as read (no line end closes it, so Valkey reads the next match on from its last line)" ;;
+      include-unnamed) _why="includes ${_bad#* }, a pattern matching a name that holds a line end, which valkeyacct does not follow" ;;
+      dir-unreadable) _why="sets dir ${_bad#* }, which Valkey cannot start with (it cannot move there as ${_VKA_OWNER_VK%%:*})" ;;
+      *) _why="reads ${_bad#* }, which valkeyacct does not follow" ;;
+    esac
+    _vka_room_say "${_sum}" "refused ${_bad}" \
+      "${_VKA_VCONF} ${_why}: not restarted for ${_VKA_DATABASES} databases, Valkey keeps ${_have}"
+    return 3
+  fi
+  # every databases line raised, or one added; each other line as it was,
+  # each ended (the last may have had no line end)
+  _n=1
+  awk 'tolower($1) == "databases" { _s = 1; exit } END { exit !_s }' "${_VKA_VCONF}" && _n=0
+  _t="$(mktemp "${_VKA_VCONF%/*}/.vka.XXXXXX")" \
+    && awk -v n="${_VKA_DATABASES}" '
+        tolower($1) == "databases" { print "databases " n; _s = 1; next }
+        { print }
+        END { if (!_s) print "databases " n }' "${_VKA_VCONF}" > "${_t}" \
+    && [ "$(( $(wc -l < "${_t}") ))" = "$(( $(awk 'END { print NR }' "${_VKA_VCONF}") + _n ))" ] \
+    && grep -qx "databases ${_VKA_DATABASES}" "${_t}" \
+    && cmp -s <(awk 'tolower($1) != "databases"' "${_t}") <(awk 'tolower($1) != "databases"' "${_VKA_VCONF}") \
+    || { rm -f -- "${_t}"; _alrt "${_VKA_VCONF} was not written: Valkey keeps ${_have} databases"; return 3; }
+  # the new config's read kept before it takes the old one's place: what
+  # another writer puts there after is not held
+  if ! _vka_room_hold "$(_vka_conf_sum "${_t}")"; then
+    rm -f -- "${_t}"
+    _alrt "${_held} could not be written: Valkey is not restarted for ${_VKA_DATABASES} databases and keeps ${_have}"
+    return 3
+  fi
+  if ! _vka_conf_swap "${_t}"; then
+    rm -f -- "${_held}"
+    _alrt "${_VKA_VCONF} was not written: Valkey keeps ${_have} databases"
+    return 3
+  fi
+  _id="$(_VKA_CLI_TO=10 _vka_run_id)"
+  _info "Valkey restarting for ${_VKA_DATABASES} databases"
+  timeout "${_VKA_RESTART_TO}" service valkey-server restart > /dev/null 2>&1 9>&-
+  # a run killed before this line holds nothing: the next one restarts
+  echo restarted >> "${_held}"
   sleep 2
   _have="$(_vka_cli CONFIG GET databases 2> /dev/null | tr -d '\r' | sed -n 2p)"
-  [[ "${_have}" =~ ^[0-9]+$ ]] && [ "${1}" -lt "${_have}" ]
+  [[ "${_have}" =~ ^[0-9]+$ ]] || return 1
+  if [ "${1}" -lt "${_have}" ]; then
+    rm -f -- "${_held}"
+    return 0
+  fi
+  _id2="$(_VKA_CLI_TO=10 _vka_run_id)"
+  if [ -n "${_id}" ] && [ "${_id2}" = "${_id}" ]; then
+    _alrt "Valkey was not restarted (the server that answers ran before): it keeps ${_have} databases; not restarted again until ${_VKA_VCONF} or a file it includes changes, or for a day"
+  elif [ -n "${_id}" ] && [ -n "${_id2}" ]; then
+    _alrt "Valkey has ${_have} databases after a restart for ${_VKA_DATABASES}: a file ${_VKA_VCONF} includes, or a line in it, sets fewer; not restarted again until one changes, or for a day"
+  else
+    _alrt "Valkey has ${_have} databases after a restart for ${_VKA_DATABASES}: ${_VKA_VCONF} or a file it includes sets fewer, or the restart did not take; not restarted again until one changes, or for a day"
+  fi
+  echo said >> "${_held}"
+  return 3
 }
 
 # The hashes of account $1's old passwords, while old.<account> keeps them
@@ -511,17 +776,28 @@ _vka_old() {
 
 # The users file, its include in valkey.conf, and every user set live.
 _vka_users() {
-  local _a _c="" _u _sha _old
+  local _a _c="" _u _sha _old _t
   for _a in $(printf '%s\n' "${!_VKA_DB[@]}" | sort); do
     _sha="$(_vka_sha "${_VKA_PASS[${_a}]}")"
     _old="$(_vka_old "${_a}")"
     _c="${_c}user acct.${_a} reset on #${_sha}${_old:+ ${_old}} ${_VKA_KEYS} db=${_VKA_DB[${_a}]} ${_VKA_CMDS}"$'\n'
   done
   _vka_put "${_VKA_USERS}" "${_c%$'\n'}" "${_VKA_OWNER_VK}" 600 || true
-  if ! grep -qxF "${_VKA_INCL}" "${_VKA_VCONF}"; then
+  # a pass writes valkey.conf itself (the template, sed -i), each time by a
+  # new file renamed over it: a rename from a sync run beside it could put
+  # back what the pass just wrote, the default user's password among it. The
+  # pass's own sync, run between its writes, adds the include.
+  if ! grep -qxF "${_VKA_INCL}" "${_VKA_VCONF}" \
+    && { [ "${_VKA_FROM_PASS}" = "YES" ] || ! _vka_pass_runs; }; then
     # no blank line of its own: not armed again, valkey.conf is as it was
-    [ -n "$(tail -c 1 "${_VKA_VCONF}")" ] && echo >> "${_VKA_VCONF}"
-    printf '%s\n%s\n' "${_VKA_INCL_NOTE}" "${_VKA_INCL}" >> "${_VKA_VCONF}"
+    _t="$(mktemp "${_VKA_VCONF%/*}/.vka.XXXXXX")" \
+      && { cat "${_VKA_VCONF}" \
+        && { [ -z "$(tail -c 1 "${_VKA_VCONF}")" ] || echo; } \
+        && printf '%s\n%s\n' "${_VKA_INCL_NOTE}" "${_VKA_INCL}"; } > "${_t}" \
+      && [ "$(tail -n 1 "${_t}")" = "${_VKA_INCL}" ] \
+      && cmp -s -n "$(( $(wc -c < "${_VKA_VCONF}") ))" "${_VKA_VCONF}" "${_t}" \
+      && _vka_conf_swap "${_t}" \
+      || { rm -f -- "${_t}"; _alrt "${_VKA_VCONF} was not written: a restart before the next sync drops the account logins"; }
   fi
   for _a in "${!_VKA_DB[@]}"; do
     _sha="$(_vka_sha "${_VKA_PASS[${_a}]}")"
@@ -829,15 +1105,15 @@ _vka_old_done() {
 }
 
 # Valkey's own config given $1 as the default user's password, the line a
-# barracuda pass writes, the file kept (its owner, mode and inode).
+# barracuda pass writes, every other line as it was.
 _vka_conf_default() {
   local _t
   _t="$(mktemp "${_VKA_VCONF%/*}/.vka.XXXXXX")" || return 1
   if N="${1}" perl -pe 's/^user default on .*/user default on >$ENV{N} allcommands allkeys/' \
       "${_VKA_VCONF}" > "${_t}" \
     && [ "$(grep -cxF -f <(printf 'user default on >%s allcommands allkeys\n' "${1}") "${_t}")" = "1" ] \
-    && cat "${_t}" > "${_VKA_VCONF}"; then
-    rm -f -- "${_t}"
+    && cmp -s <(grep -v '^user default on ' "${_VKA_VCONF}") <(grep -v '^user default on ' "${_t}") \
+    && _vka_conf_swap "${_t}"; then
     return 0
   fi
   rm -f -- "${_t}"
@@ -883,7 +1159,7 @@ _vka_new_shared() {
 }
 
 _vka_arm() {
-  local _a _top=0
+  local _a _rc _top=0
   _vka_state_load
   for _a in $(_vka_accounts); do
     _VKA_WANT["${_a}"]=1
@@ -898,8 +1174,20 @@ _vka_arm() {
   for _a in "${!_VKA_DB[@]}"; do
     [ "${_VKA_DB[${_a}]}" -gt "${_top}" ] && _top="${_VKA_DB[${_a}]}"
   done
-  if ! _vka_room "${_top}"; then
-    _alrt "Valkey has no database ${_top}: not armed"
+  _vka_room "${_top}"
+  _rc=$?
+  if [ "${_rc}" != "0" ]; then
+    # armed: the shared password stays root's alone, as on a sync that
+    # leaves the logins as they are
+    [ -e "${_VKA_ARMED}" ] && _vka_shared YES
+    # 2: a pass runs (armed after it); 3: _vka_room said why there is no room
+    if [ "${_rc}" != "2" ] && [ "${_rc}" != "3" ]; then
+      if [ -e "${_VKA_ARMED}" ]; then
+        _alrt "Valkey does not answer for database ${_top}: the account logins are left as they were"
+      else
+        _alrt "Valkey does not answer for database ${_top}: not armed"
+      fi
+    fi
     return 1
   fi
   # a new database starts empty: no keys of an earlier holder
@@ -1000,7 +1288,7 @@ _vka_owners_drop() {
 }
 
 _vka_unarm() {
-  local _u _a
+  local _u _a _t
   [ -e "${_VKA_ARMED}" ] || [ -s "${_VKA_STATE}" ] || [ -e "${_VKA_USERS}" ] \
     || _vka_pool_incl || return 0
   _vka_state_load
@@ -1020,8 +1308,17 @@ _vka_unarm() {
   for _a in "${!_VKA_DB[@]}"; do
     _vka_cli -n "${_VKA_DB[${_a}]}" FLUSHDB > /dev/null 2>&1
   done
-  grep -vxF -e "${_VKA_INCL_NOTE}" -e "${_VKA_INCL}" "${_VKA_VCONF}" > "${_VKA_VCONF}.vka" \
-    && cat "${_VKA_VCONF}.vka" > "${_VKA_VCONF}"
+  # every line but the two, each ended (the last may have had no line end);
+  # a conf holding neither (a template put back) is left as it is
+  if grep -qxF -e "${_VKA_INCL_NOTE}" -e "${_VKA_INCL}" "${_VKA_VCONF}"; then
+    _t="$(mktemp "${_VKA_VCONF%/*}/.vka.XXXXXX")" \
+      && grep -vxF -e "${_VKA_INCL_NOTE}" -e "${_VKA_INCL}" "${_VKA_VCONF}" > "${_t}" \
+      && [ "$(( $(wc -l < "${_t}") + $(grep -cxF -e "${_VKA_INCL_NOTE}" -e "${_VKA_INCL}" "${_VKA_VCONF}") ))" \
+        = "$(awk 'END { print NR }' "${_VKA_VCONF}")" ] \
+      && _vka_conf_swap "${_t}" \
+      || { rm -f -- "${_t}"; _alrt "${_VKA_VCONF} was not written: its include line stays, naming no file"; }
+  fi
+  # .vka: a copy the write-back before 2026-12-09 made, holding the password
   rm -f -- "${_VKA_VCONF}.vka" "${_VKA_USERS}" "${_VKA_STATE}" "${_VKA_STATE_DIR}"/old.* \
     "${_VKA_STATE_DIR}"/grp.* "${_VKA_STATE_DIR}/provision.old"
   rm -rf --one-file-system -- "${_VKA_ACCT}" "${_VKA_FPM}"
@@ -1252,15 +1549,6 @@ _vka_used_pct() {
   [ "${_l1}" = "maxmemory" ] && [[ "${_l2}" =~ ^[0-9]{1,15}$ ]] && [ "${_l2}" -gt 0 ] || return 0
   _u="$(_VKA_CLI_TO="${_VKA_SHARE_TO}" _vka_cli INFO memory 2> /dev/null | tr -d '\r' | sed -n 's/^used_memory:\([0-9]\{1,15\}\)$/\1/p')"
   [ -n "${_u}" ] && echo $(( _u * 100 / _l2 ))
-}
-
-# Whether a barracuda or octopus pass runs.
-_vka_pass_runs() {
-  local _r
-  for _r in ${_VKA_RUNS}; do
-    [ -e "${_r}" ] && return 0
-  done
-  return 1
 }
 
 # The report put in place whole, root's only: it names every account.
@@ -1530,6 +1818,13 @@ _vka_main() {
   esac
   exec 9> "${_VKA_LOCK}"
   flock -w 120 9 || _die "another valkeyacct runs"
+  # under the lock no other run writes a .vka. copy: one left beside a file
+  # valkeyacct writes is a killed run's (a password may be in it), as is
+  # valkey.conf.vka, the copy an earlier valkeyacct wrote when it unarmed
+  rm -f -- "${_VKA_VCONF}.vka" "${_VKA_VCONF%/*}"/.vka.* "${_VKA_USERS%/*}"/.vka.* "${_VKA_PASSF%/*}"/.vka.* \
+    "${_VKA_DIR}"/.vka.* "${_VKA_ACCT}"/.vka.* "${_VKA_FPM}"/.vka.* \
+    "${_VKA_GLOBAL}"/.vka.* "${_VKA_GLOBAL%/*}"/.vka.* \
+    "${_VKA_POOLS}"/php[0-9]*/etc/pool.d/.vka.*
   # the share run's time counts from here
   _VKA_T0="${SECONDS}"
   # a pass rewrites pools, restarts PHP and writes the shared password: the
