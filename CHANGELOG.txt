@@ -30,12 +30,13 @@
       installer and its settings file from the boa tree they fetch for the
       pass, no longer from copies fetched from the mirror on their own. The
       installer, its settings and the libs it loads now come from one
-      publish, checked together against the tree's signed list before
-      anything runs; with _BOA_SIGN_CHECK=YES a tree that fails it stops
-      the pass. The mirror keeps serving the separate copies for the
-      launchers of older releases. With _DL_MODE=GIT such a pass also uses
-      the tree its launcher fetched; the git clone serves an installer run
-      with no tree in place.
+      publish, checked against the tree's signed list when the tree is
+      fetched; with _BOA_SIGN_CHECK=YES a fetched tree that fails it stops
+      the pass before anything runs. The mirror keeps serving the separate
+      copies for the launchers of older releases. With _DL_MODE=GIT such a
+      pass also uses the tree its launcher fetched; the git clone serves an
+      installer run with no tree in place. The security floor check reads
+      its pins on the server's own mirror, where the pass takes its tree.
 
 @=> Important Fixes
 

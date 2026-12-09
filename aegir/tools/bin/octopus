@@ -1995,6 +1995,14 @@ _boa_tree_stamp_check() {
 _boa_tree_fetch() {
   local _btTree="" _btOld="" _btQry="" _btTry=1
   local _btNew="/opt/tmp/.boa-unpack.$$"
+  local _btSt="/opt/tmp/.boa-stamp-check.$$"
+  # A run that names no tree has no tree to take its files from.
+  if [ -z "${_tRee}" ]; then
+    echo
+    echo "  No BOA tree named (lts, dev or pro), exit"
+    echo
+    _clean_pid_exit _boa_tree_unnamed
+  fi
   mkdir -p /opt/tmp
   # A staged tree of another tree is never reused: each tree's libs carry
   # its name (a switch from lts to pro, or dev to pro, at one release).
@@ -2060,7 +2068,20 @@ _boa_tree_fetch() {
     chown -R root:root /opt/tmp/boa &> /dev/null
   fi
   [ -e "/opt/tmp/boa.tar.gz" ] && rm -f /opt/tmp/boa.tar.gz
-  _boa_tree_stamp_check
+  # The check's ALRT (a tree it could not bring to the published stamp) goes
+  # to the installer too (_BOA_TREE_ALRT), which prints it in the pass log
+  # the report judges: this runs before that log is opened. The check runs
+  # in this shell, its lines kept in a file and printed after it.
+  _BOA_TREE_ALRT=""
+  if : 2> /dev/null > "${_btSt}"; then
+    _boa_tree_stamp_check >> "${_btSt}"
+    cat "${_btSt}" 2> /dev/null
+    _BOA_TREE_ALRT=$(grep -m1 '^ALRT: ' "${_btSt}" 2> /dev/null)
+    rm -f "${_btSt}"
+  else
+    _boa_tree_stamp_check
+  fi
+  export _BOA_TREE_ALRT
   _BOA_TREE_TAKEN=$(head -c 256 /opt/tmp/boa/.update.txt 2> /dev/null \
     | tr -d '\r' | sed 's/[[:space:]]*$//')
   export _BOA_TREE_TAKEN

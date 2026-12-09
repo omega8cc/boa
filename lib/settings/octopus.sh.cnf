@@ -1469,9 +1469,13 @@ _download_boa_code() {
   # place and held that tree to the published stamp before anything ran
   # (_BOA_TREE_TAKEN, its .update.txt): fetched again here for a publish
   # made since, the tree would give that installer another tree's libs.
+  # The ALRT of the launcher's check (a tree it could not bring to the
+  # published stamp) is printed here, in the pass log the report reads: the
+  # launcher printed it before that log was opened.
   if [ -n "${_BOA_TREE_TAKEN}" ] \
     && [ "${_BOA_TREE_TAKEN}" = "$(head -c 256 /opt/tmp/boa/.update.txt 2> /dev/null \
       | tr -d '\r' | sed 's/[[:space:]]*$//')" ]; then
+    [[ "${_BOA_TREE_ALRT}" == "ALRT: "* ]] && echo "${_BOA_TREE_ALRT}"
     return 0
   fi
   _boa_tree_stamp_check
