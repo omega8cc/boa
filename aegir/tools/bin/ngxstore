@@ -35,6 +35,15 @@
 ### for a line that makes root's nginx open, write or run a file and a line
 ### that reaches another account.
 ###
+### A certificate and key root's own config names together (an account's
+### panel proxy names the panel's own Let's Encrypt pair, which the account
+### can write) must also load in nginx: nginx -t runs on root's copies of the
+### two, never on the account's files, and a pair it cannot load is refused
+### whole. It keeps its previous two copies when nginx loads those; otherwise
+### the box's default pair (/etc/ssl/private/nginx-wild-ssl.crt and .key)
+### stands in, so root's lines always name a pair nginx loads. The report and
+### the mail name each stand-in.
+###
 ### A server name is left out of the store's copy where the server's own
 ### config names it, where another account's copies held it first or a
 ### wildcard of theirs reaches it, where it is a regular expression or ends
@@ -921,18 +930,55 @@ sub acct_walk {
 # hold, in @ROOT_NAMES: [name, account], the account a file belongs to when it
 # reaches one account alone (an account's panel proxy, by its paths or its
 # marker line), else ''. %ROOT_MD5: each file's text as read, so a rewrite
-# can tell it changed since.
-our (@ROOT_SKIP, @ROOT_NAMES, %ROOT_MD5, @ROOT_MOVED);
+# can tell it changed since. @ROOT_PAIRS: each server block of root's that
+# names one account's certificate and key (root_pairs_of).
+our (@ROOT_SKIP, @ROOT_NAMES, %ROOT_MD5, @ROOT_MOVED, @ROOT_PAIRS);
 # $CARRIED: a run taken back after a root file moved under it (sync_once)
 # changed root's config, and the next run tests that even when it changes
 # nothing more.
 our $CARRIED = 0;
+
+# Each server block of a root file that names one certificate and one key, both
+# of one account's places BOA keeps them (the panel's HTTPS proxy names the
+# account's own Let's Encrypt pair): [file, account, certificate rel, key rel,
+# certificate line, key line]. The two are judged as one (judge_pairs).
+sub root_pairs_of {
+  my ($f, $tree, $base) = @_;
+  my @p;
+  my @stack = @$tree;
+  while (my $n = shift @stack) {
+    next unless $n->{block};
+    unshift @stack, @{ $n->{block} };
+    next unless $n->{name} eq 'server';
+    my %d = (ssl_certificate => [], ssl_certificate_key => []);
+    for my $c (@{ $n->{block} }) {
+      next if $c->{block} || !$d{ $c->{name} };
+      my $p = $c->{args}[0] // next;
+      $p = "$base/$p" unless $p =~ m{^/};
+      for my $pre ($O{disk}, $O{store}) {
+        next unless index($p, "$pre/") == 0;
+        my ($who, $rel) = substr($p, length($pre) + 1) =~ m{^([^/]+)/(.+)\z} or next;
+        push @{ $d{ $c->{name} } }, [$who, $rel, $c->{line}];
+      }
+    }
+    my ($c, $k) = ($d{ssl_certificate}, $d{ssl_certificate_key});
+    next unless @$c == 1 && @$k == 1;
+    my ($a, $cr, $cl) = @{ $c->[0] };
+    my ($ka, $kr, $kl) = @{ $k->[0] };
+    next unless $a eq $ka && $a =~ $ACCT_RE && $cr ne $kr;
+    next unless (rel_kind($cr) // '') eq 'cert' && (rel_kind($kr) // '') eq 'cert';
+    push @p, [$f, $a, $cr, $kr, $cl, $kl];
+  }
+  return @p;
+}
+
 sub root_walk {
   my (%seen, @refs);
   my @queue = ($O{conf});
   my $base = $O{conf} =~ m{^(.*)/[^/]+$} ? $1 : '/etc/nginx';
   @ROOT_SKIP = ();
   @ROOT_NAMES = ();
+  @ROOT_PAIRS = ();
   %ROOT_MD5 = ();
   while (defined(my $f = shift @queue)) {
     next if $seen{$f}++;
@@ -943,6 +989,7 @@ sub root_walk {
     $ROOT_MD5{$f} = md5_hex($text);
     my $tree = ngx_parse_soft($text);
     if (!$tree) { (my $e = $@) =~ s/\n$//; push @ROOT_SKIP, "$f: $e"; next; }
+    push @ROOT_PAIRS, root_pairs_of($f, $tree, $base);
     my (%whose, @names);
     if ($text =~ /^###\s+Secure HTTPS proxy \(START\)\s+(\S+)/m) {
       my $m = $1;
@@ -1028,6 +1075,111 @@ sub root_seeds_for {
     }
   }
   return \@s;
+}
+
+# Whether nginx loads a certificate and a key as a server block naming the two
+# loads them: undef when it does, else nginx's reason. A check of their form
+# cannot tell: a certificate in PEM form may hold no certificate, a key may
+# not match it, and the TLS library refuses a key too small. nginx runs as
+# root, so it reads root's copies of the text read, in a folder of root's
+# (the store's while a sync holds its lock, else a new one under TMPDIR),
+# never the account's files. Only nginx's error line naming one of the two
+# refuses a pair: a test that cannot run, or an nginx that fails for another
+# reason or naming nothing, judges no pair (undef, not kept), and the whole
+# config's test decides as before. Results
+# are kept for the process by content.
+our %PAIR_SEEN;
+our $PAIR_BASE = '';
+my $NGX_V;
+sub pair_test {
+  my ($ct, $kt) = @_;
+  my $id = md5_hex($ct) . ' ' . md5_hex($kt);
+  return $PAIR_SEEN{$id} if exists $PAIR_SEEN{$id};
+  my $dir;
+  if ($PAIR_BASE) {
+    $dir = "$PAIR_BASE/.pairtest.ngxstore.$$";
+    system('rm', '-rf', '--', $dir) if -e $dir || -l $dir;
+    mkdir($dir, 0700) or undef $dir;
+  } else {
+    $dir = eval { require File::Temp; File::Temp::tempdir('ngxstore.XXXXXX', TMPDIR => 1) };
+  }
+  return undef unless $dir;
+  my $put = sub {
+    sysopen(my $h, $_[0], O_WRONLY | O_CREAT | O_EXCL, 0600) or return 0;
+    my $w = print {$h} $_[1];
+    return close($h) && $w;
+  };
+  my ($ok, $out) = eval {
+    my ($pid, $tmp) = ('', '');
+    if ($O{prefix}) {
+      # a test run's nginx, which has no compiled-in pid or temp path it may write
+      $NGX_V //= (run_out($O{nginx}, '-V'))[1];
+      $pid = "pid \"$dir/nginx.pid\";\n";
+      $tmp = join('', map { "  ${_}_temp_path \"$dir/t\";\n" } 'client_body', 'proxy', 'fastcgi',
+        grep { $NGX_V !~ /--without-http_${_}_module/ } 'uwsgi', 'scgi');
+    }
+    my $conf = "${pid}events { worker_connections 8; }\nhttp {\n  access_log off;\n$tmp"
+      . "  server {\n    listen 127.0.0.1:28440 ssl;\n    ssl_certificate \"$dir/c.pem\";\n"
+      . "    ssl_certificate_key \"$dir/k.pem\";\n  }\n}\n";
+    $put->("$dir/c.pem", $ct) && $put->("$dir/k.pem", $kt) && $put->("$dir/nginx.conf", $conf)
+      or die "no test files\n";
+    my @cmd = ($O{nginx}, '-t', '-q', '-e', '/dev/null', '-c', "$dir/nginx.conf");
+    push @cmd, '-p', "$dir/" if $O{prefix};
+    run_out(@cmd);
+  };
+  system('rm', '-rf', '--', $dir);
+  return undef unless defined $ok;
+  return $PAIR_SEEN{$id} = undef if $ok;
+  my ($e) = grep { /\[(?:emerg|alert|crit|error)\] / && /\Q$dir\E\/[ck]\.pem/ } split /\n/, $out;
+  return undef unless defined $e;
+  $e =~ s/^nginx: //;
+  $e =~ s{^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d }{};
+  $e =~ s/^(\[[a-z]+\]) \d+#\d+: /$1 /;
+  $e =~ s{\Q$dir\E/c\.pem}{<certificate>}g;
+  $e =~ s{\Q$dir\E/k\.pem}{<key>}g;
+  $e =~ s{\Q$dir\E/?}{}g;
+  return $PAIR_SEEN{$id} = "nginx cannot load them: $e";
+}
+
+# The pairs root's own server blocks name in $acct's set (@ROOT_PAIRS): a pair
+# nginx cannot load, or one with a file refused, is refused whole, so a
+# refused file's previous copy never meets the other's new one. Root's lines
+# name the store's copies, so they must always find a pair nginx loads: a
+# refused pair keeps the previous set's two copies ($old) when nginx loads
+# those and they are not the default pair a run stood in before, else the
+# box's default pair stands in ({standin}: its text and the root line it
+# serves).
+sub judge_pairs {
+  my ($acct, $set, $old) = @_;
+  my (%seen, @wild);
+  for my $p (@ROOT_PAIRS) {
+    my ($f, $a, $cr, $kr, $cl, $kl) = @$p;
+    next if $a ne $acct || $seen{"$cr\0$kr"}++;
+    my ($c, $k) = ($set->{$cr}, $set->{$kr});
+    next unless $c && $k;
+    if (!@{ $c->{why} } && !@{ $k->{why} }) {
+      my $e = pair_test($c->{text}, $k->{text});
+      if (defined $e) {
+        push @{ $c->{why} }, "root's $f line $cl names it with the key $kr: $e";
+        push @{ $k->{why} }, "root's $f line $kl names it with the certificate $cr: $e";
+      }
+    } elsif (!@{ $k->{why} }) {
+      push @{ $k->{why} }, "root's $f line $kl names it with the certificate $cr, which is refused";
+    } elsif (!@{ $c->{why} }) {
+      push @{ $c->{why} }, "root's $f line $cl names it with the key $kr, which is refused";
+    }
+    next unless @{ $c->{why} };
+    @wild = map { slurp("$O{sslpriv}/nginx-wild-ssl.$_") } 'crt', 'key' unless @wild;
+    my $is_wild = sub { defined $wild[0] && defined $wild[1] && $_[0] eq $wild[0] && $_[1] eq $wild[1] };
+    if ($old) {
+      my @t = map { -l "$old/$_" ? undef : slurp("$old/$_") } $cr, $kr;
+      # the default pair a previous run stood in is still a stand-in
+      next if defined $t[0] && defined $t[1] && !$is_wild->(@t) && !defined pair_test(@t);
+    }
+    next unless defined $wild[0] && defined $wild[1];
+    $c->{standin} = [$wild[0], "$f line $cl"];
+    $k->{standin} = [$wild[1], "$f line $kl"];
+  }
 }
 
 ### -------- server names: who holds which --------
@@ -1423,12 +1575,16 @@ sub cmd_report {
   print "ROOT-REF $_->[2] $_->[3] ($_->[0]:$_->[1])\n" for @$refs;
   for my $acct (@acc) {
     my $set = acct_walk($acct, root_seeds_for($acct, $refs));
+    my $cur = "$O{store}/$acct";
+    judge_pairs($acct, $set, -d $cur && !-l $cur ? $cur : undef);
     for my $rel (sort keys %$set) {
       $nf++;
       my $f = $set->{$rel};
       next unless @{ $f->{why} };
       $nr++;
       print "REFUSED $acct $rel ($f->{kind}): $_\n" for @{ $f->{why} };
+      print "STANDIN $acct $rel ($f->{kind}): the box's default pair stands in for root's $f->{standin}[1]\n"
+        if $f->{standin};
     }
     my $old = $held->{$acct} ? "$O{store}/$acct" : undef;
     my $plan = name_plan($acct, $set, $old, $rix, $oix, $held->{$acct} // {});
@@ -1728,6 +1884,10 @@ sub build_acct {
       next;
     }
     push @refused, $rel;
+    if ($f->{standin}) {
+      write_new($dst, $f->{standin}[0]) or die "cannot write $dst: $!\n";
+      next;
+    }
     if ($old) {
       my $p = slurp("$old/$rel");
       if (defined $p && !-l "$old/$rel") {
@@ -1843,6 +2003,12 @@ sub platd_dirs {
 sub ngx_test {
   my @cmd = ($O{nginx}, '-t', '-c', $O{conf});
   push @cmd, '-p', $O{prefix} if $O{prefix};
+  return run_out(@cmd);
+}
+
+# A command's success and its output, stdout and stderr together.
+sub run_out {
+  my @cmd = @_;
   my $out = '';
   # A fork that fails (no memory, no process left) stops the run: perl's
   # piped open retried it every 5 s with no end, the signals held. The
@@ -1907,6 +2073,8 @@ sub sync_once {
   die "the store $O{store} is not root's alone\n"
     if -e $O{store} && !root_chain_ok($O{store});
   mkdirs_0700($O{store}) or die "cannot make $O{store}\n";
+  # a sync holds the store's lock: its pair tests run in the store (pair_test)
+  $PAIR_BASE = $O{store};
   # A run that ended before its verdict (killed outright, power lost, or an
   # undo a full disk stopped halfway) left each account it was changing on
   # trial: the set in that account's place was never judged. Its previous
@@ -2095,8 +2263,9 @@ sub sync_once {
       push @keep, $key;
       next if $seen{$key};
       $new{$key} = 1;
-      push @tell, one_line("$acct $rel ($f->{kind}) " . ($pv{$rel} ? 'previous copy kept' : 'left out')
-        . ': ' . join('; ', @{ $f->{why} }));
+      my $done = $f->{standin} ? "the box's default pair stands in"
+        : $pv{$rel} ? 'previous copy kept' : 'left out';
+      push @tell, one_line("$acct $rel ($f->{kind}) $done: " . join('; ', @{ $f->{why} }));
     }
     for my $rel (sort keys %$plan) {
       for my $x (sort keys %{ $plan->{$rel} }) {
@@ -2151,6 +2320,7 @@ sub sync_once {
       my $set = acct_walk($acct, root_seeds_for($acct, $refs));
       my $cur = "$O{store}/$acct";
       next if !%$set && !-d $cur;
+      judge_pairs($acct, $set, -d $cur && !-l $cur ? $cur : undef);
       my $old = $held->{$acct} ? $cur : undef;
       my $own = $jnames{$acct} // $held->{$acct} // {};
       my $plan = name_plan($acct, $set, $old, $rix, $oix, $own);
@@ -2579,6 +2749,8 @@ _ngxs_note() {
     sed 's/^/  /' "${_f}"
     echo
     echo " A refused file keeps its previous judged copy when there is one."
+    echo " A certificate pair root names that nginx cannot load is refused whole;"
+    echo " with no previous pair that loads, the box's default pair stands in."
     echo " A server name left out comes back once nothing else holds it."
     echo " The log: ${_NGXS_INC}"
     printf '\n ---\n This email has been sent by your BOA nginx store (ngxstore)\n'
