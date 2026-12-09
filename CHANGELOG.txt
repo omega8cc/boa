@@ -9,6 +9,16 @@
 
 @=> Important Fixes
 
+    * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
+      nginx no longer reloads every three minutes. The store told a changed
+      account file by its inode and times, and the limited shell worker
+      sets every account file's mode again on each run, which moves the
+      file's change time and nothing else: each run rebuilt every account's
+      set and reloaded nginx, and a set that failed its test was tried and
+      reported again every three minutes. The store now tells a change by
+      what each file holds and why one is refused. Its first run after this
+      update rebuilds each set once.
+
     * staticbuild, stackbuild and pkgbuild put a new or rebuilt package in
       the mirror master's staging folder, /var/www/static-staged, laid out
       as the webroot, and the signing run (boasign artifacts) puts it in

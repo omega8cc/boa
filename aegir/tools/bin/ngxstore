@@ -1465,13 +1465,16 @@ sub rmtree {
 # store is rebuilt only when this changes.
 sub manifest {
   my ($set, $plan) = @_;
-  # 'names 1': every set is built once by the ngxstore that keeps .names
-  my @l = ('names 1');
+  # 'names 1': every set is built once by the ngxstore that keeps .names.
+  # 'content 1': a set is told by what its files hold and why one is refused,
+  # never by inode or times: every file was just read in whole, and a mode
+  # or owner put back on an unchanged file (the ltd worker does it every few
+  # minutes) moves its ctime, which rebuilt each set and reloaded nginx.
+  my @l = ('names 1', 'content 1');
   for my $rel (sort keys %$set) {
     my $f = $set->{$rel};
-    my $st = $f->{st} || [];
-    push @l, join("\t", $rel, $f->{kind}, join(':', map { $_ // '' } @{$st}[0, 1, 7, 9, 10]),
-      scalar @{ $f->{why} });
+    push @l, join("\t", $rel, $f->{kind},
+      defined $f->{text} ? md5_hex($f->{text}) : '-', md5_hex(join("\n", @{ $f->{why} })));
   }
   for my $rel (sort keys %{ $plan // {} }) {
     push @l, join("\t", 'name', $rel, $_) for sort keys %{ $plan->{$rel} };
