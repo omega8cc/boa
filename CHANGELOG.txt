@@ -7,9 +7,9 @@
     * Nginx 1.31.11, upstream's security release of 9 December 2026, fixes
       a worker crash any client can cause with a TLS 1.3 key update on a
       connection kept open between requests, a heap overflow a crafted MP4
-      file in any site can cause through the MP4 streaming every vhost
-      serves, and four more memory-safety bugs; the security floor now
-      brings it to every server, also with _SKYNET_MODE=OFF.
+      file in a Drupal or Backdrop site can cause through the MP4 streaming
+      their vhosts serve, and four more memory-safety bugs; the security
+      floor now brings it to every server, also with _SKYNET_MODE=OFF.
 
 @=> Changes and Upgrades
 
