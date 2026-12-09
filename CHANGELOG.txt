@@ -43,6 +43,16 @@
       An address allowed with csf -a, which writes "Manually allowed", lost
       its allow without a word before.
 
+    * A cache flush on a Drupal 6 or 7 site no longer holds Valkey while it
+      looks for the keys to delete: BOA now sets the Redis module's flush
+      mode 4, so a flush records the bin's flush time, a read refuses any
+      older entry, and the old entries expire. Before, every flush ran KEYS
+      over the whole Valkey database in one script; a site that flushed a
+      bin every few seconds held Valkey 0.2 s and more each time, and on a
+      large cache long enough that other requests fell back to their
+      database and the recovery then emptied the cache. A prefix clear now
+      marks its whole bin as flushed.
+
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
