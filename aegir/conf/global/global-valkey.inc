@@ -63,11 +63,11 @@ if ($valkey_up && $use_valkey && !$custom_cache) {
       // nothing, and a read refuses and removes any entry older than that
       // record. Modes 0 to 2 also delete the bin's keys with KEYS, or a
       // SCAN of the whole database, inside one script, which holds Valkey
-      // for the size of the database: a site flushing a bin every few
-      // seconds held it 0.2 to 0.8 s each time, past the 0.7 s probe, so
-      // other requests ran on the database and the recovery cleared the
-      // cache. Every entry still expires (redis_perm_ttl below, else the
-      // module's one year), so volatile-lfu evicts the stale ones first.
+      // for the size of the database: on a large cache such deletes ran
+      // back to back for longer than the probe waits, so other requests
+      // ran on the database and the recovery emptied the cache. Every
+      // entry still expires (redis_perm_ttl below, else the module's one
+      // year), so volatile-lfu evicts the stale ones first.
       $conf['redis_flush_mode'] = 4;
     }
     if ($all_ini['redis_flush_forced_mode'] && $drupal_core < 8) {
