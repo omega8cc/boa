@@ -7982,7 +7982,7 @@ Log: ${_pthLog}/sec-floor.log"
 _php_security_floor() {
   local _fLr="" _e="" _iV="" _pIn="" _bElow="" _lIst="" _sTp="" _nOw=""
   local _dUe="" _tRies="" _lAst="" _sUm="" _hN="" _sPr="" _pIns="" _sZ=""
-  local _tR="" _wAit="" _eNt="" _fV="" _fId="" _hOst="" _nGx="" _wHat="" _tOld="" _pAss=""
+  local _tR="" _wAit="" _eNt="" _fV="" _fId="" _hOst="" _pHst="" _nGx="" _wHat="" _tOld="" _pAss=""
   local _qR="" _aSt="" _lSt="" _aEp="" _lEp=""
   _PHP_FLOOR_GO=NO
   [ -n "${_PHP_SEC_FLOOR}${_NGINX_SEC_FLOOR}" ] || return 0
@@ -8109,8 +8109,9 @@ Log: ${_pthLog}/sec-floor.log"
   ### mirror, from the loose tree published with the archive, and only once
   ### the archive is that publish. A mirror that pulls its webroot on its own
   ### cron can serve a publish's loose files before its archive; the two are
-  ### stamped seconds apart. files.boa.io is read when the mirror gives
-  ### nothing.
+  ### stamped seconds apart. files.boa.io is read when the mirror gives no
+  ### pins, and a patch is read where the pins were: a mirror that pins the
+  ### release without its patch serves a tree the pass cannot patch from.
   _qR="?r=$(date +%s)"
   _aSt=$(curl -sL --max-time 30 -A iCab "${_urlDev}/${_tR}/boa.stamp${_qR}" \
     2> /dev/null | head -n 1 | tr -d '\r')
@@ -8123,10 +8124,14 @@ Log: ${_pthLog}/sec-floor.log"
     _php_floor_log "waiting for ${_USE_MIR} to serve the ${_tR} tree archive of its newest publish"
     _wAit=YES
   fi
+  _pHst=""
   for _hOst in "${_USE_MIR}" files.boa.io; do
     _pIns=$(curl -sL --max-time 60 -A iCab "https://${_hOst}/versions/${_tR}/boa/BARRACUDA.sh.txt${_qR}" \
       2> /dev/null | grep -E '^_(PHP[0-9]{2}|NGINX)_VRN=')
-    [ -n "${_pIns}" ] && break
+    if [ -n "${_pIns}" ]; then
+      _pHst="${_hOst}"
+      break
+    fi
   done
   for _eNt in ${_bElow}; do
     [ "${_wAit}" = "YES" ] && break
@@ -8161,14 +8166,11 @@ Log: ${_pthLog}/sec-floor.log"
     ### hunks, the mirror's page for a missing file has none.
     if [ -n "${_fId}" ] && [ "${_pIn}" = "${_fV}" ]; then
       _sZ=""
-      for _hOst in "${_USE_MIR}" files.boa.io; do
-        if curl -sL --max-time 30 -A iCab \
-          "https://${_hOst}/versions/${_tR}/boa/aegir/patches/php-sec/php-${_pIn}-${_fId}.patch${_qR}" \
-          2> /dev/null | grep -q '^@@'; then
-          _sZ=YES
-          break
-        fi
-      done
+      if curl -sL --max-time 30 -A iCab \
+        "https://${_pHst}/versions/${_tR}/boa/aegir/patches/php-sec/php-${_pIn}-${_fId}.patch${_qR}" \
+        2> /dev/null | grep -q '^@@'; then
+        _sZ=YES
+      fi
       if [ "${_sZ}" != "YES" ]; then
         _php_floor_log "waiting for the ${_tR} tree to carry the PHP ${_pIn} patch ${_fId}"
         _wAit=YES
