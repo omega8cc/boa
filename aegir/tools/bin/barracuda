@@ -2783,7 +2783,14 @@ _boa_tree_fetch() {
   else
     _boa_tree_stamp_check
   fi
-  export _BOA_TREE_ALRT
+  # Exported only when it holds an alert: a debug pass prints its environment
+  # into the log the report reads for ALRT, so an empty one would raise the
+  # alert on every pass. Unset also clears one inherited from a caller.
+  if [ -n "${_BOA_TREE_ALRT}" ]; then
+    export _BOA_TREE_ALRT
+  else
+    unset _BOA_TREE_ALRT
+  fi
   _BOA_TREE_TAKEN=$(head -c 256 /opt/tmp/boa/.update.txt 2> /dev/null \
     | tr -d '\r' | sed 's/[[:space:]]*$//')
   export _BOA_TREE_TAKEN
