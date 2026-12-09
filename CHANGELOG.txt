@@ -110,9 +110,10 @@
       output, and a later run that can write the note names it once more
       without building the account again, since nobody may have read that
       output; so does a run that keeps the account's failed copies off. The
-      note stays when its lines could be neither logged nor mailed. A refusal names the account's own text with its line breaks
-      and other control bytes escaped, one line each, so a quoted word in
-      an account's file cannot print a line of its own in the run's output.
+      note stays when its lines could be neither logged nor mailed. A
+      refusal names the account's own text with its line breaks and other
+      control bytes escaped, one line each, so a quoted word in an
+      account's file cannot print a line of its own in the run's output.
       The previous copies put back keep the files nginx was already
       pointed at in the new ones, and a step of the undo that cannot be
       done leaves copies where nginx is pointed, never none, which the next
