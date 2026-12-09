@@ -40,14 +40,37 @@
       stays beside the previous ones. When it cannot be written (a full
       disk), the previous copies stay without it and the next run builds
       and tests the account again, instead of putting the failing copies
-      back on.
+      back on. The same goes for the record of the previous copies: one
+      that cannot be written back is removed, so no later run mistakes the
+      previous copies for the new ones and skips the account.
 
     * With the account nginx store switched on, when one account's new
       copies fail the nginx test, another account rebuilt in the same run
-      whose copies nginx only warns about (a file type listed twice, say)
-      now keeps its new copies. It was put back to its previous ones, and
-      its new ones were kept out until its files changed. Only the
-      accounts nginx names in an error come off first.
+      now keeps its new copies when nginx only warns about them (a file
+      type listed twice, say), or when the failing account's own text,
+      which nginx repeats in its error, names them. It was put back to its
+      previous ones, and its new ones were kept out until its files
+      changed. The accounts nginx names in an error come off first, and
+      each goes back on alone once the test passes: only an account whose
+      copies fail on their own stays off.
+
+    * With the account nginx store switched on, when an account's previous
+      copies come back short of one they could not take (a full disk), the
+      other accounts rebuilt in the same run are no longer put back on
+      their new copies untested. The test failed with every new set off, on
+      the short account, so it judged none of them: one whose new copies
+      were bad went back on, its previous ones were removed, and nginx
+      could not reload or start. They now stay on their previous copies and
+      the next run tests them again.
+
+    * With the account nginx store switched on, a run that stops after it
+      put an account's new copies in place (a full disk while it builds the
+      next account's copies, points nginx at them or tests them) now takes
+      off every new set it placed and points nginx back at each first
+      build's own files. They stayed in place untested, with a record
+      saying they were current, so no later run tested them and a reload by
+      any other step served them. Such a stop is now named in the store's
+      incident log and mail, once until a run ends again; it said nothing.
 
     * With the account nginx store switched on, an account's first copies
       that fail the nginx test no longer have nginx read every account's

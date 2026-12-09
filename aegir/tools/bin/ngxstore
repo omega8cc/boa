@@ -1682,200 +1682,264 @@ sub sync_once {
   my ($held, $oix) = held_index(@named);
   my (%built, %st, @news);
   my $changed = 0;
-  for my $acct (@named) {
-    my @l = lstat "$O{disk}/$acct";
-    next unless @l && S_ISDIR($l[2]);
-    my $set = acct_walk($acct, root_seeds_for($acct, $refs));
-    my $cur = "$O{store}/$acct";
-    next if !%$set && !-d $cur;
-    my $old = $held->{$acct} ? $cur : undef;
-    my $own = $held->{$acct} // {};
-    my $plan = name_plan($acct, $set, $old, $rix, $oix, $own);
-    my $man = manifest($set, $plan);
-    my $mf = "$O{store}/.$acct.manifest";
-    if (-d $cur && (slurp($mf) // '') eq $man) { $built{$acct} = 1; next; }
-    # a set that failed the test stays out until the account's files change
-    if ((slurp("$O{store}/.$acct.failed") // '') eq $man) { $built{$acct} = 1 if -d $cur; next; }
-    my ($new, $refused, $prev, $names) = build_acct($acct, $set, -d $cur ? $cur : undef, $plan);
-    # the next accounts see this one's new names
-    idx_del($oix, $acct, $_) for keys %$own;
-    idx_add($oix, $acct, $_) for keys %$names;
-    my $was = "$O{store}/.$acct.old.$$";
-    if (-d $cur) { rename($cur, $was) or die "cannot set aside $cur: $!\n"; } else { $was = ''; }
-    rename($new, $cur) or do { rename($was, $cur) if $was; die "cannot put $cur in place: $!\n" };
-    $st{$acct} = { old => $was, man => $man, oldman => slurp($mf), aside => '', on => 1 };
-    put_file($mf, $man, 0, 0, 0600);
-    $built{$acct} = 1;
-    $changed++;
-    # each refusal named once: what was refused and why, by its content
-    my $seenf = "$O{store}/.$acct.refused";
-    my %seen = map { $_ => 1 } split /\n/, (slurp($seenf) // '');
-    my @keep;
-    for my $rel (@$refused) {
-      my $f = $set->{$rel};
-      my $key = $rel . "\t" . md5_hex(($f->{text} // '') . join("\n", @{ $f->{why} }));
-      push @keep, $key;
-      next if $seen{$key};
-      my $was_prev = grep { $_ eq $rel } @$prev;
-      push @news, "$acct $rel ($f->{kind}) " . ($was_prev ? 'previous copy kept' : 'left out')
-        . ': ' . join('; ', @{ $f->{why} });
-    }
-    for my $rel (sort keys %$plan) {
-      for my $x (sort keys %{ $plan->{$rel} }) {
-        my $why = $plan->{$rel}{$x};
-        my $key = join("\t", $rel, 'name', $x, md5_hex($why));
+  # Everything from the first set put in place to the verdict runs in one
+  # eval: a run that stops on the way (a full store: a copy, a rename or a
+  # root file it cannot write) takes off every new set it put in place, none
+  # tested, before it stops with the same error (below).
+  my $res = eval {
+    for my $acct (@named) {
+      my @l = lstat "$O{disk}/$acct";
+      next unless @l && S_ISDIR($l[2]);
+      my $set = acct_walk($acct, root_seeds_for($acct, $refs));
+      my $cur = "$O{store}/$acct";
+      next if !%$set && !-d $cur;
+      my $old = $held->{$acct} ? $cur : undef;
+      my $own = $held->{$acct} // {};
+      my $plan = name_plan($acct, $set, $old, $rix, $oix, $own);
+      my $man = manifest($set, $plan);
+      my $mf = "$O{store}/.$acct.manifest";
+      if (-d $cur && (slurp($mf) // '') eq $man) { $built{$acct} = 1; next; }
+      # a set that failed the test stays out until the account's files change
+      if ((slurp("$O{store}/.$acct.failed") // '') eq $man) { $built{$acct} = 1 if -d $cur; next; }
+      my ($new, $refused, $prev, $names) = build_acct($acct, $set, -d $cur ? $cur : undef, $plan);
+      # the next accounts see this one's new names
+      idx_del($oix, $acct, $_) for keys %$own;
+      idx_add($oix, $acct, $_) for keys %$names;
+      my $was = "$O{store}/.$acct.old.$$";
+      if (-d $cur) { rename($cur, $was) or die "cannot set aside $cur: $!\n"; } else { $was = ''; }
+      rename($new, $cur) or do { rename($was, $cur) if $was; die "cannot put $cur in place: $!\n" };
+      $st{$acct} = { old => $was, man => $man, oldman => slurp($mf), aside => '', on => 1 };
+      put_file($mf, $man, 0, 0, 0600);
+      $built{$acct} = 1;
+      $changed++;
+      # each refusal named once: what was refused and why, by its content
+      my $seenf = "$O{store}/.$acct.refused";
+      my %seen = map { $_ => 1 } split /\n/, (slurp($seenf) // '');
+      my @keep;
+      for my $rel (@$refused) {
+        my $f = $set->{$rel};
+        my $key = $rel . "\t" . md5_hex(($f->{text} // '') . join("\n", @{ $f->{why} }));
         push @keep, $key;
         next if $seen{$key};
-        push @news, "$acct $rel ($set->{$rel}{kind}) server name \"$x\" left out: $why";
+        my $was_prev = grep { $_ eq $rel } @$prev;
+        push @news, "$acct $rel ($f->{kind}) " . ($was_prev ? 'previous copy kept' : 'left out')
+          . ': ' . join('; ', @{ $f->{why} });
       }
-    }
-    put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
-  }
-  test_pause();
-  my $rootchg = rewrite_root($refs, 'in', \%built, $check);
-  $rootchg += switch_platd($refs, \%built);
-  $changed += $rootchg;
-  print "NEW-REFUSAL $_\n" for @news;
-  if (!$changed && !$CARRIED) { print "UNCHANGED\n"; return 0; }
-
-  # A previous set put back keeps the new set's copy of each file a root
-  # line names by its exact path and the previous set never held (an
-  # account's first panel certificate): this run pointed the line in, and
-  # without the copy the previous set fails the test too. Each copy is a
-  # judged one; a bad one fails the test as the account's own file would.
-  # A set so completed is no longer the one its manifest names: the manifest
-  # goes, so the account's next change builds a whole set again. A copy that
-  # cannot be read or written (a full store) leaves the set short: it stays
-  # off with no failed mark, so the next sync builds and tests it again.
-  my $complete = sub {
-    my ($acct, $from) = @_;
-    my $cur = "$O{store}/$acct";
-    my ($n, $short) = (0, 0);
-    for my $r (@$refs) {
-      next if $r->[2] eq 'link';
-      for my $pre ($O{disk}, $O{store}) {
-        my $b = "$pre/$acct/";
-        next unless index($r->[3], $b) == 0;
-        my $rel = substr($r->[3], length $b);
-        next if $rel =~ /[*?\[]/ || $rel =~ m{(?:^|/)\.\.?(?:/|$)};
-        next if -e "$cur/$rel" || -l "$cur/$rel" || -l "$from/$rel" || !-f "$from/$rel";
-        my $t = slurp("$from/$rel");
-        if (defined $t && write_new("$cur/$rel", $t)) { $n++; }
-        else { $short = 1; }
+      for my $rel (sort keys %$plan) {
+        for my $x (sort keys %{ $plan->{$rel} }) {
+          my $why = $plan->{$rel}{$x};
+          my $key = join("\t", $rel, 'name', $x, md5_hex($why));
+          push @keep, $key;
+          next if $seen{$key};
+          push @news, "$acct $rel ($set->{$rel}{kind}) server name \"$x\" left out: $why";
+        }
       }
+      put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
     }
-    return ($n, $short);
-  };
+    test_pause();
+    my $rootchg = rewrite_root($refs, 'in', \%built, $check);
+    $rootchg += switch_platd($refs, \%built);
+    $changed += $rootchg;
+    print "NEW-REFUSAL $_\n" for @news;
+    if (!$changed && !$CARRIED) { print "UNCHANGED\n"; return 0; }
 
-  # An account's new set taken off (its previous set back, or on a first
-  # build nginx reading its own files again) and put on again. Taken off
-  # after a test, the previous set is completed; taken back untested, the
-  # store is left as the run found it.
-  my $off = sub {
-    my ($acct, $tested) = @_;
-    my $s = $st{$acct};
-    return unless $s->{on};
-    my $cur = "$O{store}/$acct";
-    $s->{aside} = "$O{store}/.$acct.aside.$$";
-    rename($cur, $s->{aside}) or die "cannot set aside $cur: $!\n";
-    if ($s->{old}) {
-      rename($s->{old}, $cur) or die "cannot put back $cur: $!\n";
-      if ($tested) {
-        my ($n, $short) = $complete->($acct, $s->{aside});
-        $s->{completed} = 1 if $n;
-        $s->{short} = 1 if $short;
+    # A previous set put back keeps the new set's copy of each file a root
+    # line names by its exact path and the previous set never held (an
+    # account's first panel certificate): this run pointed the line in, and
+    # without the copy the previous set fails the test too. Each copy is a
+    # judged one; a bad one fails the test as the account's own file would.
+    # A set so completed is no longer the one its manifest names: the manifest
+    # goes, so the account's next change builds a whole set again. A copy that
+    # cannot be read or written (a full store) leaves the set short: it stays
+    # off with no failed mark, so the next sync builds and tests it again.
+    my $complete = sub {
+      my ($acct, $from) = @_;
+      my $cur = "$O{store}/$acct";
+      my ($n, $short) = (0, 0);
+      for my $r (@$refs) {
+        next if $r->[2] eq 'link';
+        for my $pre ($O{disk}, $O{store}) {
+          my $b = "$pre/$acct/";
+          next unless index($r->[3], $b) == 0;
+          my $rel = substr($r->[3], length $b);
+          next if $rel =~ /[*?\[]/ || $rel =~ m{(?:^|/)\.\.?(?:/|$)};
+          next if -e "$cur/$rel" || -l "$cur/$rel" || -l "$from/$rel" || !-f "$from/$rel";
+          my $t = slurp("$from/$rel");
+          if (defined $t && write_new("$cur/$rel", $t)) { $n++; }
+          else { $short = 1; }
+        }
       }
-    }
-    else {
-      my $r = root_walk();
-      rewrite_root($r, 'out', { $acct => 1 });
-      unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
-    }
-    $s->{on} = 0;
-  };
-  my $on = sub {
-    my ($acct) = @_;
-    my $s = $st{$acct};
-    return if $s->{on};
-    my $cur = "$O{store}/$acct";
-    if ($s->{old}) { rename($cur, $s->{old}) or die "cannot set aside $cur: $!\n"; }
-    rename($s->{aside}, $cur) or die "cannot put $cur in place: $!\n";
-    $s->{aside} = '';
-    if (!$s->{old}) {
-      my $r = root_walk();
-      rewrite_root($r, 'in', { $acct => 1 });
-      switch_platd($r, { $acct => 1 });
-    }
-    $s->{on} = 1;
-  };
+      return ($n, $short);
+    };
 
-  # A root file moved under this run kept lines the run did not point in, so
-  # a test now would judge the new sets without them and could keep one that
-  # fails once they are: the new sets come off untested, their previous sets
-  # and manifests back, and the next run builds them again.
-  if (@ROOT_MOVED) {
-    for my $acct (sort keys %st) {
+    # An account's new set taken off (its previous set back, or on a first
+    # build nginx reading its own files again) and put on again. Taken off
+    # after a test, the previous set is completed; taken back untested, the
+    # store is left as the run found it.
+    my $off = sub {
+      my ($acct, $tested) = @_;
       my $s = $st{$acct};
-      $off->($acct);
-      if (defined $s->{oldman}) { put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600); }
-      else { unlink "$O{store}/.$acct.manifest"; }
-      rmtree($s->{aside}) if $s->{aside};
-    }
-    $CARRIED = 1 if $rootchg;
-    return 0;
-  }
+      return unless $s->{on};
+      my $cur = "$O{store}/$acct";
+      $s->{aside} = "$O{store}/.$acct.aside.$$";
+      rename($cur, $s->{aside}) or die "cannot set aside $cur: $!\n";
+      if ($s->{old}) {
+        rename($s->{old}, $cur) or die "cannot put back $cur: $!\n";
+        if ($tested) {
+          my ($n, $short) = $complete->($acct, $s->{aside});
+          $s->{completed} = 1 if $n;
+          $s->{short} = 1 if $short;
+        }
+      }
+      else {
+        my $r = root_walk();
+        rewrite_root($r, 'out', { $acct => 1 });
+        unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
+      }
+      $s->{on} = 0;
+    };
+    my $on = sub {
+      my ($acct) = @_;
+      my $s = $st{$acct};
+      return if $s->{on};
+      my $cur = "$O{store}/$acct";
+      if ($s->{old}) { rename($cur, $s->{old}) or die "cannot set aside $cur: $!\n"; }
+      rename($s->{aside}, $cur) or die "cannot put $cur in place: $!\n";
+      $s->{aside} = '';
+      if (!$s->{old}) {
+        my $r = root_walk();
+        rewrite_root($r, 'in', { $acct => 1 });
+        switch_platd($r, { $acct => 1 });
+      }
+      $s->{on} = 1;
+    };
 
-  my $rc = 0;
-  my ($ok, $out) = ngx_test();
-  if (!$ok) {
-    $rc = 3;
-    # the accounts the test names in an error come off first; a warning
-    # names a file too, but fails nothing
-    my @err = grep { /\[(?:error|crit|alert|emerg)\]/ } split /\n/, $out;
-    my %named = map { $_ => 1 } grep { $st{$_} } map { m{\Q$O{store}\E/([^/\s"']+)/}g } @err;
-    $off->($_, 1) for sort keys %named;
-    ($ok, $out) = ngx_test() if %named;
+    # A root file moved under this run kept lines the run did not point in, so
+    # a test now would judge the new sets without them and could keep one that
+    # fails once they are: the new sets come off untested, their previous sets
+    # and manifests back, and the next run builds them again.
+    if (@ROOT_MOVED) {
+      for my $acct (sort keys %st) {
+        my $s = $st{$acct};
+        $off->($acct);
+        # a manifest that cannot be put back (a full store) goes
+        if (!defined $s->{oldman} || !put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600)) {
+          unlink "$O{store}/.$acct.manifest";
+        }
+        rmtree($s->{aside}) if $s->{aside};
+      }
+      $CARRIED = 1 if $rootchg;
+      return 0;
+    }
+
+    my $rc = 0;
+    my ($ok, $out) = ngx_test();
     if (!$ok) {
-      # nginx named no file: every new set off, then back one at a time
-      my @rest = sort grep { $st{$_}{on} } keys %st;
-      $off->($_, 1) for @rest;
-      ($ok, $out) = ngx_test();
+      $rc = 3;
+      # The accounts whose store copies an error line of nginx's own names come
+      # off first (a warning fails nothing). A name is only where to look:
+      # nginx echoes what an account wrote, so one account's text can name
+      # another's copy. Every set taken off goes back on alone once the test
+      # passes, and stays off only when it fails the test on its own.
+      my @err = grep { /^(?:nginx: )?(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?\[(?:error|crit|alert|emerg)\] / }
+        split /\n/, $out;
+      my %named = map { $_ => 1 } grep { $st{$_} } map { m{\Q$O{store}\E/([^/\s"']+)/}g } @err;
+      my @back = sort keys %named;
+      $off->($_, 1) for @back;
+      ($ok, $out) = ngx_test() if @back;
+      my @rest;
+      if (!$ok) {
+        # nginx named no file, or not the only one: every new set off
+        @rest = sort grep { $st{$_}{on} } keys %st;
+        $off->($_, 1) for @rest;
+        ($ok, $out) = ngx_test();
+      }
       if ($ok) {
-        for my $acct (@rest) {
+        for my $acct (@back, @rest) {
           $on->($acct);
           my ($ok2) = ngx_test();
           $off->($acct, 1) unless $ok2;
         }
+      } elsif (grep { $st{$_}{short} } keys %st) {
+        # a previous set put back is short of a copy, so the test fails with
+        # every new set off and judged none: each stays off with its previous
+        # set and no failed mark, and the next sync tries them all again
+        $st{$_}{retry} = 1 for grep { !$st{$_}{short} } keys %st;
       } else {
-        # not ours: the server fails with every new set off too, unless a
-        # previous set put back is short, which stays off for the next sync
-        $on->($_) for grep { !$st{$_}{short} } @rest;
+        # not ours: the server fails with every new set off too
+        $on->($_) for @rest;
         (my $o = $out) =~ s/\n/ | /g;
-        print "TEST-FAILS-ELSEWHERE $o\n" unless grep { $st{$_}{short} } keys %st;
+        print "TEST-FAILS-ELSEWHERE $o\n";
+      }
+      for my $acct (sort keys %st) {
+        my $s = $st{$acct};
+        next if $s->{on};
+        my $again = $s->{short} || $s->{retry};
+        put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600) unless $again;
+        # the previous set's manifest back, unless that set was completed or the
+        # next sync is to try again; one that cannot be written (a full store)
+        # goes, which needs no space
+        if ($again || !defined $s->{oldman} || $s->{completed}
+          || !put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600)) {
+          unlink "$O{store}/.$acct.manifest";
+        }
+        my $bad = "$O{store}/.$acct.bad";
+        rmtree($bad);
+        rename($s->{aside}, $bad) if $s->{aside};
+        my $why = $s->{short} ? 'fails the test, the previous one is back, short of a copy it could not take;'
+          . ' the next sync tries again'
+          : $s->{retry} ? 'was not judged while another set is short, the previous one is back;'
+          . ' the next sync tries again'
+          : 'fails the test, the previous one is back';
+        print $s->{old}
+          ? "REVERTED $acct: its new set $why; see $bad\n"
+          : $s->{retry}
+          ? "UNSWITCHED $acct: its new set was not judged while another set is short, nginx reads its own files again, but not its access rules for the wildcard front; the next sync tries again; see $bad\n"
+          : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
       }
     }
+    for my $acct (keys %st) {
+      next unless $st{$acct}{on};
+      rmtree($st{$acct}{old}) if $st{$acct}{old};
+      unlink "$O{store}/.$acct.failed";
+    }
+    print "CHANGED\n";
+    return $rc;
+  };
+  # The run stopped: each new set it put in place comes off, untested, read
+  # from the store as it stands (a rename can fail halfway through a step).
+  # While the previous set is still set aside, or there is none, what stands
+  # in the account's place is the new set: it goes, and the previous set goes
+  # back. A first build's lines go back to the account's own files. The
+  # manifest goes too (no space needed), so the next sync builds and tests
+  # the account again.
+  if (my $err = $@) {
     for my $acct (sort keys %st) {
       my $s = $st{$acct};
-      next if $s->{on};
-      put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600) unless $s->{short};
-      if (defined $s->{oldman} && !$s->{completed}) { put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600); }
-      else { unlink "$O{store}/.$acct.manifest"; }
-      my $bad = "$O{store}/.$acct.bad";
-      rmtree($bad);
-      rename($s->{aside}, $bad) if $s->{aside};
-      my $why = $s->{short} ? ', short of a copy it could not take; the next sync tries again' : '';
-      print $s->{old}
-        ? "REVERTED $acct: its new set fails the test, the previous one is back$why; see $bad\n"
-        : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
+      my $cur = "$O{store}/$acct";
+      my $gone = "$O{store}/.$acct.aside.$$";
+      if (!$s->{old} || -d $s->{old}) {
+        rename($cur, $gone) if -d $cur && !-l $cur;
+        rename($s->{old}, $cur) if $s->{old};
+      }
+      rmtree($gone);
+      unlink "$O{store}/.$acct.manifest";
+      next if $s->{old};
+      eval {
+        my $r = root_walk();
+        rewrite_root($r, 'out', { $acct => 1 });
+        unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
+      };
     }
+    # and the set it was building
+    my $pid = $$;
+    if (opendir(my $dh, $O{store})) {
+      rmtree("$O{store}/$_") for grep { /^\.[^\/]+\.new\.$pid\z/ } readdir $dh;
+      closedir $dh;
+    }
+    die $err;
   }
-  for my $acct (keys %st) {
-    next unless $st{$acct}{on};
-    rmtree($st{$acct}{old}) if $st{$acct}{old};
-    unlink "$O{store}/.$acct.failed";
-  }
-  print "CHANGED\n";
-  return $rc;
+  return $res;
 }
 
 sub cmd_unarm {
@@ -1985,7 +2049,7 @@ _ngxs_hup() {
 }
 
 _ngxs_sync() {
-  local _reload=NO _quiet=NO _a _out _rc _new
+  local _reload=NO _quiet=NO _a _out _rc _new _mode _why
   for _a in "$@"; do
     case "${_a}" in
       --reload-if-changed) _reload=YES ;;
@@ -2002,14 +2066,32 @@ _ngxs_sync() {
     return 1
   fi
   if _ngxs_armed; then
+    _mode=sync
     _out=$(_ngxs_perl sync 2>&1)
   else
+    _mode=unarm
     _out=$(_ngxs_perl unarm 2>&1)
   fi
   _rc=$?
   _new=$(mktemp "${TMPDIR:-/tmp}/ngxstore.new.XXXXXX")
   echo "${_out}" | sed -n 's/^NEW-REFUSAL //p' > "${_new}"
   echo "${_out}" | grep -E '^(REVERTED|UNSWITCHED|TEST-FAILS)' >> "${_new}"
+  # A run that stops (a full disk) is named once, until a run ends: the same
+  # stop every minute is one notice. A sync that stops has taken the copies
+  # it put in place off again.
+  if [ "${_rc}" = "0" ] || [ "${_rc}" = "3" ]; then
+    rm -f "${_NGXS_LOCK}.stopped"
+  else
+    _why=$(echo "${_out}" | grep -vE '^(CHANGED|UNCHANGED|ROOT-MOVED|NEW-REFUSAL|REVERTED|UNSWITCHED|TEST-FAILS)( |$)' \
+      | sed -E 's/\.(new|old|aside|ngxstore)\.[0-9]+/.\1.N/g' | tail -n 1)
+    _why="STOPPED ${_mode}: ${_why:-exit ${_rc}}"
+    [ "${_mode}" = "sync" ] && _why="${_why}; the copies it put in place are off again"
+    _why="${_why}; the next run tries again"
+    if [ "$(cat "${_NGXS_LOCK}.stopped" 2> /dev/null)" != "${_why}" ]; then
+      echo "${_why}" >> "${_new}"
+      echo "${_why}" > "${_NGXS_LOCK}.stopped"
+    fi
+  fi
   _ngxs_note "${_new}"
   rm -f "${_new}"
   [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -v '^NEW-REFUSAL '
