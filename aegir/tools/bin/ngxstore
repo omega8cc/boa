@@ -78,6 +78,7 @@ my %O = (
   pause    => '',
   pause_runs => 1,
   pause_at => 'root',
+  sync_fail => '',
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
   for my $k (keys %O) {
@@ -1488,6 +1489,35 @@ sub put_file {
   return 1;
 }
 
+# Each file and folder of a set on disk (fsync), so a power loss cannot leave
+# a judged set empty once nothing is left to put back. 0 when one cannot be
+# read or synced. NGXS_TEST only: NGXS_SYNC_FAIL=<account> fails its set.
+sub sync_tree {
+  my ($top) = @_;
+  return 0 if $O{sync_fail} ne '' && $top eq "$O{store}/$O{sync_fail}";
+  return 0 unless -d $top && !-l $top;
+  my @dirs = ($top);
+  while (defined(my $d = shift @dirs)) {
+    opendir(my $dh, $d) or return 0;
+    my @e = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    for my $e (@e) {
+      my @ls = lstat "$d/$e" or return 0;
+      if (S_ISDIR($ls[2])) { push @dirs, "$d/$e"; next; }
+      next unless S_ISREG($ls[2]);
+      sysopen(my $fh, "$d/$e", O_RDONLY | O_NOFOLLOW) or return 0;
+      my $r = $fh->sync;
+      close $fh;
+      return 0 unless $r;
+    }
+    sysopen(my $fd, $d, O_RDONLY) or return 0;
+    my $r = $fd->sync;
+    close $fd;
+    return 0 unless $r;
+  }
+  return 1;
+}
+
 sub rmtree {
   my ($d) = @_;
   return unless $d && index($d, "$O{store}/") == 0 && -d $d && !-l $d;
@@ -1873,14 +1903,15 @@ sub sync_once {
       }
       # The wrapper names them from the store's .untold, which outlasts a
       # run whose output nobody read (a TERM to the whole group, a reboot),
-      # and removes it once named. Not kept there, they are not recorded as
-      # named either, so a later run names them.
-      # The next sync finds them again only if it builds the account again.
+      # and from the run's output, and removes .untold once named. One that
+      # cannot be kept there (a full disk) is named from the output alone and
+      # not recorded as named, so the account's next build names it again;
+      # building the account again for it would rebuild and reload it every
+      # minute while the write keeps failing.
       if (@tell) {
         my $u = "$O{store}/.untold";
         if (!put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600, 1)) {
           @keep = grep { !$new{$_} } @keep;
-          unlink $mf;
         }
         push @news, @tell;
       }
@@ -1967,10 +1998,13 @@ sub sync_once {
       # nginx echoes what an account wrote, so one account's text can name
       # another's copy. Every set taken off goes back on alone once the test
       # passes, and stays off only when it fails the test on its own.
-      my @err = grep { /^(?:nginx: )?(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?\[(?:error|crit|alert|emerg)\] / }
-        split /\n/, $out;
-      my %named = map { $_ => 1 } grep { $st{$_} } map { m{\Q$O{store}\E/([^/\s"']+)/}g } @err;
-      my @back = sort keys %named;
+      my $named = sub {
+        my @err = grep { /^(?:nginx: )?(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?\[(?:error|crit|alert|emerg)\] / }
+          split /\n/, $_[0];
+        my %n = map { $_ => 1 } grep { $st{$_} } map { m{\Q$O{store}\E/([^/\s"']+)/}g } @err;
+        return sort keys %n;
+      };
+      my @back = $named->($out);
       $off->($_, 1) for @back;
       ($ok, $out) = ngx_test() if @back;
       my @rest;
@@ -2011,13 +2045,24 @@ sub sync_once {
         $st{$_}{retry} = 1 for grep { !$st{$_}{short} } keys %st;
       } else {
         # A first build taken off has nginx read the account's own files,
-        # which can be what fails (a line its set leaves out): its new set
-        # goes back on, with every other first build, and the test runs
-        # again. When it passes, the rest are judged one by one on that.
+        # which can be what fails (a line its set leaves out): the first
+        # builds' new sets go back on together and the test runs again, those
+        # an error line names coming off again until it passes or names none
+        # of the rest. When it passes, the others are judged one by one on
+        # that; when not, the run names what fails with every new set off.
         my @first = sort grep { !$st{$_}{old} } @back, @rest;
         if (@first) {
+          my $offout = $out;
           $on->($_) for @first;
           ($ok, $out) = ngx_test();
+          while (!$ok) {
+            my %nm = map { $_ => 1 } $named->($out);
+            my @drop = grep { $nm{$_} } @first;
+            last if !@drop || @drop == @first;
+            $off->($_, 1) for @drop;
+            @first = grep { !$nm{$_} } @first;
+            ($ok, $out) = ngx_test();
+          }
           if ($ok) {
             my %f = map { $_ => 1 } @first;
             for my $acct (grep { !$f{$_} } @back, @rest) {
@@ -2028,6 +2073,7 @@ sub sync_once {
           }
           else {
             $off->($_, 1) for @first;
+            $out = $offout;
           }
         }
         if (!$ok) {
@@ -2077,7 +2123,12 @@ sub sync_once {
         ? "UNSWITCHED $acct: its new set was not judged while $unj, nginx reads its own files again, but not its access rules for the wildcard front; the next sync tries again; see $bad\n"
         : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
     }
+    # A set left on is on disk before its record and its previous set go: a
+    # power loss could leave its files empty with nothing to put back. One
+    # that cannot be synced keeps both, and the next sync judges it again.
+    if (sysopen(my $sd, $O{store}, O_RDONLY)) { $sd->sync; close $sd; }
     for my $acct (keys %st) {
+      next if $st{$acct}{on} && !sync_tree("$O{store}/$acct");
       # settled: the set in place is judged, or the previous one is back
       unlink "$O{store}/.$acct.trial";
       next unless $st{$acct}{on};
@@ -2288,7 +2339,8 @@ _ngxs_sync() {
   _new=$(mktemp "${TMPDIR:-/tmp}/ngxstore.new.XXXXXX")
   # Refusals are named from the store's record, which outlasts a run whose
   # output nobody read (a TERM to the whole group, a reboot).
-  sed -n 's/^NEW-REFUSAL //p' "${_NGXS_STORE}/.untold" > "${_new}" 2> /dev/null
+  { sed -n 's/^NEW-REFUSAL //p' "${_NGXS_STORE}/.untold" 2> /dev/null
+    echo "${_out}" | sed -n 's/^NEW-REFUSAL //p'; } | awk '!_s[$0]++' > "${_new}"
   echo "${_out}" | grep -E '^(REVERTED|UNSWITCHED|TEST-FAILS)' >> "${_new}"
   # A run that stops (a full disk) is named once, until a run ends: the same
   # stop every minute is one notice. A sync that stops has taken the copies
@@ -2313,7 +2365,10 @@ _ngxs_sync() {
   # finds after the parse and adds its process number.
   _else=$(echo "${_out}" | grep -E '^(TEST-FAILS-ELSEWHERE |(REVERTED|UNSWITCHED) [^ ]+: .*not judged while nginx fails elsewhere)')
   if [ -n "${_else}" ]; then
-    _ekey=$(echo "${_else}" | perl -ne 'chomp; s/^TEST-FAILS-ELSEWHERE //; for (split / \| /) { next unless /^(?:REVERTED|UNSWITCHED) / || /\[(?:emerg|alert|crit|error)\] /; s{\d{4}/\d\d/\d\d \d\d:\d\d:\d\d }{}g; s/(\[[a-z]+\]) \d+#\d+: /$1 /g; print "$_\n"; }')
+    _ekey=$(echo "${_else}" | perl -ne 'chomp; s/^TEST-FAILS-ELSEWHERE //; for (split / \| /) { next unless /^(?:REVERTED|UNSWITCHED) / || /^(?:nginx: )?(?:\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d )?\[(?:emerg|alert|crit|error)\] /; s{\d{4}/\d\d/\d\d \d\d:\d\d:\d\d }{}g; s/(\[[a-z]+\]) \d+#\d+: /$1 /g; print "$_\n"; }')
+    # nginx gave no error line (no binary to run, a test killed): the text
+    [ -n "${_ekey}" ] || _ekey=$(echo "${_else}" \
+      | sed -E 's#[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ##g; s/\] [0-9]+#[0-9]+: /] /g')
     if [ "$(cat "${_NGXS_LOCK}.elsewhere" 2> /dev/null)" = "${_ekey}" ]; then
       echo "${_else}" > "${_new}.else"
       grep -vxF -f "${_new}.else" "${_new}" > "${_new}.keep"

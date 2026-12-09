@@ -59,11 +59,13 @@
       set in place, its previous one removed, once that failure passed.
       Each account keeps its previous copies, the run says the failure is
       elsewhere (once while it lasts; a warning that changes from run to
-      run, such as a name nginx resolves, does not make it new), and each
-      run tests the new copies again until it is gone. An account's first
-      copies go back on first, with every other first build, since its own
-      files may be what fails, and when the test then passes the others are
-      judged on that.
+      run, such as a name nginx resolves, does not make it new, and a
+      failure nginx gives no error line for is named too), and each run
+      tests the new copies again until it is gone. An account's first copies
+      go back on first, with every other first build, since its own files
+      may be what fails: those nginx then names come off again, and when the
+      test passes the others are judged on that. The failure named is what
+      fails with every new set off, never an account's own copies.
 
     * With the account nginx store switched on, a minute run whose nginx
       test failed on one account's new copies now reloads nginx once what
@@ -104,14 +106,14 @@
       judged ones. A file refused in such a run is named by the next run
       when this one could not (a timeout or a reboot ends its output too);
       it was recorded as named and never told. When even the store's note
-      of the refusal cannot be written, the next run builds the account
-      again and names it. The previous copies put back keep the files nginx
-      was already pointed at in the new ones, and a step of the undo that
-      cannot be done leaves copies where nginx is pointed, never none,
-      which the next run takes off before it tests the account again; it
-      took them as the account's judged copies. A record of new copies that
-      cannot be written is removed, so the next run tests the account again
-      instead of taking its copies as current.
+      of the refusal cannot be written, the run names it from its own
+      output. The previous copies put back keep the files nginx was already
+      pointed at in the new ones, and a step of the undo that cannot be
+      done leaves copies where nginx is pointed, never none, which the next
+      run takes off before it tests the account again; it took them as the
+      account's judged copies. A record of new copies that cannot be
+      written is removed, so the next run tests the account again instead
+      of taking its copies as current.
 
     * With the account nginx store switched on, a run killed outright
       (no signal it can catch, or the power lost) after it put an
@@ -124,6 +126,9 @@
       pointed back at its own files whether they were in place or set
       aside. The new copies were taken as current and never tested, and
       a bad set failed nginx's test until the account's files changed.
+      The copies a run keeps are on disk before the previous ones are
+      removed, so a power loss right after a run cannot leave them empty
+      with nothing to put back.
 
     * With the account nginx store switched on, an account's first copies
       that fail the nginx test no longer have nginx read every account's
