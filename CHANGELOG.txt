@@ -109,7 +109,8 @@
       of the refusal cannot be written, the run names it from its own
       output, and a later run that can write the note names it once more
       without building the account again, since nobody may have read that
-      output. A refusal names the account's own text with its line breaks
+      output; so does a run that keeps the account's failed copies off. The
+      note stays when its lines could be neither logged nor mailed. A refusal names the account's own text with its line breaks
       and other control bytes escaped, one line each, so a quoted word in
       an account's file cannot print a line of its own in the run's output.
       The previous copies put back keep the files nginx was already
@@ -135,9 +136,11 @@
       removed, so a power loss right after a run cannot leave them empty
       with nothing to put back. Copies that cannot be written to disk keep
       the previous ones and a note of what they hold: the run says so once
-      while it lasts, later runs neither build nor reload for them, they
-      are kept as they are once they can be written, and copies that no
-      longer hold what was judged are undone and tested again.
+      while it lasts, and later runs neither build nor reload the account,
+      whose changes wait. Once the disk takes writes again, or when the
+      copies no longer hold what was judged, they are undone and built
+      again from new files. Previous copies put back, and root's own files
+      the store rewrites, are on disk before the run's note of them goes.
 
     * With the account nginx store switched on, an account's first copies
       that fail the nginx test no longer have nginx read every account's

@@ -1661,7 +1661,7 @@ sub rewrite_root {
     }
     next if $out eq $text;
     my @st = stat $f or next;
-    put_file($f, $out, $st[4], $st[5], $st[2] & 07777) or die "cannot rewrite $f: $!\n";
+    put_file($f, $out, $st[4], $st[5], $st[2] & 07777, 1) or die "cannot rewrite $f: $!\n";
     $ROOT_MD5{$f} = md5_hex($out) if defined $ROOT_MD5{$f};
     $n++;
   }
@@ -1677,7 +1677,7 @@ sub switch_platd {
     my ($g, $t) = ($r->[0], $r->[3]);
     my ($who) = $t =~ m{^\Q$O{disk}\E/([^/]+)/config/[^/]+\.nginx\.conf$} or next;
     next unless $built->{$who} && $t eq "$O{disk}/$who/config/$who.nginx.conf";
-    put_file($g, "$OURS\ninclude $O{store}/$who/config/server_master/nginx/vhost.d/*;\n", 0, 0, 0644)
+    put_file($g, "$OURS\ninclude $O{store}/$who/config/server_master/nginx/vhost.d/*;\n", 0, 0, 0644, 1)
       or die "cannot switch $g: $!\n";
     $n++;
   }
@@ -1789,11 +1789,13 @@ sub sync_once {
   # own files and the set goes; its record goes too, so this run builds and
   # tests the account again. Then the folders of runs no longer running go.
   # A set judged and left on whose files could not be synced to disk is on
-  # trial with what it held: it settles once it syncs, stays as it is while it
-  # cannot (named, and not built again, so nginx is not reloaded for it every
-  # minute), and is undone like an untested one when it no longer holds what
-  # was judged (the power lost before its files reached the disk).
-  my %kept;
+  # trial with what it held. It stays as it is while it still holds that and
+  # its files still cannot be synced: named, and the account not built again
+  # meanwhile, so nginx is not reloaded for it every minute and its previous
+  # set is never replaced by one that is not on disk. Otherwise it is undone
+  # like an untested set and built again from new files: a sync that succeeds
+  # on pages whose write failed before does not show they reached the disk.
+  my (%kept, %kacct);
   if (opendir(my $dh, $O{store})) {
     my @ents = readdir $dh;
     closedir $dh;
@@ -1812,16 +1814,10 @@ sub sync_once {
       my ($jd) = ($rec[1] // '') =~ /^judged ([0-9a-f]{32})\z/;
       if (defined $jd && ($p eq 'first' || $p =~ m{^\Q$O{store}\E/\.\Q$acct\E\.old\.\d+\z})) {
         my $dg = tree_digest($cur);
-        if (defined $dg && $dg eq $jd) {
-          if (sync_tree($cur)) {
-            unlink "$O{store}/.$acct.trial";
-            rmtree($p) if $p ne 'first';
-            unlink "$O{store}/.$acct.failed";
-          }
-          else {
-            $kept{$p} = 1;
-            print "UNSYNCED $acct: its judged set cannot be written to disk; each sync tries again\n";
-          }
+        if (defined $dg && $dg eq $jd && !sync_tree($cur)) {
+          $kept{$p} = 1;
+          $kacct{$acct} = 1;
+          print "UNSYNCED $acct: its judged set cannot be written to disk; its changes wait, and each sync tries again\n";
           next;
         }
       }
@@ -1938,14 +1934,24 @@ sub sync_once {
       }
     }
     return () if !$build && !@tell;
-    if (@tell) {
-      my $u = "$O{store}/.untold";
-      if (!put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600, 1)) {
-        return () if !$build;
-        @keep = grep { !$new{$_} } @keep;
-      }
-    }
     my $k = join("\n", @keep) . "\n";
+    if (@tell) {
+      # the keys go in place only once .untold holds the text: a store with
+      # room for one of the two names each refusal once, never every minute
+      my $kt = "$seenf.ngxstore.$$";
+      unlink $kt;
+      my $u = "$O{store}/.untold";
+      my $kh;
+      if (sysopen($kh, $kt, O_WRONLY | O_CREAT | O_EXCL, 0600) && (print {$kh} $k) && close($kh)
+        && put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600, 1)) {
+        rename($kt, $seenf) or unlink $kt;
+        return @tell;
+      }
+      unlink $kt;
+      return () if !$build;
+      @keep = grep { !$new{$_} } @keep;
+      $k = join("\n", @keep) . "\n";
+    }
     put_file($seenf, $k, 0, 0, 0600) if $k ne $was;
     return @tell;
   };
@@ -1954,6 +1960,7 @@ sub sync_once {
   my $told = 0;
   my $res = eval {
     for my $acct (@named) {
+      if ($kacct{$acct}) { $built{$acct} = 1; next; }
       my @l = lstat "$O{disk}/$acct";
       next unless @l && S_ISDIR($l[2]);
       my $set = acct_walk($acct, root_seeds_for($acct, $refs));
@@ -1970,7 +1977,11 @@ sub sync_once {
         next;
       }
       # a set that failed the test stays out until the account's files change
-      if ((slurp("$O{store}/.$acct.failed") // '') eq $man) { $built{$acct} = 1 if -d $cur; next; }
+      if ((slurp("$O{store}/.$acct.failed") // '') eq $man) {
+        $built{$acct} = 1 if -d $cur;
+        push @news, $tell->($acct, $set, $plan, -d $cur ? [grep { -f "$cur/$_" && !-l "$cur/$_" } keys %$set] : [], 0);
+        next;
+      }
       my ($new, $refused, $prev, $names) = build_acct($acct, $set, -d $cur ? $cur : undef, $plan);
       # the next accounts see this one's new names
       idx_del($oix, $acct, $_) for keys %$own;
@@ -2057,6 +2068,7 @@ sub sync_once {
           unlink "$O{store}/.$acct.manifest";
         }
         rmtree($s->{aside}) if $s->{aside};
+        sync_tree("$O{store}/$acct") if -d "$O{store}/$acct";
         unlink "$O{store}/.$acct.trial";
       }
       $CARRIED = 1 if $rootchg;
@@ -2207,9 +2219,11 @@ sub sync_once {
         my $dg = tree_digest("$O{store}/$acct");
         put_file("$O{store}/.$acct.trial", ($st{$acct}{old} || 'first') . "\njudged $dg\n", 0, 0, 0600, 1)
           if defined $dg;
-        print "UNSYNCED $acct: its judged set cannot be written to disk; each sync tries again\n";
+        print "UNSYNCED $acct: its judged set cannot be written to disk; its changes wait, and each sync tries again\n";
         next;
       }
+      # a previous set put back may hold copies just written for root's lines
+      sync_tree("$O{store}/$acct") if !$st{$acct}{on} && -d "$O{store}/$acct";
       # settled: the set in place is judged, or the previous one is back
       unlink "$O{store}/.$acct.trial";
       next unless $st{$acct}{on};
@@ -2257,6 +2271,7 @@ sub sync_once {
         }
         $complete->($acct, $gone) if -d $gone;
         rmtree($gone);
+        sync_tree($cur);
         unlink "$O{store}/.$acct.trial";
         next;
       }
@@ -2281,7 +2296,7 @@ sub sync_once {
       rmtree("$O{store}/$_") for grep { /^\.[^\/]+\.new\.$pid\z/ } readdir $dh;
       closedir $dh;
     }
-    die $err;
+    die one_line($err =~ s/\n\z//r) . "\n";
   }
   return $res;
 }
@@ -2358,16 +2373,17 @@ _ngxs_armed() {
 }
 
 # Each refusal is named once in the incident log, all of a run in one mail.
+# 0 when the lines reached the log or the mail
 _ngxs_note() {
   local _f="${1}"
-  local _to _l
+  local _to _l _ok=YES
   [ -s "${_f}" ] || return 0
   mkdir -p "$(dirname "${_NGXS_INC}")"
   while IFS= read -r _l; do
-    echo "$(date '+%F %T %Z') ${_l}" >> "${_NGXS_INC}"
+    echo "$(date '+%F %T %Z') ${_l}" >> "${_NGXS_INC}" || _ok=NO
   done < "${_f}"
-  [ "${NGXS_TEST}" = "1" ] && [ -z "${NGXS_MAIL}" ] && return 0
-  command -v s-nail > /dev/null 2>&1 || return 0
+  [ "${NGXS_TEST}" = "1" ] && [ -z "${NGXS_MAIL}" ] && { [ "${_ok}" = "YES" ]; return; }
+  command -v s-nail > /dev/null 2>&1 || { [ "${_ok}" = "YES" ]; return; }
   _to=$(_ngxs_cnf _MY_EMAIL)
   [ -n "${_to}" ] || _to=root
   {
@@ -2379,7 +2395,8 @@ _ngxs_note() {
     echo " A server name left out comes back once nothing else holds it."
     echo " The log: ${_NGXS_INC}"
     printf '\n ---\n This email has been sent by your BOA nginx store (ngxstore)\n'
-  } | s-nail -s "BOA nginx: account files refused on $(uname -n)" "${_to}" > /dev/null 2>&1
+  } | s-nail -s "BOA nginx: account files refused on $(uname -n)" "${_to}" > /dev/null 2>&1 && _ok=YES
+  [ "${_ok}" = "YES" ]
 }
 
 # nginx's master, told to reload once the test above passed; never through
@@ -2425,7 +2442,7 @@ _ngxs_sync() {
   echo "${_out}" | grep -E '^(REVERTED|UNSWITCHED|TEST-FAILS)' >> "${_new}"
   # A judged set that cannot be written to disk is named once while it
   # lasts: each sync tries it again and says so.
-  _uns=$(echo "${_out}" | grep -E '^UNSYNCED ')
+  _uns=$(echo "${_out}" | grep -E '^UNSYNCED ' | awk '!_s[$0]++')
   if [ -n "${_uns}" ]; then
     if [ -f "${_NGXS_LOCK}.unsynced" ]; then
       echo "${_uns}" | grep -vxF -f "${_NGXS_LOCK}.unsynced" >> "${_new}"
@@ -2474,8 +2491,10 @@ _ngxs_sync() {
   elif echo "${_out}" | grep -qx CHANGED; then
     rm -f "${_NGXS_LOCK}.elsewhere"
   fi
-  _ngxs_note "${_new}"
-  rm -f "${_new}" "${_NGXS_STORE}/.untold"
+  # .untold stays when its lines could be neither logged nor mailed: the
+  # next run names them again
+  _ngxs_note "${_new}" && rm -f "${_NGXS_STORE}/.untold"
+  rm -f "${_new}"
   [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -vE '^(NEW-REFUSAL |SETTLED$)'
   # reloaded for a run that changed what nginx reads and left it passing: a
   # clean run, or one whose first test failed and whose result passes
