@@ -2092,68 +2092,223 @@ _check_install_args() {
   fi
 }
 
-### Fetch an installer file into /var/backups, fail-closed
+### The installer and its settings file come from the boa tree
 ###
-### Neither curl's exit code nor the file's existence proves a good fetch:
-### the mirror answers an unknown path with HTTP 200 and a placeholder page
-### (curl exits 0 and writes it), while a transport error under --fail
-### leaves no file at all. These files are deleted on every run, so a bad
-### fetch here is not recoverable from a previous copy -- land on a temp
-### name, require the sentinel line the real file must carry, and only then
-### replace the live copy. Version floor forbids new curl flags, so this is
-### temp+mv rather than --remove-on-error
-_fetch_boa_file() {
-  local _fUrl="${1}"
-  local _fDst="${2}"
-  local _fSnt="${3}"
-  local _fTmp="${2}.new"
-  rm -f "${_fTmp}"
-  curl ${_crlGet} "${_fUrl}" -o "${_fTmp}"
-  if [ ! -s "${_fTmp}" ] || ! grep -q "${_fSnt}" "${_fTmp}" 2> /dev/null; then
-    rm -f "${_fTmp}"
-    echo
-    echo "  Failed to fetch ${_fUrl}"
-    echo "  (no response, or not a valid BOA file), exit"
-    echo
-    _clean_pid_exit _fetch_boa_file
+### A pass runs BARRACUDA.sh.txt or OCTOPUS.sh.txt, and its settings file,
+### copied from the boa tree in /opt/tmp/boa, the tree the installer then
+### sources its libs from: one snapshot of one publish, checked once against
+### the tree's signed list. Fetched apart, the three could come from two
+### publishes, and a tree held for a test could not run its own installer.
+### The tree is got here, before anything runs, as _download_boa_code in the
+### settings files gets it: reused, fetched when it is missing, broken or
+### another tree's, held to its signed list when fetched (_BOA_SIGN_CHECK=YES
+### stops the run on a tree that fails it), and brought to the published
+### stamp. A tree that cannot be fetched stops the run: the installer cannot
+### run without its libs, and the loose copies on the mirror are not of a
+### checked tree. The mirror keeps serving them for older launchers. The
+### block is kept in step with the boa, barracuda and octopus copies; the
+### four functions before _boa_tree_fetch are the settings files' own.
+
+#
+# The unpacked boa tree $1 against the tree's signed manifest: every file
+# listed and matching, nothing else but .update.txt, which must name the
+# signed commit. 1: refused (_BOA_SIGN_CHECK=YES, once this box accepted a
+# signed list of the tree, or from the first step on a box the checked
+# install line set up).
+_boa_sign_tree() {
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -d "$1" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc || exit 0
+    _bsig_tree_check "$1" "${_tRee}" "https://${_USE_MIR}" )
+}
+
+_boa_code_tree_is_root_owned() {
+  # Cheap detector for a tree that some other identity owns. Stops at the
+  # first foreign entry, so it costs nothing on a healthy tree. This decides
+  # whether ownership needs RESTORING -- never whether the tree may be reused.
+  local _foreignEnt=""
+  [ -d "/opt/tmp/boa" ] || return 1
+  _foreignEnt=$(find /opt/tmp/boa ! -user root -print -quit 2>/dev/null)
+  [ -z "${_foreignEnt}" ]
+}
+
+# A published stamp: two lines, the publish time and "<branch> <short sha>".
+# The mirror answers a missing path with HTTP 200 and an HTML page, so a
+# stamp is judged by its content, never by the status.
+_boa_stamp_valid() {
+  local _svL1=""
+  local _svL2=""
+  [ "$(printf '%s\n' "${1}" | grep -c .)" = "2" ] || return 1
+  _svL1=$(printf '%s\n' "${1}" | sed -n '1p')
+  _svL2=$(printf '%s\n' "${1}" | sed -n '2p')
+  [[ "${_svL1}" =~ [0-9]{4} ]] || return 1
+  [[ "${_svL2}" =~ ^[0-9]+\.x-[a-z]+\ [0-9a-f]{7,40}$ ]]
+}
+
+# The publish writes dev/<tree>/boa.stamp, a copy of the archive's
+# boa/.update.txt. A staged tree whose .update.txt differs was fetched before
+# that publish, or from an edge still holding the older archive: it is
+# fetched again into a side directory and swapped in only when it matches
+# the stamp. One try per stamp within 30 minutes, so a batch walking many
+# instances does not refetch for each. Nothing happens while no stamp is
+# published. Kept in step with the barracuda.sh.cnf and octopus.sh.cnf copies
+# and the launchers' (boa, barracuda, octopus).
+_boa_tree_stamp_check() {
+  local _stQry="?r=$(date +%s)"
+  local _stPub=""
+  local _stTree=""
+  local _stGot=""
+  local _stHave=""
+  local _stPubL=""
+  local _stMark="/opt/tmp/.boa-stamp-refetch"
+  local _stNew="/opt/tmp/boa-stamp-refetch"
+  [ "${_DL_NOCACHE}" = "NO" ] && _stQry=""
+  [ -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ] || return 0
+  [ -n "${_urlDev}" ] && [ -n "${_tRee}" ] || return 0
+  _stPub=$(curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab \
+    "${_urlDev}/${_tRee}/boa.stamp${_stQry}" 2> /dev/null \
+    | head -c 256 | tr -d '\r' | sed 's/[[:space:]]*$//')
+  _boa_stamp_valid "${_stPub}" || return 0
+  _stTree=$(head -c 256 /opt/tmp/boa/.update.txt 2> /dev/null \
+    | tr -d '\r' | sed 's/[[:space:]]*$//')
+  [ "${_stTree}" = "${_stPub}" ] && return 0
+  _stHave="${_stTree##*$'\n'}"
+  [ -n "${_stHave}" ] || _stHave="unstamped"
+  _stPubL="${_stPub##*$'\n'}"
+  # A republish of the same commit differs only in its time: name both
+  if [ "${_stHave}" = "${_stPubL}" ]; then
+    _stHave="${_stHave}, ${_stTree%%$'\n'*}"
+    _stPubL="${_stPubL}, ${_stPub%%$'\n'*}"
   fi
-  # The file against the tree's signed manifest, by the check BOA.sh.txt
-  # keeps at /root/.boa-sign (REPORT, the default, logs a mismatch only); a
-  # copy refused twice stops the run, as a bad fetch does.
-  local _fSb="" _fSt="" _fSr=""
-  if [ -s "/root/.boa-sign/boasig.inc" ] \
-    && [[ "${_fUrl%%\?*}" =~ ^(https?://[^/]+)/versions/([^/]+)/boa/(.+)$ ]]; then
-    _fSb="${BASH_REMATCH[1]}"
-    _fSt="${BASH_REMATCH[2]}"
-    _fSr="${BASH_REMATCH[3]}"
-    # shellcheck disable=SC1091
-    if ! ( source /root/.boa-sign/boasig.inc || exit 0
-      _bsig_gate tree "${_fSt}" "${_fSr}" "${_fTmp}" "${_fSb}" ); then
-      # A mirror minutes behind a publish serves the previous copy: as the
-      # five-minute run does, take the file and its list once more from
-      # files.aegir.cc, the name with no cache in front of it, and stop only
-      # when that copy is refused too.
-      local _fAg="https://files.aegir.cc" _fOk=NO
-      if [ "${_fSb}" != "${_fAg}" ]; then
-        rm -f "${_fTmp}"
-        curl ${_crlGet} "${_fAg}/versions/${_fSt}/boa/${_fSr}" -o "${_fTmp}"
-        if [ -s "${_fTmp}" ] && grep -q "${_fSnt}" "${_fTmp}" 2> /dev/null \
-          && ( source /root/.boa-sign/boasig.inc || exit 0
-            _bsig_gate tree "${_fSt}" "${_fSr}" "${_fTmp}" "${_fAg}" ); then
-          _fOk=YES
-        fi
-      fi
-      if [ "${_fOk}" != "YES" ]; then
-        rm -f "${_fTmp}"
-        echo
-        echo "  ${_fUrl} is not the signed copy, nor is the one at"
-        echo "  ${_fAg} (/var/log/boa/boasign.log), exit"
-        echo
-        _clean_pid_exit _fetch_boa_file_unsigned
-      fi
+  if [ "$(cat "${_stMark}" 2> /dev/null)" = "${_stPub}" ] \
+    && [ -n "$(find "${_stMark}" -mmin -30 2> /dev/null)" ]; then
+    echo "ALRT: the build tree (${_stHave}) is not the published ${_stPubL}; continuing with it"
+    return 0
+  fi
+  echo "NOTE: the build tree (${_stHave}) is not the published ${_stPubL}; fetching it again"
+  printf '%s\n' "${_stPub}" > "${_stMark}"
+  rm -rf "${_stNew}"
+  mkdir -p "${_stNew}"
+  # shellcheck disable=SC2086
+  ( cd "${_stNew}" \
+    && curl ${_crlGet} "${_urlDev}/${_tRee}/boa.tar.gz${_stQry}" -o boa.tar.gz \
+    && tar --no-same-owner -xzf boa.tar.gz ) > /dev/null 2>&1
+  _stGot=$(head -c 256 "${_stNew}/boa/.update.txt" 2> /dev/null \
+    | tr -d '\r' | sed 's/[[:space:]]*$//')
+  if [ "${_stGot}" = "${_stPub}" ] \
+    && [ -e "${_stNew}/boa/aegir/helpers/apt.conf.noi.nrml" ] \
+    && [ -e "${_stNew}/boa/aegir/helpers/apt.conf.noi.dist" ] \
+    && [ -e "${_stNew}/boa/lib/functions/helper.sh.inc" ] \
+    && _boa_sign_tree "${_stNew}/boa"; then
+    rm -rf /opt/tmp/boa
+    mv -f "${_stNew}/boa" /opt/tmp/boa
+    chown -R root:root /opt/tmp/boa &> /dev/null
+    # The panel sources are published with the tree and reused whenever they
+    # hold hosting.module: kept, they would rebuild the panel from the old
+    # publish, so they go with it and the pass fetches the current ones.
+    rm -rf /opt/tmp/make_local
+    echo "NOTE: build tree ${_stPub##*$'\n'} in place"
+  else
+    echo "ALRT: the build tree fetched again is not the published ${_stPubL}; continuing with the current one"
+  fi
+  rm -rf "${_stNew}"
+}
+
+# The tree this run takes its installer from, in /opt/tmp/boa. Exports
+# _BOA_TREE_TAKEN, the tree's .update.txt: the installer's own
+# _download_boa_code then leaves that tree in place, where a fetch of a
+# publish made since would give this installer another tree's libs.
+_boa_tree_fetch() {
+  local _btTree="" _btOld="" _btQry="" _btTry=1
+  local _btNew="/opt/tmp/.boa-unpack.$$"
+  mkdir -p /opt/tmp
+  # A staged tree of another tree is never reused: each tree's libs carry
+  # its name (a switch from lts to pro, or dev to pro, at one release).
+  if [ -n "${_tRee}" ] && [ -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
+    _btTree=$(grep -m1 "^export _tRee=" /opt/tmp/boa/lib/functions/helper.sh.inc 2> /dev/null \
+      | cut -d= -f2 | tr -d '"' | tr -d "'" | tr -d ' ')
+    if [ -n "${_btTree}" ] && [ "${_btTree}" != "${_tRee}" ]; then
+      echo "NOTE: the staged build tree is ${_btTree}, this run is ${_tRee}; fetching the ${_tRee} tree"
+      rm -rf /opt/tmp/boa
+      rm -f /opt/tmp/boa.tar.gz
     fi
   fi
-  mv -f "${_fTmp}" "${_fDst}"
+  if [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.nrml" ] \
+    || [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.dist" ] \
+    || [ ! -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
+    rm -rf /opt/tmp/boa
+    # a run killed before its move leaves its folder: each run takes those
+    # of runs that ended
+    for _btOld in /opt/tmp/.boa-unpack.*; do
+      [ -d "${_btOld}" ] || continue
+      kill -0 "${_btOld##*.}" 2> /dev/null || rm -rf "${_btOld}"
+    done
+    # Unpacked in a folder of its own, and only boa/ is moved in place:
+    # nothing else an archive carries lands in /opt/tmp. A query on every
+    # fetch keeps an edge cache from handing over an older archive.
+    while :; do
+      rm -rf "${_btNew}"
+      mkdir -p "${_btNew}"
+      _btQry="?r=$(date +%s)"
+      [ "${_DL_NOCACHE}" = "NO" ] && _btQry=""
+      # shellcheck disable=SC2086
+      ( cd "${_btNew}" \
+        && curl ${_crlGet} "${_urlDev}/${_tRee}/boa.tar.gz${_btQry}" -o boa.tar.gz \
+        && tar --no-same-owner -xzf boa.tar.gz ) > /dev/null 2>&1
+      [ -e "${_btNew}/boa/aegir/helpers/apt.conf.noi.nrml" ] \
+        && [ -e "${_btNew}/boa/aegir/helpers/apt.conf.noi.dist" ] \
+        && [ -e "${_btNew}/boa/lib/functions/helper.sh.inc" ] \
+        && break
+      if [ "${_btTry}" -ge 10 ]; then
+        rm -rf "${_btNew}"
+        echo
+        echo "  Failed to fetch ${_urlDev}/${_tRee}/boa.tar.gz"
+        echo "  (no response, or not a complete BOA tree), exit"
+        echo
+        _clean_pid_exit _boa_tree_fetch
+      fi
+      _btTry=$(( _btTry + 1 ))
+      sleep 9
+    done
+    chown -R root:root "${_btNew}/boa" &> /dev/null
+    if ! _boa_sign_tree "${_btNew}/boa"; then
+      rm -rf "${_btNew}"
+      echo "ALRT: the boa tree fetched is not the signed one (/var/log/boa/boasign.log); stopped"
+      _clean_pid_exit _boa_tree_unsigned
+    fi
+    mv -f "${_btNew}/boa" /opt/tmp/boa
+    rm -rf "${_btNew}"
+  fi
+  # An older pass can hand the tree to an instance user: taken back before
+  # root runs anything from it.
+  if ! _boa_code_tree_is_root_owned; then
+    echo "NOTE: Build tree was not owned by root -- restoring root ownership"
+    chown -R root:root /opt/tmp/boa &> /dev/null
+  fi
+  [ -e "/opt/tmp/boa.tar.gz" ] && rm -f /opt/tmp/boa.tar.gz
+  _boa_tree_stamp_check
+  _BOA_TREE_TAKEN=$(head -c 256 /opt/tmp/boa/.update.txt 2> /dev/null \
+    | tr -d '\r' | sed 's/[[:space:]]*$//')
+  export _BOA_TREE_TAKEN
+}
+
+# A file of the tree in place ($1, its path in the tree) copied to $2 for
+# this run: by a temporary name, and only when it holds the line $3, which
+# the real file carries. Its copy is the one the pass edits and runs; the
+# tree itself stays as it was checked.
+_boa_tree_take() {
+  local _ttSrc="/opt/tmp/boa/${1}"
+  local _ttTmp="${2}.new"
+  rm -f "${_ttTmp}"
+  if ! grep -q "${3}" "${_ttSrc}" 2> /dev/null \
+    || ! cp -f "${_ttSrc}" "${_ttTmp}" 2> /dev/null; then
+    rm -f "${_ttTmp}"
+    echo
+    echo "  ${_ttSrc} is missing or not a BOA file, exit"
+    echo
+    _clean_pid_exit _boa_tree_take
+  fi
+  mv -f "${_ttTmp}" "${2}"
 }
 
 ### Whether $1, given in the public form's user slot, is the {extra} word:
@@ -2457,16 +2612,18 @@ _init_setup() {
   if [ "${_cmNd}" = "in-dev" ] \
     || [ "${_cmNd}" = "in-pro" ] \
     || [ "${_cmNd}" = "in-lts" ]; then
-    _fetch_boa_file "${_rgUrl}/${_barName}" "${_vBs}/${_barName}" '_vBs="/var/backups"'
-    _fetch_boa_file "${_rgUrl}/${_octName}" "${_vBs}/${_octName}" '_vBs="/var/backups"'
-    _fetch_boa_file "${_rgUrl}/${_pthIncB}" "${_vBs}/${_filIncB}" "^_X_VERSION="
-    _fetch_boa_file "${_rgUrl}/${_pthIncO}" "${_vBs}/${_filIncO}" "^_X_VERSION="
+    _boa_tree_fetch
+    _boa_tree_take "${_barName}" "${_vBs}/${_barName}" '_vBs="/var/backups"'
+    _boa_tree_take "${_octName}" "${_vBs}/${_octName}" '_vBs="/var/backups"'
+    _boa_tree_take "${_pthIncB}" "${_vBs}/${_filIncB}" "^_X_VERSION="
+    _boa_tree_take "${_pthIncO}" "${_vBs}/${_filIncO}" "^_X_VERSION="
   elif [ "${_cmNd}" = "in-octopus" ] \
     || [ "${_cmNd}" = "in-oct" ]; then
-    _fetch_boa_file "${_rgUrl}/${_barName}" "${_vBs}/${_barName}" '_vBs="/var/backups"'
-    _fetch_boa_file "${_rgUrl}/${_octName}" "${_vBs}/${_octName}" '_vBs="/var/backups"'
-    _fetch_boa_file "${_rgUrl}/${_pthIncB}" "${_vBs}/${_filIncB}" "^_X_VERSION="
-    _fetch_boa_file "${_rgUrl}/${_pthIncO}" "${_vBs}/${_filIncO}" "^_X_VERSION="
+    _boa_tree_fetch
+    _boa_tree_take "${_barName}" "${_vBs}/${_barName}" '_vBs="/var/backups"'
+    _boa_tree_take "${_octName}" "${_vBs}/${_octName}" '_vBs="/var/backups"'
+    _boa_tree_take "${_pthIncB}" "${_vBs}/${_filIncB}" "^_X_VERSION="
+    _boa_tree_take "${_pthIncO}" "${_vBs}/${_filIncO}" "^_X_VERSION="
   fi
   if [ -e "/root/.debug-boa-installer.cnf" ]; then
     sed -i "s/^_DEBUG_MODE=.*/_DEBUG_MODE=YES/g"             ${_vBs}/${_filIncB}

@@ -26,6 +26,15 @@
       Upstream dropped NTLM authentication and the certificate common name
       fallback in this release.
 
+    * Barracuda and Octopus passes, and the boa install commands, run the
+      installer and its settings file from the boa tree they fetch for the
+      pass, no longer from copies fetched from the mirror on their own. The
+      installer, its settings and the libs it loads now come from one
+      publish, checked together against the tree's signed list before
+      anything runs; with _BOA_SIGN_CHECK=YES a tree that fails it stops
+      the pass. The mirror keeps serving the separate copies for the
+      launchers of older releases.
+
 @=> Important Fixes
 
     * A valkey.conf with fewer than 16 databases gets 16 at the next
