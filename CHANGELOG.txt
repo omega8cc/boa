@@ -83,14 +83,29 @@
       any other step served them. Such a stop is now named in the store's
       incident log and mail, once until a run ends again; it said nothing.
       A run ended by a signal (a reboot's TERM, a closed output) and a test
-      nginx cannot be started for (no memory left) are undone the same
-      way. A file refused in such a run is named before it stops; it was
-      recorded as named and never told. The previous copies put back keep
-      the files nginx was already pointed at in the new ones, and a step
-      of the undo that cannot be done leaves copies in the account's place
-      for the next run to test, never none. A record of new copies that
-      cannot be written is removed, so the next run tests the account
-      again instead of taking its copies as current.
+      nginx cannot be started for (no memory left, no process left) are
+      undone the same way; a test that could not start waited for a
+      process for as long as there was none, its signals held. A signal
+      that comes once the run has judged the new copies waits for it to
+      end: the undo put back previous copies it was removing, half gone,
+      and removed the judged ones. A file refused in such a run is named
+      by the next run when this one could not (a timeout or a reboot ends
+      its output too); it was recorded as named and never told. The
+      previous copies put back keep the files nginx was already pointed at
+      in the new ones, and a step of the undo that cannot be done leaves
+      copies where nginx is pointed, never none, which the next run takes
+      off before it tests the account again; it took them as the
+      account's judged copies. A record of new copies that cannot be
+      written is removed, so the next run tests the account again instead
+      of taking its copies as current.
+
+    * With the account nginx store switched on, a run killed outright (no
+      signal it can catch, or the power lost) after it put an account's
+      new copies in place is undone by the next run: the previous copies
+      go back and the new ones are tested again, and folders a dead run
+      left behind are removed. The new copies were taken as current and
+      never tested, and a bad set failed nginx's test until the account's
+      files changed.
 
     * With the account nginx store switched on, an account's first copies
       that fail the nginx test no longer have nginx read every account's

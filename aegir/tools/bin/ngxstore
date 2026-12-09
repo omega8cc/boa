@@ -76,6 +76,7 @@ my %O = (
   test_owner => '',
   pause    => '',
   pause_runs => 1,
+  pause_at => 'root',
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
   for my $k (keys %O) {
@@ -1645,11 +1646,23 @@ sub ngx_test {
   my @cmd = ($O{nginx}, '-t', '-c', $O{conf});
   push @cmd, '-p', $O{prefix} if $O{prefix};
   my $out = '';
-  # no fork (out of memory) stops the run: the child's branch never runs here
-  my $pid = open(my $ph, '-|');
-  die "cannot run the test: $!\n" unless defined $pid;
-  if ($pid) { local $/; $out = <$ph> // ''; close $ph; }
-  else { open(STDERR, '>&', \*STDOUT); { exec @cmd }; POSIX::_exit(127); }
+  # A fork that fails (no memory, no process left) stops the run: perl's
+  # piped open retried it every 5 s with no end, the signals held. The
+  # child's branch never runs here.
+  pipe(my $rd, my $wr) or die "cannot run the test: $!\n";
+  my $pid = fork;
+  if (!defined $pid) { my $e = "$!"; close $rd; close $wr; die "cannot run the test: $e\n"; }
+  if (!$pid) {
+    close $rd;
+    open(STDOUT, '>&', $wr);
+    open(STDERR, '>&', $wr);
+    { exec @cmd }
+    POSIX::_exit(127);
+  }
+  close $wr;
+  { local $/; $out = <$rd> // ''; }
+  close $rd;
+  waitpid($pid, 0);
   return ($? == 0, $out);
 }
 
@@ -1671,13 +1684,15 @@ sub cmd_sync {
 }
 
 # NGXS_TEST only: wait at the point a root file can move under a run, between
-# the account sets and root's rewrite (unarm: its walk and its rewrite), until
+# the account sets and root's rewrite (unarm: its walk and its rewrite), or
+# with NGXS_PAUSE_AT=verdict once the sync's verdict is reached, until
 # <pause>.go is there (30 s at most); <pause>.at holds the number of the run
 # that is there, <pause>.pid its process. The first NGXS_PAUSE_RUNS runs of a
 # process wait, one by default.
 my $PAUSED = 0;
 sub test_pause {
-  return if !$O{pause} || $PAUSED >= $O{pause_runs};
+  my ($at) = @_;
+  return if !$O{pause} || $PAUSED >= $O{pause_runs} || $O{pause_at} ne ($at // 'root');
   $PAUSED++;
   put_file("$O{pause}.pid", "$$\n", -1, -1, 0600);
   put_file("$O{pause}.at", "$PAUSED\n", -1, -1, 0600);
@@ -1690,6 +1705,43 @@ sub sync_once {
   die "the store $O{store} is not root's alone\n"
     if -e $O{store} && !root_chain_ok($O{store});
   mkdirs_0700($O{store}) or die "cannot make $O{store}\n";
+  # A run that ended before its verdict (killed outright, power lost, or an
+  # undo a full disk stopped halfway) left each account it was changing on
+  # trial: the set in that account's place was never judged. Its previous
+  # set goes back, or on a first build root's lines go back to the account's
+  # own files and the set goes; its record goes too, so this run builds and
+  # tests the account again. Then the folders of runs no longer running go.
+  if (opendir(my $dh, $O{store})) {
+    my @ents = readdir $dh;
+    closedir $dh;
+    for my $acct (sort map { /^\.([^\/]+)\.trial\z/ ? $1 : () } @ents) {
+      my $cur = "$O{store}/$acct";
+      my $gone = "$O{store}/.$acct.aside.$$";
+      my $p = slurp("$O{store}/.$acct.trial") // '';
+      chomp $p;
+      unlink "$O{store}/.$acct.manifest";
+      if ($p =~ m{^\Q$O{store}\E/\.\Q$acct\E\.old\.\d+\z}) {
+        if (-d $p && !-l $p) {
+          if (-e $cur || -l $cur) { rename($cur, $gone) or die "cannot set aside $cur: $!\n"; }
+          rename($p, $cur) or do { rename($gone, $cur) if -d $gone; die "cannot put back $cur: $!\n" };
+          rmtree($gone);
+        }
+      }
+      elsif ($p eq '' && -d $cur && !-l $cur) {
+        my $r = root_walk();
+        rewrite_root($r, 'out', { $acct => 1 });
+        unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
+        rename($cur, $gone) or die "cannot set aside $cur: $!\n";
+        rmtree($gone);
+      }
+      unlink "$O{store}/.$acct.trial";
+    }
+    for my $e (@ents) {
+      next unless $e =~ /^\.[^\/]+\.(?:new|old|aside)\.(\d+)\z/;
+      next if $1 == $$ || kill(0, $1) || $!{EPERM};
+      rmtree("$O{store}/$e");
+    }
+  }
   my $refs = root_walk();
   my @named = accounts_named($refs);
   my $rix = root_index();
@@ -1757,6 +1809,10 @@ sub sync_once {
       idx_del($oix, $acct, $_) for keys %$own;
       idx_add($oix, $acct, $_) for keys %$names;
       my $was = -d $cur ? "$O{store}/.$acct.old.$$" : '';
+      # on trial until the run settles it, so a run that ends before (killed
+      # outright) is undone by the next one (above); nothing changed yet
+      put_file("$O{store}/.$acct.trial", "$was\n", 0, 0, 0600)
+        or die "cannot write $O{store}/.$acct.trial: $!\n";
       # on record before the renames, so a stop in them is undone too
       $st{$acct} = { old => $was, man => $man, oldman => slurp($mf), aside => '', on => 1 };
       if ($was) { rename($cur, $was) or die "cannot set aside $cur: $!\n"; }
@@ -1768,14 +1824,15 @@ sub sync_once {
       # each refusal named once: what was refused and why, by its content
       my $seenf = "$O{store}/.$acct.refused";
       my %seen = map { $_ => 1 } split /\n/, (slurp($seenf) // '');
-      my @keep;
+      my (@keep, @tell, %new);
       for my $rel (@$refused) {
         my $f = $set->{$rel};
         my $key = $rel . "\t" . md5_hex(($f->{text} // '') . join("\n", @{ $f->{why} }));
         push @keep, $key;
         next if $seen{$key};
+        $new{$key} = 1;
         my $was_prev = grep { $_ eq $rel } @$prev;
-        push @news, "$acct $rel ($f->{kind}) " . ($was_prev ? 'previous copy kept' : 'left out')
+        push @tell, "$acct $rel ($f->{kind}) " . ($was_prev ? 'previous copy kept' : 'left out')
           . ': ' . join('; ', @{ $f->{why} });
       }
       for my $rel (sort keys %$plan) {
@@ -1784,8 +1841,19 @@ sub sync_once {
           my $key = join("\t", $rel, 'name', $x, md5_hex($why));
           push @keep, $key;
           next if $seen{$key};
-          push @news, "$acct $rel ($set->{$rel}{kind}) server name \"$x\" left out: $why";
+          $new{$key} = 1;
+          push @tell, "$acct $rel ($set->{$rel}{kind}) server name \"$x\" left out: $why";
         }
+      }
+      # The wrapper names them from the store's .untold, which outlasts a
+      # run whose output nobody read (a TERM to the whole group, a reboot),
+      # and removes it once named. Not kept there, they are not recorded as
+      # named either, so a later run names them.
+      if (@tell) {
+        my $u = "$O{store}/.untold";
+        @keep = grep { !$new{$_} } @keep
+          unless put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600);
+        push @news, @tell;
       }
       put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
     }
@@ -1801,11 +1869,19 @@ sub sync_once {
     # build nginx reading its own files again) and put on again. Taken off
     # after a test, the previous set is completed; taken back untested, the
     # store is left as the run found it.
+    # A first build's lines go back to the account's own files before its
+    # set goes aside, so a step that cannot be done leaves the set where
+    # root's lines name it.
     my $off = sub {
       my ($acct, $tested) = @_;
       my $s = $st{$acct};
       return unless $s->{on};
       my $cur = "$O{store}/$acct";
+      if (!$s->{old}) {
+        my $r = root_walk();
+        rewrite_root($r, 'out', { $acct => 1 });
+        unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
+      }
       $s->{aside} = "$O{store}/.$acct.aside.$$";
       rename($cur, $s->{aside}) or die "cannot set aside $cur: $!\n";
       if ($s->{old}) {
@@ -1815,11 +1891,6 @@ sub sync_once {
           $s->{completed} = 1 if $n;
           $s->{short} = 1 if $short;
         }
-      }
-      else {
-        my $r = root_walk();
-        rewrite_root($r, 'out', { $acct => 1 });
-        unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
       }
       $s->{on} = 0;
     };
@@ -1852,6 +1923,7 @@ sub sync_once {
           unlink "$O{store}/.$acct.manifest";
         }
         rmtree($s->{aside}) if $s->{aside};
+        unlink "$O{store}/.$acct.trial";
       }
       $CARRIED = 1 if $rootchg;
       return 0;
@@ -1919,37 +1991,44 @@ sub sync_once {
         (my $o = $out) =~ s/\n/ | /g;
         print "TEST-FAILS-ELSEWHERE $o\n";
       }
-      for my $acct (sort keys %st) {
-        my $s = $st{$acct};
-        next if $s->{on};
-        my $again = $s->{short} || $s->{retry} || $s->{elsewhere};
-        put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600) unless $again;
-        # the previous set's manifest back, unless that set was completed or the
-        # next sync is to try again; one that cannot be written (a full store)
-        # goes, which needs no space
-        if ($again || !defined $s->{oldman} || $s->{completed}
-          || !put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600)) {
-          unlink "$O{store}/.$acct.manifest";
-        }
-        my $bad = "$O{store}/.$acct.bad";
-        rmtree($bad);
-        rename($s->{aside}, $bad) if $s->{aside};
-        my $why = $s->{short} ? 'fails the test, the previous one is back, short of a copy it could not take;'
-          . ' the next sync tries again'
-          : $s->{retry} ? 'was not judged while another set is short, the previous one is back;'
-          . ' the next sync tries again'
-          : $s->{elsewhere} ? 'was not judged while nginx fails elsewhere, the previous one is back;'
-          . ' the next sync tries again'
-          : 'fails the test, the previous one is back';
-        my $unj = $s->{retry} ? 'another set is short' : 'nginx fails elsewhere';
-        print $s->{old}
-          ? "REVERTED $acct: its new set $why; see $bad\n"
-          : $s->{retry} || $s->{elsewhere}
-          ? "UNSWITCHED $acct: its new set was not judged while $unj, nginx reads its own files again, but not its access rules for the wildcard front; the next sync tries again; see $bad\n"
-          : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
+    }
+    # The verdict is reached: what is left records it and removes the sets it
+    # replaced. A signal now would undo a judged set while the previous one
+    # is half removed, so the run ends first.
+    local @SIG{qw(TERM INT HUP PIPE)} = ('IGNORE') x 4;
+    test_pause('verdict');
+    for my $acct (sort keys %st) {
+      my $s = $st{$acct};
+      next if $s->{on};
+      my $again = $s->{short} || $s->{retry} || $s->{elsewhere};
+      put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600) unless $again;
+      # the previous set's manifest back, unless that set was completed or the
+      # next sync is to try again; one that cannot be written (a full store)
+      # goes, which needs no space
+      if ($again || !defined $s->{oldman} || $s->{completed}
+        || !put_file("$O{store}/.$acct.manifest", $s->{oldman}, 0, 0, 0600)) {
+        unlink "$O{store}/.$acct.manifest";
       }
+      my $bad = "$O{store}/.$acct.bad";
+      rmtree($bad);
+      rename($s->{aside}, $bad) if $s->{aside};
+      my $why = $s->{short} ? 'fails the test, the previous one is back, short of a copy it could not take;'
+        . ' the next sync tries again'
+        : $s->{retry} ? 'was not judged while another set is short, the previous one is back;'
+        . ' the next sync tries again'
+        : $s->{elsewhere} ? 'was not judged while nginx fails elsewhere, the previous one is back;'
+        . ' the next sync tries again'
+        : 'fails the test, the previous one is back';
+      my $unj = $s->{retry} ? 'another set is short' : 'nginx fails elsewhere';
+      print $s->{old}
+        ? "REVERTED $acct: its new set $why; see $bad\n"
+        : $s->{retry} || $s->{elsewhere}
+        ? "UNSWITCHED $acct: its new set was not judged while $unj, nginx reads its own files again, but not its access rules for the wildcard front; the next sync tries again; see $bad\n"
+        : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
     }
     for my $acct (keys %st) {
+      # settled: the set in place is judged, or the previous one is back
+      unlink "$O{store}/.$acct.trial";
       next unless $st{$acct}{on};
       rmtree($st{$acct}{old}) if $st{$acct}{old};
       unlink "$O{store}/.$acct.failed";
@@ -1966,7 +2045,9 @@ sub sync_once {
   # lines may already name the new set's copies. A first build's lines go back
   # to the account's own files before its set goes. A step that cannot be
   # done leaves a set in the account's place rather than none: an untested
-  # one, with no record, which the next sync tests.
+  # one, with no record and still on trial, which the next sync takes off
+  # before it builds the account again (its previous set back, or a first
+  # build's lines out and its set gone).
   if (my $err = $@) {
     local @SIG{qw(TERM INT HUP PIPE)} = ('IGNORE') x 4;
     for my $acct (sort keys %st) {
@@ -1984,6 +2065,7 @@ sub sync_once {
         }
         $complete->($acct, $gone) if -d $gone;
         rmtree($gone);
+        unlink "$O{store}/.$acct.trial";
         next;
       }
       my $out = eval {
@@ -1992,9 +2074,13 @@ sub sync_once {
         unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
         1;
       };
-      next unless $out;
-      rename($cur, $gone) if -d $cur && !-l $cur;
+      if (!$out) {
+        rename($gone, $cur) if -d $gone && !-e $cur;
+        next;
+      }
+      rmtree($cur) if -d $cur && !-l $cur && !rename($cur, $gone);
       rmtree($gone);
+      unlink "$O{store}/.$acct.trial";
     }
     print "NEW-REFUSAL $_\n" for $told ? () : @news;
     # and the set it was building
@@ -2140,7 +2226,9 @@ _ngxs_sync() {
   fi
   _rc=$?
   _new=$(mktemp "${TMPDIR:-/tmp}/ngxstore.new.XXXXXX")
-  echo "${_out}" | sed -n 's/^NEW-REFUSAL //p' > "${_new}"
+  # Refusals are named from the store's record, which outlasts a run whose
+  # output nobody read (a TERM to the whole group, a reboot).
+  sed -n 's/^NEW-REFUSAL //p' "${_NGXS_STORE}/.untold" > "${_new}" 2> /dev/null
   echo "${_out}" | grep -E '^(REVERTED|UNSWITCHED|TEST-FAILS)' >> "${_new}"
   # A run that stops (a full disk) is named once, until a run ends: the same
   # stop every minute is one notice. A sync that stops has taken the copies
@@ -2176,7 +2264,7 @@ _ngxs_sync() {
     rm -f "${_NGXS_LOCK}.elsewhere"
   fi
   _ngxs_note "${_new}"
-  rm -f "${_new}"
+  rm -f "${_new}" "${_NGXS_STORE}/.untold"
   [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -v '^NEW-REFUSAL '
   if [ "${_reload}" = "YES" ] && [ "${_rc}" = "0" ] && echo "${_out}" | grep -qx CHANGED; then
     _ngxs_hup || _msg "no nginx master to reload"
