@@ -1910,15 +1910,19 @@ sub sync_once {
         $st{$_}{retry} = 1 for grep { !$st{$_}{short} } keys %st;
       } else {
         # not ours: the server fails with every new set off too, so no test
-        # judged a set, named or not: each goes back on, with no failed mark
-        $on->($_) for @back, @rest;
+        # judged a set. Each stays off with its previous set and no failed
+        # mark, and the next sync judges it again: the failure may pass (a
+        # proxy an Octopus pass writes in steps), and a set put back on
+        # untested could then fail nginx -t with its previous set gone. nginx
+        # reloads nothing meanwhile, so what it serves does not change.
+        $st{$_}{elsewhere} = 1 for @back, @rest;
         (my $o = $out) =~ s/\n/ | /g;
         print "TEST-FAILS-ELSEWHERE $o\n";
       }
       for my $acct (sort keys %st) {
         my $s = $st{$acct};
         next if $s->{on};
-        my $again = $s->{short} || $s->{retry};
+        my $again = $s->{short} || $s->{retry} || $s->{elsewhere};
         put_file("$O{store}/.$acct.failed", $s->{man}, 0, 0, 0600) unless $again;
         # the previous set's manifest back, unless that set was completed or the
         # next sync is to try again; one that cannot be written (a full store)
@@ -1934,11 +1938,14 @@ sub sync_once {
           . ' the next sync tries again'
           : $s->{retry} ? 'was not judged while another set is short, the previous one is back;'
           . ' the next sync tries again'
+          : $s->{elsewhere} ? 'was not judged while nginx fails elsewhere, the previous one is back;'
+          . ' the next sync tries again'
           : 'fails the test, the previous one is back';
+        my $unj = $s->{retry} ? 'another set is short' : 'nginx fails elsewhere';
         print $s->{old}
           ? "REVERTED $acct: its new set $why; see $bad\n"
-          : $s->{retry}
-          ? "UNSWITCHED $acct: its new set was not judged while another set is short, nginx reads its own files again, but not its access rules for the wildcard front; the next sync tries again; see $bad\n"
+          : $s->{retry} || $s->{elsewhere}
+          ? "UNSWITCHED $acct: its new set was not judged while $unj, nginx reads its own files again, but not its access rules for the wildcard front; the next sync tries again; see $bad\n"
           : "UNSWITCHED $acct: no set of its passed the test, nginx reads its own files again, but not its access rules for the wildcard front; see $bad\n";
       }
     }
@@ -2108,7 +2115,7 @@ _ngxs_hup() {
 }
 
 _ngxs_sync() {
-  local _reload=NO _quiet=NO _a _out _rc _new _mode _why
+  local _reload=NO _quiet=NO _a _out _rc _new _mode _why _else _ekey
   for _a in "$@"; do
     case "${_a}" in
       --reload-if-changed) _reload=YES ;;
@@ -2150,6 +2157,23 @@ _ngxs_sync() {
       echo "${_why}" >> "${_new}"
       echo "${_why}" > "${_NGXS_LOCK}.stopped"
     fi
+  fi
+  # A failure outside every set is named once, until a sync that tests finds
+  # none: while it lasts, each sync judges again the sets nginx named. nginx
+  # dates an error it finds after the parse and adds its process number.
+  _else=$(echo "${_out}" | grep -E '^(TEST-FAILS-ELSEWHERE |(REVERTED|UNSWITCHED) [^ ]+: .*not judged while nginx fails elsewhere)')
+  if [ -n "${_else}" ]; then
+    _ekey=$(echo "${_else}" | sed -E 's#[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ##g; s/(\[[a-z]+\]) [0-9]+#[0-9]+: /\1 /g')
+    if [ "$(cat "${_NGXS_LOCK}.elsewhere" 2> /dev/null)" = "${_ekey}" ]; then
+      echo "${_else}" > "${_new}.else"
+      grep -vxF -f "${_new}.else" "${_new}" > "${_new}.keep"
+      mv -f "${_new}.keep" "${_new}"
+      rm -f "${_new}.else"
+    else
+      echo "${_ekey}" > "${_NGXS_LOCK}.elsewhere"
+    fi
+  elif echo "${_out}" | grep -qx CHANGED; then
+    rm -f "${_NGXS_LOCK}.elsewhere"
   fi
   _ngxs_note "${_new}"
   rm -f "${_new}"

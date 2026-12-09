@@ -53,9 +53,13 @@
       changed. The accounts nginx names in an error come off first, and
       each goes back on alone once the test passes: only an account whose
       copies fail on their own stays off. When nginx also fails on
-      something no account's copies hold, the accounts it named are no
-      longer marked as failing: no test judged them, so they go back on
-      with the rest and the run says the failure is elsewhere.
+      something no account's copies hold, no test judged the new copies:
+      the accounts it named are no longer marked as failing, and no
+      account's new copies go back on untested, which could leave a bad
+      set in place, its previous one removed, once that failure passed.
+      Each account keeps its previous copies, the run says the failure is
+      elsewhere (once while it lasts), and each run tests the new copies
+      again until it is gone.
 
     * With the account nginx store switched on, when an account's previous
       copies come back short of one they could not take (a full disk), its
