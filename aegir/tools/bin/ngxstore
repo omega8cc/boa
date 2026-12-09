@@ -62,6 +62,7 @@ use warnings;
 use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK S_ISREG S_ISDIR S_ISLNK);
 use Digest::MD5 qw(md5_hex);
 use POSIX ();
+use IO::Handle ();
 
 my %O = (
   disk     => '/data/disk',
@@ -1466,16 +1467,24 @@ sub write_new {
 
 # Put $content at $path (a root file in a folder another user may own):
 # a new file beside it, renamed over it, its owner and mode kept or given.
+# $durable: its text is on disk before the rename (and the rename, as far as
+# the folder can be synced), for a record a run after a power loss reads: a
+# new file's text can be lost while later renames are kept.
 sub put_file {
-  my ($path, $content, $uid, $gid, $mode) = @_;
+  my ($path, $content, $uid, $gid, $mode, $durable) = @_;
   my $tmp = "$path.ngxstore.$$";
   unlink $tmp;
   sysopen(my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600) or return 0;
   print {$fh} $content or do { close $fh; unlink $tmp; return 0 };
+  if ($durable) { ($fh->flush && $fh->sync) or do { close $fh; unlink $tmp; return 0 }; }
   close $fh or do { unlink $tmp; return 0 };
   chown $uid, $gid, $tmp;
   chmod $mode, $tmp;
   rename($tmp, $path) or do { unlink $tmp; return 0 };
+  if ($durable) {
+    (my $dir = $path) =~ s{/[^/]+\z}{};
+    if (sysopen(my $dh, $dir, O_RDONLY)) { $dh->sync; close $dh; }
+  }
   return 1;
 }
 
@@ -1714,32 +1723,48 @@ sub sync_once {
   if (opendir(my $dh, $O{store})) {
     my @ents = readdir $dh;
     closedir $dh;
+    # each account's previous sets a run no longer running set aside
+    my %olds;
+    for my $e (@ents) {
+      next unless $e =~ /^\.([^\/]+)\.old\.(\d+)\z/;
+      next if $2 == $$ || kill(0, $2) || $!{EPERM};
+      push @{ $olds{$1} }, "$O{store}/$e";
+    }
     for my $acct (sort map { /^\.([^\/]+)\.trial\z/ ? $1 : () } @ents) {
       my $cur = "$O{store}/$acct";
       my $gone = "$O{store}/.$acct.aside.$$";
       my $p = slurp("$O{store}/.$acct.trial") // '';
       chomp $p;
       unlink "$O{store}/.$acct.manifest";
-      if ($p =~ m{^\Q$O{store}\E/\.\Q$acct\E\.old\.\d+\z}) {
-        if (-d $p && !-l $p) {
-          if (-e $cur || -l $cur) { rename($cur, $gone) or die "cannot set aside $cur: $!\n"; }
-          rename($p, $cur) or do { rename($gone, $cur) if -d $gone; die "cannot put back $cur: $!\n" };
-          rmtree($gone);
-        }
+      my $path = $p =~ m{^\Q$O{store}\E/\.\Q$acct\E\.old\.\d+\z};
+      my $old = $path && -d $p && !-l $p ? $p : undef;
+      # A record it cannot read (empty or garbled) says nothing of a first
+      # build: the account's newest set a dead run set aside goes back, if
+      # there is one, and the account is built and tested again either way.
+      ($old) = sort { (stat($b))[9] <=> (stat($a))[9] } grep { -d $_ && !-l $_ } @{ $olds{$acct} // [] }
+        if !$path && $p ne 'first';
+      if (defined $old) {
+        if (-e $cur || -l $cur) { rename($cur, $gone) or die "cannot set aside $cur: $!\n"; }
+        rename($old, $cur) or do { rename($gone, $cur) if -d $gone; die "cannot put back $cur: $!\n" };
+        rmtree($gone);
       }
-      elsif ($p eq '' && -d $cur && !-l $cur) {
+      elsif ($p eq 'first') {
+        # root's lines go back to the account's own files whether its set is
+        # in place or a stop left it aside
         my $r = root_walk();
         rewrite_root($r, 'out', { $acct => 1 });
         unswitch_platd($_, { $acct => 1 }) for platd_dirs($r);
-        rename($cur, $gone) or die "cannot set aside $cur: $!\n";
-        rmtree($gone);
+        if (-d $cur && !-l $cur) {
+          rename($cur, $gone) or die "cannot set aside $cur: $!\n";
+          rmtree($gone);
+        }
       }
       unlink "$O{store}/.$acct.trial";
     }
     for my $e (@ents) {
       next unless $e =~ /^\.[^\/]+\.(?:new|old|aside)\.(\d+)\z/;
       next if $1 == $$ || kill(0, $1) || $!{EPERM};
-      rmtree("$O{store}/$e");
+      rmtree("$O{store}/$e") if -e "$O{store}/$e" || -l "$O{store}/$e";
     }
   }
   my $refs = root_walk();
@@ -1810,8 +1835,9 @@ sub sync_once {
       idx_add($oix, $acct, $_) for keys %$names;
       my $was = -d $cur ? "$O{store}/.$acct.old.$$" : '';
       # on trial until the run settles it, so a run that ends before (killed
-      # outright) is undone by the next one (above); nothing changed yet
-      put_file("$O{store}/.$acct.trial", "$was\n", 0, 0, 0600)
+      # outright, the power lost) is undone by the next one (above); on disk
+      # before anything changes
+      put_file("$O{store}/.$acct.trial", ($was || 'first') . "\n", 0, 0, 0600, 1)
         or die "cannot write $O{store}/.$acct.trial: $!\n";
       # on record before the renames, so a stop in them is undone too
       $st{$acct} = { old => $was, man => $man, oldman => slurp($mf), aside => '', on => 1 };
@@ -1849,10 +1875,13 @@ sub sync_once {
       # run whose output nobody read (a TERM to the whole group, a reboot),
       # and removes it once named. Not kept there, they are not recorded as
       # named either, so a later run names them.
+      # The next sync finds them again only if it builds the account again.
       if (@tell) {
         my $u = "$O{store}/.untold";
-        @keep = grep { !$new{$_} } @keep
-          unless put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600);
+        if (!put_file($u, (slurp($u) // '') . join('', map { "NEW-REFUSAL $_\n" } @tell), 0, 0, 0600, 1)) {
+          @keep = grep { !$new{$_} } @keep;
+          unlink $mf;
+        }
         push @news, @tell;
       }
       put_file($seenf, join("\n", @keep) . "\n", 0, 0, 0600);
@@ -1981,15 +2010,37 @@ sub sync_once {
         # set and no failed mark, and the next sync tries them all again
         $st{$_}{retry} = 1 for grep { !$st{$_}{short} } keys %st;
       } else {
-        # not ours: the server fails with every new set off too, so no test
-        # judged a set. Each stays off with its previous set and no failed
-        # mark, and the next sync judges it again: the failure may pass (a
-        # proxy an Octopus pass writes in steps), and a set put back on
-        # untested could then fail nginx -t with its previous set gone. nginx
-        # reloads nothing meanwhile, so what it serves does not change.
-        $st{$_}{elsewhere} = 1 for @back, @rest;
-        (my $o = $out) =~ s/\n/ | /g;
-        print "TEST-FAILS-ELSEWHERE $o\n";
+        # A first build taken off has nginx read the account's own files,
+        # which can be what fails (a line its set leaves out): its new set
+        # goes back on, with every other first build, and the test runs
+        # again. When it passes, the rest are judged one by one on that.
+        my @first = sort grep { !$st{$_}{old} } @back, @rest;
+        if (@first) {
+          $on->($_) for @first;
+          ($ok, $out) = ngx_test();
+          if ($ok) {
+            my %f = map { $_ => 1 } @first;
+            for my $acct (grep { !$f{$_} } @back, @rest) {
+              $on->($acct);
+              my ($ok2) = ngx_test();
+              $off->($acct, 1) unless $ok2;
+            }
+          }
+          else {
+            $off->($_, 1) for @first;
+          }
+        }
+        if (!$ok) {
+          # not ours: the server fails with every new set off too, so no test
+          # judged a set. Each stays off with its previous set and no failed
+          # mark, and the next sync judges it again: the failure may pass (a
+          # proxy an Octopus pass writes in steps), and a set put back on
+          # untested could then fail nginx -t with its previous set gone.
+          # nginx reloads nothing meanwhile, so what it serves does not change.
+          $st{$_}{elsewhere} = 1 for @back, @rest;
+          (my $o = $out) =~ s/\n/ | /g;
+          print "TEST-FAILS-ELSEWHERE $o\n";
+        }
       }
     }
     # The verdict is reached: what is left records it and removes the sets it
@@ -2247,11 +2298,13 @@ _ngxs_sync() {
     fi
   fi
   # A failure outside every set is named once, until a sync that tests finds
-  # none: while it lasts, each sync judges again the sets nginx named. nginx
-  # dates an error it finds after the parse and adds its process number.
+  # none: while it lasts, each sync judges again the sets nginx named. It is
+  # known by nginx's error lines and the accounts not judged: a warning can
+  # change from run to run (a name it resolves), and nginx dates an error it
+  # finds after the parse and adds its process number.
   _else=$(echo "${_out}" | grep -E '^(TEST-FAILS-ELSEWHERE |(REVERTED|UNSWITCHED) [^ ]+: .*not judged while nginx fails elsewhere)')
   if [ -n "${_else}" ]; then
-    _ekey=$(echo "${_else}" | sed -E 's#[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} ##g; s/(\[[a-z]+\]) [0-9]+#[0-9]+: /\1 /g')
+    _ekey=$(echo "${_else}" | perl -ne 'chomp; s/^TEST-FAILS-ELSEWHERE //; for (split / \| /) { next unless /^(?:REVERTED|UNSWITCHED) / || /\[(?:emerg|alert|crit|error)\] /; s{\d{4}/\d\d/\d\d \d\d:\d\d:\d\d }{}g; s/(\[[a-z]+\]) \d+#\d+: /$1 /g; print "$_\n"; }')
     if [ "$(cat "${_NGXS_LOCK}.elsewhere" 2> /dev/null)" = "${_ekey}" ]; then
       echo "${_else}" > "${_new}.else"
       grep -vxF -f "${_new}.else" "${_new}" > "${_new}.keep"
