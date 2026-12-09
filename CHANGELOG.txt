@@ -33,7 +33,9 @@
       publish, checked together against the tree's signed list before
       anything runs; with _BOA_SIGN_CHECK=YES a tree that fails it stops
       the pass. The mirror keeps serving the separate copies for the
-      launchers of older releases.
+      launchers of older releases. With _DL_MODE=GIT such a pass also uses
+      the tree its launcher fetched; the git clone serves an installer run
+      with no tree in place.
 
 @=> Important Fixes
 
