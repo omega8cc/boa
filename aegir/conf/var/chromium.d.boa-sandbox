@@ -1,0 +1,10 @@
+# Installed by BOA. Chromium's sandbox needs user namespaces, which BOA's
+# sysctl.conf refuses to anyone but root: without them the browser ends with
+# "No usable sandbox!", so it runs without the sandbox, as it would with
+# --no-sandbox given.
+_boa_userns=""
+read -r _boa_userns < /proc/sys/kernel/unprivileged_userns_clone 2> /dev/null
+if [ "${_boa_userns}" = "0" ] && [ "$(id -u)" != "0" ]; then
+  export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox"
+fi
+unset _boa_userns
