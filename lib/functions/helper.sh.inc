@@ -1592,36 +1592,13 @@ _get_dev_ext() {
 }
 
 #
-# GIT mode's backend in the folder $1: each part cloned from ${_gitHub}
-# without its .git folder, and the two mirror archives the mode also takes.
-# 1 at the first part that fails.
-_backend_clone() {
-  local _p _br _nm _dir
-  mkdir -p "${1}/sys" "${1}/xts" "${1}/usr" || return 1
-  for _p in "${_BRANCH_PRN} provision sys" \
-    "7.x-1.x-dev drupalgeddon usr" \
-    "7.x-1.x drush_ecl usr" \
-    "7.x-1.x security_review xts" \
-    "7.x-2.x provision_boost xts" \
-    "7.x-2.x registry_rebuild usr" \
-    "7.x-1.x safe_cache_form_clear usr"; do
-    read -r _br _nm _dir <<< "${_p}"
-    ${_gCb} "${_br}" "${_gitHub}/${_nm}.git" "${1}/${_dir}/${_nm}" &> /dev/null || return 1
-    rm -rf -- "${1}/${_dir}/${_nm}/.git"
-  done
-  ( cd -- "${1}/usr" && _get_dev_ext "clean_missing_modules.tar.gz" \
-    && _get_dev_ext "utf8mb4_convert-7.x-1.3.tar.gz" )
-}
-
-#
 # The backend a phase installs, fetched, checked and unpacked before the
 # phase moves the working one aside (AegirUpgrade, AegirSetupB): a download
-# or a clone that fails, or a download the signed list refuses, then stops
-# the phase with the working backend in place. $1 is the phase user's home,
-# which only that user can write; the stage is a folder of its own there,
-# outside .drush, so no Drush run meanwhile finds its command files. With
-# _DL_MODE=GIT the stage is cloned (_backend_clone). 0 with _BE_STAGE naming
-# the stage when it holds a backend; 1 with the stage gone.
+# that fails, or that the signed list refuses, then stops the phase with the
+# working backend in place. $1 is the phase user's home, which only that user
+# can write; the stage is a folder of its own there, outside .drush, so no
+# Drush run meanwhile finds its command files. 0 with _BE_STAGE naming the
+# stage when it holds a backend; 1 with the stage gone.
 _backend_stage() {
   local _s
   _BE_STAGE=""
@@ -1632,11 +1609,7 @@ _backend_stage() {
   _s="${1}/.backend.new.$$"
   rm -rf -- "${_s}"
   mkdir -m 0700 -- "${_s}" || return 1
-  if { if [ "${_DL_MODE}" = "GIT" ]; then
-         _backend_clone "${_s}/backend"
-       else
-         ( cd -- "${_s}" && _get_dev_ext "backend.tar.gz" )
-       fi; } \
+  if ( cd -- "${_s}" && _get_dev_ext "backend.tar.gz" ) \
     && [ -e "${_s}/backend/sys/provision/provision.inc" ] \
     && [ -d "${_s}/backend/xts" ] && [ -d "${_s}/backend/usr" ]; then
     _BE_STAGE="${_s}"
@@ -3102,9 +3075,6 @@ _barracuda_log_update() {
     _LOG_DB_HOST=FQDN
   else
     _LOG_DB_HOST=REMOTE
-  fi
-  if [ ! -z "${_FORCE_GIT_MIRROR}" ]; then
-    _LOG_GIT_MIRROR="-${_FORCE_GIT_MIRROR}"
   fi
   _LOG_DB_V=$(mysql -V 2>&1 \
     | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \

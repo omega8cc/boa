@@ -4370,7 +4370,7 @@ _hm_cli_floor_publish() {
 _barracuda_cnf_init_complete() {
   local _k _set
   local _quoted="_LOCAL_NETWORK_HN _LOCAL_NETWORK_IP _MY_FRONT _MY_HOSTN _MY_OWNIP \
-    _SMTP_RELAY_HOST _XTRAS_LIST _MY_EMAIL _FORCE_GIT_MIRROR _NGINX_DOS_STOP \
+    _SMTP_RELAY_HOST _XTRAS_LIST _MY_EMAIL _NGINX_DOS_STOP \
     _NGINX_EXTRA_CONF _PHP_MULTI_INSTALL"
   local _plain="_SMTP_RELAY_TEST _THIS_DB_HOST _AUTOPILOT _DEBUG_MODE _DB_SERIES \
     _DB_SERVER _DNS_SETUP_TEST _LOCAL_DEBIAN_MIRROR _NEWRELIC_KEY _NGINX_DOS_LINES \
@@ -4638,7 +4638,6 @@ _barracuda_cnf() {
     echo "###"                                                >> ${_barCnf}
     echo "_AUTOPILOT=${_AUTOPILOT}"                           >> ${_barCnf}
     echo "_DEBUG_MODE=${_DEBUG_MODE}"                         >> ${_barCnf}
-    echo "_DL_MODE=${_DL_MODE}"                               >> ${_barCnf}
     echo "_INCIDENT_REPORT=\"${_INCIDENT_REPORT}\""           >> ${_barCnf}
     echo "_MY_EMAIL=\"${_MY_EMAIL}\""                         >> ${_barCnf}
 
@@ -4675,7 +4674,6 @@ _barracuda_cnf() {
     echo "###"                                                >> ${_barCnf}
     echo "_DNS_SETUP_TEST=${_DNS_SETUP_TEST}"                 >> ${_barCnf}
     echo "_EXTRA_PACKAGES=${_EXTRA_PACKAGES}"                 >> ${_barCnf}
-    echo "_FORCE_GIT_MIRROR=\"${_FORCE_GIT_MIRROR}\""         >> ${_barCnf}
     echo "_LOCAL_DEVUAN_MIRROR=${_LOCAL_DEVUAN_MIRROR}"       >> ${_barCnf}
     echo "_LOCAL_DEBIAN_MIRROR=${_LOCAL_DEBIAN_MIRROR}"       >> ${_barCnf}
     echo "_NEWRELIC_KEY=${_NEWRELIC_KEY}"                     >> ${_barCnf}
@@ -4837,7 +4835,8 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_AUTOPILOT=.*/_AUTOPILOT=YES/g"                   ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g"           ${_barCnf}
+    ### Retired: every server downloads the signed archives (since 2026-12-10)
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d"              ${_barCnf}
     wait
     ### Retired: OpenSSH is an always-on component now (since 2026-07-14)
     sed -i "/^_SSH_FROM_SOURCES=/d"                              ${_barCnf}
@@ -4851,7 +4850,7 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_PERMISSIONS_FIX=.*/_PERMISSIONS_FIX=YES/g"       ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g" /root/.*.octopus.cnf &> /dev/null
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d" /root/.*.octopus.cnf &> /dev/null
     wait
     sed -i "s/^_STRONG_PASS.*/_STRONG_PASSWORDS=YES/g" /root/.*.octopus.cnf &> /dev/null
     wait
@@ -5511,17 +5510,6 @@ _barracuda_cnf() {
       echo "_LOCAL_DEVUAN_MIRROR=${_LOCAL_DEVUAN_MIRROR}" >> ${_barCnf}
     fi
 
-    _DL_MODE_TEST=$(grep _DL_MODE ${_barCnf} 2>&1)
-    if [[ ! "${_DL_MODE_TEST}" =~ "_DL_MODE" ]]; then
-      if [ -n "${_DL_MODE}" ]; then
-        echo "_DL_MODE=${_DL_MODE}" >> ${_barCnf}
-        export _DL_MODE=${_DL_MODE}
-      else
-        echo "_DL_MODE=BATCH" >> ${_barCnf}
-        export _DL_MODE=BATCH
-      fi
-    fi
-
     _AUTOSYMLINK_NIGHTLY_TEST=$(grep _AUTOSYMLINK_NIGHTLY ${_barCnf} 2>&1)
     if [[ ! "${_AUTOSYMLINK_NIGHTLY_TEST}" =~ "_AUTOSYMLINK_NIGHTLY" ]]; then
       echo "_AUTOSYMLINK_NIGHTLY=${_AUTOSYMLINK_NIGHTLY}" >> ${_barCnf}
@@ -5634,7 +5622,8 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_AUTOPILOT=.*/_AUTOPILOT=YES/g"                   ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g"           ${_barCnf}
+    ### Retired: every server downloads the signed archives (since 2026-12-10)
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d"              ${_barCnf}
     wait
     sed -i "s/^_STRICT_BIN_.*/_STRICT_BIN_PERMISSIONS=YES/g"     ${_barCnf}
     wait
@@ -5659,7 +5648,7 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_NGINX_DOS_INC_MIN=$/_NGINX_DOS_INC_MIN=\"3\"/g"     ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g" /root/.*.octopus.cnf &> /dev/null
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d" /root/.*.octopus.cnf &> /dev/null
     wait
     sed -i "s/^_STRONG_PASS.*/_STRONG_PASSWORDS=YES/g" /root/.*.octopus.cnf &> /dev/null
     wait
