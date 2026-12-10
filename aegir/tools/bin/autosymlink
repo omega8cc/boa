@@ -1944,6 +1944,22 @@ _store_link_index() {
   fi
 }
 
+_store_reaches() {
+  # Whether link $1 leads to dir $2 or below it, asked of the kernel: the
+  # link's target, then each folder above it, compared with $2 by -ef (one
+  # stat each, the kernel's own 40-link limit; a loop answers no). For names
+  # _path_real will not print.
+  local _p="${1}" _i=0
+  [ -e "${_p}" ] || return 1
+  while [ "${_i}" -lt 64 ]; do
+    [ "${_p}" -ef "${2}" ] && return 0
+    [ "${_p}" -ef / ] && return 1
+    _p="${_p}/.."
+    _i=$((_i + 1))
+  done
+  return 1
+}
+
 _store_live_readers() {
   # Sets _SLR_LIVE to every in-site files/private symlink of a REGISTERED site
   # (its account still has the site's Drush alias or vhost, so a merely
@@ -1976,12 +1992,20 @@ _store_live_readers() {
     case "${_SLR_LINK}" in "${_SLR_ACCT}"/*/sites/"${_SLR_SITE}"/*) continue ;; esac
     _SLR_HIT="NO"
     case "${_SLR_TGT}/" in "${_SLR_STORE}"/*) _SLR_HIT="YES" ;; esac
-    if [ "${_SLR_HIT}" = "NO" ] && [ -n "${_SLR_REAL_STORE}" ]; then
+    if [ "${_SLR_HIT}" = "NO" ] && [ ! -L "${_SLR_STORE}" ]; then
       case "${_SLR_TGT}" in
         /data/disk/*) ;;
         *)
-          _SLR_REAL=$(_path_real_m "${_SLR_LINK}" f 2> /dev/null) || _SLR_REAL=""
-          case "${_SLR_REAL}/" in "${_SLR_REAL_STORE}"/*) _SLR_HIT="YES" ;; esac
+          _SLR_REAL=""
+          [ -z "${_SLR_REAL_STORE}" ] \
+            || _SLR_REAL=$(_path_real_m "${_SLR_LINK}" f 2> /dev/null) || _SLR_REAL=""
+          if [ -n "${_SLR_REAL}" ]; then
+            case "${_SLR_REAL}/" in "${_SLR_REAL_STORE}"/*) _SLR_HIT="YES" ;; esac
+          else
+            # a name the helpers refuse to print (a line end) is still a
+            # reader: ask the kernel instead
+            _store_reaches "${_SLR_LINK}" "${_SLR_STORE}" && _SLR_HIT="YES"
+          fi
           ;;
       esac
     fi
