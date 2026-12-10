@@ -2181,6 +2181,8 @@ _boa_tree_stamp_check() {
   local _stPubL=""
   local _stMark="/opt/tmp/.boa-stamp-refetch"
   local _stNew="/opt/tmp/boa-stamp-refetch"
+  local _stLag="/opt/tmp/.boa-stamp-refetch-lag"
+  local _stDay=""
   local _stEp=""
   local _stLvl="ALRT"
   [ "${_DL_NOCACHE}" = "NO" ] && _stQry=""
@@ -2203,22 +2205,38 @@ _boa_tree_stamp_check() {
   fi
   # A mirror serves a publish's stamp before its archive, by seconds or,
   # from a cached edge, minutes. Within 30 minutes of the stamp's own time
-  # a tree that is not that publish is said in a NOTE and the tree in place,
-  # a whole earlier publish, is kept; past that it is an ALRT, which ends
-  # the pass WITH ERRORS.
-  _stEp=$(date -d "${_stPub%%$'\n'*}" +%s 2> /dev/null)
+  # an archive that is not yet that publish is said in a NOTE and the tree
+  # in place, a whole earlier publish, is kept; past that, or when the
+  # archive is the publish and fails its check, it is an ALRT, which ends
+  # the pass WITH ERRORS. The time is read only in a master's date form.
+  _stDay="${_stPub%%$'\n'*}"
+  if [[ "${_stDay}" =~ ^[A-Z][a-z]{2}\ [A-Z][a-z]{2}\ {1,2}[0-9]{1,2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}(\ [AP]M)?\ [A-Z]{2,5}\ [0-9]{4}$ ]]; then
+    _stEp=$(date -d "${_stDay}" +%s 2> /dev/null)
+  fi
   if [[ "${_stEp}" =~ ^[0-9]+$ ]] \
     && (( $(date +%s) - _stEp < 1800 )) \
     && (( _stEp - $(date +%s) < 1800 )); then
     _stLvl="NOTE"
   fi
+  # The try of the last half hour for this stamp is not repeated, and its
+  # level stands: a NOTE only when it found the archive behind the stamp
+  # within the window. A try that found that, with the window now past,
+  # gets one more try.
   if [ "$(cat "${_stMark}" 2> /dev/null)" = "${_stPub}" ] \
     && [ -n "$(find "${_stMark}" -mmin -30 2> /dev/null)" ]; then
-    echo "${_stLvl}: the build tree (${_stHave}) is not the published ${_stPubL}; continuing with it"
-    return 0
+    if [ "$(cat "${_stLag}" 2> /dev/null)" = "${_stPub}" ]; then
+      if [ "${_stLvl}" = "NOTE" ]; then
+        echo "NOTE: the build tree (${_stHave}) is not the published ${_stPubL} yet; continuing with it"
+        return 0
+      fi
+    else
+      echo "ALRT: the build tree (${_stHave}) is not the published ${_stPubL}; continuing with it"
+      return 0
+    fi
   fi
   echo "NOTE: the build tree (${_stHave}) is not the published ${_stPubL}; fetching it again"
   printf '%s\n' "${_stPub}" > "${_stMark}"
+  rm -f "${_stLag}"
   rm -rf "${_stNew}"
   mkdir -p "${_stNew}"
   # shellcheck disable=SC2086
@@ -2241,6 +2259,7 @@ _boa_tree_stamp_check() {
     rm -rf /opt/tmp/make_local
     echo "NOTE: build tree ${_stPub##*$'\n'} in place"
   elif [ "${_stGot}" != "${_stPub}" ] && [ "${_stLvl}" = "NOTE" ]; then
+    printf '%s\n' "${_stPub}" > "${_stLag}"
     echo "NOTE: the build tree fetched again is not the published ${_stPubL} yet; continuing with the current one"
   else
     echo "ALRT: the build tree fetched again is not the published ${_stPubL}; continuing with the current one"
