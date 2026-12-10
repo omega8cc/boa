@@ -1235,7 +1235,8 @@ _boa_sign_dl() {
 # listed and matching, nothing else but .update.txt, which must name the
 # signed commit. 1: refused (_BOA_SIGN_CHECK=YES, once this box accepted a
 # signed list of the tree, or from the first step on a box the checked
-# install line set up). Kept in step with the barracuda.sh.cnf copy.
+# install line set up). Kept in step with the barracuda.sh.cnf copy and the
+# launchers' (boa, barracuda, octopus).
 _boa_sign_tree() {
   [ -s "/root/.boa-sign/boasig.inc" ] && [ -d "$1" ] || return 0
   # shellcheck disable=SC1091
@@ -1337,7 +1338,8 @@ _boa_stamp_valid() {
 # fetched again into a side directory and swapped in only when it matches
 # the stamp. One try per stamp within 30 minutes, so a batch walking many
 # instances does not refetch for each. Nothing happens while no stamp is
-# published. Kept in step with the barracuda.sh.cnf and octopus.sh.cnf copies.
+# published. Kept in step with the barracuda.sh.cnf and octopus.sh.cnf copies
+# and the launchers' (boa, barracuda, octopus).
 _boa_tree_stamp_check() {
   local _stQry="?r=$(date +%s)"
   local _stPub=""
@@ -1462,6 +1464,19 @@ _download_boa_code() {
     && [ -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.dist" ] \
     && [ -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     [ -e "/opt/tmp/boa.tar.gz" ] && rm -f /opt/tmp/boa.tar.gz
+  fi
+  # The launcher that runs this pass took its installer from the tree in
+  # place and held that tree to the published stamp before anything ran
+  # (_BOA_TREE_TAKEN, its .update.txt): fetched again here for a publish
+  # made since, the tree would give that installer another tree's libs.
+  # The ALRT of the launcher's check (a tree it could not bring to the
+  # published stamp) is printed here, in the pass log the report reads: the
+  # launcher printed it before that log was opened.
+  if [ -n "${_BOA_TREE_TAKEN}" ] \
+    && [ "${_BOA_TREE_TAKEN}" = "$(head -c 256 /opt/tmp/boa/.update.txt 2> /dev/null \
+      | tr -d '\r' | sed 's/[[:space:]]*$//')" ]; then
+    [[ "${_BOA_TREE_ALRT}" == "ALRT: "* ]] && echo "${_BOA_TREE_ALRT}"
+    return 0
   fi
   _boa_tree_stamp_check
 }
