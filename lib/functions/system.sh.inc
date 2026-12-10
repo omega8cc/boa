@@ -16602,6 +16602,12 @@ _sysctl_update() {
     && [ ! -e "${_pthLog}/sysctl.conf-${_xSrl}-${_X_VERSION}-${_NOW}.log" ]; then
     cp -af /etc/sysctl.conf \
       ${_vBs}/dragon/t/sysctl.conf-pre-${_xSrl}-${_X_VERSION}-${_NOW} &> /dev/null
+    # The file lets Chromium run without user namespaces, which this
+    # sysctl.conf refuses: laid on every pass that applies it, since an OS
+    # upgrade chain's passes skip _if_install_chromium.
+    if [ -d "/etc/chromium.d" ] && [ -e "${_locCnf}/var/chromium.d.boa-sandbox" ]; then
+      install -o root -g root -m 644 "${_locCnf}/var/chromium.d.boa-sandbox" /etc/chromium.d/boa-sandbox
+    fi
     if [ -e "${_locCnf}/var/sysctl.conf" ]; then
       cp -af ${_locCnf}/var/sysctl.conf /etc/sysctl.conf
     fi
