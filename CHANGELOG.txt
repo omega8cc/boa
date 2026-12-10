@@ -58,10 +58,10 @@
     * The _DL_MODE setting is gone with its GIT and OLD modes, and
       _FORCE_GIT_MIRROR with it: every server takes the BOA tree, the
       Aegir panel's modules and the Provision backend from the signed
-      archives on its mirror. GIT mode cloned only the backend parts from
-      GitHub, never the BOA tree. A _DL_MODE or _FORCE_GIT_MIRROR line left
-      in /root/.barracuda.cnf or an account's .octopus.cnf is ignored and
-      removed at the next pass.
+      archives on its mirror. GIT mode cloned the backend and the panel's
+      modules from GitHub, never the BOA tree. A _DL_MODE or
+      _FORCE_GIT_MIRROR line left in /root/.barracuda.cnf or an account's
+      .octopus.cnf is ignored and removed at the next pass.
 
 @=> Important Fixes
 
