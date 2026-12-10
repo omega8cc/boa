@@ -343,13 +343,13 @@ _hm_db_for_alias() {
   local _alias="$1" _u="$2" _home _rh _dir _rd _dbn
   _home="${_alias%/.drush/*}"
   _tg_own_file "${_alias}" "${_u}" || return 1
-  _rh=$(readlink -f "${_home}" 2>/dev/null)
+  _rh=$(CDPATH= cd -P -- "${_home}" 2>/dev/null && /bin/pwd -P)
   [ -n "${_rh}" ] || return 1
   _dir=$(timeout 10 grep "site_path'" "${_alias}" 2>/dev/null \
     | awk '{ print $3}' \
     | sed "s/[\,']//g")
   [ -n "${_dir}" ] || return 1
-  _rd=$(readlink -f "${_dir}" 2>/dev/null)
+  _rd=$(CDPATH= cd -P -- "${_dir}" 2>/dev/null && /bin/pwd -P)
   case "${_rd}" in
     "${_rh}"/*) ;;
     *) return 1 ;;

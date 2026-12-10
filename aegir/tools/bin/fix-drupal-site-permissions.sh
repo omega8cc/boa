@@ -1,5 +1,63 @@
 #!/bin/bash
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
 # Help menu
 print_help() {
 cat <<-HELP
@@ -57,7 +115,7 @@ _validate_path_prefix() {
   # tenant. A direct root run (no SUDO_USER) is trusted and keeps the historical
   # BOA-tree allowlist.
   local _resolved _caller _home
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || {
+  _resolved=$(_path_real "$1" 2>/dev/null) || {
     printf "Error: path does not resolve: %s\n" "${1//[[:cntrl:]]/?}" >&2
     exit 1
   }
@@ -126,7 +184,7 @@ _store_dir() {
       return 1
       ;;
   esac
-  _res=$(realpath -e -- "${_p}" 2>/dev/null) || return 1
+  _res=$(_path_real "${_p}" 2>/dev/null) || return 1
   case "${_res}" in
     *[!A-Za-z0-9._/-]*) return 1 ;;
     "${_own}"?*)
@@ -999,7 +1057,7 @@ done
 ### tenant codebases, so the tenant owns the name it was handed and could
 ### re-point it between _validate_path_prefix and the chmods.
 if [ -n "${site_path}" ] && [ -e "${site_path}" ]; then
-  site_path=$(realpath -e -- "${site_path}" 2>/dev/null) || site_path=""
+  site_path=$(_path_real "${site_path}" 2>/dev/null) || site_path=""
 fi
 
 # A backup's read: nothing of the modes below, and only for a Drupal site.

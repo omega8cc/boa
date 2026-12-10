@@ -212,6 +212,64 @@ _STAGE_DIRS="/root/.instgrp.home /var/backups/ltd/.pg-stage"
 # counts as a foreign holder of its group.
 _SUB_ERE='[a-z0-9]+(-dev)?'
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
 _msg() {
   printf '%s\n' "$*"
 }
@@ -816,8 +874,8 @@ _acct_store() {
   [ -n "${_mp}" ] || return 1
   _st="${_mp}/files/${_a}/static/files"
   [ -d "${_st}" ] && [ ! -L "${_st}" ] || return 1
-  _rm=$(realpath -e -- "${_mp}" 2> /dev/null) || return 1
-  [ "$(realpath -e -- "${_st}" 2> /dev/null)" = "${_rm}/files/${_a}/static/files" ] || return 1
+  _rm=$(_path_real "${_mp}" 2> /dev/null) || return 1
+  [ "$(_path_real "${_st}" 2> /dev/null)" = "${_rm}/files/${_a}/static/files" ] || return 1
   _uid=$(id -u "${_a}" 2> /dev/null)
   [ -n "${_uid}" ] || return 1
   _ou=$(stat -c '%u' "${_st}" 2> /dev/null)
@@ -3971,9 +4029,9 @@ _wg_mnt_stores() {
     [ -d "${_m}" ] || continue
     _st="${_m}/files/${_WP_A}/static/files"
     [ -d "${_st}" ] && [ ! -L "${_st}" ] || continue
-    _rm=$(realpath -e -- "${_m}" 2> /dev/null) || continue
+    _rm=$(_path_real "${_m}" 2> /dev/null) || continue
     _st="${_rm}/files/${_WP_A}/static/files"
-    [ "$(realpath -e -- "${_m}/files/${_WP_A}/static/files" 2> /dev/null)" = "${_st}" ] || continue
+    [ "$(_path_real "${_m}/files/${_WP_A}/static/files" 2> /dev/null)" = "${_st}" ] || continue
     _wg_clean "${_st}" && printf '%s\n' "${_st}"
   done
   return 0
@@ -4001,13 +4059,13 @@ _wg_store_gone() {
 # profile's by default).
 _wg_site_list() {
   local _h="${1:-${_WP_HOME}}" _rh _f _t _sp _rs _w _st _rst=""
-  _rh=$(realpath -e -- "${_h}" 2> /dev/null) || return 0
+  _rh=$(_path_real "${_h}" 2> /dev/null) || return 0
   _st="${_h%/}"
   case "${_st}" in
     /data/disk/*/*) ;;
     /data/disk/?*)
       _st=$(_acct_store "${_st##*/}" root 2> /dev/null) \
-        && _rst=$(realpath -e -- "${_st}" 2> /dev/null)
+        && _rst=$(_path_real "${_st}" 2> /dev/null)
       ;;
   esac
   for _f in "${_h}"/.drush/*.alias.drushrc.php; do
@@ -4019,7 +4077,7 @@ _wg_site_list() {
     _t=$(_ig_in_real_dir "${_h}/.drush" _ig_read_here "${_f##*/}")
     _sp=$(printf '%s\n' "${_t}" | sed -n "s/^[[:space:]]*'site_path' => '\([^']*\)',.*/\1/p" | head -n 1)
     [ -n "${_sp}" ] || continue
-    _rs=$(realpath -e -- "${_sp}" 2> /dev/null) || continue
+    _rs=$(_path_real "${_sp}" 2> /dev/null) || continue
     _wg_clean "${_rs}" || continue
     _w=out
     case "${_rs}/" in
@@ -4087,7 +4145,7 @@ _wg_store_own() {
   case "${_p}" in
     *[!A-Za-z0-9._/-]*) return 1 ;;
   esac
-  _rh=$(realpath -e -- "${_WP_HOME}" 2> /dev/null) || return 1
+  _rh=$(_path_real "${_WP_HOME}" 2> /dev/null) || return 1
   case "${_p}" in
     "${_rh}"/static/files/?*) _top="${_p#"${_rh}"/static/files/}" ;;
     *)
@@ -4121,7 +4179,7 @@ _wg_store_own() {
 _wg_child() {
   local _r
   [ -d "${1}/${2}" ] && [ ! -L "${1}/${2}" ] || return 1
-  _r=$(realpath -e -- "${1}/${2}" 2> /dev/null) || return 1
+  _r=$(_path_real "${1}/${2}" 2> /dev/null) || return 1
   _wg_clean "${_r}" || return 1
   case "${_r}/" in
     "${1}"/?*) printf '%s' "${_r}" ;;
@@ -4153,8 +4211,8 @@ _wg_public_parts() {
   esac
   _p="${_s%/sites/*}/cache/normal"
   [ -d "${_p}" ] && [ ! -L "${_p}" ] || return 0
-  _r=$(realpath -e -- "${_p}" 2> /dev/null) || return 0
-  _rh=$(realpath -e -- "${_WP_HOME}" 2> /dev/null) || return 0
+  _r=$(_path_real "${_p}" 2> /dev/null) || return 0
+  _rh=$(_path_real "${_WP_HOME}" 2> /dev/null) || return 0
   _wg_clean "${_r}" || return 0
   case "${_r}/" in
     "${_rh}"/?*) printf 'public %s\n' "${_r}" ;;
@@ -4181,8 +4239,8 @@ _wg_site_parts() {
     [ -f "${_s}/${_f}" ] && [ ! -L "${_s}/${_f}" ] && printf 'trio %s\n' "${_s}/${_f}"
   done
   [ -e "${_s}/drushrc.php" ] || return 0
-  _rp=$(realpath -e -- "${_s}/private" 2> /dev/null)
-  _rf=$(realpath -e -- "${_s}/files" 2> /dev/null)
+  _rp=$(_path_real "${_s}/private" 2> /dev/null)
+  _rf=$(_path_real "${_s}/files" 2> /dev/null)
   _wg_clean "${_rp}" || _rp=""
   _wg_clean "${_rf}" || _rf=""
   for _n in files private; do
@@ -4306,11 +4364,11 @@ _wg_parts_beyond() {
   local _k _p _r _x _st _rr=""
   while IFS= read -r _r; do
     [ -n "${_r}" ] || continue
-    _x=$(realpath -e -- "${_r}" 2> /dev/null) || continue
+    _x=$(_path_real "${_r}" 2> /dev/null) || continue
     _rr="${_rr}${_x}"$'\n'
   done < <(_wg_roots)
   if [ "${_WP_M}" != "YES" ] && _st=$(_acct_store "${_WP_A}" root 2> /dev/null) \
-    && _st=$(realpath -e -- "${_st}" 2> /dev/null) && _wg_clean "${_st}" \
+    && _st=$(_path_real "${_st}" 2> /dev/null) && _wg_clean "${_st}" \
     && ! _wg_under "${_st}" "${_rr}"; then
     printf '%s\n' "${_st}"
     _rr="${_rr}${_st}"$'\n'
@@ -4376,7 +4434,7 @@ _wg_left_prune() {
   local _r="${1}" _rr _p _q
   _WG_PRUNE=()
   [ -n "${_WG_LEFT}" ] || return 0
-  _rr=$(realpath -e -- "${_r}" 2> /dev/null) || _rr="${_r}"
+  _rr=$(_path_real "${_r}" 2> /dev/null) || _rr="${_r}"
   while IFS= read -r _p; do
     [ -n "${_p}" ] || continue
     case "${_p}/" in
@@ -4467,7 +4525,7 @@ _wg_group_drop() {
       _log "${_WP_A}: web group kept, paths still in gid ${_gid}"
       return 1
     fi
-    _x=$(realpath -e -- "${_r}" 2> /dev/null) && _seen="${_seen}${_x}"$'\n'
+    _x=$(_path_real "${_r}" 2> /dev/null) && _seen="${_seen}${_x}"$'\n'
   done
   while IFS= read -r _r; do
     [ -n "${_r}" ] || continue
@@ -4663,7 +4721,7 @@ _wg_web_residue() {
 _wg_b_beyond() {
   local _st="" _p
   if [ "${_WP_M}" = "YES" ] || ! _st=$(_acct_store "${_WP_A}" root 2> /dev/null) \
-    || ! _st=$(realpath -e -- "${_st}" 2> /dev/null) || ! _wg_clean "${_st}"; then
+    || ! _st=$(_path_real "${_st}" 2> /dev/null) || ! _wg_clean "${_st}"; then
     _st=""
   fi
   while IFS= read -r _p; do
@@ -4771,7 +4829,7 @@ _wg_private_modes() {
   if [ -d "${_st}" ] && [ ! -L "${_st}" ]; then
     for _x in "${_st}"/*/*/private; do
       [ -d "${_x}" ] && [ ! -L "${_x}" ] || continue
-      _x=$(realpath -e -- "${_x}" 2> /dev/null) || continue
+      _x=$(_path_real "${_x}" 2> /dev/null) || continue
       _wg_store_own "${_x}" .archived || continue
       _wg_is_left "${_x}" && continue
       _wg_in "${_x}" _wg_private_here "${1}" "${2}" "${_uids}" "${_how}"
@@ -4780,7 +4838,7 @@ _wg_private_modes() {
   # legacy Ubercart keys/ of the account's platforms
   for _x in "/data/disk/${_WP_A}"/distro/*/keys; do
     [ -d "${_x}" ] && [ ! -L "${_x}" ] || continue
-    _x=$(realpath -e -- "${_x}" 2> /dev/null) || continue
+    _x=$(_path_real "${_x}" 2> /dev/null) || continue
     [ "$(_wg_path_owner "${_x}")" = "${_WP_A}" ] || continue
     _wg_is_left "${_x}" && continue
     _wg_in "${_x}" _wg_private_here "${1}" "${2}" "${_uids}" "${_how}"
@@ -5353,7 +5411,7 @@ _wg_g_share() {
     while read -r _al _s; do
       [ -n "${_s}" ] || continue
       for _p in files private; do
-        _k=$(realpath -e -- "${_s}/${_p}" 2> /dev/null) || continue
+        _k=$(_path_real "${_s}/${_p}" 2> /dev/null) || continue
         _wg_clean "${_k}" || continue
         case "${_k}/" in
           "${_s}"/*) continue ;;

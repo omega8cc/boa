@@ -22,6 +22,129 @@ export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
+# Where $1 would lead, printed as realpath -m prints it: a path that is
+# there resolved by _path_real; otherwise one walk from the left in this
+# shell, a name that is there resolved by _path_real, a missing one added by
+# name ('..' taking off the last name, '.' none) and a dangling link followed
+# one hop at a time, 40 hops at most for the whole call. A link cycle is
+# refused even where GNU keeps the looping name. Status 1, nothing printed,
+# on a loop, a path past 4096 bytes or a name holding a line end. With f as
+# the second word it answers as readlink -f: a missing name may be followed
+# by nothing but slashes, and a name that is not a folder by nothing at all.
+_path_real_m() {
+  local _p="${1}" _f="${2:-}" _q _d _b _r _s _n=0
+  case "${_p}" in
+    ""|*$'\n'*) return 1 ;;
+  esac
+  [ "${#_p}" -le 4096 ] || return 1
+  if [ -e "${_p}" ]; then
+    _path_real "${_p}"
+    return
+  fi
+  case "${_p}" in
+    /*) _d=""; _q="${_p#/}" ;;
+    *) _d="$(_path_real .)" || return 1; _d="${_d%/}"; _q="${_p}" ;;
+  esac
+  while [ -n "${_q}" ]; do
+    _b="${_q%%/*}"
+    _s=""
+    if [ "${_b}" = "${_q}" ]; then
+      _q=""
+    else
+      _q="${_q#*/}"
+      _s=/
+    fi
+    case "${_b}" in
+      ""|.) continue ;;
+      ..) _d="${_d%/*}"; continue ;;
+    esac
+    if [ -e "${_d}/${_b}" ]; then
+      _d="$(_path_real "${_d}/${_b}")" || return 1
+      _d="${_d%/}"
+      [ -z "${_f}" ] || [ -z "${_s}" ] || [ -d "${_d:-/}" ] || return 1
+      continue
+    fi
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        ""|*$'\n'*) return 1 ;;
+        /*) _d=""; _r="${_r#/}" ;;
+      esac
+      _q="${_r}${_q:+/${_q}}"
+      continue
+    fi
+    if [ -n "${_f}" ]; then
+      case "${_q}" in
+        *[!/]*) return 1 ;;
+      esac
+    fi
+    _d="${_d}/${_b}"
+  done
+  printf '%s\n' "${_d:-/}"
+}
+
 _print_help() {
 cat <<-HELP
 autosymlink: converts every site's files/ and private/ directories into symlinks
@@ -972,7 +1095,7 @@ _explain_symlink_unknown() {
   if [ -e "${_EXP_SU_PROBE}" ]; then
     # the account aimed this link: root measures it only inside the account
     _EXP_SU_SIZE="not measured, outside this account"
-    case "$(realpath -e -- "${_EXP_SU_PROBE}" 2>/dev/null)/" in
+    case "$(_path_real "${_EXP_SU_PROBE}" 2>/dev/null)/" in
       "${_EXP_SU_ACCT}"/*|/mnt/?*/files/"${_EXP_SU_ACCT##*/}"/*)
         _EXP_SU_KB=$(_exp_du "${_EXP_SU_PROBE}")
         _EXP_SU_SIZE="${_EXP_SU_KB:-?}K"
@@ -1320,8 +1443,8 @@ _store_files_dir() {
   # the dev:ino (_store_in_bound, _store_move_here, _unshare_copy), so a
   # directory put at the name after this point is refused, never used.
   local _acct="${1}" _a _r _m _st _md _u _mnt="NO"
-  _a=$(realpath -e -- "${_acct}" 2>/dev/null) || return 1
-  _r=$(realpath -e -- "${_acct}/static/files" 2>/dev/null) || return 1
+  _a=$(_path_real "${_acct}" 2>/dev/null) || return 1
+  _r=$(_path_real "${_acct}/static/files" 2>/dev/null) || return 1
   case "${_r}" in
     *[!A-Za-z0-9._/-]*) return 1 ;;
     "${_a}/static/files") ;;
@@ -1466,8 +1589,8 @@ _store_files_dir_close() {
   # _store_files_dir), so it is left, refused, and said for the operator to check.
   # Only from the runs that act, never a read-only one. Arg: 1 account dir.
   local _acct="${1}" _a _r _st _m
-  _a=$(realpath -e -- "${_acct}" 2>/dev/null) || return 0
-  _r=$(realpath -e -- "${_acct}/static/files" 2>/dev/null) || return 0
+  _a=$(_path_real "${_acct}" 2>/dev/null) || return 0
+  _r=$(_path_real "${_acct}/static/files" 2>/dev/null) || return 0
   [ "${_r}" = "${_a}/static/files" ] || return 0
   if _store_in_pinned "${_a}/static" perl -e "${_STORE_CLOSE_PL}" ./files 0; then
     _log "[APPLY] Closed ${_r} to group write"
@@ -1601,7 +1724,7 @@ _store_files_dir_create() {
   # NOT created over: it is left for _store_files_dir to accept or refuse.
   # Args: 1 account dir. Echoes the store's handle, or nothing (status 1).
   local _acct="${1}" _a _sdir
-  _a=$(realpath -e -- "${_acct}" 2>/dev/null) || return 1
+  _a=$(_path_real "${_acct}" 2>/dev/null) || return 1
   if [ ! -e "${_a}/static/files" ] && [ ! -L "${_a}/static/files" ]; then
     _sdir=$(_store_in_pinned "${_a}" _store_real_sub "static") || return 1
     # one mkdir, never -p, so a link a co-tenant plants in the race fails
@@ -1846,7 +1969,7 @@ _store_live_readers() {
   _SLR_STALE=""
   { [ -e "${_SLR_STORE}/files" ] || [ -e "${_SLR_STORE}/private" ]; } || return 0
   _SLR_REAL_STORE=""
-  [ -L "${_SLR_STORE}" ] || _SLR_REAL_STORE=$(readlink -f "${_SLR_STORE}" 2>/dev/null)
+  [ -L "${_SLR_STORE}" ] || _SLR_REAL_STORE=$(_path_real "${_SLR_STORE}" 2>/dev/null)
   _store_link_index
   while LC_ALL=C IFS="$(printf '\t')" read -r _SLR_LINK _SLR_TGT; do
     [ -n "${_SLR_LINK}" ] || continue
@@ -1857,7 +1980,7 @@ _store_live_readers() {
       case "${_SLR_TGT}" in
         /data/disk/*) ;;
         *)
-          _SLR_REAL=$(readlink -f "${_SLR_LINK}" 2>/dev/null)
+          _SLR_REAL=$(_path_real_m "${_SLR_LINK}" f 2> /dev/null) || _SLR_REAL=""
           case "${_SLR_REAL}/" in "${_SLR_REAL_STORE}"/*) _SLR_HIT="YES" ;; esac
           ;;
       esac
@@ -2256,7 +2379,7 @@ _check_space_for_transfer() {
   _SRC_MEASURE="${_SRC_DIR}"
   case "${_DESC}" in
     *"break sharing"*)
-      _SRC_REAL=$(realpath -e -- "${_SRC_DIR}" 2>/dev/null)
+      _SRC_REAL=$(_path_real "${_SRC_DIR}" 2>/dev/null)
       if _is_store_site_dir "${_SRC_REAL}"; then
         _SRC_MEASURE="${_SRC_REAL}"
       fi
@@ -3083,7 +3206,7 @@ _check_symlink_sharing() {
   # "<source>/"), as the account. That must be a store's files or private
   # dir: a name on the way an account turned into a link elsewhere would have
   # the copy take any tree the account can read, uncounted by the space check.
-  _ORIGINAL_REAL=$(realpath -e -- "${_ORIGINAL_TOP}" 2>/dev/null)
+  _ORIGINAL_REAL=$(_path_real "${_ORIGINAL_TOP}" 2>/dev/null)
   if [ -n "${_ORIGINAL_REAL}" ] && ! _is_store_site_dir "${_ORIGINAL_REAL}"; then
     _log "[WARN] ${_TYPE} symlink for site ${_SITE_NAME} names a store that resolves outside the account stores: $(_log_name "${_ORIGINAL_REAL}") – refusing to break sharing"
     if [ "${_MODE}" = "DRY" ]; then
@@ -3620,7 +3743,7 @@ _process_site() {
   # rewrite it and aim this root-run mv/ln -s at /etc/ssl, /var/aegir or another
   # tenant. Every real site of this account lives under the account dir. Compare
   # the RESOLVED path so a symlink planted inside the account cannot slip past.
-  _SITE_PATH_REAL=$(realpath -e -- "${_SITE_PATH}" 2>/dev/null)
+  _SITE_PATH_REAL=$(_path_real "${_SITE_PATH}" 2>/dev/null)
   case "${_SITE_PATH_REAL}/" in
     "${_ACCOUNT_DIR}"/*) ;;
     *)

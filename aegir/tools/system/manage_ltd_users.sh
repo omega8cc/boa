@@ -40,6 +40,129 @@ _usrGroup=users
 _ctlGroup=root
 _WEBG=www-data
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
+# Where $1 would lead, printed as realpath -m prints it: a path that is
+# there resolved by _path_real; otherwise one walk from the left in this
+# shell, a name that is there resolved by _path_real, a missing one added by
+# name ('..' taking off the last name, '.' none) and a dangling link followed
+# one hop at a time, 40 hops at most for the whole call. A link cycle is
+# refused even where GNU keeps the looping name. Status 1, nothing printed,
+# on a loop, a path past 4096 bytes or a name holding a line end. With f as
+# the second word it answers as readlink -f: a missing name may be followed
+# by nothing but slashes, and a name that is not a folder by nothing at all.
+_path_real_m() {
+  local _p="${1}" _f="${2:-}" _q _d _b _r _s _n=0
+  case "${_p}" in
+    ""|*$'\n'*) return 1 ;;
+  esac
+  [ "${#_p}" -le 4096 ] || return 1
+  if [ -e "${_p}" ]; then
+    _path_real "${_p}"
+    return
+  fi
+  case "${_p}" in
+    /*) _d=""; _q="${_p#/}" ;;
+    *) _d="$(_path_real .)" || return 1; _d="${_d%/}"; _q="${_p}" ;;
+  esac
+  while [ -n "${_q}" ]; do
+    _b="${_q%%/*}"
+    _s=""
+    if [ "${_b}" = "${_q}" ]; then
+      _q=""
+    else
+      _q="${_q#*/}"
+      _s=/
+    fi
+    case "${_b}" in
+      ""|.) continue ;;
+      ..) _d="${_d%/*}"; continue ;;
+    esac
+    if [ -e "${_d}/${_b}" ]; then
+      _d="$(_path_real "${_d}/${_b}")" || return 1
+      _d="${_d%/}"
+      [ -z "${_f}" ] || [ -z "${_s}" ] || [ -d "${_d:-/}" ] || return 1
+      continue
+    fi
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        ""|*$'\n'*) return 1 ;;
+        /*) _d=""; _r="${_r#/}" ;;
+      esac
+      _q="${_r}${_q:+/${_q}}"
+      continue
+    fi
+    if [ -n "${_f}" ]; then
+      case "${_q}" in
+        *[!/]*) return 1 ;;
+      esac
+    fi
+    _d="${_d}/${_b}"
+  done
+  printf '%s\n' "${_d:-/}"
+}
+
 _acct_group() {
   # Group that owns an account's tree. Derived, never a literal: an account
   # converted to a private primary group named after itself gets that group,
@@ -276,7 +399,7 @@ _ltd_d9_public() {
   fi
   for _p in ${_l}; do
     [ -d "${_s}/${_p}" ] && [ ! -L "${_s}/${_p}" ] || continue
-    _r=$(realpath -e -- "${_s}/${_p}" 2> /dev/null) || continue
+    _r=$(_path_real "${_s}/${_p}" 2> /dev/null) || continue
     case "${_r}/" in
       *[[:cntrl:]]*) ;;
       "${_s}"/?*) printf '%s\n' "${_r}" ;;
@@ -287,7 +410,7 @@ _ltd_d9_public() {
     *) return 0 ;;
   esac
   [ -d "${_p}" ] && [ ! -L "${_p}" ] || return 0
-  _r=$(realpath -e -- "${_p}" 2> /dev/null) || return 0
+  _r=$(_path_real "${_p}" 2> /dev/null) || return 0
   case "${_r}/" in
     *[[:cntrl:]]*) ;;
     /data/disk/"${_a}"/?*) printf '%s\n' "${_r}" ;;
@@ -664,15 +787,15 @@ _ltd_d9_files_here() {
     _t=$(_ltd_read_in "/data/disk/${_a}/.drush" "${_f##*/}")
     _sp=$(printf '%s\n' "${_t}" | sed -n "s/^[[:space:]]*'site_path' => '\([^']*\)',.*/\1/p" | head -n 1)
     [ -n "${_sp}" ] || continue
-    _rs=$(realpath -e -- "${_sp}" 2> /dev/null) || continue
+    _rs=$(_path_real "${_sp}" 2> /dev/null) || continue
     case "${_rs}/" in
       *[[:cntrl:]]*) continue ;;
       /data/disk/"${_a}"/*) ;;
       *) continue ;;
     esac
     [ -e "${_rs}/drushrc.php" ] || continue
-    _rf=$(realpath -e -- "${_rs}/files" 2> /dev/null)
-    _rp=$(realpath -e -- "${_rs}/private" 2> /dev/null)
+    _rf=$(_path_real "${_rs}/files" 2> /dev/null)
+    _rp=$(_path_real "${_rs}/private" 2> /dev/null)
     if [ -n "${_rf}" ] && [ -d "${_rf}" ] && [ "${_rf##*/}" = "files" ] \
       && [ "${_rf}" != "${_rp}" ] && _ltd_d9_own_store "${_a}" "${_rs}" "${_rf}" "${_s%% *}"; then
       ( cd -P -- "${_rf}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_rf}" ] \
@@ -3313,11 +3436,11 @@ _ltd_platform_refuser() {
     case "$(basename "${_site}")" in
       all|default) continue ;;
     esac
-    _real=$(readlink -f "${_site}")
+    _real=$(_path_real "${_site}" 2> /dev/null) || { printf '%s\n' "${_site}"; return 1; }
     _hit=""
     for _lnk in "${_client}"/*; do
       [ -L "${_lnk}" ] || continue
-      if [ "$(readlink -f "${_lnk}")" = "${_real}" ]; then
+      if [ "$(_path_real "${_lnk}" 2> /dev/null)" = "${_real}" ]; then
         _hit="yes"
         break
       fi
@@ -3356,7 +3479,7 @@ _ltd_platform_roots() {
   local _why=""
   for _lnk in "${_client}"/*; do
     [ -L "${_lnk}" ] || continue
-    _tgt=$(readlink -f "${_lnk}")
+    _tgt=$(_path_real "${_lnk}" 2> /dev/null)
     [ -n "${_tgt}" ] && [ -d "${_tgt}" ] || continue
     _root=$(_ltd_platform_approot "${_tgt}")
     # lands inside single quotes in the root-written config: same class as
@@ -3730,7 +3853,7 @@ _ltd_account_trees() {
   for _d in "/data/disk/${1}/static" "/data/disk/${1}/distro"; do
     [ -d "${_d}" ] && [ ! -L "${_d}" ] && echo "${_d}"
   done
-  _s=$(realpath -e -- "/data/disk/${1}/static/files" 2> /dev/null) || return 0
+  _s=$(_path_real "/data/disk/${1}/static/files" 2> /dev/null) || return 0
   case "${_s}" in
     /mnt/?*/files/"${1}"/static/files)
       _m="${_s%/files/"${1}"/static/files}"
@@ -3883,9 +4006,11 @@ _ltd_platform_sites() {
   local _cdir="${2}"
   local _lnk=""
   local _out=""
+  local _t=""
   for _lnk in "${_cdir}"/*; do
     [ -L "${_lnk}" ] || continue
-    [ "$(_ltd_platform_approot "$(readlink -f "${_lnk}")")" = "${_root}" ] || continue
+    _t=$(_path_real_m "${_lnk}" f 2> /dev/null) || _t=""
+    [ "$(_ltd_platform_approot "${_t}")" = "${_root}" ] || continue
     _out="${_out} $(basename "${_lnk}")"
   done
   printf '%s' "${_out# }"
@@ -3906,12 +4031,13 @@ _ltd_refused_site_why() {
   local _al=""
   local _sp=""
   local _live=""
+  local _rsp=""
   local _mine=NO
-  _real=$(readlink -f "${_site}")
+  _real=$(_path_real "${_site}" 2> /dev/null)
   _name=$(basename "${_site}")
   for _lnk in "${_pthParentUsr}"/clients/*/*; do
     [ -L "${_lnk}" ] || continue
-    if [ "$(readlink -f "${_lnk}")" = "${_real}" ]; then
+    if [ -n "${_real}" ] && [ "$(_path_real "${_lnk}" 2> /dev/null)" = "${_real}" ]; then
       _own=$(basename "$(dirname "${_lnk}")")
       break
     fi
@@ -3922,8 +4048,9 @@ _ltd_refused_site_why() {
     # oN's alias, read as _ltd_read_in reads it
     _sp=$(_ltd_read_in "${_pthParentUsr}/.drush" "${_al##*/}" \
       | grep -m1 -oE "'site_path' => '[^']+'" 2>/dev/null | cut -d"'" -f4)
-    if [ -n "${_sp}" ] && [ "$(readlink -f "${_sp}")" != "${_real}" ]; then
-      _live=$(basename "$(_ltd_platform_approot "$(readlink -f "${_sp}")")")
+    _rsp=$(_path_real_m "${_sp}" f 2> /dev/null) || _rsp=""
+    if [ -n "${_sp}" ] && [ "${_rsp}" != "${_real}" ]; then
+      _live=$(basename "$(_ltd_platform_approot "${_rsp}")")
     fi
   fi
   _name=$(_ltd_status_safe "${_name}")

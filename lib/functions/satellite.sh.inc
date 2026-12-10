@@ -1366,7 +1366,7 @@ _satellite_in_store() {
     _acct_in_real_dir "${_d}" "$@"
     return
   fi
-  _r="$(readlink -f -- "${_d}" 2> /dev/null)"
+  _r="$(CDPATH= cd -P -- "${_d}" 2> /dev/null && /bin/pwd -P)"
   _s="$(cd -P -- /data/disk 2> /dev/null && /bin/pwd -P)/${_USER}/static/files/"
   # The store on attached storage is /mnt/<mount>/files/<oN>/static/files,
   # the mount itself possibly nested, as migratefs accepts it under /mnt,

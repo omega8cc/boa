@@ -1,5 +1,63 @@
 #!/bin/bash
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
 # Help menu
 print_help() {
 cat <<-HELP
@@ -122,14 +180,14 @@ if [ -n "${_caller}" ]; then
       # now purges, and it never existed during the install's first verify),
       # so the panel is recognised by the uri that alias carries.
       _alias_f="/data/disk/${_caller_acct}/.drush/${_site}.alias.drushrc.php"
-      _alias_r=$(realpath -e -- "${_alias_f}" 2>/dev/null)
+      _alias_r=$(_path_real "${_alias_f}" 2>/dev/null)
       case "${_alias_r}" in
         "/data/disk/${_caller_acct}/.drush/"*) ;;
         *) _alias_r="" ;;
       esac
       if [ -z "${_alias_r}" ] || [ ! -f "${_alias_r}" ]; then
         _hm_f="/data/disk/${_caller_acct}/.drush/hostmaster.alias.drushrc.php"
-        _hm_r=$(realpath -e -- "${_hm_f}" 2>/dev/null)
+        _hm_r=$(_path_real "${_hm_f}" 2>/dev/null)
         case "${_hm_r}" in
           "/data/disk/${_caller_acct}/.drush/"*) ;;
           *) _hm_r="" ;;
