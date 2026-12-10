@@ -1958,15 +1958,17 @@ _rst_base_ok() {
 # tree, before or during the restore, would carry root's writes elsewhere. A
 # destination inside an account's tree (below /data/disk/<oN>, /home/<name>,
 # or the account's relocated files store under /mnt), or one leading into
-# such a tree (BOA's /data/u/<name> leads into a platform), is restored into
-# a fresh root-only directory on the same filesystem, then renamed into the
-# directory its parent resolves to. Links on the way (BOA's own: a relocated
-# static/files, backups, a site's files/ and private/, the platform and .ftp
-# home links) are followed only into the tree of the account the path names
-# or its store, or through root's own links alone, and that directory is
-# pinned for every later step. Any other destination is restored as given,
-# when root's own links alone lead to its directory; one an account's link
-# leads to, or one that changed while it was checked, is refused. A '..'
+# such a tree (BOA's /data/u/<name> leads into a platform), and any other
+# destination too, is restored into a fresh root-only directory on the same
+# filesystem, then renamed into the directory its parent resolves to: a
+# folder outside the accounts can still be one an account writes (/tmp).
+# Links on the way (BOA's own: a relocated static/files, backups, a site's
+# files/ and private/, the platform and .ftp home links) are followed only
+# into the tree of the account the path names or its store, or through
+# root's own links alone, and that directory is pinned for every later step.
+# A destination outside every account's tree is followed through root's own
+# links alone; one an account's link leads to, or one that changed while it
+# was checked, is refused. The destination must not exist yet, and a '..'
 # name is refused anywhere in it: the path judged is the path written.
 # Sets _RST_OUT, the path duplicity writes, and _RST_DST, where the restore
 # lands; fails, saying why, when the destination cannot be staged. $1 =
@@ -1987,17 +1989,9 @@ _restore_stage() {
   esac
   _abs="$(realpath -m -s -- "${1}" 2> /dev/null)"
   _acc="$(_rst_acct_named "${_abs}")"
-  if [ -z "${_acc}" ]; then
-    if ! _res="$(_path_real_m "${_abs%/*}" 2> /dev/null)"; then
-      echo "Restore destination ${1}: ${_abs%/*} does not resolve (a loop of links, or more than 40). Will not restore."
-      return 1
-    fi
-    _grd="$(_rst_ground_of "${_res}")"
-    if [ -z "${_grd}" ]; then
-      _root_links_ok "${_abs%/*}" && [ "${_RLK_PATH}" = "${_res}" ] && return 0
-      echo "Restore destination ${1}: ${_abs%/*} is reached through a link not only root could make, or changed while it was checked. Will not restore."
-      return 1
-    fi
+  if [ -z "${_acc}" ] && ! _path_real_m "${_abs%/*}" > /dev/null 2>&1; then
+    echo "Restore destination ${1}: ${_abs%/*} does not resolve (a loop of links, or more than 40). Will not restore."
+    return 1
   fi
   _RST_PAR="${_abs%/*}"
   _RST_NAM="${_abs##*/}"
@@ -2010,8 +2004,8 @@ _restore_stage() {
   # directory pinned is the one root's own links lead to, as the link check
   # itself walked them
   _grd="$(_rst_ground_of "${_res}")"
-  if [ -z "${_acc}" ]; then
-    if [ -z "${_grd}" ] || ! { _root_links_ok "${_RST_PAR}" \
+  if [ -z "${_acc}" ] && [ -n "${_grd}" ]; then
+    if ! { _root_links_ok "${_RST_PAR}" \
       && [ "${_RLK_PATH}" = "${_res}" ]; }; then
       echo "Restore destination ${1}: ${_RST_PAR} leads into an account's tree through a link not only root could make, or changed while it was checked. Give the path inside that tree. Will not restore."
       return 1
@@ -2021,7 +2015,11 @@ _restore_stage() {
   if { [ -n "${_grd}" ] && [ "${_grd}" != "${_acc}" ]; } \
     || { [ -z "${_grd}" ] && ! { _root_links_ok "${_RST_PAR}" \
       && [ "${_RLK_PATH}" = "${_res}" ]; }; }; then
-    echo "Restore destination ${1}: ${_RST_PAR} leads outside the account's own tree, or changed while it was checked. Will not restore."
+    if [ -z "${_acc}" ]; then
+      echo "Restore destination ${1}: ${_RST_PAR} is reached through a link not only root could make, or changed while it was checked. Will not restore."
+    else
+      echo "Restore destination ${1}: ${_RST_PAR} leads outside the account's own tree, or changed while it was checked. Will not restore."
+    fi
     return 1
   fi
   _RST_PIN="${_res}"
@@ -2215,8 +2213,8 @@ _acct_walk_uids() {
 # where it lands, so find's owner tests there cannot be raced. Once the
 # tree is in place, the account's identities can move another account's
 # files into it or beside it, and an owner pass over the landed path could
-# not tell those from the restore's own, so none runs there; a restore made
-# as given (outside every account's ground) has no stage and gets none.
+# not tell those from the restore's own, so none runs there; a restore that
+# lands outside every account's ground gets none.
 # Verbatim in backboa, duobackboa and multiback. Run in the stage; $1 = the
 # canonical path the restore lands at (it names the account), $2 = the
 # restored file or directory's name in the stage.
@@ -2265,7 +2263,7 @@ _acct_own_restored() {
 
 # What a staged restore wrote is handed to the account in the stage, before
 # _restore_place renames it into the account's tree (see
-# _acct_own_restored); a restore made as given has no stage.
+# _acct_own_restored).
 _restore_own() {
   [ -n "${_RST_STG}" ] || return 0
   ( cd -P -- "${_RST_STG}" 2> /dev/null \

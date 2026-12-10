@@ -25,10 +25,12 @@
       through the kernel, one 40-link budget a call, and a restore into a
       folder that loops is refused.
 
-    * backboa and duobackboa write a restore into a path that names no
-      account by that path only when root's own links alone lead to its
-      folder; one reached through a link an account made, which could
-      lead root's writes anywhere, is refused, as multiback does.
+    * backboa and duobackboa stage every restore, also one into a path
+      that names no account: it is written in a root-only folder and
+      renamed into place, only where root's own links alone lead, and
+      never over a name that already exists. A folder outside the
+      accounts can still be one an account writes, such as /tmp, and a
+      restore written there by its path could be led anywhere.
 
 @=> Changes and Upgrades
 
