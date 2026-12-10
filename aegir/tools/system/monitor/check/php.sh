@@ -1201,6 +1201,16 @@ BOAFPMOPS
   return 1
 }
 
+# $1 split into the caller's _l, one element a line, empty lines dropped and
+# no line expanded as a pattern; the shell's own pattern setting put back.
+_ocd_lines() {
+  local IFS=$'\n' _g=0
+  [[ "$-" == *f* ]] || _g=1
+  set -f
+  _l=(${1})
+  [ "${_g}" = 0 ] || set +f
+}
+
 # The codebase roots to watch, one a line: the folder holding
 # vendor/composer/installed.json, the docroot of a platform the panel knows
 # or the folder above it, below the account's own static/. The alias files are
@@ -1209,7 +1219,9 @@ BOAFPMOPS
 # (-D skip), and each account is read apart with a time limit and a memory
 # limit of its own, so one account's files cannot cut the others' read short.
 # The read is taken whole, at most 1000 lines and 4 MiB of it, before any path
-# is resolved, so the time limit counts the read alone, and the lines it
+# is resolved, and in blocks (mapfile and read take a pipe a byte a call, which
+# for 4 MiB spends seconds of the limit), so the time limit counts the read of
+# the account's files alone, and the lines it
 # keeps are few enough to resolve in bounded time: each path is resolved by
 # the kernel alone, at most 40 links, even a path through links of the
 # account's own making that costs it milliseconds to walk.
@@ -1217,7 +1229,7 @@ BOAFPMOPS
 # are resolved, the same ones each pass: while an account names more, or more
 # lines than are kept, the rest of its codebases are not watched.
 _ocd_roots() {
-  local _dr _o _r _d _rp _n _l
+  local _dr _o _r _d _rp _n _l _t
   declare -A _seen=() _raw=()
   for _dr in /data/disk/*/.drush; do
     [ -d "${_dr}" ] || continue
@@ -1225,10 +1237,12 @@ _ocd_roots() {
     _o="${_o%/.drush}"
     [[ "${_o}" =~ ^[a-z0-9_-]+$ ]] || continue
     _n=0
-    mapfile -t -n 1000 _l < <(ulimit -v 262144 2> /dev/null; LC_ALL=C timeout 5 find -H "${_dr}" \
+    _t="$(ulimit -v 262144 2> /dev/null; LC_ALL=C timeout 5 find -H "${_dr}" \
       -mindepth 1 -maxdepth 1 -type f -size -1024k -name 'platform_*.alias.drushrc.php' \
       -exec grep -D skip -h -o -s "'root' => '/data/disk/[^']*'" {} + 2> /dev/null \
-      | head -c 4194304)
+      | head -c 4194304 | head -n 1000)"
+    _ocd_lines "${_t}"
+    _t=""
     for _r in "${_l[@]}"; do
       [ "${_n}" -lt 500 ] || break
       # a line the read cut short has no closing quote and names no codebase
