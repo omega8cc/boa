@@ -319,7 +319,8 @@
       changes, the PHP monitor drops the compiled copies of the files the
       update wrote from every PHP-FPM version's opcache, with no reload and
       no other codebase touched, and keeps watching the codebase until none
-      of its PHP files was written for five minutes. A site could answer
+      of its PHP files was written for five minutes; a kept copy moved back
+      into place has its whole codebase dropped. A site could answer
       "Cannot redeclare" errors until PHP-FPM was restarted.
 
 ###
