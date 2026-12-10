@@ -3337,7 +3337,7 @@ _wg_classify() {
   # K not read (no live worker, no ping) takes nothing from B
   if [ "${_ac}" = "YES" ] && [ "${_WM_PALL}" = "YES" ] \
     && { [ "${_WM_KNO33}" = "YES" ] || [ "${_WM_KUNK}" = "YES" ]; } \
-    && [ "${_WM_W}" = "3" ] && [ "${_WM_RT}" = "NO" ]; then
+    && [ "${_WM_W}" = "3" ] && [ "${_WM_RT}" = "NO" ] && [ "${_WM_RB:-NO}" = "NO" ]; then
     _WM_LAM=B
   elif [ "${_WM_W}" = "2" ] || { [ "${_WM_W}" = "3" ] && [ "${_WP_M}" != "YES" ]; }; then
     # the account's own user out of www-data: only u13 takes it out
@@ -3888,31 +3888,48 @@ _wg_sweep_unwalked() {
 # are named in the notes, not walked. A walk that ends early is made again,
 # three walks at most: GNU find ends the whole walk of a file system when a
 # folder it is more than four levels below moves meanwhile, which the
-# account can do to any of its own. 1 when one could not be cleared, when a
-# file system's walk ended early three times, or when no file system was
-# read to walk. The free's sweep of the old number gives $1 (the gid), $2
-# (what the notes call it) and $3 (the step), and is owed again as phase
-# B's is (_wg_free_sweep); phase B's gives none: www-data. The count
-# cleared is left in _WG_SGID_N.
+# account can do to any of its own. An entry gone during the walk, or one
+# find could not read, does not end it; the second is logged and said in a
+# NOTE, as walking again would not read it either. The walk goes by name: a
+# file the account renames as find passes its folder can still be missed.
+# 1 when one could not be cleared, when a file system's walk ended early
+# three times, or when no file system was read to walk. The free's sweep
+# of the old number gives $1 (the gid), $2 (what the notes call it) and $3
+# (the step), and is owed again as phase B's is (_wg_free_sweep); phase B's
+# gives none: www-data. The count cleared is left in _WG_SGID_N.
 _WG_SGID_N=0
-# find's stderr judged, one line "W <other lines> <gone lines>": an entry
-# gone between find's read of its folder and its visit is named as
-# "find: '<path>': No such file or directory" (in the C locale) and is no
-# failure; any other line is, the one that ends a walk early included.
+# find's stderr judged for the walk of root $1. A line "find: '<path>':
+# <error>" (the C locale) whose path lies under $1 names one entry: gone
+# between find's read of its folder and its visit (No such file or
+# directory), or not read; the walk goes on past it. Any other line ends
+# the walk short: find giving up the rest of a file system or a start
+# point, a program -execdir could not run, or another program's line.
+# Prints the first short line as "J S <line>", the first three entry
+# errors that are not gone entries as "J E <line>", then "W <short lines>
+# <gone entries> <entry errors>".
 _wg_sweep_judge() {
-  local _x _b=0 _gn=0 _re="^find: '.*': No such file or directory\$"
+  local _x _s=0 _gn=0 _e=0 _pa="find: '${1%/}/"
+  local _ge=": No such file or directory\$"
   while IFS= read -r _x || [ -n "${_x}" ]; do
-    if [[ "${_x}" =~ ${_re} ]]; then
-      _gn=$((_gn + 1))
+    _x="${_x//[^[:print:]]/?}"
+    if [[ "${_x}" != "find: '${1}': "* ]] && [[ "${_x}" == "${_pa}"* ]] \
+      && [[ "${_x}" == *"': "* ]]; then
+      if [[ "${_x}" =~ ${_ge} ]]; then
+        _gn=$((_gn + 1))
+      else
+        _e=$((_e + 1))
+        [ "${_e}" -le 3 ] && printf 'J E %s\n' "${_x}"
+      fi
     else
-      _b=$((_b + 1))
+      _s=$((_s + 1))
+      [ "${_s}" = "1" ] && printf 'J S %s\n' "${_x}"
     fi
   done
-  echo "W ${_b} ${_gn}"
+  echo "W ${_s} ${_gn} ${_e}"
 }
 _wg_sgid_sweep() {
   local _uids _r _out _rc=0 _n=0 _u _w=() _l _roots=0 _t _m _un="" _ne=NO
-  local _try _done _ln=() _k _i _rf _jw _jb _jg _short=""
+  local _try _done _ln=() _k _i _rf _jw _js _jg _je _jl _ec=0 _short=""
   local _g="${1:-${_WG_WWWGID}}" _what="${2:-www-data}" _step="${3:-phase B}"
   local _again="; the next run at B tries again"
   [ -z "${1:-}" ] || _again="; a web verb of the account tries again a day later"
@@ -3931,12 +3948,13 @@ _wg_sgid_sweep() {
       _out=$( { env PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C find -P "${_r}" -xdev -type f -perm -2000 \
         -gid "${_g}" \( "${_w[@]:1}" \) \
         -execdir perl -e "${_WG_SGID_PL}" "${_g}" "${_uids}" {} + 2>&1 1>&3 3>&- < /dev/null \
-        | _wg_sweep_judge 3>&-
+        | _wg_sweep_judge "${_r}" 3>&-
         echo "R ${PIPESTATUS[0]}"; } 3>&1 )
       mapfile -t _ln <<< "${_out}"
       _k=${#_ln[@]}
       _rf="${_ln[_k - 1]}"
       _jw=""
+      _jl=""
       [ "${_k}" -ge 2 ] && _jw="${_ln[_k - 2]}"
       for ((_i = 0; _i < _k - 2; _i++)); do
         _l="${_ln[_i]}"
@@ -3949,15 +3967,23 @@ _wg_sgid_sweep() {
             _ne=YES
             _log "${_WP_A}: set-group-ID bit not cleared: ${_l#E }"
             ;;
+          "J S "*)
+            _jl="${_l#J S }"
+            ;;
+          "J E "*)
+            _log "${_WP_A}: set-group-ID sweep: ${_l#J E }"
+            ;;
         esac
       done
-      # whole: find ended 0, or 1 with only entries gone during the walk
-      if [ "${_rf}" = "R 0" ] || { [ "${_rf}" = "R 1" ] && [[ "${_jw}" =~ ^W\ 0\ [1-9][0-9]*$ ]]; }; then
+      read -r _l _js _jg _je <<< "${_jw}"
+      # whole: find ended 0, or 1 with no line but its entries' own
+      if [ "${_l}" = "W" ] && [[ "${_je}" =~ ^[0-9]+$ ]] \
+        && { [ "${_rf}" = "R 0" ] || { [ "${_rf}" = "R 1" ] && [ "${_js}" = "0" ]; }; }; then
+        _ec=$((_ec + _je))
         _done=YES
         break
       fi
-      read -r _l _jb _jg <<< "${_jw}"
-      _log "${_WP_A}: set-group-ID sweep: the walk of ${_r} ended early (find exit ${_rf#R }; ${_jb:-?} error line(s), ${_jg:-?} entry(ies) gone; walk ${_try} of 3)"
+      _log "${_WP_A}: set-group-ID sweep: the walk of ${_r} ended early (find exit ${_rf#R }; ${_jl:-no line}; walk ${_try} of 3)"
     done
     [ "${_done}" = "YES" ] || _short="${_short} ${_r}"
   done < <(_wg_sweep_roots)
@@ -3976,6 +4002,8 @@ _wg_sgid_sweep() {
     _msg "NOTE: ${_WP_A}: the set-group-ID bit cleared on ${_n} ${_what} file(s) of the account (${_LOG})"
     _wg_note "${_step}: the set-group-ID bit cleared on ${_n} ${_what} file(s) of the account"
   fi
+  [ "${_ec}" -gt 0 ] \
+    && _msg "NOTE: ${_WP_A}: find could not read ${_ec} entry(ies) in the set-group-ID sweep of ${_step}; nothing under them was swept (${_LOG})"
   _WG_SGID_N="${_n}"
   if [ "${_ne}" = "YES" ]; then
     _rc=1
@@ -3983,7 +4011,7 @@ _wg_sgid_sweep() {
   fi
   if [ -n "${_short}" ]; then
     _rc=1
-    _alrt "${_WP_A}: the set-group-ID sweep of ${_step} could not finish its walk of${_short}: folders moved during each of three walks (${_LOG})${_again}"
+    _alrt "${_WP_A}: the set-group-ID sweep of ${_step} could not finish its walk of${_short}: find ended each of three walks early (${_LOG})${_again}"
   fi
   return "${_rc}"
 }
@@ -4750,20 +4778,26 @@ _wg_b_beyond() {
 # The web class tops of every site: the settings trio, each accepted files
 # store and private store top. T holds when each is in the web group and
 # each private top is 02770; _WM_RT when any of them is in www-data. A top
-# in a part no walk takes (_wg_b_beyond: no single mountpoint under /mnt)
-# is not read: the conversion leaves those parts as they are, so phase A
-# reads A in that layout, and the B check reads them apart (_wg_u8).
+# in a part no walk takes (_wg_b_beyond: no single mountpoint under /mnt,
+# or a store a third uid owns) counts for neither: no walk gives www-data
+# there the web group, so phase A reads A in that layout. _WM_RB says one
+# of those tops is in www-data, which only phase B reads (_wg_classify): an
+# account whose B check read the parts whole (_wg_u8) reads short of B.
 _wg_m_t() {
   local _k _p _g _m _bb _WG_PARTS_MEMO
   _WM_T=YES
   _WM_RT=NO
+  _WM_RB=NO
   _WG_PARTS_MEMO=$(_wg_parts)
   _bb=$(_wg_b_beyond)
   while read -r _k _p; do
     [ -n "${_p}" ] || continue
-    [ -n "${_bb}" ] && _wg_under "${_p}" "${_bb}" && continue
     read -r _g _m < <(stat -c '%g %a' -- "${_p}" 2> /dev/null)
     [ -n "${_g}" ] || continue
+    if [ -n "${_bb}" ] && _wg_under "${_p}" "${_bb}"; then
+      [ "${_g}" = "${_WG_WWWGID}" ] && _WM_RB=YES
+      continue
+    fi
     [ "${_g}" = "${_WG_WWWGID}" ] && _WM_RT=YES
     [ "${_g}" = "${_WG_GID}" ] || _WM_T=NO
     [ "${_k}" = "private" ] && [ "${_m}" != "2770" ] && _WM_T=NO
@@ -4794,22 +4828,28 @@ _wg_measure() {
 # $1 = part (the B check, u8, and the up leg's last read at B): only what
 # lies in a part (_wg_b_beyond), and every part read whole (a left-alone
 # path there excepted): no walk takes a part, while the walk up takes
-# everything else this reads and tests it again after u13. webdrift's
-# --deep read (no flag) stays on the private set. 0 when any is left.
+# everything else this reads and tests it again after u13. With no flag
+# (webdrift's --deep read, the nightly's) the parts are left out: the
+# reclaim it starts cannot change www-data there. 0 when any is left.
 _wg_residue_full() {
-  local _k _p _uids _u _o=() _WG_LEFT="" _WG_PRUNE=() _pt=""
+  local _k _p _uids _u _o=() _WG_LEFT="" _WG_PRUNE=() _pt="" _bx=""
+  local _WG_PARTS_MEMO
   _uids=$(_wg_own_uids)
   for _u in ${_uids//,/ }; do
     _o+=( -o -uid "${_u}" )
   done
   [ "${#_o[@]}" -gt 0 ] || return 1
   _o=( "${_o[@]:1}" )
+  _WG_PARTS_MEMO=$(_wg_parts)
   if [ "${1:-}" = "part" ]; then
     _pt=$(_wg_b_beyond)
     [ -n "${_pt}" ] || return 1
+  else
+    _bx=$(_wg_b_beyond)
   fi
   while read -r _k _p; do
     [ -n "${_pt}" ] && ! _wg_under "${_p}" "${_pt}" && continue
+    [ -n "${_bx}" ] && _wg_under "${_p}" "${_bx}" && continue
     case "${_k}" in
       trio|store)
         [ "$(stat -c %g -- "${_p}" 2> /dev/null)" = "${_WG_WWWGID}" ] && return 0
@@ -5850,6 +5890,7 @@ _wg_reset() {
   _WM_S=""
   _WM_T=NO
   _WM_RT=NO
+  _WM_RB=NO
   _WM_LAM=none
   _WR_PH=""
   _WR_RB=NO
@@ -7230,7 +7271,7 @@ _wg_status() {
     _WM_S=""
   fi
   _msg "alias:    ${_s:-unknown}"
-  _msg "tops:     $( [ "${_WM_T}" = "YES" ] && echo "in ${_WP_G}" || echo "not all in ${_WP_G}" )$( [ "${_WM_RT}" = "YES" ] && echo ", www-data residue" )"
+  _msg "tops:     $( [ "${_WM_T}" = "YES" ] && echo "in ${_WP_G}" || echo "not all in ${_WP_G}" )$( [ "${_WM_RT}" = "YES" ] && echo ", www-data residue" )$( [ "${_WM_RB}" = "YES" ] && echo ", www-data on a store no walk takes" )"
   [ -s "/var/log/boa/instgrp-web.${_WP_A}.procs.txt" ] \
     && _msg "procs:    B, $(head -c 16 "/var/log/boa/instgrp-web.${_WP_A}.procs.txt" | tr -cd '0-9') processes still hold www-data"
   [ -e "/var/log/boa/instgrp-web.${_WP_A}.sgid.txt" ] \
@@ -7279,9 +7320,11 @@ _wg_status() {
 # witness that fires, "ALRT <text>" or "NOTE <text>"; with --report a line
 # RESIDUE when the account carries a record and www-data is back in its
 # trio or store tops, and with --deep also anywhere in its private set (the
-# residue rule in full; only the B check and every run at B also read the
-# sites' stores no walk takes (_wg_b_beyond) whole; the nightly passes it
-# and then runs instgrp reclaim). With --own night the caller is the
+# residue rule in full; the nightly passes it and then runs instgrp
+# reclaim). The sites' stores no walk takes (_wg_b_beyond) are left out,
+# as the reclaim cannot change www-data there: at a record of B a top of
+# theirs in www-data reads short of B (DR2), and the B check and every run
+# at B read them whole and name what is left. With --own night the caller is the
 # account's nightly pass: its own hold (the nightly marker naming a
 # process this run descends from) is not a live hold here, and DR10 is
 # read for this caller alone.

@@ -104,7 +104,8 @@
       after the third. GNU find ends the whole walk of a file system when a
       folder far above the one it reads is moved meanwhile, and the sweep
       took such a walk as whole, so a file in a folder the account kept
-      moving could keep its bit.
+      moving could keep its bit. An entry find cannot read does not end the
+      walk: it is logged and named in a NOTE.
 
     * With no single mountpoint under /mnt, an account converted to the web
       group's first phase reads as that phase: its store on attached
