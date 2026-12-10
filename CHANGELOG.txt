@@ -2,13 +2,299 @@
 ### In development - changes since BOA-5.88.900
 ###
 
+@=> Security
+
+    * Nginx 1.31.11, upstream's security release of 9 December 2026, fixes
+      a worker crash any client can cause with a TLS 1.3 key update on a
+      connection kept open between requests, a heap overflow a crafted MP4
+      file in a Drupal or Backdrop site can cause through the MP4 streaming
+      their vhosts serve, and four more memory-safety bugs; the security
+      floor now brings it to every server, also with _SKYNET_MODE=OFF.
+
+    * User namespaces are refused to everyone but root
+      (kernel.unprivileged_userns_clone = 0): in a namespace of its own an
+      account could mount a file system its own process serves and hold a
+      root check that reads through it in the kernel for as long as it
+      liked. Chromium then runs without its sandbox, as BOA's docs already
+      give it with --no-sandbox; BOA adds the flag for accounts.
+
+@=> Changes and Upgrades
+
+    * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
+      9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
+
+    * Valkey 9 is the only major release built on Devuan Daedalus and
+      Excalibur, also with _CUSTOM_CONFIG_VALKEY=YES: a server there set to
+      Valkey 7 or 8 moves to 9 at its next barracuda upgrade and keeps its
+      own valkey.conf (Valkey 9 accepts and ignores the settings it
+      dropped). Other systems keep 7 and 8 with a custom config.
+
+    * cURL 8.24.0, with the upstream security fixes of 9 December 2026.
+      Upstream dropped NTLM authentication and the certificate common name
+      fallback in this release.
+
+    * Apache Solr 9.11.0 replaces 9.10.1, with upstream's fixes for three
+      advisories of November and December 2026; each needs Solr's own
+      authentication or authorisation plugins, which BOA's Solr does not
+      use. Solr no longer reads the text of uploaded files itself in this
+      release: its /update/extract needs a separate Tika server, so a site
+      that had Solr extract the text of attached files needs another extractor.
+
+    * Barracuda and Octopus passes, and the boa install commands, run the
+      installer and its settings file from the boa tree they fetch for the
+      pass, no longer from copies fetched from the mirror on their own. The
+      installer, its settings and the libs it loads now come from one
+      publish, checked against the tree's signed list when the tree is
+      fetched; with _BOA_SIGN_CHECK=YES a fetched tree that fails it stops
+      the pass before anything runs. A pass started in the half hour a new
+      publish takes to reach the mirror runs on the tree it has with a
+      note, never failing for it. The mirror keeps serving the separate
+      copies for the launchers of older releases. The security floor check
+      reads its pins on the server's own mirror, where the pass takes its
+      tree, and a patch it waits for on the same mirror: a pin files.boa.io
+      already carries with its patch no longer starts a pass that builds
+      the release without it.
+
+    * The _DL_MODE setting is gone with its GIT and OLD modes, and
+      _FORCE_GIT_MIRROR with it: every server takes the BOA tree, the
+      Aegir panel's modules and the Provision backend from the signed
+      archives on its mirror. GIT mode cloned only the backend parts from
+      GitHub, never the BOA tree. A _DL_MODE or _FORCE_GIT_MIRROR line left
+      in /root/.barracuda.cnf or an account's .octopus.cnf is ignored and
+      removed at the next pass.
+
 @=> Important Fixes
 
-    * With _DL_MODE=GIT the master panel's upgrade and an account's backend
-      install clone the Drush extensions into a folder of their own first
-      and swap them in only when every part is there: a clone that fails
-      stops the step with its FAIL mark and the working backend in place,
-      where before the panel or the account was left without a working Drush.
+    * A valkey.conf with fewer than 16 databases gets 16 at the next
+      barracuda upgrade, a custom one included. BOA's Valkey 7 and 8
+      templates, and the Valkey 9 one until 29 May 2026, wrote 8, so
+      database 8, the sites' shared one, did not exist and their caches fell
+      into database 0, the one BOA keeps for the shared leases.
+
+    * On Valkey 8 and 9 every maxmemory-samples line above 64, which Valkey
+      7 accepted and 8 and 9 refuse at start, becomes 64 before the first
+      start of a Valkey upgrade, so a custom valkey.conf kept on a move from
+      7 starts at once.
+
+    * valkeyacct writes valkey.conf whole beside it and renames it into
+      place when it changes the shared password, when it raises databases
+      for the accounts and when it adds or takes out the account logins'
+      include. It wrote the file over in place before, so a write that
+      failed partway, as on a full disk, left it cut short for Valkey's next
+      restart; a write that fails now leaves it as it was and is reported.
+      A sync run while a barracuda or octopus pass runs leaves the file
+      alone; barracuda's own sync after its writes, or the first sync after
+      the pass, makes the change. A copy a killed run left beside the file,
+      which holds the default user's password, is removed by the next run,
+      as a killed pass's is by the next pass.
+
+    * valkeyacct raises every databases line Valkey reads for the accounts,
+      a name in capitals or after blanks among them, and when a file
+      valkey.conf includes still sets fewer it restarts Valkey once, says so
+      and restarts again only when one of those files changes, or after a
+      day; also when Valkey answers late after the restart. It raised only
+      lines starting "databases " before, and while the count stayed short
+      restarted Valkey, its cache emptied, on every sync, each minute.
+
+    * valkeyacct never restarts Valkey onto a valkey.conf Valkey cannot
+      start with: an include that is missing, a pipe or device, the file
+      itself, or one the valkey user cannot read, or a dir line naming a
+      folder it cannot enter, says so once and leaves Valkey running with
+      the count it has. It reads includes as Valkey does, a relative name
+      from the folder of the last dir line, and opens no pipe while it
+      holds its lock. Before, such a conf got a restart that left no Valkey
+      running. With more accounts than the 1024 databases it gives Valkey,
+      it says so and no longer restarts Valkey for them each day.
+
+    * autoupboa sets valkey.conf's eviction policy and its no-snapshot line
+      only when no barracuda or octopus pass runs, and then under
+      valkeyacct's lock. A pass and valkeyacct write the same file, each by
+      a new copy renamed over it, so an edit made beside either could put
+      back what it had just written, the default user's password among it.
+      autoupboa and the pass's memory tuning now restart Valkey for these
+      two lines only when the file changed: a custom valkey.conf with no
+      active maxmemory-policy line, or a tab after its name, was edited to
+      nothing and Valkey restarted, its cache emptied, on every autoupboa
+      run and every pass. The line is added once instead, and a line with
+      the name alone, which Valkey refuses at start, is replaced.
+
+    * With the account nginx store switched on, a panel certificate an
+      account breaks no longer stops the server's nginx reloads. Root's
+      panel proxy names the account's own Let's Encrypt pair, which the
+      account can write, and the store judged a certificate and a key by
+      their form alone: a file that holds no certificate, a key that does
+      not match it or a key too small for the TLS library passed, nginx -t
+      failed on it and every later run took the account's copies back and
+      failed again. nginx now loads each pair root's config names, from
+      root's copies, before it is used. A pair it cannot load is refused
+      whole and keeps its previous two copies when nginx loads those;
+      otherwise the server's default certificate and key stand in, so the
+      panel answers on those until the account's pair loads again. The
+      notice and the nightly report name each such pair.
+
+    * With the account nginx store switched on (_NGINX_ACCT_STORE=YES),
+      nginx no longer reloads every three minutes. The store told a changed
+      account file by its inode and times, and the limited shell worker
+      sets every account file's mode again on each run, which moves the
+      file's change time and nothing else: each run rebuilt every account's
+      set and reloaded nginx, and a set that failed its test was tried and
+      reported again every three minutes. The store now tells a change by
+      what each file holds and why one is refused. Its first run after this
+      update rebuilds each set once.
+
+    * With the account nginx store switched on, an Octopus pass no longer
+      makes the store's minute run fail its nginx test now and then. The
+      pass writes an account's panel proxy in root's config in steps, its
+      certificate lines last. A run that read root's config before those
+      lines were written and rewrote it after pointed them at a certificate
+      copy the store did not hold yet, so its test failed with every new
+      set off and a TEST-FAILS notice was mailed, until the next minute's
+      run put it right. A run that finds a root file changed since it read
+      it now takes back the copies it built, untested, and reads root's
+      config again, twice at most; the third pass rewrites the file as it
+      then stands.
+
+    * With the account nginx store switched on, an account whose new copies
+      fail the nginx test no longer leaves the test failing on every later
+      run when root's own config names a copy only the new set held (a
+      panel's first certificate). Its previous copies came back without
+      that one, root's line named nothing, and each later run reported no
+      change while nginx could neither reload nor start. That copy now
+      stays beside the previous ones. When it cannot be written (a full
+      disk), the previous copies stay without it and the next run builds
+      and tests the account again, instead of putting the failing copies
+      back on. The same goes for the record of the previous copies: one
+      that cannot be written back is removed, so no later run mistakes the
+      previous copies for the new ones and skips the account.
+
+    * With the account nginx store switched on, when one account's new
+      copies fail the nginx test, another account rebuilt in the same run
+      now keeps its new copies when nginx only warns about them (a file
+      type listed twice, say), or when the failing account's own text,
+      which nginx repeats in its error, names them. It was put back to its
+      previous ones, and its new ones were kept out until its files
+      changed. The accounts nginx names in an error come off first, and
+      each goes back on alone once the test passes: only an account whose
+      copies fail on their own stays off. When nginx also fails on
+      something no account's copies hold, no test judged the new copies:
+      the accounts it named are no longer marked as failing, and no
+      account's new copies go back on untested, which could leave a bad
+      set in place, its previous one removed, once that failure passed.
+      Each account keeps its previous copies, the run says the failure is
+      elsewhere (once while it lasts; a warning that changes from run to
+      run, such as a name nginx resolves, does not make it new, and a
+      failure nginx gives no error line for is named too), and each run
+      tests the new copies again until it is gone. An account's first copies
+      go back on first, with every other first build, since its own files
+      may be what fails: those nginx then names come off again, and when the
+      test passes the others are judged on that. The failure named is what
+      fails with every new set off, never an account's own copies.
+
+    * With the account nginx store switched on, a minute run whose nginx
+      test failed on one account's new copies now reloads nginx once what
+      it leaves passes a test of its own, so the new copies it judged good
+      for the other accounts, and the failing account's previous ones, are
+      what nginx serves. Only a run whose first test passed reloaded, and
+      every later run found nothing changed, so those copies waited for a
+      reload some other step started. A run that finds the failure
+      elsewhere still reloads nothing.
+
+    * With the account nginx store switched on, when an account's previous
+      copies come back short of one they could not take (a full disk), its
+      own new copies, which hold that file, are now tried back on first,
+      and they stay on when the test then passes. They stayed off, the
+      account was said to fail, and nginx could not reload or start for as
+      long as the disk stayed full. When they fail too, the other accounts
+      rebuilt in the same run are no longer put back on their new copies
+      untested. The test failed with every new set off, on the short
+      account, so it judged none of them: one whose new copies were bad
+      went back on, its previous ones were removed, and nginx could not
+      reload or start. They now stay on their previous copies and the next
+      run tests them again.
+
+    * With the account nginx store switched on, a run that stops after it
+      put an account's new copies in place (a full disk while it builds the
+      next account's copies, points nginx at them or tests them) now takes
+      off every new set it placed and points nginx back at each first
+      build's own files. They stayed in place untested, with a record
+      saying they were current, so no later run tested them and a reload by
+      any other step served them. Such a stop is now named in the store's
+      incident log and mail, once until a run ends again; it said nothing.
+      A run ended by a signal (a reboot's TERM, a closed output) and a test
+      nginx cannot be started for (no memory left, no process left) are
+      undone the same way; a test that could not start waited for a process
+      for as long as there was none, its signals held. A signal that comes
+      once the run has judged the new copies waits for it to end: the undo
+      put back previous copies it was removing, half gone, and removed the
+      judged ones. A file refused in such a run is named by the next run
+      when this one could not (a timeout or a reboot ends its output too);
+      it was recorded as named and never told. When even the store's note
+      of the refusal cannot be written, the run names it from its own
+      output, and a later run that can write the note names it once more
+      without building the account again, since nobody may have read that
+      output; so does a run that keeps the account's failed copies off. The
+      note stays when its lines could be neither logged nor mailed, and a
+      notice not given is never recorded as given: the next run gives it.
+      A refusal names the account's own text with its line breaks and
+      other control bytes escaped, one line each, so a quoted word in an
+      account's file cannot print a line of its own in the run's output.
+      The previous copies put back keep the files nginx was already
+      pointed at in the new ones, and a step of the undo that cannot be
+      done leaves copies where nginx is pointed, never none, which the next
+      run takes off before it tests the account again; it took them as the
+      account's judged copies. A record of new copies that cannot be
+      written is removed, so the next run tests the account again instead
+      of taking its copies as current.
+
+    * With the account nginx store switched on, a run killed outright
+      (no signal it can catch, or the power lost) after it put an
+      account's new copies in place is undone by the next run: the
+      previous copies go back and the new ones are tested again, and
+      folders a dead run left behind are removed. The run's note of each
+      account is on disk before its copies change; one a power loss left
+      unreadable puts back the newest previous copies the dead run set
+      aside, and an account's first copies are taken off with nginx
+      pointed back at its own files whether they were in place or set
+      aside. The new copies were taken as current and never tested, and
+      a bad set failed nginx's test until the account's files changed.
+      The copies a run keeps are on disk before the previous ones are
+      removed, so a power loss right after a run cannot leave them empty
+      with nothing to put back. Copies that cannot be written to disk keep
+      the previous ones and a note of what they hold: the run says so once
+      while it lasts, and later runs neither build nor reload the account,
+      whose changes wait. Once the disk takes writes again they are written
+      again from what they hold and stay. When they no longer hold what was
+      judged, or nginx's config gains a line for a file of the account's
+      they lack (a first panel certificate), they are undone and built
+      again from new files, keeping the server names they held. Previous
+      copies put back are kept the same way when they cannot be written to
+      disk; when they no longer hold what was judged, the account is built
+      and tested again and what fails is named. A run stopped while it
+      wrote copies again leaves them for the next run, which puts them back.
+      Root's own files the store rewrites are on disk before the run's note
+      of them goes. A run killed while it wrote a file leaves no
+      half-written file for nginx to read: the next run removes it, even
+      when a reboot gave the killed run's number to another process. The
+      run keeps its list of notices beside its lock, where a full disk
+      does not stop it.
+
+    * With the account nginx store switched on, an account's first copies
+      that fail the nginx test no longer have nginx read every account's
+      own front access files unjudged until the next run: pointing that
+      one account's lines back at its own files pointed the wildcard
+      front's lines for every account there too. Those stay on the store,
+      and the account's notice now says that its own access rules for the
+      wildcard front are not loaded until its copies pass.
+
+    * staticbuild, stackbuild and pkgbuild put a new or rebuilt package in
+      the mirror master's staging folder, /var/www/static-staged, laid out
+      as the webroot, and the signing run (boasign artifacts) puts it in
+      place with the signed list that names it. Before, the mirrors served
+      it until the next signing run, and a server with _BOA_SIGN_CHECK=YES
+      refused it in that window. A package already listed stays served
+      while its successor waits, and each tool's last message names the
+      command to run. _PURGE_HOOK and _PURGE_TIMEOUT are no longer read:
+      the signing run purges the names whose bytes it changed.
 
     * A relay named with port 465 and no login now gets TLS from the first
       byte, checked as a relay with a login is (secure, or encrypt with
@@ -17,11 +303,49 @@
       relay is kept, and BOA takes back only the mode it set itself when the
       relay changes or local sendmail is allowed.
 
+    * A database dump left in a site's files folder or web root is refused
+      when its name is compressed or archived after the .sql part (.sql.gz,
+      .sql.zst, .mysql.gz, .sql.zip and the like), as a plain .sql already
+      was. Other .gz and .zip files are still served.
+
+    * A Textpattern site refuses a PHP file left as .php.orig or .php.save,
+      as a Drupal site does, where before it served the file's source.
+
+    * On hosted servers the firewall cleanup that runs once a BOA serial,
+      removing every csf.allow and csf.ignore line that holds Legacy (but
+      not Legacy Proxy), Manually or Temporary, now copies both files to
+      /var/backups/csf/cleanup first and writes each line it removes to
+      /var/log/boa/system.incident.log as an ALERT, mailed with the list.
+      An address allowed with csf -a, which writes "Manually allowed", lost
+      its allow without a word before.
+
+    * A cache flush on a Drupal 6, Drupal 7 or Backdrop site no longer
+      holds Valkey while it looks for the keys to delete: BOA now sets the
+      Redis module's flush mode 4, so a flush records the bin's flush
+      time, a read refuses any older entry, and the old entries expire.
+      Before, every flush ran KEYS over the whole Valkey database in one
+      script; a site that flushed a bin every few seconds held Valkey
+      0.2 s and more each time, and on a large cache long enough that
+      other requests fell back to their database and the recovery then
+      emptied the cache. A prefix clear now marks its whole bin as flushed.
+
+    * PHP-FPM no longer keeps running the old compiled code of a codebase
+      updated in place with files that keep their old modification times,
+      as a Composer update does when two releases of a package carry the
+      same file times; on .dev. names too. Once the
+      vendor/composer/installed.json of a platform in an account's ~/static
+      changes, the PHP monitor drops the compiled copies of the files the
+      update wrote from every PHP-FPM version's opcache, with no reload and
+      no other codebase touched, and keeps watching the codebase until none
+      of its PHP files was written for five minutes; a kept copy moved back
+      into place has its whole codebase dropped. A site could answer
+      "Cannot redeclare" errors until PHP-FPM was restarted.
+
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION
 ### Date: Mon 07 Dec 2026 08:15:18 CET in Warsaw
 ### Enjoy the silence of the Sphinx
-### 237 commits since BOA-5.88.899
+### 247 commits since BOA-5.88.899
 ###
 
 @=> Sphinx Edition
@@ -500,9 +824,10 @@
       caching or make another account's sites switch Valkey off.
 
     * valkeyacct share says how much of Valkey's memory each account's
-      database holds (the server's totals only where valkeyacct is not
-      armed), and every five minutes the sync writes that to
-      /var/log/boa/valkey-share.txt, root's only: Valkey has one memory
+      database holds, by Valkey's own MEMORY USAGE of each key with every
+      field of a cache entry counted (the server's totals only where
+      valkeyacct is not armed), and every five minutes the sync writes that
+      to /var/log/boa/valkey-share.txt, root's only: Valkey has one memory
       limit for the whole server, so one account's large cache could push
       the other accounts' keys out.
 
@@ -510,8 +835,10 @@
       once Valkey is 90% full the account over its share
       (_VALKEY_ACCT_SHARE, 50 percent of maxmemory by default) whose
       emptying frees the most has its own database emptied, one account a
-      run, its lock and invalidation keys kept. Off by default, and
-      valkeyacct share --apply does the same by hand.
+      run, its lock and invalidation keys kept. An account on a dedicated
+      system's plan (CLUSTER, MONSTER, PHANTOM or ULTRA) may use all of
+      maxmemory, so it is never over its share and never emptied. Off by
+      default, and valkeyacct share --apply does the same by hand.
 
 @=> Improvements
 

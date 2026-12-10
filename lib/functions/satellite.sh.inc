@@ -2431,9 +2431,7 @@ _satellite_cnf() {
       echo "### _GRAV_TXP_SUPPORT_MIGRATED"                     >> "${_octCnf}"
     fi
     echo "_DEBUG_MODE=${_DEBUG_MODE}"                           >> ${_octCnf}
-    echo "_DL_MODE=\"${_DL_MODE}\""                             >> ${_octCnf}
     echo "_MY_OWNIP=${_MY_OWNIP}"                               >> ${_octCnf}
-    echo "_FORCE_GIT_MIRROR=\"${_FORCE_GIT_MIRROR}\""           >> ${_octCnf}
     echo "_THIS_DB_HOST=${_THIS_DB_HOST}"                       >> ${_octCnf}
     echo "_THIS_DB_PORT=${_THIS_DB_PORT}"                       >> ${_octCnf}
     echo "_DNS_SETUP_TEST=${_DNS_SETUP_TEST}"                   >> ${_octCnf}
@@ -2949,16 +2947,8 @@ _satellite_cnf() {
       echo "_SQL_CONVERT=${_SQL_CONVERT}" >> ${_octCnf}
     fi
 
-    _DL_MODE_TEST=$(grep -a _DL_MODE ${_octCnf} 2>&1)
-    if [[ ! "${_DL_MODE_TEST}" =~ "_DL_MODE" ]]; then
-      if [ -n "${_DL_MODE}" ]; then
-        echo "_DL_MODE=${_DL_MODE}" >> ${_octCnf}
-        export _DL_MODE=${_DL_MODE}
-      else
-        echo "_DL_MODE=BATCH" >> ${_octCnf}
-        export _DL_MODE=BATCH
-      fi
-    fi
+    ### Retired: every server downloads the signed archives (since 2026-12-10)
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d" ${_octCnf}
 
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "NOTE! Please review all config options displayed below"
@@ -7502,64 +7492,13 @@ _satellite_download_for_local_build() {
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: Downloading hostmaster modules..."
     fi
-    if [ "${_DL_MODE}" = "BATCH" ]; then
-      rm -rf /opt/tmp/make_local
-      cd /opt/tmp
-      _get_dev_ext "make_local.tar.gz"
-      if [ -e "${_mL}/hostmaster/hostmaster.make" ] \
-        && [ -e "${_mL}/hosting/hosting.module" ] \
-        && [ -e "${_mL}/drupal/modules/system/system.module" ]; then
-        [ -e "make_local.tar.gz" ] && rm -f make_local.tar.gz
-      fi
-    else
-      mkdir -p ${_mL}
-      cd ${_mL}
-      ### Drupal Core
-      _get_core_ext "${_DRUPAL7}.tar.gz"
-      mv -f ${_mL}/${_DRUPAL7} ${_mL}/drupal
-      ### Ægir Core
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hostmaster.git    &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting.git       &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/eldir.git         &> /dev/null
-      ### Ægir Golden + BOA Settings
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/aegir_objects.git                  &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_civicrm.git                &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_custom_settings.git        &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_deploy.git                 &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_git.git                    &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_le.git                     &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_remote_import.git          &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_site_backup_manager.git    &> /dev/null
-        ${_gCb} 5.x-${_tRee} ${_gitHub}/hosting_tasks_extra.git            &> /dev/null
-        rm -rf */.git
-      ### Ægir Drupal Contrib
-      _get_dev_stc "admin_menu-7.x-3.0-rc7.tar.gz"
-      _get_dev_stc "betterlogin-7.x-1.5.tar.gz"
-      _get_dev_stc "ctools-7.x-1.21.tar.gz"
-      _get_dev_stc "entity-7.x-1.12.tar.gz"
-      _get_dev_stc "libraries-7.x-2.5.tar.gz"
-      _get_dev_stc "module_filter-7.x-2.3.tar.gz"
-      _get_dev_stc "openidadmin-7.x-1.0.tar.gz"
-      _get_dev_stc "overlay_paths-7.x-1.3.tar.gz"
-      _get_dev_stc "r4032login-7.x-1.8.tar.gz"
-      _get_dev_stc "tfa_basic-7.x-1.1.tar.gz"
-      _get_dev_stc "tfa-7.x-2.1.tar.gz"
-      _get_dev_stc "timeago-7.x-2.3.tar.gz"
-      _get_dev_stc "views_bulk_operations-7.x-3.7.tar.gz"
-      _get_dev_stc "views-7.x-3.30.tar.gz"
-      ### Ægir Third Party Libraries
-      _get_dev_stc "qrcodejs.tar.gz"
-      _get_dev_stc "timeagojs.tar.gz"
-      _get_dev_stc "vuejs.tar.gz"
-      ### BOA Drupal Contrib
-      _get_dev_stc "tag1_d7es-7.x-1.4.tar.gz"
-      _get_dev_stc "features_extra-7.x-1.2.tar.gz"
-      _get_dev_stc "features-7.x-2.15.tar.gz"
-      _get_dev_stc "idna_convert-7.x-1.0.tar.gz"
-      _get_dev_stc "revision_deletion-7.x-1.3.tar.gz"
-      _get_dev_stc "strongarm-7.x-2.0.tar.gz"
-      _get_dev_stc "userprotect-7.x-1.3.tar.gz"
-      _get_dev_stc "environment_indicator-7.x-2.9.tar.gz"
+    rm -rf /opt/tmp/make_local
+    cd /opt/tmp
+    _get_dev_ext "make_local.tar.gz"
+    if [ -e "${_mL}/hostmaster/hostmaster.make" ] \
+      && [ -e "${_mL}/hosting/hosting.module" ] \
+      && [ -e "${_mL}/drupal/modules/system/system.module" ]; then
+      [ -e "make_local.tar.gz" ] && rm -f make_local.tar.gz
     fi
     find ${_mL} -type d -exec chmod 0755 {} \; &> /dev/null
     find ${_mL} -type f -exec chmod 0644 {} \; &> /dev/null
@@ -9468,8 +9407,6 @@ _satellite_make() {
   echo "export _AEGIR_XTS_VRN=\"${_tRee}\""                  >> ${_writeTo}
   echo "export _ALL_DISTRO=\"${_ALL_DISTRO}\""               >> ${_writeTo}
   echo "export _AUTOPILOT=\"${_AUTOPILOT}\""                 >> ${_writeTo}
-  echo "export _BOA_REPO_GIT_URL=\"${_BOA_REPO_GIT_URL}\""   >> ${_writeTo}
-  echo "export _BOA_REPO_NAME=\"${_BOA_REPO_NAME}\""         >> ${_writeTo}
   echo "export _BRANCH_BOA=\"${_BRANCH_BOA}\""               >> ${_writeTo}
   echo "export _BRANCH_PRN=\"${_BRANCH_PRN}\""               >> ${_writeTo}
   # Values the account's own files or directory names can carry (log/*.txt,
@@ -9479,7 +9416,6 @@ _satellite_make() {
   _satellite_inc_put _CLIENT_EMAIL
   _satellite_inc_put _CLIENT_OPTION
   echo "export _DEBUG_MODE=\"${_DEBUG_MODE}\""               >> ${_writeTo}
-  echo "export _DL_MODE=\"${_DL_MODE}\""                     >> ${_writeTo}
   echo "export _DISTRO=\"${_DISTRO}\""                       >> ${_writeTo}
   _satellite_inc_put _DOMAIN
 
@@ -9930,28 +9866,6 @@ _satellite_make() {
     fi
     _satellite_force_advanced_nginx_config
     _mrun "service nginx reload"
-  fi
-}
-
-_satellite_if_head_github_connection_test() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _satellite_if_head_github_connection_test"
-    _debug_proc
-  fi
-  ###--------------------###
-  if [ "${_DL_MODE}" = "GIT" ]; then
-    rm -rf /opt/tmp/test-*
-    _check_connection
-    _GITHUB_TEST=$(git clone ${_gitHub}/provision.git /opt/tmp/test-provision 2>&1)
-    if [[ "${_GITHUB_TEST}" =~ "fatal" ]]; then
-      echo " "
-      _msg "EXIT on error (provision) due to GitHub downtime"
-      _msg "Please try to run this script again in a few minutes"
-      _msg "You may want to check https://www.githubstatus.com"
-      _msg "Bye"
-      rm -rf /opt/tmp/test-*
-      _clean_pid_exit _satellite_if_head_github_connection_test_a
-    fi
   fi
 }
 
@@ -12089,7 +12003,6 @@ _satellite_child_b_backend_fetch() {
     _msg "PROC: _satellite_child_b_backend_fetch"
     _debug_proc
   fi
-  [ "${_DL_MODE}" = "BATCH" ] || [ "${_DL_MODE}" = "GIT" ] || return 0
   if ! _backend_stage "${_ROOT}"; then
     _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
     _msg "${_STATUS} B: FATAL ERROR: The account keeps the backend it has"
@@ -12150,52 +12063,33 @@ _satellite_child_b_drush_xts_install() {
   rm -rf ${_ROOT}/.drush/drush_make
   rm -rf ${_ROOT}/.drush/sys/drush_make
   cd ${_ROOT}/.drush
-  if [ "${_DL_MODE}" = "BATCH" ] || [ "${_DL_MODE}" = "GIT" ]; then
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "${_STATUS} B: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "${_STATUS} B: Downloading Drush and Provision extensions for ${_AEGIR_VERSION}..."
+  fi
+  # the stage _satellite_child_b_backend_fetch made, or a new one should it
+  # be gone: nothing is removed before a checked backend is at hand
+  if [ -z "${_BE_STAGE}" ] \
+    || [ ! -e "${_BE_STAGE}/backend/sys/provision/provision.inc" ]; then
+    if ! _backend_stage "${_ROOT}"; then
+      _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
+      _msg "${_STATUS} B: FATAL ERROR: Aborting AegirSetupB installer NOW!"
+      touch "/opt/tmp/state/${_USER}/status-AegirSetupB-FAIL"
+      exit 1
     fi
-    # the stage _satellite_child_b_backend_fetch made, or a new one should it
-    # be gone: nothing is removed before a checked backend is at hand
-    if [ -z "${_BE_STAGE}" ] \
-      || [ ! -e "${_BE_STAGE}/backend/sys/provision/provision.inc" ]; then
-      if ! _backend_stage "${_ROOT}"; then
-        _msg "${_STATUS} B: FATAL ERROR: The Ægir Provision backend could not be fetched or checked"
-        _msg "${_STATUS} B: FATAL ERROR: Aborting AegirSetupB installer NOW!"
-        touch "/opt/tmp/state/${_USER}/status-AegirSetupB-FAIL"
-        exit 1
-      fi
-    fi
-    rm -rf ${_ROOT}/.drush/{sys,xts,usr}
-    rm -rf ${_ROOT}/.drush/{provision,drush_make}
-    rm -rf ${_ROOT}/.drush/backend
-    mv -f "${_BE_STAGE}/backend" ${_ROOT}/.drush/backend
-    rm -rf -- "${_BE_STAGE}"
-    _BE_STAGE=""
-    mv -f ${_ROOT}/.drush/backend/sys ${_ROOT}/.drush/
-    mv -f ${_ROOT}/.drush/backend/xts ${_ROOT}/.drush/
-    mv -f ${_ROOT}/.drush/backend/usr ${_ROOT}/.drush/
-    if [ -e "${_ROOT}/.drush/sys/provision/provision.inc" ] \
-      && [ -d "${_ROOT}/.drush/xts/security_review" ] \
-      && [ -d "${_ROOT}/.drush/usr/registry_rebuild" ]; then
-      [ -e "${_ROOT}/.drush/backend" ] && rm -rf ${_ROOT}/.drush/backend*
-    fi
-  else
-    if [ "${_DEBUG_MODE}" = "YES" ]; then
-      _msg "${_STATUS} B: Downloading Drush and Provision extensions from ${_DL_MODE}-${_AEGIR_VERSION}..."
-    fi
-    cd ${_ROOT}/.drush/sys
-    _get_dev_ext "provision.tar.gz"
-    cd ${_ROOT}/.drush/usr
-    _get_dev_ext "clean_missing_modules.tar.gz"
-    _get_dev_ext "drupalgeddon.tar.gz"
-    _get_dev_ext "drush_ecl.tar.gz"
-    _get_dev_ext "registry_rebuild.tar.gz"
-    _get_dev_ext "safe_cache_form_clear.tar.gz"
-    _get_dev_ext "utf8mb4_convert-7.x-1.3.tar.gz"
-    cd ${_ROOT}/.drush/xts
-    _get_dev_ext "provision_boost.tar.gz"
-    _get_dev_ext "security_review.tar.gz"
-    cd ${_ROOT}/.drush
+  fi
+  rm -rf ${_ROOT}/.drush/{sys,xts,usr}
+  rm -rf ${_ROOT}/.drush/{provision,drush_make}
+  rm -rf ${_ROOT}/.drush/backend
+  mv -f "${_BE_STAGE}/backend" ${_ROOT}/.drush/backend
+  rm -rf -- "${_BE_STAGE}"
+  _BE_STAGE=""
+  mv -f ${_ROOT}/.drush/backend/sys ${_ROOT}/.drush/
+  mv -f ${_ROOT}/.drush/backend/xts ${_ROOT}/.drush/
+  mv -f ${_ROOT}/.drush/backend/usr ${_ROOT}/.drush/
+  if [ -e "${_ROOT}/.drush/sys/provision/provision.inc" ] \
+    && [ -d "${_ROOT}/.drush/xts/security_review" ] \
+    && [ -d "${_ROOT}/.drush/usr/registry_rebuild" ]; then
+    [ -e "${_ROOT}/.drush/backend" ] && rm -rf ${_ROOT}/.drush/backend*
   fi
   sed -i "s/files.boa.io/${_USE_MIR}/g" ${_ROOT}/.drush/sys/provision/aegir.make &> /dev/null
   wait
