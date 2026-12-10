@@ -11,6 +11,13 @@
       their vhosts serve, and four more memory-safety bugs; the security
       floor now brings it to every server, also with _SKYNET_MODE=OFF.
 
+    * User namespaces are refused to everyone but root
+      (kernel.unprivileged_userns_clone = 0): in a namespace of its own an
+      account could mount a file system its own process serves and hold a
+      root check that reads through it in the kernel for as long as it
+      liked. Chromium then runs without its sandbox, as BOA's docs already
+      give it with --no-sandbox; BOA adds the flag for accounts.
+
 @=> Changes and Upgrades
 
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
