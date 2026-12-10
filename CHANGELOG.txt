@@ -30,7 +30,10 @@
       renamed into place, only where root's own links alone lead, and
       never over a name that already exists. A folder outside the
       accounts can still be one an account writes, such as /tmp, and a
-      restore written there by its path could be led anywhere.
+      restore written there by its path could be led anywhere. The
+      restored files are handed to an account only when they land on
+      that account's own ground: a name such as /home/<account>.old,
+      outside every account, no longer gives them to that account.
 
 @=> Changes and Upgrades
 

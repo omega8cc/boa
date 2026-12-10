@@ -1939,6 +1939,7 @@ _restore_stage() {
   _RST_STG=""
   _RST_PAR=""
   _RST_NAM=""
+  _RST_ACC=""
   _RST_PIN=""
   case "/${1}/" in
     */../*)
@@ -2011,6 +2012,7 @@ _restore_stage() {
   fi
   _RST_OUT="${_RST_STG}/${_RST_NAM}"
   _RST_DST="${_RST_PIN}/${_RST_NAM}"
+  _RST_ACC="${_grd}"
 }
 # $1 renamed to ./$2 in the current (pinned) directory while the name is
 # free: a plain rename(2), which fails across filesystems instead of copying.
@@ -2222,9 +2224,11 @@ _acct_own_restored() {
 
 # What a staged restore wrote is handed to the account in the stage, before
 # _restore_place renames it into the account's tree (see
-# _acct_own_restored).
+# _acct_own_restored). Only when the directory it lands in is that account's
+# own ground, as _restore_stage judged it: a path's shape alone names no
+# owner (/home/<a>.old lies under /home, outside every account).
 _restore_own() {
-  [ -n "${_RST_STG}" ] || return 0
+  [ -n "${_RST_STG}" ] && [ -n "${_RST_ACC}" ] || return 0
   ( cd -P -- "${_RST_STG}" 2> /dev/null \
     && _acct_own_restored "${_RST_DST}" "${_RST_NAM}" )
   return 0
@@ -2245,7 +2249,9 @@ _restore() {
   fi
   _restore_own
   _restore_place || exit 1
-  _acct_reclaim_restored "${_RST_DST}"
+  if [ -n "${_RST_ACC}" ]; then
+    _acct_reclaim_restored "${_RST_DST}"
+  fi
 }
 
 _retrieve() {
@@ -2269,7 +2275,9 @@ _retrieve() {
   fi
   _restore_own
   _restore_place || exit 1
-  _acct_reclaim_restored "${_RST_DST}"
+  if [ -n "${_RST_ACC}" ]; then
+    _acct_reclaim_restored "${_RST_DST}"
+  fi
 }
 
 if [ "$1" = "backup" ]; then
