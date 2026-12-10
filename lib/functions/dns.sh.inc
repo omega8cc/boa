@@ -76,81 +76,6 @@ _check_dns_settings() {
 }
 
 #
-# Check repo status.
-_check_git_repos() {
-  if [ "${_DL_MODE}" != "GIT" ]; then
-    return 1  # Exit the function but continue the script
-  fi
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _check_git_repos"
-  fi
-  if [ "${_DL_MODE}" = "GIT" ]; then
-    _GITHUB_WORKS=NO
-    _GITLAB_WORKS=NO
-    if [ "${_FORCE_GIT_MIRROR}" = "drupal" ]; then
-      _FORCE_GIT_MIRROR=github
-    fi
-    if [ "${_FORCE_GIT_MIRROR}" = "gitorious" ]; then
-      _FORCE_GIT_MIRROR=gitlab
-    fi
-    if [ "${_FORCE_GIT_MIRROR}" = "github" ]; then
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "INFO: We will use forced GitHub repository without testing connection"
-      fi
-      _GITHUB_WORKS=YES
-      _GITLAB_WORKS=NO
-      sleep 1
-    elif [ "${_FORCE_GIT_MIRROR}" = "gitlab" ]; then
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "INFO: We will use forced GitLab mirror without testing connection"
-      fi
-      _GITHUB_WORKS=NO
-      _GITLAB_WORKS=YES
-      sleep 1
-    else
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "INFO: Testing repository mirror servers availability..."
-      fi
-      sleep 1
-      _GITHUB_WORKS=YES
-      _GITLAB_WORKS=YES
-      if ! command nc -w 10 -z github.com 443 >/dev/null 2>&1 ; then
-        _GITHUB_WORKS=NO
-        _msg "WARN: The GitHub master repository server doesn't respond..."
-      elif ! command nc -w 10 -z gitlab.com 443 >/dev/null 2>&1 ; then
-        _GITLAB_WORKS=NO
-        _msg "WARN: The GitLab mirror repository server doesn't respond..."
-      fi
-    fi
-    if [ "${_GITHUB_WORKS}" = "YES" ]; then
-      _BOA_REPO_NAME="boa"
-      _BOA_REPO_GIT_URL="${_gitHub}"
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "INFO: GitHub master repository will be used"
-      fi
-    elif [ "${_GITLAB_WORKS}" = "YES" ]; then
-      _BOA_REPO_NAME="boa"
-      _BOA_REPO_GIT_URL="${_gitLab}"
-      if [ "${_DEBUG_MODE}" = "YES" ]; then
-        _msg "INFO: GitLab mirror repository will be used"
-      fi
-    else
-      cat <<EOF
-
-      None of repository servers responded in 5 seconds,
-      so we can't continue this installation.
-
-      Please try again later or check if your firewall has port 443 open.
-
-      Bye.
-
-EOF
-      _clean_pid_exit _check_git_repos_a
-    fi
-  fi
-}
-
-#
 # Find correct IP.
 _find_correct_ip() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -348,46 +273,6 @@ _validate_local_ip() {
     _msg "PROC: _validate_local_ip"
   fi
   _LOCAL_THISHTIP=all
-}
-
-#
-# Wait for connection.
-_wait_for_connection() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _wait_for_connection"
-  fi
-  echo " "
-  _msg "I can not connect to github.com on port 443 at the moment"
-  _msg "I will try again in 60 seconds, please wait..."
-  _msg "Waiting for attempt $1..."
-  sleep 60
-}
-
-#
-# Check connection.
-_check_connection() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _check_connection"
-  fi
-  if ! command nc -w 10 -z github.com 443 >/dev/null 2>&1 ; then
-    _wait_for_connection "2/4"
-    if ! command nc -w 10 -z github.com 443 >/dev/null 2>&1 ; then
-      _wait_for_connection "3/4"
-      if ! command nc -w 10 -z github.com 443 >/dev/null 2>&1 ; then
-        _wait_for_connection "4/4"
-        if ! command nc -w 10 -z github.com 443 >/dev/null 2>&1 ; then
-          echo " "
-          _msg "Sorry, I gave up."
-          _msg "EXIT on error due to GitHub git server at 443 downtime"
-          _msg "Please try to run this script again in a few minutes"
-          _msg "You may want to check https://www.githubstatus.com"
-          _msg "Also, make sure that the outgoing connections via port 443 work"
-          _msg "Bye"
-          _clean_pid_exit _check_connection_a
-        fi
-      fi
-    fi
-  fi
 }
 
 #
@@ -793,28 +678,6 @@ _dns_unbound_install_upgrade() {
     chmod 755 /etc/init.d/unbound
     _mrun "update-rc.d unbound defaults"
     _mrun "service unbound reload"
-  fi
-}
-
-_check_github_for_aegir_head_mode() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _check_github_for_aegir_head_mode"
-  fi
-  if [ "${_SYSTEM_UP_ONLY}" = "NO" ] \
-    && [ "${_DL_MODE}" = "GIT" ]; then
-    rm -rf /opt/tmp/test-*
-    _check_connection
-    _GITHUB_TEST=$(git clone ${_gitHub}/provision.git \
-      /opt/tmp/test-provision 2>&1)
-    if [[ "${_GITHUB_TEST}" =~ "fatal" ]]; then
-      echo " "
-      _msg "EXIT on error (provision) due to GitHub downtime"
-      _msg "Please try to run this script again in a few minutes"
-      _msg "You may want to check https://www.githubstatus.com"
-      _msg "Bye"
-      rm -rf /opt/tmp/test-*
-      _clean_pid_exit _check_github_for_aegir_head_mode_a
-    fi
   fi
 }
 

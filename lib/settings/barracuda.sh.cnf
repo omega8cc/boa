@@ -367,17 +367,6 @@ _DEBUG_MODE=NO
 
 
 ###----------------------------------------###
-### AEGIR PACKAGES DOWNLOAD MODE           ###
-###----------------------------------------###
-###
-### _DL_MODE=BATCH (default, multi-download)
-### _DL_MODE=GIT   (src from GIT repositories)
-### _DL_MODE=OLD   (legacy, static mode)
-###
-_DL_MODE=BATCH
-
-
-###----------------------------------------###
 ### DB SERVER                              ###
 ###----------------------------------------###
 ###
@@ -554,27 +543,6 @@ _SSH_PORT=22
 ###
 _LOCAL_DEVUAN_MIRROR=""
 _LOCAL_DEBIAN_MIRROR=""
-
-
-###----------------------------------------###
-### FORCE PREFERRED GIT REPOSITORY         ###
-###----------------------------------------###
-###
-### Use this when you are experiencing issues
-### trying to connect to the default github
-### repository. Valid options:
-###
-### _FORCE_GIT_MIRROR=github
-### _FORCE_GIT_MIRROR=gitlab
-###
-### Note: with forced mirror the script will
-### not try to connect and then switch to
-### alternate mirror. It will simply fail
-### if the forced mirror doesn't respond.
-###
-### We recommend github - it is much faster.
-###
-_FORCE_GIT_MIRROR=""
 
 
 ###----------------------------------------###
@@ -2057,8 +2025,6 @@ _AEGIR_XTS_VRN=AUTO
 _BRANCH_BOA=AUTO
 _BRANCH_PRN=AUTO
 _X_VERSION=AUTO
-_BOA_REPO_NAME="boa"
-_BOA_REPO_GIT_URL="${_gitHub}"
 
 export _tRee=dev
 export _xSrl=588900devT01
@@ -2648,65 +2614,6 @@ _download_boa_code() {
 }
 
 
-#
-# GIT mode: the tree cloned from ${_BOA_REPO_GIT_URL} is held to the signed
-# list as the mirror's archive is. It is taken at the commit the accepted
-# signed list of the tree names when the clone holds it, else at the branch
-# head, without its .git folder, and checked with _boa_sign_tree: with
-# _BOA_SIGN_CHECK=YES a tree the list does not match stops the run, and in
-# REPORT the difference is logged. A staged tree is reused, as before.
-# Kept in step with the octopus.sh.cnf copy.
-_git_boa_code() {
-  local _gtNew="/opt/tmp/.boa-git.$$" _gtOld="" _gtCmt="" _gtAt="${_BRANCH_BOA}"
-  _cleanup_boa_code
-  if [ -e "${_bldPth}/aegir/helpers/apt.conf.noi.nrml" ] \
-    && [ -e "${_bldPth}/aegir/helpers/apt.conf.noi.dist" ] \
-    && [ -e "${_bldPth}/lib/functions/helper.sh.inc" ]; then
-    return 0
-  fi
-  # a run killed before its move leaves its folder: each run takes those of
-  # runs that ended
-  for _gtOld in /opt/tmp/.boa-git.*; do
-    [ -d "${_gtOld}" ] || continue
-    kill -0 "${_gtOld##*.}" 2> /dev/null || rm -rf "${_gtOld}"
-  done
-  rm -rf "${_gtNew}"
-  mkdir -p "${_gtNew}/boa"
-  # a failed clone leaves no tree: the helpers check after it says so
-  if ! ${_gCb} ${_BRANCH_BOA} ${_BOA_REPO_GIT_URL}/${_BOA_REPO_NAME}.git "${_gtNew}/clone" &> /dev/null; then
-    rm -rf "${_gtNew}"
-    return 0
-  fi
-  # shellcheck disable=SC1091
-  _gtCmt=$( [ -s "/root/.boa-sign/boasig.inc" ] || exit 0
-    source /root/.boa-sign/boasig.inc > /dev/null 2>&1 || exit 0
-    declare -F _bsig_load _bsig_head > /dev/null || exit 0
-    [ "${_BOA_SIGN_CHECK}" = "NO" ] && exit 0
-    _bsig_load tree "${_tRee}" "https://${_USE_MIR}" > /dev/null 2>&1
-    [ "${_BSIG_ST}" = "ok" ] && _bsig_head "${_BSIG_MF}" commit 2> /dev/null )
-  if [[ "${_gtCmt}" =~ ^[0-9a-f]{40}$ ]] \
-    && git -C "${_gtNew}/clone" cat-file -e "${_gtCmt}^{commit}" 2> /dev/null; then
-    _gtAt="${_gtCmt}"
-  fi
-  if ! GIT_INDEX_FILE="${_gtNew}/index" git -C "${_gtNew}/clone" read-tree "${_gtAt}" &> /dev/null \
-    || ! GIT_INDEX_FILE="${_gtNew}/index" git -C "${_gtNew}/clone" \
-      checkout-index -a -f --prefix="${_gtNew}/boa/" &> /dev/null; then
-    rm -rf "${_gtNew}"
-    return 0
-  fi
-  rm -rf "${_gtNew}/clone" "${_gtNew}/index"
-  chown -R root:root "${_gtNew}/boa" &> /dev/null
-  if ! _boa_sign_tree "${_gtNew}/boa"; then
-    rm -rf "${_gtNew}"
-    echo "ALRT: the boa tree cloned at ${_gtAt:0:12} is not the signed one (/var/log/boa/boasign.log); stopped"
-    _clean_pid_exit _boa_git_tree_unsigned
-  fi
-  rm -rf "${_bldPth}"
-  mv -f "${_gtNew}/boa" "${_bldPth}"
-  rm -rf "${_gtNew}"
-}
-
-
 ###
 ### Download helpers and libs
 ###
@@ -2716,31 +2623,7 @@ _download_helpers_libs() {
   fi
   _find_fast_mirror_cnf
   _verify_boa_keys
-  if [ "${_DL_MODE}" = "BATCH" ]; then
-    _download_boa_code
-  elif [ "${_DL_MODE}" = "GIT" ]; then
-    _isGit="$(which git)"
-    if [ -z "${_isGit}" ] || [ ! -x "${_isGit}" ]; then
-      _apt_clean_update
-      echo "git install"      | dpkg --set-selections &> /dev/null
-      echo "git-core install" | dpkg --set-selections &> /dev/null
-      echo "git-man install"  | dpkg --set-selections &> /dev/null
-      apt-get install git-core ${_aptYesUnth} -qq &> /dev/null
-      apt-get install git ${_aptYesUnth} -qq &> /dev/null
-      apt-get install git-man ${_aptYesUnth} -qq &> /dev/null
-      _isGit="$(which git)"
-    fi
-    _gCb="${_isGit} clone --branch"
-    if [ -x "${_isGit}" ]; then
-      _git_boa_code
-    else
-      echo "ERROR: ${_isGit} is missing or broken, exit now"
-      echo "Bye"
-      _clean_pid_exit _download_helpers_libs_a
-    fi
-  else
-    _download_boa_code
-  fi
+  _download_boa_code
   #
   if [ ! -e "${_bldPth}/aegir/helpers/apt.conf.noi.nrml" ] \
     || [ ! -e "${_bldPth}/aegir/helpers/apt.conf.noi.dist" ]; then

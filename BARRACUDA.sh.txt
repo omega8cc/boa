@@ -451,9 +451,7 @@ _usrmerge_enforce
 _check_boa_php_compatibility
 _check_boa_version
 if [ "${_CHECKS_REMOTE_REPOS}" = "YES" ]; then
-  _check_github_for_aegir_head_mode
   _check_db_src
-  _check_git_repos
 fi
 _check_ip_hostname
 _check_prepare_dirs_permissions
