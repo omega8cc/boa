@@ -3885,14 +3885,34 @@ _wg_sweep_unwalked() {
 # account's uids owns, by name inside the directory find holds open, so a
 # directory the account renames or swaps for a link meanwhile cannot lead
 # root outside the walked tree. The network and FUSE mounts without nosuid
-# are named in the notes, not walked. 1 when one could not be cleared, or
-# when no file system was read to walk. The free's sweep of the old number
-# gives $1 (the gid), $2 (what the notes call it) and $3 (the step), and is
-# owed again as phase B's is (_wg_free_sweep); phase B's gives none:
-# www-data. The count cleared is left in _WG_SGID_N.
+# are named in the notes, not walked. A walk that ends early is made again,
+# three walks at most: GNU find ends the whole walk of a file system when a
+# folder it is more than four levels below moves meanwhile, which the
+# account can do to any of its own. 1 when one could not be cleared, when a
+# file system's walk ended early three times, or when no file system was
+# read to walk. The free's sweep of the old number gives $1 (the gid), $2
+# (what the notes call it) and $3 (the step), and is owed again as phase
+# B's is (_wg_free_sweep); phase B's gives none: www-data. The count
+# cleared is left in _WG_SGID_N.
 _WG_SGID_N=0
+# find's stderr judged, one line "W <other lines> <gone lines>": an entry
+# gone between find's read of its folder and its visit is named as
+# "find: '<path>': No such file or directory" (in the C locale) and is no
+# failure; any other line is, the one that ends a walk early included.
+_wg_sweep_judge() {
+  local _x _b=0 _gn=0 _re="^find: '.*': No such file or directory\$"
+  while IFS= read -r _x || [ -n "${_x}" ]; do
+    if [[ "${_x}" =~ ${_re} ]]; then
+      _gn=$((_gn + 1))
+    else
+      _b=$((_b + 1))
+    fi
+  done
+  echo "W ${_b} ${_gn}"
+}
 _wg_sgid_sweep() {
-  local _uids _r _out _rc=0 _n=0 _u _w=() _l _roots=0 _t _m _un=""
+  local _uids _r _out _rc=0 _n=0 _u _w=() _l _roots=0 _t _m _un="" _ne=NO
+  local _try _done _ln=() _k _i _rf _jw _jb _jg _short=""
   local _g="${1:-${_WG_WWWGID}}" _what="${2:-www-data}" _step="${3:-phase B}"
   local _again="; the next run at B tries again"
   [ -z "${1:-}" ] || _again="; a web verb of the account tries again a day later"
@@ -3905,23 +3925,41 @@ _wg_sgid_sweep() {
   while IFS= read -r _r; do
     [ -d "${_r}" ] || continue
     _roots=$((_roots + 1))
-    # find's own exit is not read: a file gone during the walk is no failure
-    _out=$(env PATH=/usr/local/bin:/usr/bin:/bin find -P "${_r}" -xdev -type f -perm -2000 \
-      -gid "${_g}" \( "${_w[@]:1}" \) \
-      -execdir perl -e "${_WG_SGID_PL}" "${_g}" "${_uids}" {} + 2> /dev/null < /dev/null)
-    [ -n "${_out}" ] || continue
-    while IFS= read -r _l; do
-      case "${_l}" in
-        "C "*)
-          _n=$((_n + 1))
-          _log "${_WP_A}: set-group-ID bit cleared: ${_l#C }"
-          ;;
-        "E "*)
-          _rc=1
-          _log "${_WP_A}: set-group-ID bit not cleared: ${_l#E }"
-          ;;
-      esac
-    done <<< "${_out}"
+    _done=NO
+    for _try in 1 2 3; do
+      # the clearer's lines, then the judge's line and "R <find's exit>"
+      _out=$( { env PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C find -P "${_r}" -xdev -type f -perm -2000 \
+        -gid "${_g}" \( "${_w[@]:1}" \) \
+        -execdir perl -e "${_WG_SGID_PL}" "${_g}" "${_uids}" {} + 2>&1 1>&3 3>&- < /dev/null \
+        | _wg_sweep_judge 3>&-
+        echo "R ${PIPESTATUS[0]}"; } 3>&1 )
+      mapfile -t _ln <<< "${_out}"
+      _k=${#_ln[@]}
+      _rf="${_ln[_k - 1]}"
+      _jw=""
+      [ "${_k}" -ge 2 ] && _jw="${_ln[_k - 2]}"
+      for ((_i = 0; _i < _k - 2; _i++)); do
+        _l="${_ln[_i]}"
+        case "${_l}" in
+          "C "*)
+            _n=$((_n + 1))
+            _log "${_WP_A}: set-group-ID bit cleared: ${_l#C }"
+            ;;
+          "E "*)
+            _ne=YES
+            _log "${_WP_A}: set-group-ID bit not cleared: ${_l#E }"
+            ;;
+        esac
+      done
+      # whole: find ended 0, or 1 with only entries gone during the walk
+      if [ "${_rf}" = "R 0" ] || { [ "${_rf}" = "R 1" ] && [[ "${_jw}" =~ ^W\ 0\ [1-9][0-9]*$ ]]; }; then
+        _done=YES
+        break
+      fi
+      read -r _l _jb _jg <<< "${_jw}"
+      _log "${_WP_A}: set-group-ID sweep: the walk of ${_r} ended early (find exit ${_rf#R }; ${_jb:-?} error line(s), ${_jg:-?} entry(ies) gone; walk ${_try} of 3)"
+    done
+    [ "${_done}" = "YES" ] || _short="${_short} ${_r}"
   done < <(_wg_sweep_roots)
   if [ "${_roots}" = "0" ]; then
     _alrt "${_WP_A}: no file system to walk was read from /proc/self/mounts; the set-group-ID sweep of ${_step} stays owed"
@@ -3939,7 +3977,14 @@ _wg_sgid_sweep() {
     _wg_note "${_step}: the set-group-ID bit cleared on ${_n} ${_what} file(s) of the account"
   fi
   _WG_SGID_N="${_n}"
-  [ "${_rc}" = "0" ] || _alrt "${_WP_A}: a set-group-ID ${_what} file of the account could not be cleared (${_LOG})${_again}"
+  if [ "${_ne}" = "YES" ]; then
+    _rc=1
+    _alrt "${_WP_A}: a set-group-ID ${_what} file of the account could not be cleared (${_LOG})${_again}"
+  fi
+  if [ -n "${_short}" ]; then
+    _rc=1
+    _alrt "${_WP_A}: the set-group-ID sweep of ${_step} could not finish its walk of${_short}: folders moved during each of three walks (${_LOG})${_again}"
+  fi
   return "${_rc}"
 }
 
@@ -4273,9 +4318,14 @@ _wg_site_parts() {
   _wg_public_parts "${_s}"
 }
 
-# Every own part of every site of the profile, each once.
+# Every own part of every site of the profile, each once. Inside _wg_m_t,
+# the parts it read at its start (_WG_PARTS_MEMO), read once a measure.
 _wg_parts() {
   local _al _s
+  if [ -n "${_WG_PARTS_MEMO+x}" ]; then
+    [ -z "${_WG_PARTS_MEMO}" ] || printf '%s\n' "${_WG_PARTS_MEMO}"
+    return 0
+  fi
   while read -r _al _s; do
     [ -n "${_s}" ] || continue
     _wg_site_parts "${_s}"
@@ -4285,41 +4335,6 @@ _wg_parts() {
 # The tops T reads: the trio, each store top, each private top.
 _wg_tops() {
   _wg_parts | awk '$1 == "trio" || $1 == "store" || $1 == "private"'
-}
-
-# The web class tops of every site: the settings trio, each accepted files
-# store and private store top. T holds when each is in the web group and
-# each private top is 02770; _WM_RT when any of them is in www-data.
-_wg_m_t() {
-  local _k _p _g _m
-  _WM_T=YES
-  _WM_RT=NO
-  while read -r _k _p; do
-    [ -n "${_p}" ] || continue
-    read -r _g _m < <(stat -c '%g %a' -- "${_p}" 2> /dev/null)
-    [ -n "${_g}" ] || continue
-    [ "${_g}" = "${_WG_WWWGID}" ] && _WM_RT=YES
-    [ "${_g}" = "${_WG_GID}" ] || _WM_T=NO
-    [ "${_k}" = "private" ] && [ "${_m}" != "2770" ] && _WM_T=NO
-  done < <(_wg_tops)
-  return 0
-}
-
-# Measures every trait the table reads and classifies them (lambda):
-# none, betw, A, betwP, betwK, betwB, B.
-_wg_measure() {
-  _WG_WWWGID=$(_gid_of "${_WEBG}")
-  _wg_m_g
-  _WG_VERS=$(_wg_versions)
-  _WM_LAM=none
-  [ "${_WM_G}" = "ours" ] || return 0
-  _wg_m_l
-  _wg_m_w
-  _wg_m_p
-  _wg_m_k
-  _wg_m_s
-  _wg_m_t
-  _wg_classify
 }
 
 # The walk's roots: an account's roots (instgrp's own list) and its PHP
@@ -4730,6 +4745,47 @@ _wg_b_beyond() {
     printf '%s\n' "${_p}"
   done < <(_wg_parts_beyond)
   return 0
+}
+
+# The web class tops of every site: the settings trio, each accepted files
+# store and private store top. T holds when each is in the web group and
+# each private top is 02770; _WM_RT when any of them is in www-data. A top
+# in a part no walk takes (_wg_b_beyond: no single mountpoint under /mnt)
+# is not read: the conversion leaves those parts as they are, so phase A
+# reads A in that layout, and the B check reads them apart (_wg_u8).
+_wg_m_t() {
+  local _k _p _g _m _bb _WG_PARTS_MEMO
+  _WM_T=YES
+  _WM_RT=NO
+  _WG_PARTS_MEMO=$(_wg_parts)
+  _bb=$(_wg_b_beyond)
+  while read -r _k _p; do
+    [ -n "${_p}" ] || continue
+    [ -n "${_bb}" ] && _wg_under "${_p}" "${_bb}" && continue
+    read -r _g _m < <(stat -c '%g %a' -- "${_p}" 2> /dev/null)
+    [ -n "${_g}" ] || continue
+    [ "${_g}" = "${_WG_WWWGID}" ] && _WM_RT=YES
+    [ "${_g}" = "${_WG_GID}" ] || _WM_T=NO
+    [ "${_k}" = "private" ] && [ "${_m}" != "2770" ] && _WM_T=NO
+  done < <(_wg_tops)
+  return 0
+}
+
+# Measures every trait the table reads and classifies them (lambda):
+# none, betw, A, betwP, betwK, betwB, B.
+_wg_measure() {
+  _WG_WWWGID=$(_gid_of "${_WEBG}")
+  _wg_m_g
+  _WG_VERS=$(_wg_versions)
+  _WM_LAM=none
+  [ "${_WM_G}" = "ours" ] || return 0
+  _wg_m_l
+  _wg_m_w
+  _wg_m_p
+  _wg_m_k
+  _wg_m_s
+  _wg_m_t
+  _wg_classify
 }
 
 # The residue rule in full: www-data in the trio, a store top or anywhere

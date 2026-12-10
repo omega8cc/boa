@@ -99,6 +99,19 @@
 
 @=> Important Fixes
 
+    * The web group's set-group-ID sweep walks a file system again when its
+      walk ended early, three walks at most, and stays owed with an alert
+      after the third. GNU find ends the whole walk of a file system when a
+      folder far above the one it reads is moved meanwhile, and the sweep
+      took such a walk as whole, so a file in a folder the account kept
+      moving could keep its bit.
+
+    * With no single mountpoint under /mnt, an account converted to the web
+      group's first phase reads as that phase: its store on attached
+      storage, which the conversion leaves alone in that layout, was read
+      as not converted, so webdrift reported drift and the nightly reclaim
+      gave the store's paths the web group.
+
     * A valkey.conf with fewer than 16 databases gets 16 at the next
       barracuda upgrade, a custom one included. BOA's Valkey 7 and 8
       templates, and the Valkey 9 one until 29 May 2026, wrote 8, so
