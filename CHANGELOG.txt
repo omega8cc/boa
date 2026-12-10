@@ -39,7 +39,9 @@
       installer, its settings and the libs it loads now come from one
       publish, checked against the tree's signed list when the tree is
       fetched; with _BOA_SIGN_CHECK=YES a fetched tree that fails it stops
-      the pass before anything runs. The mirror keeps serving the separate
+      the pass before anything runs. A pass started in the half hour a new
+      publish takes to reach the mirror runs on the tree it has with a
+      note, never failing for it. The mirror keeps serving the separate
       copies for the launchers of older releases. The security floor check
       reads its pins on the server's own mirror, where the pass takes its
       tree, and a patch it waits for on the same mirror: a pin files.boa.io
