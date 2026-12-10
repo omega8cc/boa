@@ -6,6 +6,25 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 export _tRee=pro
 export _xSrl=588900proT01
 
+# $1 a root folder, empty for /. A finalized proxy, told as minute.sh tells
+# it: /root/.proxy.cnf naming the PHP xtrim finalize kept, and no standby
+# marker or standby preparation.
+_fin_proxy_box() {
+  [ -f "${1}/root/.proxy.cnf" ] && [ ! -e "${1}/root/.standby.cnf" ] \
+    && [ ! -e "${1}/root/.standby.prep.cnf" ] \
+    && grep -q '^_XTRIM_FPM_KEEP=' "${1}/root/.proxy.cnf" 2> /dev/null
+}
+
+# cron's pass on a finalized proxy, every fifteenth minute on the clock: its
+# panels are held in maintenance and its accounts' sites are served on their
+# new server, so the shell users and pools this worker keeps hardly change,
+# and a pass every three minutes took about 3% of a one-CPU proxy. A pass a
+# move or a system pass asks for (_ACCT_RELOAD_HOLD set) runs now.
+if [ -z "${_ACCT_RELOAD_HOLD+x}" ] && _fin_proxy_box "" \
+  && [ "$(( 10#$(date +%M) % 15 ))" -ge 3 ]; then
+  exit 0
+fi
+
 _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
 # The || binds to tr (rc 0 on empty input), so the fallback never fired.
 _hName="$(cat /etc/hostname 2>/dev/null | tr -d '\n')"
@@ -10948,6 +10967,7 @@ _ltd_freeze_route() {
   done
   return 0
 }
+
 # Only instgrp writes its pid into /run/boa_run.pid; the barracuda, octopus
 # and boa wrappers create it empty and refuse to start while it exists. A
 # pid-carrying lock whose process is gone (or is not root's) is therefore a
