@@ -55,6 +55,14 @@
       already carries with its patch no longer starts a pass that builds
       the release without it.
 
+    * The _DL_MODE setting is gone with its GIT and OLD modes, and
+      _FORCE_GIT_MIRROR with it: every server takes the BOA tree, the
+      Aegir panel's modules and the Provision backend from the signed
+      archives on its mirror. GIT mode cloned only the backend parts from
+      GitHub, never the BOA tree. A _DL_MODE or _FORCE_GIT_MIRROR line left
+      in /root/.barracuda.cnf or an account's .octopus.cnf is ignored and
+      removed at the next pass.
+
 @=> Important Fixes
 
     * A valkey.conf with fewer than 16 databases gets 16 at the next
@@ -287,12 +295,6 @@
       while its successor waits, and each tool's last message names the
       command to run. _PURGE_HOOK and _PURGE_TIMEOUT are no longer read:
       the signing run purges the names whose bytes it changed.
-
-    * With _DL_MODE=GIT the master panel's upgrade and an account's backend
-      install clone the Drush extensions into a folder of their own first
-      and swap them in only when every part is there: a clone that fails
-      stops the step with its FAIL mark and the working backend in place,
-      where before the panel or the account was left without a working Drush.
 
     * A relay named with port 465 and no login now gets TLS from the first
       byte, checked as a relay with a login is (secure, or encrypt with

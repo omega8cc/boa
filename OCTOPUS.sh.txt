@@ -541,14 +541,12 @@ _STATUS=INIT
 ###
 _satellite_check_php_compatibility
 _satellite_check_octopus_vs_barracuda_ver
-_satellite_if_head_github_connection_test
 _satellite_if_sql_exception_test
 _satellite_if_running_as_root_octopus
 _satellite_check_sanitize_user_name
 _satellite_if_localhost_mode_magic
 _satellite_check_sanitize_domain_name
 _satellite_detect_vm_family
-_check_git_repos
 
 
 ###
