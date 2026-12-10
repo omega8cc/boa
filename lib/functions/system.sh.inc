@@ -302,7 +302,7 @@ _if_reinstall_curl_src() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_reinstall_curl_src"
   fi
-  _CURL_VRN=8.23.0
+  _CURL_VRN=8.24.0
   if ! command -v lsb_release &> /dev/null; then
     _mrun "apt-get update -qq"
     _mrun "apt-get install lsb-release ${_aptYesUnth} -qq"
@@ -1874,6 +1874,94 @@ _ram_reserve_derive() {
   fi
 }
 
+# What any valkey.conf needs for BOA, a custom one or one an older template
+# wrote: room for database 8, the sites' shared one (the 7 and 8 templates,
+# and the 9 one until 29 May 2026, had 8 databases, 0 to 7, so the sites'
+# caches fell into database 0), and, on Valkey 8 and 9, a maxmemory-samples
+# they accept (7 took any value; 8 and 9 refuse to start on any line above
+# 64). Names in any case and values with or without quotes, as Valkey reads
+# them. The new file is written beside the old one at mktemp's 0600 (it holds
+# the default user's password), checked whole, given the old one's owner and
+# mode and renamed over it, so a write that fails or is cut short leaves the
+# old file as it was. Status 0 when it changed the file.
+_valkey_conf_floor() {
+  local _vCnf="/etc/valkey/valkey.conf"
+  local _tmp _rc _cap=64
+  [ -e "${_vCnf}" ] || return 1
+  if [ "${_VALKEY_MAJOR_RELEASE}" = "7" ]; then
+    _cap=0
+  fi
+  # one pass runs at a time: a copy left beside the conf is a killed pass's
+  # (it holds the default user's password)
+  rm -f -- "${_vCnf%/*}"/.floor.*
+  _tmp="$(mktemp "${_vCnf%/*}/.floor.XXXXXX")" || return 1
+  awk -v cap="${_cap}" '
+    {
+      _n = tolower($1)
+      _v = $2
+      gsub(/"/, "", _v)
+      gsub("\047", "", _v)
+      if (NF == 2 && _n == "databases" && _v ~ /^[0-9]+$/ && _v + 0 < 16) {
+        print "databases 16"
+        _chg = 1
+        next
+      }
+      if (cap > 0 && NF == 2 && _n == "maxmemory-samples" &&
+        _v ~ /^[0-9]+$/ && _v + 0 > cap) {
+        print "maxmemory-samples " cap
+        _chg = 1
+        next
+      }
+      print
+    }
+    END { exit (_chg ? 0 : 1) }' "${_vCnf}" > "${_tmp}" 2> /dev/null
+  _rc=$?
+  if [ "${_rc}" = "1" ]; then
+    rm -f -- "${_tmp}"
+    return 1
+  fi
+  # one ended line out for each line in: a write cut short has fewer
+  if [ "${_rc}" = "0" ] \
+    && [ "$(( $(wc -l < "${_tmp}") ))" = "$(awk 'END { print NR }' "${_vCnf}")" ] \
+    && chown --reference="${_vCnf}" -- "${_tmp}" \
+    && chmod --reference="${_vCnf}" -- "${_tmp}" \
+    && mv -f -- "${_tmp}" "${_vCnf}"; then
+    return 0
+  fi
+  rm -f -- "${_tmp}"
+  if [ "${_rc}" = "0" ]; then
+    _msg "ALRT: ${_vCnf} needs databases 16 or maxmemory-samples 64 but could not be rewritten; it is left as it was"
+  else
+    # awk itself failed (a read or write error): what the file needs is unknown
+    _msg "ALRT: ${_vCnf} could not be checked for databases 16 and maxmemory-samples 64 (awk status ${_rc}); it is left as it was"
+  fi
+  return 1
+}
+
+# maxmemory-policy volatile-lfu and save "" (no RDB snapshots) in
+# /etc/valkey/valkey.conf, each line added when the file has none; status 0
+# only when the file changed, so an edit that changes nothing never restarts
+# Valkey. sed -i writes a new file and renames it over the old one.
+_valkey_policy_nosave() {
+  local _vCnf="/etc/valkey/valkey.conf"
+  local _vSum
+  [ -e "${_vCnf}" ] || return 1
+  _vSum="$(md5sum < "${_vCnf}")"
+  if ! grep -qE '^maxmemory-policy[[:space:]]*volatile-lfu' "${_vCnf}"; then
+    sed -i -E "s/^maxmemory-policy([[:space:]].*)?$/maxmemory-policy volatile-lfu/" "${_vCnf}" &> /dev/null
+    grep -qE '^maxmemory-policy[[:space:]]*volatile-lfu' "${_vCnf}" \
+      || sed -i '$a maxmemory-policy volatile-lfu' "${_vCnf}" &> /dev/null
+  fi
+  if ! grep -qE '^[[:space:]]*save\b' "${_vCnf}"; then
+    sed -i 's/^# save ""/save ""/' "${_vCnf}" &> /dev/null
+  fi
+  if ! grep -qE '^[[:space:]]*save\b' "${_vCnf}"; then
+    sed -i -e '$a # Cache-only instance: disable persistence (no RDB snapshots)' \
+      -e '$a save ""' "${_vCnf}" &> /dev/null
+  fi
+  [ "$(md5sum < "${_vCnf}")" != "${_vSum}" ]
+}
+
 _tune_memory_limits() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _tune_memory_limits"
@@ -2246,16 +2334,10 @@ _tune_memory_limits() {
       fi
     fi
     _NEEDS_VALKEY_RESTART=
-    if ! grep -qE '^maxmemory-policy[[:space:]]*volatile-lfu' /etc/valkey/valkey.conf; then
-      sed -i "s/^maxmemory-policy .*/maxmemory-policy volatile-lfu/g" /etc/valkey/valkey.conf &> /dev/null
+    if _valkey_policy_nosave; then
       _NEEDS_VALKEY_RESTART=YES
     fi
-    if ! grep -qE '^[[:space:]]*save\b' /etc/valkey/valkey.conf; then
-      sed -i "s/^# save \"\"/save \"\"/g" /etc/valkey/valkey.conf &> /dev/null
-      _NEEDS_VALKEY_RESTART=YES
-    fi
-    if ! grep -qE '^[[:space:]]*save\b' /etc/valkey/valkey.conf; then
-      printf '\n# Cache-only instance: disable persistence (no RDB snapshots)\nsave ""\n' >> /etc/valkey/valkey.conf
+    if _valkey_conf_floor; then
       _NEEDS_VALKEY_RESTART=YES
     fi
     if [ -n "${_NEEDS_VALKEY_RESTART}" ]; then
@@ -4288,7 +4370,7 @@ _hm_cli_floor_publish() {
 _barracuda_cnf_init_complete() {
   local _k _set
   local _quoted="_LOCAL_NETWORK_HN _LOCAL_NETWORK_IP _MY_FRONT _MY_HOSTN _MY_OWNIP \
-    _SMTP_RELAY_HOST _XTRAS_LIST _MY_EMAIL _FORCE_GIT_MIRROR _NGINX_DOS_STOP \
+    _SMTP_RELAY_HOST _XTRAS_LIST _MY_EMAIL _NGINX_DOS_STOP \
     _NGINX_EXTRA_CONF _PHP_MULTI_INSTALL"
   local _plain="_SMTP_RELAY_TEST _THIS_DB_HOST _AUTOPILOT _DEBUG_MODE _DB_SERIES \
     _DB_SERVER _DNS_SETUP_TEST _LOCAL_DEBIAN_MIRROR _NEWRELIC_KEY _NGINX_DOS_LINES \
@@ -4556,7 +4638,6 @@ _barracuda_cnf() {
     echo "###"                                                >> ${_barCnf}
     echo "_AUTOPILOT=${_AUTOPILOT}"                           >> ${_barCnf}
     echo "_DEBUG_MODE=${_DEBUG_MODE}"                         >> ${_barCnf}
-    echo "_DL_MODE=${_DL_MODE}"                               >> ${_barCnf}
     echo "_INCIDENT_REPORT=\"${_INCIDENT_REPORT}\""           >> ${_barCnf}
     echo "_MY_EMAIL=\"${_MY_EMAIL}\""                         >> ${_barCnf}
 
@@ -4593,7 +4674,6 @@ _barracuda_cnf() {
     echo "###"                                                >> ${_barCnf}
     echo "_DNS_SETUP_TEST=${_DNS_SETUP_TEST}"                 >> ${_barCnf}
     echo "_EXTRA_PACKAGES=${_EXTRA_PACKAGES}"                 >> ${_barCnf}
-    echo "_FORCE_GIT_MIRROR=\"${_FORCE_GIT_MIRROR}\""         >> ${_barCnf}
     echo "_LOCAL_DEVUAN_MIRROR=${_LOCAL_DEVUAN_MIRROR}"       >> ${_barCnf}
     echo "_LOCAL_DEBIAN_MIRROR=${_LOCAL_DEBIAN_MIRROR}"       >> ${_barCnf}
     echo "_NEWRELIC_KEY=${_NEWRELIC_KEY}"                     >> ${_barCnf}
@@ -4755,7 +4835,8 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_AUTOPILOT=.*/_AUTOPILOT=YES/g"                   ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g"           ${_barCnf}
+    ### Retired: every server downloads the signed archives (since 2026-12-10)
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d"              ${_barCnf}
     wait
     ### Retired: OpenSSH is an always-on component now (since 2026-07-14)
     sed -i "/^_SSH_FROM_SOURCES=/d"                              ${_barCnf}
@@ -4769,7 +4850,7 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_PERMISSIONS_FIX=.*/_PERMISSIONS_FIX=YES/g"       ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g" /root/.*.octopus.cnf &> /dev/null
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d" /root/.*.octopus.cnf &> /dev/null
     wait
     sed -i "s/^_STRONG_PASS.*/_STRONG_PASSWORDS=YES/g" /root/.*.octopus.cnf &> /dev/null
     wait
@@ -5429,17 +5510,6 @@ _barracuda_cnf() {
       echo "_LOCAL_DEVUAN_MIRROR=${_LOCAL_DEVUAN_MIRROR}" >> ${_barCnf}
     fi
 
-    _DL_MODE_TEST=$(grep _DL_MODE ${_barCnf} 2>&1)
-    if [[ ! "${_DL_MODE_TEST}" =~ "_DL_MODE" ]]; then
-      if [ -n "${_DL_MODE}" ]; then
-        echo "_DL_MODE=${_DL_MODE}" >> ${_barCnf}
-        export _DL_MODE=${_DL_MODE}
-      else
-        echo "_DL_MODE=BATCH" >> ${_barCnf}
-        export _DL_MODE=BATCH
-      fi
-    fi
-
     _AUTOSYMLINK_NIGHTLY_TEST=$(grep _AUTOSYMLINK_NIGHTLY ${_barCnf} 2>&1)
     if [[ ! "${_AUTOSYMLINK_NIGHTLY_TEST}" =~ "_AUTOSYMLINK_NIGHTLY" ]]; then
       echo "_AUTOSYMLINK_NIGHTLY=${_AUTOSYMLINK_NIGHTLY}" >> ${_barCnf}
@@ -5552,7 +5622,8 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_AUTOPILOT=.*/_AUTOPILOT=YES/g"                   ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g"           ${_barCnf}
+    ### Retired: every server downloads the signed archives (since 2026-12-10)
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d"              ${_barCnf}
     wait
     sed -i "s/^_STRICT_BIN_.*/_STRICT_BIN_PERMISSIONS=YES/g"     ${_barCnf}
     wait
@@ -5577,7 +5648,7 @@ _barracuda_cnf() {
     wait
     sed -i "s/^_NGINX_DOS_INC_MIN=$/_NGINX_DOS_INC_MIN=\"3\"/g"     ${_barCnf}
     wait
-    sed -i "s/^_FORCE_GIT_.*/_FORCE_GIT_MIRROR=\"\"/g" /root/.*.octopus.cnf &> /dev/null
+    sed -i "/^_DL_MODE=/d;/^_FORCE_GIT_MIRROR=/d" /root/.*.octopus.cnf &> /dev/null
     wait
     sed -i "s/^_STRONG_PASS.*/_STRONG_PASSWORDS=YES/g" /root/.*.octopus.cnf &> /dev/null
     wait
@@ -6629,10 +6700,13 @@ _if_install_chromium() {
       fi
     done
   fi
-  # The wrapper sources /etc/chromium.d, and a web request has no writable home
-  if [ -d "/etc/chromium.d" ] && [ -e "${_bldPth}/aegir/conf/var/chromium.d.boa-web-tmp" ]; then
-    install -o root -g root -m 644 "${_bldPth}/aegir/conf/var/chromium.d.boa-web-tmp" /etc/chromium.d/boa-web-tmp
-  fi
+  # The wrapper sources /etc/chromium.d: a web request has no writable home, and
+  # the sandbox needs the user namespaces sysctl.conf refuses to accounts
+  for _chrD in boa-web-tmp boa-sandbox; do
+    if [ -d "/etc/chromium.d" ] && [ -e "${_bldPth}/aegir/conf/var/chromium.d.${_chrD}" ]; then
+      install -o root -g root -m 644 "${_bldPth}/aegir/conf/var/chromium.d.${_chrD}" "/etc/chromium.d/${_chrD}"
+    fi
+  done
   _CHR_ITD=$(chromium --version 2>&1 \
     | tr -d "\n" \
     | cut -d" " -f2 \
@@ -16517,6 +16591,12 @@ _sysctl_update() {
     && [ ! -e "${_pthLog}/sysctl.conf-${_xSrl}-${_X_VERSION}-${_NOW}.log" ]; then
     cp -af /etc/sysctl.conf \
       ${_vBs}/dragon/t/sysctl.conf-pre-${_xSrl}-${_X_VERSION}-${_NOW} &> /dev/null
+    # The file lets Chromium run without user namespaces, which this
+    # sysctl.conf refuses: laid on every pass that applies it, since an OS
+    # upgrade chain's passes skip _if_install_chromium.
+    if [ -d "/etc/chromium.d" ] && [ -e "${_locCnf}/var/chromium.d.boa-sandbox" ]; then
+      install -o root -g root -m 644 "${_locCnf}/var/chromium.d.boa-sandbox" /etc/chromium.d/boa-sandbox
+    fi
     if [ -e "${_locCnf}/var/sysctl.conf" ]; then
       cp -af ${_locCnf}/var/sysctl.conf /etc/sysctl.conf
     fi
