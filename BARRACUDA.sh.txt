@@ -69,7 +69,7 @@ _MONGODB_VRN=1.2.5
 _MSS_VRN=master-02-10-2026
 _MYQUICK_VRN_ONE=0.19.3-3
 _MYQUICK_VRN_TWO=1.0.19-1
-_NEW_RELIC_VRN=12.13.0.43
+_NEW_RELIC_VRN=12.14.0.44
 _NGINX_VRN=1.31.11
 _NODE_MAJOR=24
 _OPENSSH_VRN=10.6p2
@@ -451,9 +451,7 @@ _usrmerge_enforce
 _check_boa_php_compatibility
 _check_boa_version
 if [ "${_CHECKS_REMOTE_REPOS}" = "YES" ]; then
-  _check_github_for_aegir_head_mode
   _check_db_src
-  _check_git_repos
 fi
 _check_ip_hostname
 _check_prepare_dirs_permissions

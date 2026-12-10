@@ -2237,8 +2237,7 @@ _commerce_7_2_install() {
           [ "${_DEBUG_MODE}" = "YES" ] && _msg "DISTRO: ${params[description]} ${_yOk}"
           if _shared_due; then
             cd "${_SHRD_PLPATH%/*}"
-            if [ "${_DL_MODE}" = "BATCH" ] \
-              && [ "${_T_BUILD}" = "SRC" ]; then
+            if [ "${_T_BUILD}" = "SRC" ]; then
               if [ ! -e "${_D7_CORE_DIR}" ]; then
                 _prepare_drupal7_core
               fi
@@ -2319,8 +2318,7 @@ _ubercart6_install() {
         true
         [ "${_DEBUG_MODE}" = "YES" ] && _msg "DISTRO: ${params[description]} ${_yOk}"
         if _shared_due; then
-          if [ "${_DL_MODE}" = "BATCH" ] \
-            && [ "${_T_BUILD}" = "SRC" ]; then
+          if [ "${_T_BUILD}" = "SRC" ]; then
             cd ${_CORE}
             if [ ! -e "${_D6_CORE_DIR}" ]; then
               _prepare_drupal6_core
@@ -2431,8 +2429,7 @@ _ubercart7_install() {
           [ "${_DEBUG_MODE}" = "YES" ] && _msg "DISTRO: ${params[description]} ${_yOk}"
           if _shared_due; then
             cd "${_SHRD_PLPATH%/*}"
-            if [ "${_DL_MODE}" = "BATCH" ] \
-              && [ "${_T_BUILD}" = "SRC" ]; then
+            if [ "${_T_BUILD}" = "SRC" ]; then
               if [ ! -e "${_D7_CORE_DIR}" ]; then
                 _prepare_drupal7_core
               fi
