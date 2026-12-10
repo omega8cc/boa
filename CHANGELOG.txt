@@ -63,6 +63,23 @@
       _FORCE_GIT_MIRROR line left in /root/.barracuda.cnf or an account's
       .octopus.cnf is ignored and removed at the next pass.
 
+    * A finalized proxy, a server left only to relay its accounts' traffic
+      to their new server after a move, runs its per-minute account jobs
+      less often: the account nginx store's sync every five minutes, the
+      account Valkey logins' sync every five minutes or at once after a
+      PHP-FPM pool file changed, the ltd worker every fifteen minutes, and
+      the PHP-FPM check once a minute instead of on every pass. A sync run
+      by hand without --quiet, by a barracuda pass or by an nginx reload,
+      and a worker pass a move or a system pass asks for, still run at
+      once, and a stopped PHP-FPM master still starts again within the
+      minute. Other servers run all of them as before.
+
+    * The five-minute self-update check tells the known attacker ranges
+      csf.deny already lists from one read of the file. It started csf once
+      for each of the ten ranges on every run, each start reading the whole
+      allow and deny lists, which cost seconds of CPU on a small server
+      every five minutes.
+
 @=> Important Fixes
 
     * A valkey.conf with fewer than 16 databases gets 16 at the next
