@@ -58,9 +58,20 @@ if ($valkey_up && $use_valkey && !$custom_cache) {
     // D7 Redis integration; the Drupal 8+ module ignores them (it invalidates
     // via cache tags and uses redis_ttl_offset / redis_perm_ttl_<bin>), so we
     // no longer emit dead $settings for core >= 8.
+    if ($drupal_core < 8) {
+      // Flush mode 4: a flush records the bin's flush time and deletes
+      // nothing, and a read refuses and removes any entry older than that
+      // record. Modes 0 to 2 also delete the bin's keys with KEYS, or a
+      // SCAN of the whole database, inside one script, which holds Valkey
+      // for the size of the database: on a large cache such deletes ran
+      // back to back for longer than the probe waits, so other requests
+      // ran on the database and the recovery emptied the cache. Every
+      // entry still expires (redis_perm_ttl below, else the module's one
+      // year), so volatile-lfu evicts the stale ones first.
+      $conf['redis_flush_mode'] = 4;
+    }
     if ($all_ini['redis_flush_forced_mode'] && $drupal_core < 8) {
       $conf['redis_perm_ttl']                 = 86400; // 24 hours max
-      $conf['redis_flush_mode']               = 1; // Valkey default is 0
       $conf['redis_flush_mode_cache_page']    = 2; // Valkey default is 1
       $conf['redis_flush_mode_cache_block']   = 2; // Valkey default is 1
       $conf['redis_flush_mode_cache_menu']    = 2; // Valkey default is 0

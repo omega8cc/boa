@@ -26,9 +26,10 @@
  *     identical in web and CLI, so a CLI `bee cache-clear` clears the very
  *     keys the web workers wrote; a SERVER_NAME-derived prefix would diverge
  *     between the two and break that.
- *   - redis_flush_mode*: the Backdrop module knows normal and sharded
- *     flushing only (no D7 modes 1/2, no per-bin modes); only the permanent
- *     items TTL half of redis_flush_forced_mode has a home.
+ *   - redis_flush_mode_*: the Backdrop module knows normal and sharded
+ *     flushing only (no D7 modes 1/2, no per-bin modes) and reads its mode
+ *     from config; only the permanent items TTL half of
+ *     redis_flush_forced_mode has a home. Mode 4 is set below, as on D6/D7.
  *   - redis_scan_delete: the module has no SCAN-delete option;
  *     redis_scan_enable is read for its X-Ini header only.
  *   - page_cache_maximum_age / page_cache_invoke_hooks: on Backdrop the first
@@ -128,6 +129,14 @@ if ($valkey_up && $use_valkey && !$custom_cache && defined('BACKDROP_ROOT')) {
     // every context) makes the class available for both web and CLI.
     // require_once is idempotent with the cache_backends require above.
     require_once BACKDROP_ROOT . '/' . $cache_redis_path;
+
+    // Flush mode 4, as on D6/D7: a flush records the bin's flush time and
+    // deletes nothing, and a read refuses and removes any older entry. The
+    // normal mode deletes with KEYS over the whole database inside one
+    // script, which holds Valkey for every site on the server. The module
+    // reads the mode with config_get(), so it is set as a config override;
+    // every entry still expires (redis_perm_ttl below, else one year).
+    $config['redis.settings']['redis_flush_mode'] = 4;
 
     if ($all_ini['redis_flush_forced_mode']) {
       $settings['redis_perm_ttl']               = 86400; // 24 hours max, as on D6/D7

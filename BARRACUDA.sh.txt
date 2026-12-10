@@ -39,9 +39,9 @@ _ADMINER_VRN=6.3.1
 _BZR_VRN=2.6.0
 _CGP_VRN=master-22-07-2020
 _CHIVE_VRN=1.3
-_COMPOSER_VRN=2.11.3
+_COMPOSER_VRN=2.11.4
 _CSF_VRN=15.00
-_CURL_VRN=8.23.0
+_CURL_VRN=8.24.0
 _DRUSH_EIGHT_TEST_VRN=8.5.25
 _DRUSH_EIGHT_VRN=8.5.25
 _DRUSH_ELEVEN_VRN=11.6.0
@@ -69,8 +69,8 @@ _MONGODB_VRN=1.2.5
 _MSS_VRN=master-02-10-2026
 _MYQUICK_VRN_ONE=0.19.3-3
 _MYQUICK_VRN_TWO=1.0.19-1
-_NEW_RELIC_VRN=12.13.0.43
-_NGINX_VRN=1.31.10
+_NEW_RELIC_VRN=12.14.0.44
+_NGINX_VRN=1.31.11
 _NODE_MAJOR=24
 _OPENSSH_VRN=10.6p2
 _OPENSSL_EOL_VRN=1.1.1w
@@ -134,15 +134,15 @@ _SOLR_1_VRN=1.4.1
 _SOLR_3_VRN=3.6.2
 _SOLR_4_VRN=4.9.1
 _SOLR_7_VRN=7.7.3
-_SOLR_9_VRN=9.10.1
+_SOLR_9_VRN=9.11.0
 _TWIGC_VRN=1.24.0
-_UNBOUND_VRN=1.26.2
+_UNBOUND_VRN=1.26.3
 _UPROGRESS_EIGHT_VRN=2.0.2
 _UPROGRESS_LEGACY_VRN=1.0.3.1
 _UPROGRESS_SEVEN_VRN=2.0.1.6
-_VALKEY_EIGHT_VRN=8.1.4
-_VALKEY_NINE_VRN=9.1.4
-_VALKEY_SEVEN_VRN=7.2.11
+_VALKEY_EIGHT_VRN=8.1.13
+_VALKEY_NINE_VRN=9.2.2
+_VALKEY_SEVEN_VRN=7.2.17
 _VNSTAT_VRN=2.13
 _WKHTMLTOX_VRN=12.6-1
 _YAML_PHP_LEGACY_VRN=1.3.2
@@ -281,8 +281,12 @@ fi
 if [ "$(boa info | grep -c ${_DB_SERVER})" -lt 3 ] || [ ! -e "/usr/sbin/csf" ]; then
   # The lib probe matches the _download_boa_code sentinel: install aborts no
   # longer purge /opt/tmp, so a tree truncated mid-extraction must trigger a
-  # re-fetch here or every subsequent run panics on the missing libs
-  if [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.nrml" ] \
+  # re-fetch here or every subsequent run panics on the missing libs. A tree
+  # a launcher staged for this run (_BOA_TREE_TAKEN) still takes the helpers:
+  # they hold the licence check and open the install log, and they keep that
+  # tree in place.
+  if [ -n "${_BOA_TREE_TAKEN}" ] \
+    || [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.nrml" ] \
     || [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.dist" ] \
     || [ ! -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     _download_helpers_libs
@@ -447,9 +451,7 @@ _usrmerge_enforce
 _check_boa_php_compatibility
 _check_boa_version
 if [ "${_CHECKS_REMOTE_REPOS}" = "YES" ]; then
-  _check_github_for_aegir_head_mode
   _check_db_src
-  _check_git_repos
 fi
 _check_ip_hostname
 _check_prepare_dirs_permissions
