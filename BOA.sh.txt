@@ -7278,8 +7278,13 @@ _sysctl_update() {
   if [ "${_NO_SYSCTL_UPDATE}" != "YES" ] \
     && [ ! -e "/root/.no.sysctl.update.cnf" ]; then
     [ -d "/var/backups" ] || mkdir -p /var/backups
+    # Chromium's sandbox needs the user namespaces sysctl.conf refuses to
+    # accounts: its wrapper reads this file and runs without the sandbox then
+    if [ -d "/etc/chromium.d" ]; then
+      _fetch_versioned /etc/chromium.d/boa-sandbox "${_urlHmr}/conf/var/chromium.d.boa-sandbox" f98 --mode 644
+    fi
     _sysSum="$(md5sum /var/backups/sysctl.conf 2>/dev/null | cut -d' ' -f1)"
-    _fetch_versioned /var/backups/sysctl.conf "${_urlHmr}/conf/var/sysctl.conf" f99 --mode 644
+    _fetch_versioned /var/backups/sysctl.conf "${_urlHmr}/conf/var/sysctl.conf" f98 --mode 644
     _source_due /var/backups/sysctl.conf "${_sysSum}" \
       "/var/backups/.sysctl.conf.mod-disable-ipv6-${_xSrl}.log" && _sysDue=YES
   fi
