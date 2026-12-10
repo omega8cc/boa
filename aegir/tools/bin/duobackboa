@@ -1948,13 +1948,18 @@ _restore_stage() {
       ;;
   esac
   _abs="$(realpath -m -s -- "${1}" 2> /dev/null)"
-  _acc="$(_rst_acct_named "${_abs}")"
-  if [ -z "${_acc}" ] && ! _path_real_m "${_abs%/*}" > /dev/null 2>&1; then
-    echo "Restore destination ${1}: ${_abs%/*} does not resolve (a loop of links, or more than 40). Will not restore."
+  _RST_PAR="${_abs%/*}"
+  [ -n "${_RST_PAR}" ] || _RST_PAR="/"
+  _RST_NAM="${_abs##*/}"
+  if [ -z "${_RST_NAM}" ]; then
+    echo "Restore destination ${1}: give it a name inside a directory. Will not restore."
     return 1
   fi
-  _RST_PAR="${_abs%/*}"
-  _RST_NAM="${_abs##*/}"
+  _acc="$(_rst_acct_named "${_abs}")"
+  if [ -z "${_acc}" ] && ! _path_real_m "${_RST_PAR}" > /dev/null 2>&1; then
+    echo "Restore destination ${1}: ${_RST_PAR} does not resolve (a loop of links, or more than 40). Will not restore."
+    return 1
+  fi
   _res="$(_path_real "${_RST_PAR}" 2> /dev/null)"
   if [ -z "${_res}" ] || [ ! -d "${_res}" ]; then
     echo "Restore destination ${1}: ${_RST_PAR} is not a directory. Will not restore."
@@ -2011,7 +2016,7 @@ _restore_stage() {
     return 1
   fi
   _RST_OUT="${_RST_STG}/${_RST_NAM}"
-  _RST_DST="${_RST_PIN}/${_RST_NAM}"
+  _RST_DST="${_RST_PIN%/}/${_RST_NAM}"
   _RST_ACC="${_grd}"
 }
 # $1 renamed to ./$2 in the current (pinned) directory while the name is
