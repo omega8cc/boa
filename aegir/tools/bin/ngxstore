@@ -2795,8 +2795,10 @@ _ngxs_sync() {
   # accounts run no task and their panels are held in maintenance, so their
   # files hardly change, and a judge every minute took about 3% of a one-CPU
   # proxy. nginx still loads judged copies only; a change waits up to five
-  # minutes, or the next reload, which runs the sync itself.
-  if [ "${_reload}" = "YES" ] && _fin_proxy_box "${_NGXS_ROOT}" \
+  # minutes, or the next reload, which runs the sync itself. A run by hand,
+  # without --quiet, runs now.
+  if [ "${_reload}" = "YES" ] && [ "${_quiet}" = "YES" ] \
+    && _fin_proxy_box "${_NGXS_ROOT}" \
     && [ "$(( 10#$(date +%M) % 5 ))" != "0" ]; then
     return 0
   fi
