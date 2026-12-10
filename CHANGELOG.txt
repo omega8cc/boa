@@ -33,6 +33,13 @@
       Upstream dropped NTLM authentication and the certificate common name
       fallback in this release.
 
+    * Apache Solr 9.11.0 replaces 9.10.1, with upstream's fixes for three
+      advisories of November and December 2026; each needs Solr's own
+      authentication or authorisation plugins, which BOA's Solr does not
+      use. Solr no longer reads the text of uploaded files itself in this
+      release: its /update/extract needs a separate Tika server, so a site
+      that had Solr extract the text of attached files needs another extractor.
+
     * Barracuda and Octopus passes, and the boa install commands, run the
       installer and its settings file from the boa tree they fetch for the
       pass, no longer from copies fetched from the mirror on their own. The
