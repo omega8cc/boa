@@ -6711,10 +6711,13 @@ _if_install_chromium() {
       fi
     done
   fi
-  # The wrapper sources /etc/chromium.d, and a web request has no writable home
-  if [ -d "/etc/chromium.d" ] && [ -e "${_bldPth}/aegir/conf/var/chromium.d.boa-web-tmp" ]; then
-    install -o root -g root -m 644 "${_bldPth}/aegir/conf/var/chromium.d.boa-web-tmp" /etc/chromium.d/boa-web-tmp
-  fi
+  # The wrapper sources /etc/chromium.d: a web request has no writable home, and
+  # the sandbox needs the user namespaces sysctl.conf refuses to accounts
+  for _chrD in boa-web-tmp boa-sandbox; do
+    if [ -d "/etc/chromium.d" ] && [ -e "${_bldPth}/aegir/conf/var/chromium.d.${_chrD}" ]; then
+      install -o root -g root -m 644 "${_bldPth}/aegir/conf/var/chromium.d.${_chrD}" "/etc/chromium.d/${_chrD}"
+    fi
+  done
   _CHR_ITD=$(chromium --version 2>&1 \
     | tr -d "\n" \
     | cut -d" " -f2 \
@@ -16599,6 +16602,12 @@ _sysctl_update() {
     && [ ! -e "${_pthLog}/sysctl.conf-${_xSrl}-${_X_VERSION}-${_NOW}.log" ]; then
     cp -af /etc/sysctl.conf \
       ${_vBs}/dragon/t/sysctl.conf-pre-${_xSrl}-${_X_VERSION}-${_NOW} &> /dev/null
+    # The file lets Chromium run without user namespaces, which this
+    # sysctl.conf refuses: laid on every pass that applies it, since an OS
+    # upgrade chain's passes skip _if_install_chromium.
+    if [ -d "/etc/chromium.d" ] && [ -e "${_locCnf}/var/chromium.d.boa-sandbox" ]; then
+      install -o root -g root -m 644 "${_locCnf}/var/chromium.d.boa-sandbox" /etc/chromium.d/boa-sandbox
+    fi
     if [ -e "${_locCnf}/var/sysctl.conf" ]; then
       cp -af ${_locCnf}/var/sysctl.conf /etc/sysctl.conf
     fi
