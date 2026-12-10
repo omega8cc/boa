@@ -2711,7 +2711,9 @@ _NGXS_LOCK="/run/ngxstore.lock"
 _NGXS_INC="/var/log/boa/ngxstore.incident.log"
 _NGXS_PID="/run/nginx.pid"
 _NGXS_STORE="/etc/nginx/boa-acct.d"
+_NGXS_ROOT=""
 if [ "${NGXS_TEST}" = "1" ]; then
+  _NGXS_ROOT="${NGXS_ROOT:-}"
   _NGXS_CNF="${NGXS_CNF:-${_NGXS_CNF}}"
   _NGXS_LOCK="${NGXS_LOCK:-${_NGXS_LOCK}}"
   _NGXS_INC="${NGXS_INC:-${_NGXS_INC}}"
@@ -2727,6 +2729,15 @@ _ngxs_cnf() {
 
 _ngxs_armed() {
   [ "$(_ngxs_cnf _NGINX_ACCT_STORE)" = "YES" ]
+}
+
+# $1 a root folder, empty for /. A finalized proxy, told as minute.sh tells
+# it: /root/.proxy.cnf naming the PHP xtrim finalize kept, and no standby
+# marker or standby preparation.
+_fin_proxy_box() {
+  [ -f "${1}/root/.proxy.cnf" ] && [ ! -e "${1}/root/.standby.cnf" ] \
+    && [ ! -e "${1}/root/.standby.prep.cnf" ] \
+    && grep -q '^_XTRIM_FPM_KEEP=' "${1}/root/.proxy.cnf" 2> /dev/null
 }
 
 # Each refusal is named once in the incident log, all of a run in one mail.
@@ -2778,6 +2789,15 @@ _ngxs_sync() {
   done
   # never armed here: nothing was ever switched, nothing to do
   if ! _ngxs_armed && [ ! -d "${_NGXS_STORE}" ]; then
+    return 0
+  fi
+  # cron's run on a finalized proxy, every fifth minute on the clock: its
+  # accounts run no task and their panels are held in maintenance, so their
+  # files hardly change, and a judge every minute took about 3% of a one-CPU
+  # proxy. nginx still loads judged copies only; a change waits up to five
+  # minutes, or the next reload, which runs the sync itself.
+  if [ "${_reload}" = "YES" ] && _fin_proxy_box "${_NGXS_ROOT}" \
+    && [ "$(( 10#$(date +%M) % 5 ))" != "0" ]; then
     return 0
   fi
   exec 9> "${_NGXS_LOCK}"
