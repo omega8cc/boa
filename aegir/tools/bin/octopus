@@ -1936,6 +1936,8 @@ _boa_tree_stamp_check() {
   local _stPubL=""
   local _stMark="/opt/tmp/.boa-stamp-refetch"
   local _stNew="/opt/tmp/boa-stamp-refetch"
+  local _stEp=""
+  local _stLvl="ALRT"
   [ "${_DL_NOCACHE}" = "NO" ] && _stQry=""
   [ -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ] || return 0
   [ -n "${_urlDev}" ] && [ -n "${_tRee}" ] || return 0
@@ -1954,9 +1956,20 @@ _boa_tree_stamp_check() {
     _stHave="${_stHave}, ${_stTree%%$'\n'*}"
     _stPubL="${_stPubL}, ${_stPub%%$'\n'*}"
   fi
+  # A mirror serves a publish's stamp before its archive, by seconds or,
+  # from a cached edge, minutes. Within 30 minutes of the stamp's own time
+  # a tree that is not that publish is said in a NOTE and the tree in place,
+  # a whole earlier publish, is kept; past that it is an ALRT, which ends
+  # the pass WITH ERRORS.
+  _stEp=$(date -d "${_stPub%%$'\n'*}" +%s 2> /dev/null)
+  if [[ "${_stEp}" =~ ^[0-9]+$ ]] \
+    && (( $(date +%s) - _stEp < 1800 )) \
+    && (( _stEp - $(date +%s) < 1800 )); then
+    _stLvl="NOTE"
+  fi
   if [ "$(cat "${_stMark}" 2> /dev/null)" = "${_stPub}" ] \
     && [ -n "$(find "${_stMark}" -mmin -30 2> /dev/null)" ]; then
-    echo "ALRT: the build tree (${_stHave}) is not the published ${_stPubL}; continuing with it"
+    echo "${_stLvl}: the build tree (${_stHave}) is not the published ${_stPubL}; continuing with it"
     return 0
   fi
   echo "NOTE: the build tree (${_stHave}) is not the published ${_stPubL}; fetching it again"
@@ -1982,6 +1995,8 @@ _boa_tree_stamp_check() {
     # publish, so they go with it and the pass fetches the current ones.
     rm -rf /opt/tmp/make_local
     echo "NOTE: build tree ${_stPub##*$'\n'} in place"
+  elif [ "${_stGot}" != "${_stPub}" ] && [ "${_stLvl}" = "NOTE" ]; then
+    echo "NOTE: the build tree fetched again is not the published ${_stPubL} yet; continuing with the current one"
   else
     echo "ALRT: the build tree fetched again is not the published ${_stPubL}; continuing with the current one"
   fi
