@@ -25,6 +25,11 @@
       through the kernel, one 40-link budget a call, and a restore into a
       folder that loops is refused.
 
+    * backboa and duobackboa write a restore into a path that names no
+      account by that path only when root's own links alone lead to its
+      folder; one reached through a link an account made, which could
+      lead root's writes anywhere, is refused, as multiback does.
+
 @=> Changes and Upgrades
 
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of

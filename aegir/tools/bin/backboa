@@ -1964,8 +1964,10 @@ _rst_base_ok() {
 # static/files, backups, a site's files/ and private/, the platform and .ftp
 # home links) are followed only into the tree of the account the path names
 # or its store, or through root's own links alone, and that directory is
-# pinned for every later step. Any other destination is restored as given. A
-# '..' name is refused anywhere in it: the path judged is the path written.
+# pinned for every later step. Any other destination is restored as given,
+# when root's own links alone lead to its directory; one an account's link
+# leads to, or one that changed while it was checked, is refused. A '..'
+# name is refused anywhere in it: the path judged is the path written.
 # Sets _RST_OUT, the path duplicity writes, and _RST_DST, where the restore
 # lands; fails, saying why, when the destination cannot be staged. $1 =
 # destination as given.
@@ -1986,12 +1988,16 @@ _restore_stage() {
   _abs="$(realpath -m -s -- "${1}" 2> /dev/null)"
   _acc="$(_rst_acct_named "${_abs}")"
   if [ -z "${_acc}" ]; then
-    if ! _grd="$(_path_real_m "${_abs%/*}" 2> /dev/null)"; then
+    if ! _res="$(_path_real_m "${_abs%/*}" 2> /dev/null)"; then
       echo "Restore destination ${1}: ${_abs%/*} does not resolve (a loop of links, or more than 40). Will not restore."
       return 1
     fi
-    _grd="$(_rst_ground_of "${_grd}")"
-    [ -n "${_grd}" ] || return 0
+    _grd="$(_rst_ground_of "${_res}")"
+    if [ -z "${_grd}" ]; then
+      _root_links_ok "${_abs%/*}" && [ "${_RLK_PATH}" = "${_res}" ] && return 0
+      echo "Restore destination ${1}: ${_abs%/*} is reached through a link not only root could make, or changed while it was checked. Will not restore."
+      return 1
+    fi
   fi
   _RST_PAR="${_abs%/*}"
   _RST_NAM="${_abs##*/}"
