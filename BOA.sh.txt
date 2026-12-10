@@ -3163,7 +3163,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/monitor/check/mysql.sh "${_urlHmr}/tools/system/monitor/check/mysql.sh" f44
     _fetch_versioned /var/xdrago/monitor/check/nginx.sh "${_urlHmr}/tools/system/monitor/check/nginx.sh" f49
     _fetch_versioned /var/xdrago/monitor/check/nginx_guard.sh "${_urlHmr}/tools/system/monitor/check/nginx_guard.sh" f90
-    _fetch_versioned /var/xdrago/monitor/check/php.sh "${_urlHmr}/tools/system/monitor/check/php.sh" f46
+    _fetch_versioned /var/xdrago/monitor/check/php.sh "${_urlHmr}/tools/system/monitor/check/php.sh" f49
     _fetch_versioned /var/xdrago/monitor/check/fpm_tune.sh "${_urlHmr}/tools/system/monitor/check/fpm_tune.sh" f93
     _fetch_versioned /var/xdrago/monitor/check/sqlprobe.sh "${_urlHmr}/tools/system/monitor/check/sqlprobe.sh" f85
     _fetch_versioned /var/xdrago/monitor/check/sqlsnap.sh "${_urlHmr}/tools/system/monitor/check/sqlsnap.sh" f95
@@ -6565,8 +6565,8 @@ CSFSTANDBY
     # Backup family: guard on duplicity itself -- never replace a backup tool
     # while a backup run is in flight.
     _fetch_versioned ${_optBin}/backboa "${_urlHmr}/${_tBn}/backboa" f35 --guard duplicity
-    _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f20 --guard /local/bin/barracuda
-    _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f70 --guard /local/bin/boa
+    _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f17 --guard /local/bin/barracuda
+    _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f65 --guard /local/bin/boa
     # The shell login's build program: run by sudo as an account's <oN>.ftp, so
     # world-executable.
     _fetch_versioned ${_optBin}/boa-ftp-build "${_urlHmr}/${_tBn}/boa-ftp-build" f95 --mode 755 --guard /local/bin/boa-ftp-build
@@ -6603,7 +6603,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/lock.inc "${_urlHmr}/${_tBn}/lock.inc" f84 --guard /local/bin/lock.inc
     _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f64 --guard duplicity
     _fetch_versioned ${_optBin}/mybackup "${_urlHmr}/${_tBn}/mybackup" f82 --mode 755 --guard duplicity
-    _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f36 --guard /local/bin/octopus
+    _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f33 --guard /local/bin/octopus
     _fetch_versioned ${_optBin}/perftest "${_urlHmr}/${_tBn}/perftest" f89 --symlink ${_usrBin}/perftest --guard /local/bin/perftest
     _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f36 --guard /local/bin/renameaegirhost
     _fetch_versioned ${_optBin}/screenfetch "${_urlHmr}/${_tBn}/screenfetch" f99 --guard /local/bin/screenfetch
@@ -7982,7 +7982,8 @@ Log: ${_pthLog}/sec-floor.log"
 _php_security_floor() {
   local _fLr="" _e="" _iV="" _pIn="" _bElow="" _lIst="" _sTp="" _nOw=""
   local _dUe="" _tRies="" _lAst="" _sUm="" _hN="" _sPr="" _pIns="" _sZ=""
-  local _tR="" _wAit="" _eNt="" _fV="" _fId="" _hOst="" _nGx="" _wHat="" _tOld="" _pAss=""
+  local _tR="" _wAit="" _eNt="" _fV="" _fId="" _hOst="" _pHst="" _nGx="" _wHat="" _tOld="" _pAss=""
+  local _qR="" _aSt="" _lSt="" _aEp="" _lEp=""
   _PHP_FLOOR_GO=NO
   [ -n "${_PHP_SEC_FLOOR}${_NGINX_SEC_FLOOR}" ] || return 0
   _sec_floor_rename_logs
@@ -8102,15 +8103,38 @@ Log: ${_pthLog}/sec-floor.log"
   ### The pass builds the pins of that tree, from a package or else from the
   ### mirror's source: wait until every pin reaches its floor and its source
   ### is there (a missing file is served as a small page, so only a real
-  ### size counts), then start at the box's own spread. Pins and patches are
-  ### read where the pass's launcher reads its tree, files.boa.io, and from
-  ### this box's mirror when that gives nothing.
-  for _hOst in files.boa.io "${_USE_MIR}"; do
-    _pIns=$(curl -sL --max-time 60 -A iCab "https://${_hOst}/versions/${_tR}/boa/BARRACUDA.sh.txt" \
+  ### size counts), then start at the box's own spread. The pass takes its
+  ### installer and patches from the tree archive on this box's mirror
+  ### (${_urlDev}/<tree>/boa.tar.gz): pins and patches are read on that
+  ### mirror, from the loose tree published with the archive, and only once
+  ### the archive is that publish. A mirror that pulls its webroot on its own
+  ### cron can serve a publish's loose files before its archive; the two are
+  ### stamped seconds apart. files.boa.io is read when the mirror gives no
+  ### pins, and a patch is read where the pins were: a mirror that pins the
+  ### release without its patch serves a tree the pass cannot patch from.
+  _qR="?r=$(date +%s)"
+  _aSt=$(curl -sL --max-time 30 -A iCab "${_urlDev}/${_tR}/boa.stamp${_qR}" \
+    2> /dev/null | head -n 1 | tr -d '\r')
+  _lSt=$(curl -sL --max-time 30 -A iCab "https://${_USE_MIR}/versions/${_tR}/boa/.update.txt${_qR}" \
+    2> /dev/null | head -n 1 | tr -d '\r')
+  [[ "${_aSt}" =~ ^[A-Z][a-z][a-z]\  ]] && _aEp=$(date -d "${_aSt}" +%s 2> /dev/null)
+  [[ "${_lSt}" =~ ^[A-Z][a-z][a-z]\  ]] && _lEp=$(date -d "${_lSt}" +%s 2> /dev/null)
+  if [[ "${_aEp}" =~ ^[0-9]+$ ]] && [[ "${_lEp}" =~ ^[0-9]+$ ]] \
+    && (( _lEp - _aEp > 300 )); then
+    _php_floor_log "waiting for ${_USE_MIR} to serve the ${_tR} tree archive of its newest publish"
+    _wAit=YES
+  fi
+  _pHst=""
+  for _hOst in "${_USE_MIR}" files.boa.io; do
+    _pIns=$(curl -sL --max-time 60 -A iCab "https://${_hOst}/versions/${_tR}/boa/BARRACUDA.sh.txt${_qR}" \
       2> /dev/null | grep -E '^_(PHP[0-9]{2}|NGINX)_VRN=')
-    [ -n "${_pIns}" ] && break
+    if [ -n "${_pIns}" ]; then
+      _pHst="${_hOst}"
+      break
+    fi
   done
   for _eNt in ${_bElow}; do
+    [ "${_wAit}" = "YES" ] && break
     _e="${_eNt%%:*}"
     _fLr="${_eNt#*:}"
     if [ "${_e}" = "nginx" ]; then
@@ -8142,14 +8166,11 @@ Log: ${_pthLog}/sec-floor.log"
     ### hunks, the mirror's page for a missing file has none.
     if [ -n "${_fId}" ] && [ "${_pIn}" = "${_fV}" ]; then
       _sZ=""
-      for _hOst in files.boa.io "${_USE_MIR}"; do
-        if curl -sL --max-time 30 -A iCab \
-          "https://${_hOst}/versions/${_tR}/boa/aegir/patches/php-sec/php-${_pIn}-${_fId}.patch" \
-          2> /dev/null | grep -q '^@@'; then
-          _sZ=YES
-          break
-        fi
-      done
+      if curl -sL --max-time 30 -A iCab \
+        "https://${_pHst}/versions/${_tR}/boa/aegir/patches/php-sec/php-${_pIn}-${_fId}.patch${_qR}" \
+        2> /dev/null | grep -q '^@@'; then
+        _sZ=YES
+      fi
       if [ "${_sZ}" != "YES" ]; then
         _php_floor_log "waiting for the ${_tR} tree to carry the PHP ${_pIn} patch ${_fId}"
         _wAit=YES

@@ -318,8 +318,12 @@ fi
 if [ "$(boa info | grep -c ${_DB_SERVER})" -lt 3 ] || [ ! -e "/usr/sbin/csf" ]; then
   # The lib probe matches the _download_boa_code sentinel: install aborts no
   # longer purge /opt/tmp, so a tree truncated mid-extraction must trigger a
-  # re-fetch here or every subsequent run panics on the missing libs
-  if [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.nrml" ] \
+  # re-fetch here or every subsequent run panics on the missing libs. A tree
+  # a launcher staged for this run (_BOA_TREE_TAKEN) still takes the helpers:
+  # they hold the licence check and open the install log, and they keep that
+  # tree in place.
+  if [ -n "${_BOA_TREE_TAKEN}" ] \
+    || [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.nrml" ] \
     || [ ! -e "/opt/tmp/boa/aegir/helpers/apt.conf.noi.dist" ] \
     || [ ! -e "/opt/tmp/boa/lib/functions/helper.sh.inc" ]; then
     _download_helpers_libs

@@ -1071,6 +1071,519 @@ _fpm_sockets_healing() {
   fi
 }
 
+# An account can update a codebase of its own in place (Composer, or a tree
+# built elsewhere and copied up with its file times kept) and get files whose
+# new content keeps the old file's mtime: Composer keeps the times a package
+# archive carries, and two releases of one package can carry the same ones.
+# OPcache reads a file again only when its mtime changed, so each PHP-FPM
+# version keeps running the old compiled copy until it is reloaded, on a .dev.
+# name too, and a cache the command line rebuilt from the new code then meets
+# the old compiled files on the web. So when the content of the
+# vendor/composer/installed.json of a platform the panel knows under an
+# account's static/ changes, each running version drops the compiled files it
+# holds from under that codebase whose file was written since the earlier
+# installed.json, through its wwwNN pool: that pool shares its master's OPcache
+# and runs from /var/www, where opcache.restrict_api lets a script call the API.
+# A write sets a file's ctime, which no copy keeps. Nothing is reloaded, and
+# neither the files the update left alone nor any other codebase lose their
+# compiled copies. A copy can still be writing when the change is seen, so the
+# codebase stays watched: each later pass drops the compiled files written
+# since the one before, until none of its PHP files was written for five
+# minutes. A codebase whose installed.json is gone for a while (removed with
+# vendor/ before a reinstall, or its folder swapped) keeps its record and its
+# watch until a reboot, so its return is judged against what it was; a tree
+# moved back into place keeps file times older than the content it replaces,
+# so it is dropped whole. The pass runs apart from this script's own lock,
+# reads each account apart within limits of its own, and starts no new work
+# after 45 seconds. The state lives in /run, which a reboot empties with
+# OPcache.
+_OCD_RUN="/run/boa-opcache-drop"
+_OCD_LOG="/var/log/boa/php-opcache-drop.log"
+_OCD_DIR="/var/www/fpm-ops"
+_OCD_PHP="${_OCD_DIR}/boa-fpm-ops.php"
+_OCD_VER=2
+
+# The helper the wwwNN pools run: root's, world-readable, never written by a
+# pool user; PHP 5.6 and later. BOA_FPM_OP names the operation, so other work
+# that has to reach a version's shared memory can be added beside this one.
+_ocd_helper_ensure() {
+  if [ -L "${_OCD_DIR}" ] || { [ -e "${_OCD_DIR}" ] && [ ! -d "${_OCD_DIR}" ]; }; then
+    rm -f "${_OCD_DIR}"
+  fi
+  if [ -f "${_OCD_PHP}" ] && [ ! -L "${_OCD_PHP}" ] \
+    && grep -q "boa-fpm-ops v${_OCD_VER} (php.sh)" "${_OCD_PHP}" 2> /dev/null; then
+    return 0
+  fi
+  mkdir -p "${_OCD_DIR}" || return 1
+  chown root:root "${_OCD_DIR}" && chmod 0755 "${_OCD_DIR}" || return 1
+  rm -f "${_OCD_PHP}.tmp"
+  # a write cut short (a full disk) never replaces a working helper
+  cat > "${_OCD_PHP}.tmp" <<'BOAFPMOPS' || { rm -f "${_OCD_PHP}.tmp"; return 1; }
+<?php
+/* boa-fpm-ops v2 (php.sh) - written by php.sh, do not edit */
+error_reporting(0);
+ini_set('display_errors', '0');
+if (!headers_sent()) {
+  header('Content-Type: text/plain');
+}
+$op = isset($_SERVER['BOA_FPM_OP']) ? (string) $_SERVER['BOA_FPM_OP'] : '';
+if ($op !== 'opcache-drop') {
+  echo "BOAOPS bad-op\n";
+  return;
+}
+/* The compiled files OPcache holds from under BOA_FPM_ROOT are dropped; with
+   BOA_FPM_SINCE above 0, only those whose file changed at that time or later
+   (ctime). OPcache names a file by its real path and resolves the path it is
+   asked to drop, so an entry whose path no longer resolves to itself (the
+   file gone, or a link put in its place) is counted and left alone: dropping
+   it would drop whatever the link names, another account's file included. */
+$root = isset($_SERVER['BOA_FPM_ROOT']) ? (string) $_SERVER['BOA_FPM_ROOT'] : '';
+$since = isset($_SERVER['BOA_FPM_SINCE']) ? (string) $_SERVER['BOA_FPM_SINCE'] : '';
+if (!preg_match('#^(/[A-Za-z0-9._+@-]+){3,}$#', $root)
+  || strpos($root . '/', '/../') !== FALSE || strpos($root . '/', '/./') !== FALSE
+  || !preg_match('/^[0-9]{1,12}$/', $since)) {
+  echo "BOAOPS bad-args\n";
+  return;
+}
+if (!function_exists('opcache_get_status') || !function_exists('opcache_invalidate')) {
+  echo "BOAOPS no-api\n";
+  return;
+}
+$s = opcache_get_status(TRUE);
+if (!is_array($s)) {
+  echo "BOAOPS no-status\n";
+  return;
+}
+$since = (int) $since;
+$pfx = $root . '/';
+$len = strlen($pfx);
+$n = 0;
+$changed = 0;
+$unknown = 0;
+$dropped = 0;
+/* this worker's cached paths and file times may predate the update */
+clearstatcache(TRUE);
+if (isset($s['scripts']) && is_array($s['scripts'])) {
+  foreach ($s['scripts'] as $path => $e) {
+    $path = (string) $path;
+    if (strncmp($path, $pfx, $len) !== 0) {
+      continue;
+    }
+    $n++;
+    if (@realpath($path) !== $path) {
+      $unknown++;
+      continue;
+    }
+    if ($since > 0) {
+      $c = @filectime($path);
+      if ($c === FALSE) {
+        $unknown++;
+        continue;
+      }
+      if ($c < $since) {
+        continue;
+      }
+      $changed++;
+    }
+    if (opcache_invalidate($path, TRUE)) {
+      $dropped++;
+    }
+  }
+}
+echo 'BOAOPS ok cached=' . $n . ' changed=' . $changed . ' unknown=' . $unknown . ' dropped=' . $dropped . "\n";
+BOAFPMOPS
+  if grep -q "^echo 'BOAOPS ok cached=" "${_OCD_PHP}.tmp" 2> /dev/null \
+    && chown root:root "${_OCD_PHP}.tmp" && chmod 0644 "${_OCD_PHP}.tmp" \
+    && mv -f "${_OCD_PHP}.tmp" "${_OCD_PHP}"; then
+    return 0
+  fi
+  rm -f "${_OCD_PHP}.tmp"
+  return 1
+}
+
+# $1 split into the caller's _l, one element a line, empty lines dropped and
+# no line expanded as a pattern; the shell's own pattern setting put back.
+_ocd_lines() {
+  local IFS=$'\n' _g=0
+  [[ "$-" == *f* ]] || _g=1
+  set -f
+  _l=(${1})
+  [ "${_g}" = 0 ] || set +f
+}
+
+# The codebase roots to watch, one a line: the folder holding
+# vendor/composer/installed.json, the docroot of a platform the panel knows
+# or the folder above it, below the account's own static/. The alias files are
+# in the account's own folder, so only regular files up to 1 MiB are read, a
+# FIFO or a device swapped in is skipped by grep without waiting on it
+# (-D skip), and each account is read apart with a time limit and a memory
+# limit of its own, so one account's files cannot cut the others' read short.
+# The read is taken whole, at most 1000 lines and 4 MiB of it, before any path
+# is resolved, and in blocks (mapfile and read take a pipe a byte a call, which
+# for 4 MiB spends seconds of the limit), so the time limit counts the read of
+# the account's files alone, and the lines it
+# keeps are few enough to resolve in bounded time: each path is resolved by
+# the kernel alone, at most 40 links, even a path through links of the
+# account's own making that costs it milliseconds to walk.
+# A path already read costs nothing more. At most 500 codebases of one account
+# are resolved, the same ones each pass: while an account names more, or more
+# lines than are kept, the rest of its codebases are not watched.
+_ocd_roots() {
+  local _dr _o _r _d _rp _n _l _t
+  declare -A _seen=() _raw=()
+  for _dr in /data/disk/*/.drush; do
+    [ -d "${_dr}" ] || continue
+    _o="${_dr#/data/disk/}"
+    _o="${_o%/.drush}"
+    [[ "${_o}" =~ ^[a-z0-9_-]+$ ]] || continue
+    _n=0
+    _t="$(ulimit -v 262144 2> /dev/null; LC_ALL=C timeout 5 find -H "${_dr}" \
+      -mindepth 1 -maxdepth 1 -type f -size -1024k -name 'platform_*.alias.drushrc.php' \
+      -exec grep -D skip -h -o -s "'root' => '/data/disk/[^']*'" {} + 2> /dev/null \
+      | head -c 4194304 | head -n 1000)"
+    _ocd_lines "${_t}"
+    _t=""
+    for _r in "${_l[@]}"; do
+      [ "${_n}" -lt 500 ] || break
+      # a line the read cut short has no closing quote and names no codebase
+      [[ "${_r}" == *\' ]] || continue
+      _r="${_r#\'root\' => \'}"
+      _r="${_r%\'}"
+      _r="${_r%/}"
+      [[ "${_r}" =~ ^/data/disk/${_o}/static/[A-Za-z0-9._+@/-]+$ ]] || continue
+      [ -z "${_raw[${_r}]:-}" ] || continue
+      _raw[${_r}]=1
+      [[ "/${_r}/" == */../* || "/${_r}/" == */./* ]] && continue
+      for _d in "${_r}" "${_r%/*}"; do
+        [[ "${_d}" == "/data/disk/${_o}/static/"?* ]] || continue
+        [ -f "${_d}/vendor/composer/installed.json" ] || continue
+        # the codebase as OPcache names its files, still below that static/
+        _n=$(( _n + 1 ))
+        # its name as the kernel reached it: the folder opened once, a cycle
+        # refused, "/." refusing anything but a folder (a FIFO swapped in is
+        # never waited on), and named by /proc. Never a walk of the path in
+        # user space: GNU realpath reads each link again on the whole path,
+        # and cd checks each part of it, which a path of the account's own
+        # holds for seconds, or for ever on a link cycle swapped in after
+        # the probe
+        _rp="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_d}/.")"
+        [[ "${_rp}" =~ ^(/[A-Za-z0-9._+@-]+){3,}$ ]] || continue
+        [[ "${_rp}" == "/data/disk/${_o}/static/"?* ]] || continue
+        if [ -z "${_seen[${_rp}]:-}" ]; then
+          _seen[${_rp}]=1
+          echo "${_rp}"
+        fi
+        break
+      done
+    done
+  done
+}
+
+# The md5 of the regular file $1, read without following a link or waiting
+# on a FIFO, at most 32 MiB of it; nothing when the read failed or was empty.
+_ocd_md5() {
+  local _o
+  _o="$(timeout 10 dd if="${1}" iflag=nofollow,nonblock bs=1M count=33 \
+    status=none 2> /dev/null | md5sum; exit "${PIPESTATUS[0]}")" || return 1
+  _o="${_o%% *}"
+  [[ "${_o}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [ "${_o}" != "d41d8cd98f00b204e9800998ecf8427e" ] || return 1
+  echo "${_o}"
+}
+
+# One drop under the codebase $2 by every running version, the files changed
+# at or after $3 (0: every compiled file), with cgi-fcgi at $1; $4 names it.
+# It fails when the helper could not be written or a version did not answer;
+# a version that did not answer is not asked again in this pass
+# (_OCD_MUTE, set by _ocd_pass).
+_ocd_sweep() {
+  local _fcgi="${1}" _r="${2}" _s="${3}" _sock _v _out _sum="" _rc=0
+  _ocd_helper_ensure || {
+    echo "$(date) ${_r}: helper not written; nothing dropped" >> "${_OCD_LOG}"
+    return 1
+  }
+  for _sock in /run/www[0-9]*.fpm.socket; do
+    [ -S "${_sock}" ] || continue
+    _v="${_sock#/run/www}"
+    _v="${_v%.fpm.socket}"
+    if [ -n "${_OCD_MUTE[${_v}]:-}" ]; then
+      _sum="${_sum} ${_v}:[not asked]"
+      _rc=1
+      continue
+    fi
+    _out="$(env -i SCRIPT_FILENAME="${_OCD_PHP}" SCRIPT_NAME=/boa-fpm-ops.php \
+      REQUEST_METHOD=GET BOA_FPM_OP=opcache-drop BOA_FPM_ROOT="${_r}" \
+      BOA_FPM_SINCE="${_s}" /usr/bin/timeout 10 "${_fcgi}" -bind -connect "${_sock}" \
+      2> /dev/null | tr -d '\r' | grep -m 1 '^BOAOPS ')"
+    _out="${_out#BOAOPS }"
+    if [ -z "${_out}" ]; then
+      _OCD_MUTE[${_v}]=1
+      _rc=1
+    fi
+    _sum="${_sum} ${_v}:[${_out:-no answer}]"
+  done
+  echo "$(date) ${_r}: ${4} drop, files changed since ${_s}:${_sum}" >> "${_OCD_LOG}"
+  return "${_rc}"
+}
+
+# A drop under an armed root, and the line it leaves in armed.new: the next
+# drop starts from this pass when every version answered, else from where
+# this one did, at the next look, 30 seconds after this drop returned (late
+# in a pass, after a long walk, that is well after the pass began). After the
+# third drop in a row that a version did not answer, that version keeps what
+# it holds until its next reload.
+# With $8, the reason the watch ends, the watch ends once the drop is done.
+_ocd_drop_step() {
+  local _fcgi="${1}" _r="${2}" _s="${3}" _a="${4}" _f="${5}" _now="${6}"
+  local _end="${8:-}"
+  if _ocd_sweep "${_fcgi}" "${_r}" "${_s}" "${7}"; then
+    :
+  elif [ "${_f}" -ge 2 ]; then
+    echo "$(date) ${_r}: a version did not answer three drops in a row; not asked again" >> "${_OCD_LOG}"
+  else
+    echo "${_s} $(date +%s) ${_a} $(( _f + 1 )) ${_r}" >> "${_OCD_RUN}/armed.new"
+    return 0
+  fi
+  if [ -n "${_end}" ]; then
+    echo "$(date) ${_r}: ${_end}; no longer watched" >> "${_OCD_LOG}"
+  else
+    echo "${_now} ${_now} ${_a} 0 ${_r}" >> "${_OCD_RUN}/armed.new"
+  fi
+}
+
+# Each line in roots: installed.json's ctime when last read, the ctime it had
+# when its content last changed (a chmod changes the first alone), the md5 of
+# that content (- before it was first read) and the time the codebase was
+# first missed (0 while it is there). Each line in armed: the time the files
+# still to drop were written from (0: all of them), the time of the last look,
+# the time the watch began or last saw new content (0: it ends at its next
+# look) and the drops in a row a version did not answer.
+# A line of the earlier form, without the last number, reads as 0.
+_ocd_pass() {
+  local _fcgi="${1}" _now _t0 _r _o _ij _st _c _z _b _m _g _oc _ob _om
+  local _s _k _a _f _as _ak _aa _af _hit _rc _end _l _rl
+  declare -A _oldC=() _oldB=() _oldM=() _oldG=() _arm=() _live=() _reads=()
+  declare -A _kept=() _gone=() _OCD_MUTE=()
+  _now=$(date +%s)
+  if [ -f "${_OCD_RUN}/roots" ]; then
+    while read -r _c _b _m _g _r; do
+      if [[ ! "${_g}" =~ ^[0-9]+$ ]]; then
+        _r="${_g}"
+        _g=0
+      fi
+      [[ -n "${_r}" && "${_c}" =~ ^[0-9]+$ && "${_b}" =~ ^[0-9]+$ ]] || continue
+      _oldC[${_r}]="${_c}"
+      _oldB[${_r}]="${_b}"
+      _oldM[${_r}]="${_m}"
+      _oldG[${_r}]="${_g}"
+    done < "${_OCD_RUN}/roots"
+  fi
+  if [ -f "${_OCD_RUN}/armed" ]; then
+    while read -r _s _k _a _f _r; do
+      if [[ ! "${_f}" =~ ^[0-9]+$ ]]; then
+        _r="${_f}"
+        _f=0
+      fi
+      [[ -n "${_r}" && "${_s}" =~ ^[0-9]+$ && "${_k}" =~ ^[0-9]+$ \
+        && "${_a}" =~ ^[0-9]+$ ]] || continue
+      _arm[${_r}]="${_s} ${_k} ${_a} ${_f}"
+    done < "${_OCD_RUN}/armed"
+  fi
+  : > "${_OCD_RUN}/roots.new" || return 1
+  # each account's first codebase comes first, then each one's second, the
+  # accounts' order turned by one each minute, so the read clock below is not
+  # spent on the same accounts first pass after pass; it starts once the
+  # alias files are read
+  mapfile -t _rl < <(_ocd_roots | while IFS= read -r _r; do
+      _o="${_r#/data/disk/}"
+      echo "${_o%%/*} ${_r}"
+    done | awk -v m="$(( _now / 60 ))" '
+      !($1 in a) { a[$1] = k++ }
+      { r[NR] = $2; w[NR] = $1; n[NR] = ++c[$1] }
+      END { for (i = 1; i <= NR; i++) print n[i], (a[w[i]] + m) % k, r[i] }' \
+    | sort -s -k1,1n -k2,2n | cut -d' ' -f3-)
+  _t0=$(date +%s)
+  for _r in "${_rl[@]}"; do
+    _ij="${_r}/vendor/composer/installed.json"
+    [ -f "${_ij}" ] && [ ! -L "${_ij}" ] || continue
+    _st="$(stat -c '%Z %s' -- "${_ij}" 2> /dev/null)"
+    _c="${_st% *}"
+    _z="${_st#* }"
+    [[ "${_c}" =~ ^[0-9]+$ && "${_z}" =~ ^[0-9]+$ ]] || continue
+    _live[${_r}]=1
+    _oc="${_oldC[${_r}]:-}"
+    _ob="${_oldB[${_r}]:-}"
+    _om="${_oldM[${_r}]:-}"
+    _b="${_ob}"
+    _m="${_om}"
+    if [ "${_c}" != "${_oc}" ]; then
+      # its time changed: read the content, at most 20 files of one account
+      # a pass and none once the pass has run 30 seconds; an empty file or
+      # one too large for an installed.json has no content to compare, and is
+      # read again only once it changes, unless it may still be being written;
+      # a read that failed or was put off is tried again at the next pass
+      _o="${_r#/data/disk/}"
+      _o="${_o%%/*}"
+      _m=""
+      if [ "${_z}" -gt 0 ] && [ "${_z}" -le 33554432 ] \
+        && [ "${_reads[${_o}]:-0}" -lt 20 ] \
+        && [ $(( $(date +%s) - _t0 )) -lt 30 ]; then
+        _reads[${_o}]=$(( ${_reads[${_o}]:-0} + 1 ))
+        _m="$(_ocd_md5 "${_ij}")"
+      fi
+      if [ -z "${_m}" ]; then
+        if { [ "${_z}" -eq 0 ] || [ "${_z}" -gt 33554432 ]; } \
+          && [ "${_c}" -lt $(( _now - 1 )) ]; then
+          echo "${_c} ${_ob:-0} ${_om:--} 0 ${_r}" >> "${_OCD_RUN}/roots.new"
+        else
+          echo "${_oc:-0} ${_ob:-0} ${_om:--} 0 ${_r}" >> "${_OCD_RUN}/roots.new"
+        fi
+        continue
+      fi
+      if [ -z "${_om}" ] || [ "${_om}" = "-" ]; then
+        # the first sight of a codebase only records it
+        _b="${_c}"
+      elif [ "${_m}" != "${_om}" ]; then
+        # a change is first dropped from the time the earlier content was
+        # written; a tree moved back into place keeps file times older than
+        # that, so it is dropped whole (Composer writes the file again within
+        # one second, which is no move back)
+        _s="${_ob}"
+        [ "${_c}" -lt "${_ob}" ] && _s=0
+        if [ -n "${_arm[${_r}]:-}" ]; then
+          # already watched: its next look drops what was written since its
+          # last drop (the whole tree when one was moved back)
+          read -r _as _ak _aa _af <<< "${_arm[${_r}]}"
+          [ "${_s}" = "0" ] && _as=0
+          # new content starts its 6 hours again; seen while a slow walk's
+          # end waits (a drop a version did not answer), the watch goes on,
+          # its next drop at the next look, from where that one started
+          _aa="${_now}"
+          _arm[${_r}]="${_as} ${_ak} ${_aa} ${_af}"
+        else
+          _arm[${_r}]="${_s} 0 ${_now} 0"
+          echo "$(date) ${_r}: installed.json changed; watching" >> "${_OCD_LOG}"
+        fi
+        _b="${_c}"
+      fi
+    fi
+    # Composer writes installed.json again after each package: one written in
+    # this second may change again in it with no new time, so it is read
+    # again at the next pass
+    [ "${_c}" -lt "${_now}" ] || _c=$(( _c - 1 ))
+    echo "${_c} ${_b} ${_m} 0 ${_r}" >> "${_OCD_RUN}/roots.new"
+  done
+  # a codebase not seen in this pass (its installed.json gone for a while, as
+  # when vendor/ is removed before a reinstall, or its folder swapped) keeps
+  # its line, so its return is judged against what it was: a version can hold
+  # its compiled files for as long as it is not reloaded. The 200 last gone of
+  # one account are kept.
+  while read -r _g _r; do
+    _o="${_r#/data/disk/}"
+    _o="${_o%%/*}"
+    [ "${_gone[${_o}]:-0}" -lt 200 ] || continue
+    _gone[${_o}]=$(( ${_gone[${_o}]:-0} + 1 ))
+    _kept[${_r}]=1
+    echo "${_oldC[${_r}]} ${_oldB[${_r}]} ${_oldM[${_r}]:--} ${_g} ${_r}" >> "${_OCD_RUN}/roots.new"
+  done < <(for _r in "${!_oldC[@]}"; do
+      [ -n "${_live[${_r}]:-}" ] && continue
+      _g="${_oldG[${_r}]}"
+      [ "${_g}" = "0" ] && _g="${_now}"
+      echo "${_g} ${_r}"
+    done | sort -rn)
+  : > "${_OCD_RUN}/armed.new" || return 1
+  # each account's watch looked at longest ago comes first, then each one's
+  # next, so neither one account's many watches nor the order of the
+  # accounts holds another's back pass after pass; the watch of a codebase
+  # gone for now only waits, so it takes no account's turn
+  mapfile -t _l < <(for _r in "${!_arm[@]}"; do
+      read -r _s _k _a _f <<< "${_arm[${_r}]}"
+      _o="${_r#/data/disk/}"
+      _o="${_o%%/*}"
+      [ -n "${_live[${_r}]:-}" ] || _o="."
+      echo "${_k} ${_o} ${_r}"
+    done | sort -k1,1n -k3,3 \
+    | awk '$2 == "." { print 0, $1, $3; next } { print ++n[$2], $1, $3 }' \
+    | sort -s -k1,1n -k2,2n | cut -d' ' -f2-)
+  for _r in "${_l[@]}"; do
+    _r="${_r#* }"
+    read -r _s _k _a _f <<< "${_arm[${_r}]}"
+    _end=""
+    if [ "${_a}" = "0" ]; then
+      _end="its files took over 60 seconds to walk"
+    elif [ $(( _now - _a )) -gt 21600 ]; then
+      _end="watched for 6 hours"
+    fi
+    if [ -z "${_live[${_r}]:-}" ] && [ -z "${_kept[${_r}]:-}" ]; then
+      echo "$(date) ${_r}: gone, its record not kept; no longer watched" >> "${_OCD_LOG}"
+    elif [ -z "${_live[${_r}]:-}" ] || [ $(( $(date +%s) - _t0 )) -ge 45 ]; then
+      # a codebase gone for now keeps its watch as it is, until it is back,
+      # and so does one this pass has no time left for
+      echo "${_s} ${_k} ${_a} ${_f} ${_r}" >> "${_OCD_RUN}/armed.new"
+    elif [ "${_k}" = "0" ]; then
+      _ocd_drop_step "${_fcgi}" "${_r}" "${_s}" "${_a}" "${_f}" "${_now}" first
+    elif [ $(( _now - _k )) -lt 30 ]; then
+      echo "${_s} ${_k} ${_a} ${_f} ${_r}" >> "${_OCD_RUN}/armed.new"
+    elif [ -n "${_end}" ]; then
+      # the watch ends at a look, with a drop of what was written since the
+      # last one, a change seen while watched included
+      _ocd_drop_step "${_fcgi}" "${_r}" "${_s}" "${_a}" "${_f}" "${_now}" again "${_end}"
+    elif [ "${_s}" = "0" ] || [ "${_f}" -gt 0 ]; then
+      # a tree moved back while watched, or a drop a version did not answer
+      _ocd_drop_step "${_fcgi}" "${_r}" "${_s}" "${_a}" "${_f}" "${_now}" again
+    else
+      # a PHP file written since the last drop began (in its second too):
+      # drop again; the Drush lock's closed folders are never opened
+      _hit="$(timeout 60 find "${_r}" -xdev \( -name .git -o -name node_modules \
+        -o -path '*/sites/*/files' -o -path '*/sites/*/private' \
+        -o -path "*/vendor/drush" -o -path "*/vendor/symfony/console/Input" \
+        -o -path "*/vendor/symfony/console/Style" \) -prune -o -type f \
+        \( -name '*.php' -o -name '*.inc' -o -name '*.module' -o -name '*.theme' \
+        -o -name '*.install' -o -name '*.profile' -o -name '*.engine' \) \
+        -newerct "@$(( _s - 1 ))" -print -quit 2> /dev/null)"
+      _rc=$?
+      if [ -n "${_hit}" ]; then
+        _ocd_drop_step "${_fcgi}" "${_r}" "${_s}" "${_a}" "${_f}" "${_now}" again
+      elif [ "${_rc}" -eq 124 ]; then
+        # too large to watch: what was written since the last drop is dropped
+        # all the same, and the watch ends; one a version did not answer is
+        # kept with no start time, so its next look ends it the same way
+        _ocd_drop_step "${_fcgi}" "${_r}" "${_s}" 0 "${_f}" "${_now}" again \
+          "its files took over 60 seconds to walk"
+      elif [ $(( _now - _s )) -lt 300 ]; then
+        echo "${_s} ${_now} ${_a} ${_f} ${_r}" >> "${_OCD_RUN}/armed.new"
+      else
+        echo "$(date) ${_r}: no PHP file written for 5 minutes; no longer watched" >> "${_OCD_LOG}"
+      fi
+    fi
+  done
+  mv -f "${_OCD_RUN}/roots.new" "${_OCD_RUN}/roots"
+  mv -f "${_OCD_RUN}/armed.new" "${_OCD_RUN}/armed"
+}
+
+_fpm_opcache_drop_changed() {
+  # a passive mirror serves nothing; its static/ is the active box's copy
+  [ -e "/root/.standby.cnf" ] && return 0
+  [ -e "/run/fmp_wait.pid" ] && return 0
+  local _fcgi
+  _fcgi="$(command -v cgi-fcgi 2> /dev/null)"
+  [ -n "${_fcgi}" ] || return 0
+  if [ ! -d "${_OCD_RUN}" ] || [ -L "${_OCD_RUN}" ]; then
+    rm -f "${_OCD_RUN}"
+    mkdir -m 0700 "${_OCD_RUN}" 2> /dev/null || return 0
+  fi
+  # The pass runs apart, so a slow one never holds this script's own lock,
+  # which every later run of the PHP-FPM watchdogs takes; it gets no copy of
+  # that lock and holds its own.
+  (
+    if [[ "${_LOCK_FD:-}" =~ ^[0-9]+$ ]] && [ "${_LOCK_FD}" != "9" ]; then
+      exec {_LOCK_FD}>&-
+    fi
+    flock -n 9 || exit 0
+    _ocd_pass "${_fcgi}"
+  ) 9> "${_OCD_RUN}/lock" < /dev/null > /dev/null 2>&1 &
+}
+
 _fpm_health_check_fix() {
   _thisErrLog=
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
@@ -1205,6 +1718,7 @@ if [ ! -e "/run/max_load.pid" ] && [ ! -e "/run/critical_load.pid" ] \
     && [ ! -e "/root/.giant_traffic.cnf" ]; then
     _spawn_detached 'bash /var/xdrago/monitor/check/segfault_alert.sh'
   fi
+  _fpm_opcache_drop_changed
 fi
 
 echo DONE!
