@@ -138,7 +138,10 @@ _VKA_SHARE_TO=10
 _VKA_RUID=0
 _VKA_ROWN="root:root"
 _VKA_TOWN=""
+# the root folder a finalized proxy is told from, empty for /
+_VKA_ROOT=""
 if [ "${VKA_TEST}" = "1" ]; then
+  _VKA_ROOT="${VKA_ROOT:-}"
   _VKA_CNF="${VKA_CNF:-${_VKA_CNF}}"
   _VKA_OCNF_DIR="${_VKA_CNF%/*}"
   _VKA_STATE_DIR="${VKA_STATE_DIR:-${_VKA_STATE_DIR}}"
@@ -1258,6 +1261,24 @@ _vka_pool_incl() {
   grep -lqs "^include = ${_VKA_FPM}/" "${_VKA_POOLS}"/php[0-9]*/etc/pool.d/*.conf
 }
 
+# A pool file written since the last sync began, or no sync since boot: a
+# pass may have rewritten it without its login include, and the sync that
+# puts it back is due at once.
+_vka_pool_newer() {
+  [ -e "${_VKA_LOCK}" ] || return 0
+  [ -n "$(find "${_VKA_POOLS}"/php[0-9]*/etc/pool.d -maxdepth 1 -name '*.conf' \
+    -newer "${_VKA_LOCK}" -print -quit 2> /dev/null)" ]
+}
+
+# $1 a root folder, empty for /. A finalized proxy, told as minute.sh tells
+# it: /root/.proxy.cnf naming the PHP xtrim finalize kept, and no standby
+# marker or standby preparation.
+_fin_proxy_box() {
+  [ -f "${1}/root/.proxy.cnf" ] && [ ! -e "${1}/root/.standby.cnf" ] \
+    && [ ! -e "${1}/root/.standby.prep.cnf" ] \
+    && grep -q '^_XTRIM_FPM_KEEP=' "${1}/root/.proxy.cnf" 2> /dev/null
+}
+
 # Whether Valkey answers the shared login, three tries a grace apart.
 _vka_up() {
   local _try
@@ -1816,8 +1837,19 @@ _vka_main() {
     sync|rotate|status|share) ;;
     *) echo "usage: valkeyacct sync [--quiet] | rotate [<account>] | status | share [--apply] [--quiet]" >&2; exit 2 ;;
   esac
+  # cron's sync on a finalized proxy, every fifth minute on the clock, or at
+  # once when a pool file was written since the last: its accounts run no
+  # task and their panels are held in maintenance, and a sync every minute
+  # took about 3% of a one-CPU proxy. A sync by hand or from a pass runs now.
+  if [ "${_cmd}" = "sync" ] && [ "${_VKA_QUIET}" = "YES" ] \
+    && [ "${_VKA_FROM_PASS}" != "YES" ] && _fin_proxy_box "${_VKA_ROOT}" \
+    && [ "$(( 10#$(date +%M) % 5 ))" != "0" ] && ! _vka_pool_newer; then
+    return 0
+  fi
   exec 9> "${_VKA_LOCK}"
   flock -w 120 9 || _die "another valkeyacct runs"
+  # the start of this sync, which the next one on a finalized proxy reads
+  [ "${_cmd}" = "sync" ] && touch "${_VKA_LOCK}"
   # under the lock no other run writes a .vka. copy: one left beside a file
   # valkeyacct writes is a killed run's (a password may be in it), as is
   # valkey.conf.vka, the copy an earlier valkeyacct wrote when it unarmed
