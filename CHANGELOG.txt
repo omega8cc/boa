@@ -115,6 +115,12 @@
       allow and deny lists, which cost seconds of CPU on a small server
       every five minutes.
 
+    * Each account's task runner clears the account Drush's command file
+      cache only when a folder of the account's Drush trees changed since
+      the last clear, and on every run while an Octopus install or upgrade
+      goes on. It started Drush for that clear every minute before the
+      panel's dispatch, about a third of a second of CPU per account.
+
 @=> Important Fixes
 
     * The web group's set-group-ID sweep walks a file system again when its

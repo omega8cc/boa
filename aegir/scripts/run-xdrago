@@ -959,7 +959,34 @@ _if_octopus_upgrade() {
   fi
 }
 
+# Drush 8 keeps its list of command files for good, keyed by the paths it
+# searches, so a command file added under an unchanged path (provision or
+# Drush replaced in place) stays unseen until "drush8 cc drush" clears it.
+# A folder's ctime moves whenever a name in it is added, removed or renamed
+# and whenever its times are set (tar restoring them), so the clear runs only
+# when a folder of the account's Drush trees changed since the last clear, on
+# every run while an Octopus install or upgrade goes on, and whenever the
+# scan cannot answer within 10 s.
+_drush_cc_due() {
+  local _st="/var/log/boa/drush-cc-${_H_USER}.pid"
+  local _hm="/data/disk/${_H_USER}"
+  local _p _paths=() _hit _rc
+  [ "${_ccAlways}" = "YES" ] && return 0
+  [ -e "${_st}" ] || return 0
+  for _p in "${_hm}/.drush" "${_hm}/tools/drush"; do
+    [ -d "${_p}" ] && _paths+=("${_p}")
+  done
+  [ "${#_paths[@]}" -gt 0 ] || return 0
+  _hit=$(timeout 10 find "${_paths[@]}" -path "${_hm}/.drush/cache" -prune \
+    -o -type d -cnewer "${_st}" -print -quit 2> /dev/null)
+  _rc=$?
+  [ "${_rc}" -ne 0 ] && return 0
+  [ -n "${_hit}" ] && return 0
+  return 1
+}
+
 _run_action() {
+  _ccAlways=NO
   # In accelerated mode (an Octopus install/upgrade is genuinely in progress) the
   # backend config and Drush aliases must reload promptly so queued tasks run in
   # the correct Aegir context; run the queue even with a build in progress. The
@@ -972,6 +999,7 @@ _run_action() {
       || pgrep -f "^(/[^ ]*/)?bash (-c )?/(var/backups|var/opt/boa-dist)/OCTOPUS\.sh\.txt" > /dev/null 2>&1 \
       || pgrep -f "^(/[^ ]*/)?bash (-c )?/(opt|usr)/local/bin/boa in-" > /dev/null 2>&1; then
       _buildTest="0"
+      _ccAlways=YES
     fi
   fi
   if [ "${_buildTest}" = "0" ] \
@@ -980,8 +1008,12 @@ _run_action() {
     # 9>&-: the dispatcher forks the queue runners and returns; a runner
     # that inherited the run lock (a site cron of minutes, a long task)
     # kept every later run of this instance out until it ended.
-    su -s /bin/bash - ${_H_USER} -c "drush8 cc drush" &> /dev/null 9>&-
-    wait
+    if _drush_cc_due; then
+      # stamped first: a change made while it clears is seen by the next run
+      touch "/var/log/boa/drush-cc-${_H_USER}.pid"
+      su -s /bin/bash - ${_H_USER} -c "drush8 cc drush" &> /dev/null 9>&-
+      wait
+    fi
     su -s /bin/bash - ${_H_USER} -c "bash /data/disk/${_H_USER}/aegir.sh" 9>&-
     wait
     touch /var/log/boa/last-run-${_H_USER}
