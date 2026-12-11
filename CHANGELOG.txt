@@ -48,6 +48,20 @@
       that account's own ground: a name such as /home/<account>.old,
       outside every account, no longer gives them to that account.
 
+    * New catalogue platforms are built on the builds of 11 December 2026,
+      which drop the advisories of the builds before them: Drupal CMS 2.3.0
+      leaves a Webform with drupal.org's 23 Webform advisories of 9
+      December, OpenCulturas 3.1.11 a PHPMailer with eight, and both of
+      them, LocalGov 4.0.6, Commerce v.3 5.1.0 and CiviCRM 6.21.2 for
+      Drupal 11 a Guzzle with one. CiviCRM keeps PhpSpreadsheet 5.9.0,
+      whose four advisories 5.10 fixes, because civicrm-core 6.21.2
+      requires a release below it. A site gets the fixes with a Migrate to
+      the new platform.
+
+    * New Grav platforms are built on Grav 2.2.44: Twig in page content no
+      longer reads an unpublished page, or one with access rules, through
+      page.find(), collections, theme_var() or header_var().
+
 @=> Changes and Upgrades
 
     * Drupal 11.3 and 10.6 leave the platform catalogue (DE3, DX6), and with
@@ -62,6 +76,17 @@
       and 12.0 now as released minors, and keeps 10.6 beside 8.9 and 9.5 as
       a core for rehearsing a site's upgrade; building everything no longer
       builds the Drupal 10 distributions, which stay buildable by name.
+
+    * The Drupal 11.5 platform (DE5) is Drupal 11.5.0, and ALL builds it
+      now that it is a release; Drupal CMS, Commerce v.3, LocalGov and the
+      Drupal 11 CiviCRM platform move to it from 11.4.
+
+    * Drupal 12.0.0 is the Drupal 12 platform (DT0), for testing: built
+      where platforms.info names it, never through ALL until its build
+      carries a released Drush 15 (it has 15.0.0-rc1), in an instance whose
+      command line and web PHP are 8.5 or newer, on a server with Percona
+      8.4. A Drupal 12 site uses Valkey through BOA's copy of the redis
+      module's 2.x line.
 
     * The shell users' pass, every three minutes, no longer asks every
       mirror twice for the fastest one: only its fetch of a missing or
