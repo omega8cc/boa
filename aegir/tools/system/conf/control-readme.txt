@@ -132,7 +132,7 @@ CiviCRM) come with CiviCRM installed on every new site. Each is one
 platform, built only when named, of about 240 MB (BDC) or 520 MB (DEC).
 DEC needs PHP 8.4 or newer.
 
-Drupal 11 symbols (DE5 DE4 DE3 and the Drupal 11 distributions CMS CK3
+Drupal 11 symbols (DE5 DE4 and the Drupal 11 distributions CMS CK3
 LGV THR VBX FOS OCS DEC) need MySQL 8, which on BOA means Percona 8.4. On a
 Percona 5.7 server they are skipped with a NOTE in the upgrade log, and a
 Drupal 11 site Install stops with that one reason; ask your host to upgrade
@@ -167,24 +167,13 @@ Platform symbols:
     VBX — Varbase 11
 
   Drupal 11.3
-    DE3 — Drupal 11.3 prod/stage/dev
     FOS — farmOS
 
-  Drupal 10.6
-    DX6 — Drupal 10.6 prod/stage/dev
-    OFD — OpenFed
-    OPG — Opigno LMS
-    SOC — Social
-
-  Drupal 10.3
-    EZC — EzContent
-
-  Drupal 10.1
-    CK2 — Commerce v.2
-
   Retired, no longer built (platforms already on a server keep their sites):
-    DE2 DE1 — Drupal 11.2 and 11.1
-    DX5 DX4 DX3 DX2 DX1 DX0 — Drupal 10.5 to 10.0
+    DE3 DE2 DE1 — Drupal 11.3 to 11.1
+    DX6 DX5 DX4 DX3 DX2 DX1 DX0 — Drupal 10.6 to 10.0
+    CK2 EZC OFD OPG SOC — Commerce v.2, EzContent, OpenFed, Opigno LMS
+    and Social, the Drupal 10 distributions
 
   Drupal 9
     DL9 — Drupal 9 prod/stage/dev

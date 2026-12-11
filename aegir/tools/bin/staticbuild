@@ -402,8 +402,11 @@ _PHP_PINNED="${_PHP_83}"
 # >= _CORE_FLOOR, minus _CORE_EXCLUDE, so the newest minor is always built without
 # editing this file. Set an explicit space-separated list to pin a fixed matrix.
 _CORE_MINORS=""
-_CORE_FLOOR="10.2"                               # oldest minor to build when auto-discovering
-_CORE_EXCLUDE="11.0"                             # minors to skip (short-lived/EOL), space-separated
+# The floor follows the catalogue: Drupal 10 ended on 9 December 2026 and 11.3 left
+# security support with 11.5.0, so 11.4 is the oldest minor a new platform comes from;
+# 10.6 stays a legacy line below.
+_CORE_FLOOR="11.4"                               # oldest minor to build when auto-discovering
+_CORE_EXCLUDE=""                                 # minors to skip (short-lived/EOL), space-separated
 # The last minor of each earlier major, built beside the discovered minors so a site
 # still on it can be rehearsed through its upgrade on a BOA server: no new catalogue
 # platform comes from them (DL9 excepted), a tester registers the tarball. Each line
@@ -411,7 +414,7 @@ _CORE_EXCLUDE="11.0"                             # minors to skip (short-lived/E
 # (_core_drush_spec); a server without that PHP skips the line with a row note, and a
 # line whose Drush require fails is a failed build, never published without it.
 # Their advisories stay, as the other legacy cores' do. Empty builds none.
-_CORE_LEGACY="8.9 9.5"
+_CORE_LEGACY="8.9 9.5 10.6"
 # Pre-release cores, of the next minor or the next major, as exact versions: a minor
 # resolves to stable releases only. Each is built beside the minors only while they
 # hold no stable release of its minor, so the line stops by itself the day that minor
@@ -471,7 +474,11 @@ _ADV_BLOCK_OFF="COMPOSER_POLICY_ADVISORIES_BLOCK=0"
 # patch set is fetched from mutable branch refs with no hashes, so REBUILDS are not
 # reproducible -- each published tarball is the frozen artefact, same as every other
 # distro here.
-_ALL_DISTROS="farm cms culturas commerce localgov openfed opigno social thunder varbase ezcontent commerce_base civicrm_drupal"
+# The Drupal 10 distributions (openfed, opigno, social, ezcontent, commerce_base) left
+# the catalogue with Drupal 10 on 9 December 2026: a build of everything leaves them
+# out, and a build that names one still makes it, so a published tarball can take an
+# advisory fix.
+_ALL_DISTROS="farm cms culturas commerce localgov thunder varbase civicrm_drupal"
 
 _LOCK="/run/staticbuild.lock"
 _UA="staticbuild version-check"

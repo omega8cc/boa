@@ -80,28 +80,14 @@ _PHP_CLI_VERSION=8.4
 
 ### Drupal 11.3
 #
-# DE3 — Drupal 11.3 prod/stage/dev
 # FOS — farmOS
-
-### Drupal 10.6
-#
-# DX6 — Drupal 10.6 prod/stage/dev
-# OFD — OpenFed
-# OPG — Opigno LMS
-# SOC — Social
-
-### Drupal 10.3
-#
-# EZC — EzContent
-
-### Drupal 10.1
-#
-# CK2 — Commerce v.2
 
 ### Retired, no longer built (platforms already on a server keep their sites)
 #
-# DE2 DE1 — Drupal 11.2 and 11.1
-# DX5 DX4 DX3 DX2 DX1 DX0 — Drupal 10.5 to 10.0
+# DE3 DE2 DE1 — Drupal 11.3 to 11.1
+# DX6 DX5 DX4 DX3 DX2 DX1 DX0 — Drupal 10.6 to 10.0
+# CK2 EZC OFD OPG SOC — Commerce v.2, EzContent, OpenFed, Opigno LMS and
+# Social, the Drupal 10 distributions
 
 ### Drupal 9
 #
@@ -132,7 +118,7 @@ _PHP_CLI_VERSION=8.4
 ###
 ### Examples:
 #
-# DX2 DX3 SOC UC7
+# DE4 VBX UC7
 # (or)
 # ALL
 

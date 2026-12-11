@@ -2866,12 +2866,13 @@ _d_dist_loop() {
     _d_name="${_distros_names[${_dist}]}"
     _d_vers="${_distros_versions[${_dist}]}"
     _d_core="${_distros_drupal_cores[${_dist}]}"
-    # Retired from the catalogue: Drupal 11.1 and 11.2 and Drupal 10.0 to
-    # 10.5 have no security support and cannot update to Drupal 12 (its
-    # floor is 11.3.0). No new platform is built from them; the platforms
+    # Retired from the catalogue: Drupal 11.1 to 11.3 and Drupal 10 have no
+    # security support (Drupal 10 ended on 9 December 2026), and with them
+    # the Drupal 10 distributions (Commerce v.2, EzContent, OpenFed, Opigno
+    # LMS, Social). No new platform is built from them; the platforms
     # already on the box keep their sites. Said only when a list names one.
     case "${_dist}" in
-      DE1|DE2|DX0|DX1|DX2|DX3|DX4|DX5)
+      DE1|DE2|DE3|DX0|DX1|DX2|DX3|DX4|DX5|DX6|CK2|EZC|OFD|OPG|SOC)
         if [[ "${_PLATFORMS_LIST}" =~ ${_dist} ]]; then
           _msg "NOTE! ${_dist} (${_d_name} ${_d_vers}) is retired from the catalogue: not built; platforms already here keep their sites"
         fi
