@@ -59,6 +59,11 @@
       server that read took about 0.7 s of CPU every minute for the few
       hundred lines the window holds.
 
+    * The system monitor starts the watchdogs of bind9, ProxySQL, collectd,
+      lsyncd, xinetd, the droplet agent and New Relic only on a server that
+      has the service: on the others each one started to do nothing, eight
+      processes up to ten times a minute.
+
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
       9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
 
