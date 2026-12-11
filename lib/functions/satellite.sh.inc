@@ -7624,16 +7624,10 @@ _satellite_run_child_b() {
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
     else
-      ### .drush is the instance user's: its layout is rebuilt by that user
-      ### (the clone lands in its own tree as before, handed to it below),
-      ### and root removes names there only inside the real directories.
-      if [ ! -d "${_ROOT}/.drush/sys/provision/http" ]; then
-        _satellite_as_user "mkdir -p ${_ROOT}/.drush/sys \
-          ${_ROOT}/.drush/xts ${_ROOT}/.drush/usr; \
-          rm -rf ${_ROOT}/.drush/provision ${_ROOT}/.drush/sys/provision; \
-          ${_gCb} ${_BRANCH_PRN} ${_gitHub}/provision.git \
-          ${_ROOT}/.drush/sys/provision" &> /dev/null
-      fi
+      ### .drush is the instance user's: root removes names there only
+      ### inside the real directories. A missing Provision is not fetched
+      ### here: AegirSetupB installs the signed backend.tar.gz, and a fetch
+      ### it cannot check leaves the account the backend it has.
       ### drush_make, long out of the layout, is removed only where root or
       ### the account's own identities own it (_satellite_rm_own_here): the
       ### account can rename into .drush what another account left

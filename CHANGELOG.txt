@@ -4,6 +4,12 @@
 
 @=> Security
 
+    * An account whose Provision tree is missing gets the signed backend
+      archive, never a copy cloned from GitHub: the octopus command's
+      repair and the account's panel upgrade clone nothing, and a
+      platforms pass that finds the tree missing upgrades the panel too,
+      whose install of the archive it would otherwise skip.
+
     * Nginx 1.31.11, upstream's security release of 9 December 2026, fixes
       a worker crash any client can cause with a TLS 1.3 key update on a
       connection kept open between requests, a heap overflow a crafted MP4

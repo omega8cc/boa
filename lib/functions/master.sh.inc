@@ -1670,7 +1670,6 @@ _aegir_master_upgrade() {
       rm -rf /var/aegir/.drush/{sys,xts,usr}
       rm -rf /var/aegir/.drush/{provision,drush_make}
       mkdir -p /var/aegir/.drush/{sys,xts,usr}
-      ${_gCb} ${_BRANCH_PRN} ${_gitHub}/provision.git /var/aegir/.drush/sys/provision &> /dev/null
     fi
     ### Before the first read of the panel's root: one that is gone would be
     ### made anew below as an empty skeleton.
