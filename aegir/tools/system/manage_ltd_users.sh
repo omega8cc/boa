@@ -2816,7 +2816,9 @@ fi
 
 _os_detection_minimal() {
   _APT_UPDATE="apt-get update"
-  _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
+  # read at the top of the script already; again only when that read failed
+  [ -n "${_OS_CODE}" ] \
+    || _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
   _OS_LIST="excalibur daedalus chimaera beowulf buster bullseye bookworm trixie"
   for e in ${_OS_LIST}; do
     if [ "${e}" = "${_OS_CODE}" ]; then
@@ -2863,7 +2865,7 @@ _count_cpu() {
   fi
 }
 
-_find_fast_mirror_early() {
+_netcat_check() {
   _isNetc="$(which netcat)"
   if [ ! -x "${_isNetc}" ] || [ -z "${_isNetc}" ]; then
     if [ ! -e "/etc/apt/apt.conf.d/00sandboxoff" ] \
@@ -2874,6 +2876,12 @@ _find_fast_mirror_early() {
     apt-get install netcat-traditional ${_aptYesUnth} 2> /dev/null
     wait
   fi
+}
+
+# The mirror the websh fetch takes its file from, picked there and nowhere
+# else: ffmirror asks every mirror name twice, seconds of a pass that is
+# otherwise local work, and no other step of a pass reads the pick.
+_find_fast_mirror_early() {
   _ffMirr=/opt/local/bin/ffmirror
   if [ -x "${_ffMirr}" ]; then
     _ffList="/var/backups/boa-mirrors-2026-07.txt"
@@ -2886,8 +2894,9 @@ _find_fast_mirror_early() {
       echo "files.aoboshi.com" >> ${_ffList}
     fi
     if [ -e "${_ffList}" ]; then
-      _BROKEN_FFMIRR_TEST=$(grep "stuff" ${_ffMirr} 2>&1)
-      if [[ "${_BROKEN_FFMIRR_TEST}" =~ "stuff" ]]; then
+      _BROKEN_FFMIRR_TEST=$(grep -E "ffmirror-ready|stuff" ${_ffMirr} 2>&1)
+      if [[ "${_BROKEN_FFMIRR_TEST}" =~ "ffmirror-ready" ]] \
+        || [[ "${_BROKEN_FFMIRR_TEST}" =~ "stuff" ]]; then
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _USE_MIR="${_CHECK_MIRROR}"
@@ -11165,7 +11174,7 @@ else
   touch /var/log/boa/manage-ltd-pass.txt
   _prune_psr_log_stash "/var/aegir"
   _count_cpu
-  _find_fast_mirror_early
+  _netcat_check
   find /etc/[a-z]*\.lock -maxdepth 1 -type f -exec rm -f {} \; &> /dev/null
   # Unconditional, not once per release serial: this pass rebuilds
   # /etc/lshell.conf from the template, and the template is replaced with the
@@ -11288,6 +11297,7 @@ else
       fi
       # Only websh itself (a mirror without the file answers with a page),
       # and only the signed copy, replaces the one in place.
+      _find_fast_mirror_early
       rm -f /opt/local/bin/websh.new
       curl -s -A iCab "${_urlHmr}/tools/bin/websh" -o /opt/local/bin/websh.new
       if grep -qi '_forward_to_dash' /opt/local/bin/websh.new 2> /dev/null \

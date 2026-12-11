@@ -37,6 +37,11 @@
 
 @=> Changes and Upgrades
 
+    * The shell users' pass, every three minutes, no longer asks every
+      mirror twice for the fastest one: only its fetch of a missing or
+      broken websh needs a mirror, and it now picks one there. That was 3
+      to 3.5 seconds of each pass on a test server.
+
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
       9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
 
