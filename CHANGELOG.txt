@@ -125,6 +125,13 @@
 
 @=> Important Fixes
 
+    * webconvert aegir frees the master's web group name (wg-aegir) when an
+      identity outside the master holds it too, as it already does for an
+      account: the held group is renamed with its members and number, a new
+      wg-aegir is made for aegir and the master pool users, every installed
+      PHP version is reloaded and the master's paths move to it. Before,
+      the master was left alone with an alarm and no way out but by hand.
+
     * A converted master whose own web group (wg-aegir) an identity outside
       it has come to hold too keeps that group in every root writer of the
       master's paths while root's record names it: the hostmaster site's

@@ -2417,11 +2417,13 @@ _wg_profile() {
   _WP_I="/var/log/boa/instgrp-web.${1}.txt"
   if [ "${1}" = "aegir" ]; then
     _WP_M=YES
+    _WP_N="the master"
     _WP_G=wg-aegir
     _WP_R=/root/.aegir.web-group.txt
     _WP_HOME=/var/aegir
   else
     _WP_M=NO
+    _WP_N="the account"
     _WP_G="wg-${1}"
     _WP_R="/root/.${1}.web-group.txt"
     _WP_HOME="/data/disk/${1}"
@@ -3933,7 +3935,7 @@ _wg_sgid_sweep() {
   local _try _done _ln=() _k _i _rf _jw _js _jg _je _jl _ec=0 _short=""
   local _g="${1:-${_WG_WWWGID}}" _what="${2:-www-data}" _step="${3:-phase B}"
   local _again="; the next run at B tries again"
-  [ -z "${1:-}" ] || _again="; a web verb of the account tries again a day later"
+  [ -z "${1:-}" ] || _again="; a web verb of ${_WP_N} tries again a day later"
   _WG_SGID_N=0
   _uids=$(_wg_own_uids)
   [ -n "${_uids}" ] && [[ "${_g}" =~ ^[0-9]+$ ]] || return 0
@@ -6058,8 +6060,10 @@ _wg_off_quiet() {
 # entry comes first. A guard that fails keeps E1's alarm and is named in it.
 # The arm and both forms of all free no name for an account they otherwise
 # leave alone (opted out, or not on its per-instance group yet) unless it is
-# converted onto that group already. The master's free waits for its own
-# caller.
+# converted onto that group already. The master's name is freed the same
+# way: its own names are aegir and the master pool users wwwNN, every
+# installed version is reloaded, and a migration's freeze and an aegir2boa
+# hold, which are an account's alone, are not read for it.
 _WG_FREE_DAYS=30
 _WG_ETC=/etc
 _wg_free_journal() {
@@ -6152,17 +6156,20 @@ _wg_free_named() {
 # What the next runs do with a free left in state $1 (_wg_free_held), its
 # held gid $2.
 _wg_free_says() {
+  local _rcl=", a reclaim puts the rename back"
+  # reclaim never runs for the master
+  [ "${_WP_M}" = "YES" ] && _rcl=""
   case "${1}" in
     renamed)
       if [ "$(getent group "$(_wg_free_aside "${2}" "${_WP_A}")" 2> /dev/null | cut -d: -f3)" = "${2}" ]; then
-        echo "the account's next web verb finishes it, a reclaim puts the rename back"
+        echo "${_WP_N}'s next web verb finishes it${_rcl}"
       elif [ -n "$(_wg_free_other "${2}")" ]; then
-        echo "an earlier version's rename, ${2}-wgheld, that another account's free journal names too: no run puts it back; a run that converts the account makes a new ${_WP_G}, and the next web verb of the account finishes the free from gid ${2}"
+        echo "an earlier version's rename, ${2}-wgheld, that another account's free journal names too: no run puts it back; a run that converts ${_WP_N} makes a new ${_WP_G}, and the next web verb of ${_WP_N} finishes the free from gid ${2}"
       else
-        echo "an earlier version's rename, ${2}-wgheld: the account's next web verb puts it back and frees the name again, a reclaim puts it back"
+        echo "an earlier version's rename, ${2}-wgheld: ${_WP_N}'s next web verb puts it back and frees the name again${_rcl/the rename/it}"
       fi
       ;;
-    finish) echo "the account's next web verb finishes it" ;;
+    finish) echo "${_WP_N}'s next web verb finishes it" ;;
     stale) echo "its rename never happened: the next reclaim or web verb removes the journal" ;;
     lost)
       if [[ "${2}" =~ ^[0-9]+$ ]]; then
@@ -6176,9 +6183,15 @@ _wg_free_says() {
   esac
 }
 
-# 0 when $1 is one of the account's own names (as _web_group_state reads
-# them: the account, oN.<sub>, oN.<sub>-dev, oN.NN.web).
+# 0 when $1 is one of the profile's own names: an account's as
+# _web_group_state reads them (the account, oN.<sub>, oN.<sub>-dev,
+# oN.NN.web), the master's as _master_web_group does (aegir and the master
+# pool users wwwNN).
 _wg_own_name() {
+  if [ "${_WP_M}" = "YES" ]; then
+    [[ "${1}" =~ ^(aegir|www[0-9][0-9])$ ]]
+    return
+  fi
   [[ "${1}" =~ ^${_WP_A}(\.[a-z0-9]+(-dev)?|\.[0-9]+\.web)?$ ]]
 }
 
@@ -6252,15 +6265,14 @@ _wg_free_gid() {
 }
 
 # Why the held name is not freed now, on one line (1); nothing when every
-# guard passes (0); 2 when this run is not one that frees (another caller,
-# or the master). _WG_GID is the held gid.
+# guard passes (0); 2 when this run is not one that frees (another
+# caller). _WG_GID is the held gid.
 _wg_free_guard() {
   local _l _u
   case "${_WG_CALLER}" in
     arm|all|all_b|conv|conv_a|conv_b) ;;
     *) return 2 ;;
   esac
-  [ "${_WP_M}" != "YES" ] || return 2
   # the arm and all leave an opted-out account, or one not on its
   # per-instance group yet, as it is: no name is freed for it unless root's
   # record has it converted onto the held group already (where the opt-out
@@ -6287,11 +6299,14 @@ _wg_free_guard() {
     echo "this box is a standby or is being prepared as one"
     return 1
   fi
-  if [ -e "/data/disk/${_WP_A}/log/proxied.pid" ] || [ -L "/data/disk/${_WP_A}/log/proxied.pid" ]; then
-    echo "frozen for a migration (log/proxied.pid)"
-    return 1
+  # a migration's freeze and an aegir2boa import hold accounts only
+  if [ "${_WP_M}" != "YES" ]; then
+    if [ -e "/data/disk/${_WP_A}/log/proxied.pid" ] || [ -L "/data/disk/${_WP_A}/log/proxied.pid" ]; then
+      echo "frozen for a migration (log/proxied.pid)"
+      return 1
+    fi
+    _a2b_held_why "${_WP_A}" && return 1
   fi
-  _a2b_held_why "${_WP_A}" && return 1
   # xmass maps the web group by name: a sync or a cutover meanwhile would
   # carry the paths still in the old number by that number alone
   if _l=$(_wg_verb_any); then
@@ -6344,6 +6359,7 @@ _wg_free_guard() {
 _wg_free_walk() {
   local _from="${1}" _to="${2}" _uids _r _pass=0
   _uids=$(_grp_owner_uids "${_WP_G}" "${_WP_A}")
+  [ "${_WP_M}" = "YES" ] && _uids=$(_wg_own_uids)
   while :; do
     _pass=$((_pass + 1))
     for _r in $(_wg_roots); do
@@ -6378,9 +6394,12 @@ _wg_free_reload() {
 
 # What the migration tools do with the account while a free of its name is
 # unfinished here: xoct still takes a frozen account's proxy --repair and
-# go-live, which carry no account path.
+# go-live, which carry no account path. A move carries no path of the
+# master (each box keeps its own), so nothing waits for the master's.
 _wg_free_tools_say() {
-  if [ -e "/data/disk/${_WP_A}/log/proxied.pid" ]; then
+  if [ "${_WP_M}" = "YES" ]; then
+    echo "the migration tools carry no path of the master, and none waits for it"
+  elif [ -e "/data/disk/${_WP_A}/log/proxied.pid" ]; then
     echo "xmass skips the account's legs and xcopy refuses it meanwhile; xoct takes only its proxy --repair and go-live, and the free waits while the account is frozen (log/proxied.pid)"
   else
     echo "xmass skips the account's legs and xoct and xcopy refuse it meanwhile"
@@ -6404,7 +6423,7 @@ _wg_free_sweep() {
   local _g="${1}" _rc=0 _f _l _keep=""
   _wg_sgid_sweep "${_g}" "old web group" "its web group renewed" || _rc=1
   [ "${_WG_SGID_N}" -gt 0 ] \
-    && _alrt "${_WP_A}: the set-group-ID bit cleared on ${_WG_SGID_N} file(s) of the account in gid ${_g} ($(_wg_free_named "${_g}")) outside its tree (${_LOG}); the next web verb of the account sweeps again"
+    && _alrt "${_WP_A}: the set-group-ID bit cleared on ${_WG_SGID_N} file(s) of ${_WP_N} in gid ${_g} ($(_wg_free_named "${_g}")) outside its tree (${_LOG}); the next web verb of ${_WP_N} sweeps again"
   _f=$(_wg_free_sgid_file)
   if [ -f "${_f}" ] && [ ! -L "${_f}" ]; then
     while IFS= read -r _l; do
@@ -6455,7 +6474,15 @@ _wg_free() {
   fi
   # the account's tasks drained and held from before the rename to after
   # the last walk: a task's process holds only the old number meanwhile
-  _wg_qhold || { _fail "${_WP_A}: the task queue did not drain; ${_WP_G} not freed"; return 1; }
+  _wg_qhold
+  _hr=$?
+  if [ "${_hr}" = "5" ]; then
+    _fail "${_WP_A}: runner.sh does not stop on the master's queue marker yet (instgrp webcheck); ${_WP_G} not freed"
+    return 1
+  elif [ "${_hr}" != "0" ]; then
+    _fail "${_WP_A}: the task queue did not drain; ${_WP_G} not freed"
+    return 1
+  fi
   # a migration verb that started while the holds were taken read no
   # journal yet, so it would carry the old number's paths by that number
   if _l=$(_wg_verb_any); then
@@ -6495,7 +6522,7 @@ _wg_free() {
       _fail "${_WP_A}: groupmod -n ${_held} ${_WP_G} failed; ${_WP_G} not freed"
       return 1
     fi
-    _log "${_WP_A}: ${_WP_G} (gid ${_old}) renamed ${_held}; held outside the account by ${_out:-?}"
+    _log "${_WP_A}: ${_WP_G} (gid ${_old}) renamed ${_held}; held outside ${_WP_N} by ${_out:-?}"
   fi
   if ! getent group "${_WP_G}" > /dev/null 2>&1; then
     if [ -z "${_new}" ] || getent group "${_new}" > /dev/null 2>&1 \
@@ -6597,8 +6624,8 @@ _wg_free() {
       [ "${_n}" -le 10 ] && _l="${_l:+${_l}, }${_p}"
     done < <(_wg_gid_paths "${_old}" 1001)
     [ "${_n}" -gt 10 ] && _l="${_l}, ..."
-    _alrt "${_WP_A}: paths of the account still carry gid ${_old} (${_nm}): ${_l:-?}: a hard link or an immutable file the walk leaves; see ${_WP_NOTES}"
-    _wg_note_log "paths of the account still carry the old number of its web group (a hard link or an immutable file the walk leaves as it is)"
+    _alrt "${_WP_A}: paths of ${_WP_N} still carry gid ${_old} (${_nm}): ${_l:-?}: a hard link or an immutable file the walk leaves; see ${_WP_NOTES}"
+    _wg_note_log "paths of ${_WP_N} still carry the old number of its web group (a hard link or an immutable file the walk leaves as it is)"
     _rc=1
   fi
   # the account's own files outside the walk keep the old number: a
@@ -6622,14 +6649,14 @@ _wg_free() {
   # an earlier version's <gid>-wgheld that another account's free journal
   # names too is that account's group: this free never renamed it
   if [ "${_nm}" != "${_held}" ] && [ -n "$(_wg_free_other "${_old}")" ]; then
-    _wg_note "its web group's name ${_WP_G} was held by an identity outside the account: the free finished from gid ${_old}, whose group${_nmT} another account's free journal names and keeps its name, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-    _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside the account: the free finished from gid ${_old}, whose group ${_nm} another account's free journal names and keeps its name, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-    _msg "${_WP_A}: the free of ${_WP_G} finished from gid ${_old}: ${_nm}, which another account's free journal names, keeps its name; a new ${_WP_G} (gid ${_new}) holds the account's paths"
+    _wg_note "its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: the free finished from gid ${_old}, whose group${_nmT} another account's free journal names and keeps its name, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+    _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: the free finished from gid ${_old}, whose group ${_nm} another account's free journal names and keeps its name, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+    _msg "${_WP_A}: the free of ${_WP_G} finished from gid ${_old}: ${_nm}, which another account's free journal names, keeps its name; a new ${_WP_G} (gid ${_new}) holds ${_WP_N}'s paths"
     return 0
   fi
-  _wg_note "its web group's name ${_WP_G} was held by an identity outside the account: that group${_nmG} was renamed${_nmT} with its members and number, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-  _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside the account: that group was renamed ${_nm} with its members and number, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-  _msg "${_WP_A}: ${_WP_G} was held by an identity outside it: renamed ${_nm}, a new ${_WP_G} made (gid ${_new}), the account's paths moved to it"
+  _wg_note "its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: that group${_nmG} was renamed${_nmT} with its members and number, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+  _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: that group was renamed ${_nm} with its members and number, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+  _msg "${_WP_A}: ${_WP_G} was held by an identity outside it: renamed ${_nm}, a new ${_WP_G} made (gid ${_new}), ${_WP_N}'s paths moved to it"
   return 0
 }
 
@@ -6657,7 +6684,7 @@ _wg_free_mend() {
   if ! getent group "${_WP_G}" > /dev/null 2>&1 \
     && [ "$(getent group "${_held}" 2> /dev/null | cut -d: -f3)" = "${_FJ_H}" ]; then
     if [ -n "${_w}" ]; then
-      _alrt "${_WP_A}: ${_held} at gid ${_FJ_H} is not put back as ${_WP_G}: the free journal of another account names that gid too (${_w}); that group keeps its name, a run that converts the account makes a new ${_WP_G}, and the next web verb of the account finishes the free from gid ${_FJ_H} (the journal $(_wg_free_journal))"
+      _alrt "${_WP_A}: ${_held} at gid ${_FJ_H} is not put back as ${_WP_G}: the free journal of another account names that gid too (${_w}); that group keeps its name, a run that converts ${_WP_N} makes a new ${_WP_G}, and the next web verb of ${_WP_N} finishes the free from gid ${_FJ_H} (the journal $(_wg_free_journal))"
       return 1
     fi
     groupmod -n "${_WP_G}" "${_held}" > /dev/null 2>&1
@@ -6670,7 +6697,7 @@ _wg_free_mend() {
   fi
   _new=$(getent group "${_WP_G}" 2> /dev/null | cut -d: -f3)
   if [ "${1}" = "reclaim" ]; then
-    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (the journal $(_wg_free_journal)); reclaim skipped until the next web verb of the account finishes it"
+    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (the journal $(_wg_free_journal)); reclaim skipped until the next web verb of ${_WP_N} finishes it"
     return 1
   fi
   if [ -n "${_new}" ] && [ "${_new}" != "${_FJ_H}" ]; then
@@ -6681,7 +6708,7 @@ _wg_free_mend() {
   if [ "${2:-}" = "guard" ]; then
     _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (${1}): its walk and reloads wait for a run that passes that guard"
   else
-    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (${1}): its walk and reloads wait for the account's next web verb"
+    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (${1}): its walk and reloads wait for ${_WP_N}'s next web verb"
   fi
   return 1
 }
@@ -6803,10 +6830,12 @@ _wg_free_resweep() {
 # set-group-ID sweep a free left owed is made again.
 _wg_free_resume() {
   local _st _h _n _l _why="" _kind="" _hr
-  [ "${_WP_M}" != "YES" ] && [ "${_WG_CALLER}" != "reclaim" ] || return 0
+  [ "${_WG_CALLER}" != "reclaim" ] || return 0
   if [ -e "${_WG_STANDBY}" ] || [ -e "${_WG_PREP}" ]; then
     _why="this box is a standby or is being prepared as one"
     _kind=guard
+  elif [ "${_WP_M}" = "YES" ]; then
+    :
   elif [ -e "/data/disk/${_WP_A}/log/proxied.pid" ] || [ -L "/data/disk/${_WP_A}/log/proxied.pid" ]; then
     _why="frozen for a migration (log/proxied.pid)"
     _kind=guard
@@ -7148,12 +7177,11 @@ _wg_all() {
 
 # ---- webstatus ------------------------------------------------------------------
 
-# A free of the account's web group name left unfinished (its journal's
+# A free of the profile's web group name left unfinished (its journal's
 # state, _wg_free_held) and each set-group-ID sweep a free left owed, one
-# line each; nothing when there is none, and nothing for the master.
+# line each; nothing when there is none.
 _wg_free_status() {
   local _st _h _n _w _d _g _f
-  [ "${_WP_M}" != "YES" ] || return 0
   read -r _st _h _n <<< "$(_wg_free_held "${_WP_A}" state)"
   [ -n "${_st}" ] \
     && _msg "free:     unfinished (${_st}, held gid ${_h}, new gid ${_n}): $(_wg_free_says "${_st}" "${_h}"); $(_wg_free_journal)"
@@ -7162,8 +7190,8 @@ _wg_free_status() {
   while read -r _w _d _g; do
     [[ "${_g}" =~ ^gid=[0-9]+$ ]] || continue
     case "${_w}" in
-      failed) _msg "sgid:     the set-group-ID sweep of ${_g} a free left could not finish (${_d}): a web verb of the account tries again a day later; ${_f}" ;;
-      *) _msg "sgid:     the set-group-ID sweep of ${_g} a free left cleared a file (${_d}): the account's next web verb sweeps again; ${_f}" ;;
+      failed) _msg "sgid:     the set-group-ID sweep of ${_g} a free left could not finish (${_d}): a web verb of ${_WP_N} tries again a day later; ${_f}" ;;
+      *) _msg "sgid:     the set-group-ID sweep of ${_g} a free left cleared a file (${_d}): ${_WP_N}'s next web verb sweeps again; ${_f}" ;;
     esac
   done < "${_f}"
   return 0
@@ -7410,7 +7438,7 @@ _wg_drift_held() {
 # cleared a file (the next web verb sweeps again).
 _wg_drift_free() {
   local _st _h _n _w _d _g _f
-  [ "${_WP_M}" != "YES" ] && [ "${2}" = "NO" ] || return 0
+  [ "${2}" = "NO" ] || return 0
   read -r _st _h _n <<< "$(_wg_free_held "${1}" state)"
   [ -n "${_st}" ] \
     && echo "ALRT DR11 ${1}: a free of ${_WP_G} is unfinished (${_st}, held gid ${_h}, new gid ${_n}; $(_wg_free_journal)): $(_wg_free_says "${_st}" "${_h}"); $(_wg_free_tools_say)"
@@ -7419,8 +7447,8 @@ _wg_drift_free() {
   while read -r _w _d _g; do
     [[ "${_g}" =~ ^gid=[0-9]+$ ]] || continue
     case "${_w}" in
-      failed) echo "ALRT DR12 ${1}: the set-group-ID sweep of ${_g} a free left could not finish (${_d}; ${_f}): a file of the account there keeps the bit; a web verb of the account tries again a day later" ;;
-      *) echo "NOTE DR12 ${1}: the set-group-ID sweep of ${_g} a free left cleared a file (${_d}; ${_f}): the account's next web verb sweeps again" ;;
+      failed) echo "ALRT DR12 ${1}: the set-group-ID sweep of ${_g} a free left could not finish (${_d}; ${_f}): a file of ${_WP_N} there keeps the bit; a web verb of ${_WP_N} tries again a day later" ;;
+      *) echo "NOTE DR12 ${1}: the set-group-ID sweep of ${_g} a free left cleared a file (${_d}; ${_f}): ${_WP_N}'s next web verb sweeps again" ;;
     esac
   done < "${_f}"
   return 0
