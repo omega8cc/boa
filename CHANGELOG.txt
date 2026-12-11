@@ -26,6 +26,12 @@
       resolve those paths through the kernel, one 40-link budget a call,
       and a restore into a folder that loops is refused.
 
+    * xmass stops an account's move on a link to a file whose way holds
+      a name with a line break, when it leads out of the account's files
+      from outside the folders the move copies link for link, and on any
+      such link inside a store it copies through a link: nothing is
+      copied through it, and the move names the link until it is renamed.
+
     * backboa and duobackboa stage every restore, also one into a path
       that names no account: it is written in a root-only folder and
       renamed into place, only where root's own links alone lead, and
