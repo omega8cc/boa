@@ -207,7 +207,8 @@
       account and for staticbuild alike. The folder is added after websh's
       own, so a system command is never replaced, and only under a
       Composer run of the same user, for a real folder inside the one the
-      script runs in.
+      script runs in; the scripts of a Composer that a script starts
+      (@composer) find it too.
 
     * The traffic harvest keeps the lines a monitor log got after its last
       read when logrotate renames it: it reads them from the log's .1 copy

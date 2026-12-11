@@ -25,9 +25,11 @@ if [ "${EUID}" = "0" ] && [ "${UID}" = "0" ]; then
   done
   unset _CALLER_DIRS _CALLER_DIR
 fi
-# The caller's first PATH entry, kept for any other line: inside a Composer
-# run it is the project's bin folder, which _cbin_take below may add.
+# The caller's first and last PATH entries, kept for any other line: inside a
+# Composer run one of them is the project's bin folder, which _cbin_pick below
+# may add.
 _CALLER_PATH1="${_CALLER_PATH%%:*}"
+_CALLER_PATHZ="${_CALLER_PATH##*:}"
 unset _CALLER_PATH
 
 # The report of which command-line PHP a backend drush line runs on, and what
@@ -682,8 +684,9 @@ _under_composer() {
 # PATH for every script it runs, so a script names a dependency's tool by its
 # bare name (drupal/cms 2.3 runs "dload get" so), and websh's PATH dropped it:
 # the script failed, and the install with it. For a line that is not root's
-# (root's keeps its caller's folders above), the caller's first PATH entry is
-# taken as that folder when it is a folder inside the one the line runs in
+# (root's keeps its caller's folders above), the caller's first PATH entry (or
+# its last, _cbin_pick below) is taken as that folder when it is a folder
+# inside the one the line runs in
 # and an ancestor of this shell is a Composer of the same user
 # (_under_composer): Composer already runs that project's plugins and @php
 # scripts as PHP in its own process. Composer gives the folder resolved, so
@@ -720,6 +723,15 @@ _cbin_has() {
   local _w="${1%%$'\n'*}"
   [ -n "${_CBIN_DIR}" ] && [[ "${_w}" == "${_CBIN_DIR}/"?* ]] \
     && [[ "${_w#"${_CBIN_DIR}/"}" != */* ]]
+}
+# The caller's first PATH entry is where Composer puts the folder; else its
+# last, where websh appended it for an outer script of the same run: Composer
+# puts the folder in front only when PATH lacks it, so the scripts of a
+# Composer a script starts (@composer) find it last. Either is taken by the
+# rule above, and only one is added.
+_cbin_pick() {
+  _cbin_take "${1}" && return 0
+  [ "${2}" != "${1}" ] && _cbin_take "${2}"
 }
 _composer_lead() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
@@ -2398,12 +2410,11 @@ if [ -z "${_LTD_UID}" ] || [ -z "${_LTD_GID}" ]; then
 fi
 unset _LTD_ID _LTD_RE_ID _LTD_RE_GRP _LTD_GRPS _LTD_G1
 
-# A Composer script's bin folder, ahead of every route below (_cbin_take).
-if [ -n "${_CALLER_PATH1}" ] \
-  && ! { [ "${EUID}" = "0" ] && [ "${UID}" = "0" ]; }; then
-  _cbin_take "${_CALLER_PATH1}"
+# A Composer script's bin folder, ahead of every route below (_cbin_pick).
+if ! { [ "${EUID}" = "0" ] && [ "${UID}" = "0" ]; }; then
+  _cbin_pick "${_CALLER_PATH1}" "${_CALLER_PATHZ}"
 fi
-unset _CALLER_PATH1
+unset _CALLER_PATH1 _CALLER_PATHZ
 
 # A tenant's -c takes the command string as the next word: every check
 # below reads it there, so an option in between is not accepted.
