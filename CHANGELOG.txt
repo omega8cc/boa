@@ -200,6 +200,15 @@
 
 @=> Important Fixes
 
+    * A Composer script finds a tool its project installed by the bare
+      name, as Composer means it to: Drupal CMS 2.3 runs "dload get" in
+      every install and update, and websh's PATH left the project's
+      vendor/bin out, so the script failed and the install with it, for an
+      account and for staticbuild alike. The folder is added after websh's
+      own, so a system command is never replaced, and only under a
+      Composer run of the same user, for a real folder inside the one the
+      script runs in.
+
     * The traffic harvest keeps the lines a monitor log got after its last
       read when logrotate renames it: it reads them from the log's .1 copy
       to its end, then the new log from its start. Before, they were lost,
