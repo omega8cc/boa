@@ -11602,7 +11602,11 @@ _xmass_handle_store() {
     _act=DENY; _reason="${_dstRoot} is not a path inside an account on the target"
   elif [ -L "${_src}" ]; then
     _link="$(readlink "${_src}" 2>/dev/null)"
-    _real="$(_path_real_m "${_src}" f 2> /dev/null)" || _real=""
+    # a folder the bounded reader refuses (a line end in a name) is named
+    # by the kernel itself, as the link sweep names it
+    _real="$(_path_real_m "${_src}" f 2> /dev/null)" \
+      || { [ -d "${_src}" ] && _real="$(cd -P -- "${_src}" 2> /dev/null && /bin/pwd -P)"; } \
+      || _real=""
     if [ -z "${_real}" ] || [ ! -d "${_real}" ]; then
       _act=DENY; _reason="${_src} is a dangling symlink (attached disk not mounted?)"
     elif [ -n "${_acct}" ] && ! _xmass_store_is_own "${_acct}" "${_real}" "${_rule}"; then
@@ -11773,12 +11777,17 @@ _xmass_handle_store() {
 #   dangling - final target missing: report only, never a DENY by itself (a
 #              mass of these under one /mnt prefix usually means the volume is
 #              not mounted -- the summary says so)
+#   unread   - the kernel follows it to a file, but the bounded reader
+#              refuses a name on its way (a line end): nothing is copied
+#              through it, and an account's pass fails on one whose first
+#              hop leaves the tree, outside the delta-synced subtrees, as on
+#              a link to content not its own
 # Report-only classes never block a run. Materialised legs are space-gated per
 # store/batch and any transfer failure rides the normal DENY plumbing.
 _XMASS_LINK_DEPTH_MAX=3
 
 # Classify ONE symlink. Sets _LNK_CLASS (fabric|intree|out|chain|indirect|
-# dangling|loop|unsafe), _LNK_REAL (canonical final target, or the unresolved
+# dangling|unread|loop|unsafe), _LNK_REAL (canonical final target, or the unresolved
 # hop for dangling) and _LNK_KIND (dir|file|other, out class only). $2 is the
 # scan root: a RELATIVE link resolving inside it is class intree -- it
 # survives the store copy as a working link and must not be duplicated.
@@ -11794,12 +11803,12 @@ _xmass_link_class() {
   esac
   # a name holding a line end the bounded reader refuses: a folder is named
   # by the kernel itself; a link to anything else the kernel follows is
-  # never read as dangling: nothing is materialised
+  # never read as dangling: it is unread
   _fin="$(_path_real_m "${_l}" f 2> /dev/null)" \
     || { [ -d "${_l}" ] && _fin="$(cd -P -- "${_l}" 2> /dev/null && /bin/pwd -P)"; } \
     || _fin=""
   if [ -z "${_fin}" ] && [ -e "${_l}" ]; then
-    _LNK_CLASS=unsafe
+    _LNK_CLASS=unread
     _LNK_REAL="${_hop}"
     return 0
   fi
@@ -11957,6 +11966,30 @@ _xmass_scan_out_links() {
       loop|unsafe)
         _nskip=$(( _nskip + 1 ))
         _alrt "  refusing to materialise ${_l} -> ${_LNK_REAL} (${_LNK_CLASS})"
+        ;;
+      unread)
+        # A first hop inside the tree is left to the tree's own legs, as an
+        # intree or fabric link is; under a delta-synced subtree its own leg
+        # carries the link, as an out link there. One leaving the tree
+        # anywhere else fails the pass, as the materialise pass fails on a
+        # link it cannot read: never a cutover without its content.
+        _nskip=$(( _nskip + 1 ))
+        _alrt "  link cannot be read safely (a line end in a name on its way): ${_l} -> ${_LNK_REAL} -- nothing is copied through it"
+        _covered=""
+        case "${_LNK_REAL}/" in
+          "${_root}"/*) _covered=YES ;;
+        esac
+        case "${_rel}" in
+          */*)
+            case " ${_cov} " in
+              *" ${_rel%%/*} "*) _covered=YES ;;
+            esac
+            ;;
+        esac
+        if [ -n "${_acct}" ] && [ -z "${_covered}" ]; then
+          _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
+          _alrt "    it leads out of ${_root}: rename that name on the source; the pass fails until then"
+        fi
         ;;
       out)
         # Covered-subtree guard applies only STRICTLY BELOW a covered dir: a
