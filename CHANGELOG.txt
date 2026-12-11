@@ -151,6 +151,10 @@
       www-data, which its phase B pools no longer hold. webconvert aegir
       waits for site scripts that carry this.
 
+    * fix-drupal-site-permissions.sh keeps the Aegir master panel's
+      drushrc.php at 0400 also where the panel lives in
+      /var/aegir/hostmaster-<tree>, as it already did in host_master/<n>.
+
     * The web group's set-group-ID sweep walks a file system again when its
       walk ended early, three walks at most, and stays owed with an alert
       after the third. GNU find ends the whole walk of a file system when a

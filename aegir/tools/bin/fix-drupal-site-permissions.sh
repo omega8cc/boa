@@ -893,7 +893,9 @@ _site_dir_perm_here() {
   ### The hostmaster site's drushrc.php carries the instance DB user (ALL
   ### PRIVILEGES) and only the backend user, its owner, ever reads it: no
   ### group read at all, box-wide 'users' or the account's own group alike.
-  if [[ "${site_path}" =~ /aegir/(distro|host_master)/ ]]; then
+  ### The master's panel lives in host_master/<n> after an upgrade and in
+  ### hostmaster-<tree> on a box installed since.
+  if [[ "${site_path}" =~ /aegir/(distro|host_master|hostmaster-[^/]+)/ ]]; then
     _chmod_own_here f 0400 drushrc.php
   fi
   _chmod_own_here f 0640 civicrm.settings.php
