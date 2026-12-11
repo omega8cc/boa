@@ -1452,6 +1452,18 @@ _verify_boa_keys() {
       && [[ "${_hName}" =~ ".sslip.io"($) ]]; then
       _allw=YES
     fi
+    # A host allowed on its name alone is never refused, whatever the key
+    # server answers, so this pass does not ask it. The key file is written
+    # from the local value, as an answered fetch wrote it; a fetch that
+    # failed left it unwritten.
+    if [ "${_allw}" = "YES" ]; then
+      if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ] \
+        && [ ! -e "/var/aegir/key/barracuda_key.txt" ]; then
+        mkdir -p /var/aegir/key
+        echo "${_hName}.${_encName}" > /var/aegir/key/barracuda_key.txt
+      fi
+      return 0
+    fi
     mkdir -p /var/opt
     # Each check keeps its files in a folder of its own and removes it when
     # done, so checks that overlap (an account's backup starting beside
@@ -1487,15 +1499,6 @@ _verify_boa_keys() {
           cat "${_encDir}/_encN_local.${_encName}.tmp" > /var/aegir/key/barracuda_key.txt
         fi
       fi
-    elif [ "${_allw}" = "YES" ]; then
-      # A fleet-domain or sslip.io host is allowed on its name alone; the key
-      # fetch that failed here decides nothing for it. Right after a reboot
-      # (the codename drivers relaunch within 30 seconds) DNS may not answer
-      # yet, and refusing then stopped a running upgrade chain silently.
-      echo
-      echo "NOTE: the key server could not be reached; ${_hName} is allowed on the ${_tRee} tree by its hostname"
-      echo
-      if [ -n "${_encDir}" ]; then rm -rf -- "${_encDir}"; fi
     else
       echo
       echo "Your system requires valid license to use this BOA version (${_tRee})"
