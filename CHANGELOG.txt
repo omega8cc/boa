@@ -42,6 +42,11 @@
       broken websh needs a mirror, and it now picks one there. That was
       about two seconds of each pass on a test server.
 
+    * The SSH abuse monitor reads the addresses of past logins with one
+      pass of sed instead of a bash test of each login line: a run took
+      about 0.4 s on a test server with 2114 logins in its log, up to 2 s
+      on a busy one, on every heavy pass of the system monitor.
+
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
       9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
 
