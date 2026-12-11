@@ -1426,7 +1426,9 @@ _ltd_drush_alias_modes() {
     -exec perl -e "${_LTD_FCHMOD_PL}" f 0440 {} + 2> /dev/null
   _ltd_chmod_nofollow 0400 ./drushrc.php ./hm.alias.drushrc.php \
     ./hostmaster*.php ./platform_*.php ./server_*.php
-  chmod 0710 .
+  # only when it differs: a chmod moves the folder's change time even to
+  # the same mode, and the account's runner clears its Drush cache on that
+  [[ "$(stat -c %a . 2> /dev/null)" == "710" ]] || chmod 0710 .
 }
 # The same identity's Drush 9+ store inside its real ~/.drush/sites: the yml
 # twins of those files, a server alias's with its database DSN and the
@@ -1438,7 +1440,7 @@ _ltd_drush_alias_modes() {
 _ltd_drush_yml_modes() {
   find . -maxdepth 1 -name '*.yml' -type f \
     -exec perl -e "${_LTD_FCHMOD_PL}" f 0600 {} + 2> /dev/null
-  chmod 0700 .
+  [[ "$(stat -c %a . 2> /dev/null)" == "700" ]] || chmod 0700 .
 }
 # A file root keeps in a directory an account owns (static/control, oN's
 # log/ and nginx post.d/): put as a fresh file inside the real directory,

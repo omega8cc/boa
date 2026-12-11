@@ -119,7 +119,9 @@
       cache only when a folder of the account's Drush trees changed since
       the last clear, and on every run while an Octopus install or upgrade
       goes on. It started Drush for that clear every minute before the
-      panel's dispatch, about a third of a second of CPU per account.
+      panel's dispatch, about a third of a second of CPU per account. The
+      ltd worker sets the modes of ~/.drush and ~/.drush/sites only when
+      they differ, since each of its passes otherwise read as a change.
 
 @=> Important Fixes
 
