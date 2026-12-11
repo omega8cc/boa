@@ -417,7 +417,7 @@ _CORE_LEGACY="8.9 9.5"
 # hold no stable release of its minor, so the line stops by itself the day that minor
 # ships. Name only a pre-release with every core security fix so far, replaced at each
 # new one; when none has them the newest stays, for throwaway tests. Empty builds none.
-_CORE_PRERELEASE="11.5.0-rc1"
+_CORE_PRERELEASE=""
 # Dependency releases the distribution builds hold back, as root composer.json conflicts
 # (package:constraint, space-separated) that _composer_prepare writes. Every distribution
 # build takes them but Varbase's, which installs its template's own lock with upstream's
