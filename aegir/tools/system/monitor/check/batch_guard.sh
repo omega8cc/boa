@@ -340,11 +340,13 @@ _BATCH_GUARD_FLAP_WINDOW_SECS=$(_bg_num "${_BATCH_GUARD_FLAP_WINDOW_SECS}" 7200)
 # The window has to be wide enough to still hold _BATCH_GUARD_FLAP_MAX heals
 # at the pace they actually land, or the oldest entry ages out before the
 # breaker can count it and the circuit never opens — silently. Heals here
-# quantise to the five-minute self-throttle tick on top of the cooldown, so
-# the slack per heal is up to that tick, 300 seconds, and it must clear the
-# achievable pace strictly, because the ledger's window test drops an entry
-# that lands exactly on the boundary.
-_BATCH_GUARD_FLAP_FLOOR=$(( _BATCH_GUARD_FLAP_MAX * (_BATCH_GUARD_COOLDOWN_SECS + 300) ))
+# quantise to the five-minute self-throttle tick on top of the cooldown: the
+# heal's own seconds end the cooldown just past a tick, so with the default
+# ten minutes heals land fifteen minutes apart, a whole tick over it. The
+# floor must clear that pace strictly, because the ledger's window test drops
+# an entry that lands exactly on the boundary, so the slack per heal is a tick
+# and a minute.
+_BATCH_GUARD_FLAP_FLOOR=$(( _BATCH_GUARD_FLAP_MAX * (_BATCH_GUARD_COOLDOWN_SECS + 360) ))
 if [ "${_BATCH_GUARD_FLAP_WINDOW_SECS}" -lt "${_BATCH_GUARD_FLAP_FLOOR}" ]; then
   _BATCH_GUARD_FLAP_WINDOW_SECS="${_BATCH_GUARD_FLAP_FLOOR}"
 fi
