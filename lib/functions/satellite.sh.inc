@@ -6549,11 +6549,27 @@ _satellite_panel_db_server() {
 
 #
 # Sync provision backend db_passwd.
+# Write the held new database password (_SAT_PANEL_PASS_SQL) into the
+# account's panel; once only, alerting when the panel did not take it.
+_satellite_panel_pass_store() {
+  local _pUpd
+  [ -n "${_SAT_PANEL_PASS_SQL}" ] || return 0
+  su -s /bin/bash - ${_USER} -c "${_DRUSHCMD} @hostmaster \
+    sqlq \"${_SAT_PANEL_PASS_SQL}\"" &> /dev/null
+  _pUpd=$?
+  wait
+  _SAT_PANEL_PASS_SQL=""
+  if [ "${_pUpd}" != "0" ]; then
+    _msg "${_STATUS} A: ALRT: the panel did not store the new ${_USER} database password; run this upgrade again once @hostmaster works, before any Verify of its database server"
+  fi
+}
+
 _provision_backend_dbpass_sync() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _provision_backend_dbpass_sync"
     _debug_proc
   fi
+  _SAT_PANEL_PASS_SQL=""
   _find_correct_ip
   _USE_RESOLVEIP="${_LOC_IP}"
   _RESOLVEIP="${_LOC_IP}"
@@ -6626,7 +6642,7 @@ _provision_backend_dbpass_sync() {
     _satellite_db_broker_rekey
     [ "${_DEBUG_MODE}" = "YES" ] && _msg "${_STATUS} A: ${_USER}: no login changed on ${_THIS_DB_HOST}"
   elif [ ! -z "${_ESC_PASS}" ] || [ ! -z "${_ENC_PASS}" ]; then
-    local _pUpd _pDbHost _pSrv _pWhere _pAls
+    local _pDbHost _pSrv _pWhere _pAls
     if _pSrv=$(_satellite_panel_db_server); then
       _pWhere="db_user='${_USER}' AND nid IN (SELECT nid FROM hosting_context WHERE name='${_pSrv}')"
       _pAls="${_pSrv}.alias.drushrc.php"
@@ -6635,16 +6651,14 @@ _provision_backend_dbpass_sync() {
       _pWhere="db_user='${_USER}'"
       _pAls='server_*.alias.drushrc.php'
     fi
-    su -s /bin/bash - ${_USER} -c "${_DRUSHCMD} @hostmaster \
-      sqlq \"UPDATE hosting_db_server SET db_passwd='${_ESC_PASS}' \
-      WHERE ${_pWhere}\"" &> /dev/null
-    _pUpd=$?
-    wait
     ### MySQL and the aliases take the new password below either way; a
     ### panel that kept the old one would write it back into the alias on
-    ### its next Verify of the database server.
-    if [ "${_pUpd}" != "0" ]; then
-      _msg "${_STATUS} A: ALRT: the panel did not store the new ${_USER} database password; run this upgrade again once @hostmaster works, before any Verify of its database server"
+    ### its next Verify of the database server. With no Provision in the
+    ### account yet (a pass that repairs it), @hostmaster cannot load: the
+    ### panel takes the password right after AegirSetupB installs it.
+    _SAT_PANEL_PASS_SQL="UPDATE hosting_db_server SET db_passwd='${_ESC_PASS}' WHERE ${_pWhere}"
+    if [ -e "${_ROOT}/.drush/sys/provision/provision.inc" ]; then
+      _satellite_panel_pass_store
     fi
     _ESC="*.*"
     _USE_DB_USER="${_USER}"
@@ -7623,6 +7637,7 @@ _satellite_run_child_b() {
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
+      _satellite_panel_pass_store
     else
       ### .drush is the instance user's: root removes names there only
       ### inside the real directories. A missing Provision is not fetched
@@ -7758,6 +7773,8 @@ _satellite_run_child_b() {
       if [ -e "/opt/tmp/state/${_USER}/status-AegirSetupB-FAIL" ] \
         || [ ! -e "/opt/tmp/state/${_USER}/status-AegirSetupB-OK" ]; then
         _satellite_left_note "${_T_ACC}" "${_T_IN}"
+        [ -n "${_SAT_PANEL_PASS_SQL}" ] \
+          && _msg "${_STATUS} A: ALRT: the panel did not store the new ${_USER} database password; run this upgrade again once @hostmaster works, before any Verify of its database server"
         _msg "${_STATUS} A: FATAL ERROR: AegirSetupB installer failed"
         _msg "${_STATUS} A: FATAL ERROR: Aborting AegirSetupA installer NOW!"
         touch "/opt/tmp/state/.root/${_USER}/status-AegirSetupA-FAIL"
@@ -7782,6 +7799,7 @@ _satellite_run_child_b() {
           mv -f ${_ROOT}/backups/*boa.io* \${_d}/; \
           mv -f ${_ROOT}/backups/*aegir.cc* \${_d}/; \
           chmod 600 \${_d}/*" &> /dev/null
+        _satellite_panel_pass_store
         _hostmaster_frontend_dbpass_sync
       fi
       su -s /bin/bash - ${_USER} -c "drush8 @hm rr" &> /dev/null
