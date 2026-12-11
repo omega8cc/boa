@@ -50,6 +50,19 @@
 
 @=> Changes and Upgrades
 
+    * Drupal 11.3 and 10.6 leave the platform catalogue (DE3, DX6), and with
+      them the Drupal 10 distributions Commerce v.2, EzContent, OpenFed,
+      Opigno LMS and Social (CK2, EZC, OFD, OPG, SOC): Drupal 10 reached its
+      end of life on 9 December 2026, and 11.3 lost its security support
+      when 11.5.0 came out. No new platform is built from them, platforms
+      already on a server keep their sites, and an Octopus pass whose
+      platforms.info names one says so in its log.
+
+    * The catalogue builder makes core platforms from Drupal 11.4 up, 11.5
+      and 12.0 now as released minors, and keeps 10.6 beside 8.9 and 9.5 as
+      a core for rehearsing a site's upgrade; building everything no longer
+      builds the Drupal 10 distributions, which stay buildable by name.
+
     * The shell users' pass, every three minutes, no longer asks every
       mirror twice for the fastest one: only its fetch of a missing or
       broken websh needs a mirror, and it now picks one there. That was
