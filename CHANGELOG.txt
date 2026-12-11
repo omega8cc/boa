@@ -170,6 +170,12 @@
       /var/aegir/hostmaster-<tree>, as it already did in host_master/<n>.
       BOA.sh.txt's one-time repair of that file covers it there too.
 
+    * The nginx log guard reloads nginx only when it lost the server-wide
+      access log: the file is missing, or nginx still writes to the copy a
+      rotation renamed. An empty log on a server with no traffic made it
+      reload nginx every minute, each reload a configuration test and, with
+      the account nginx store on, a full store sync.
+
     * The web group's set-group-ID sweep walks a file system again when its
       walk ended early, three walks at most, and stays owed with an alert
       after the third. GNU find ends the whole walk of a file system when a
