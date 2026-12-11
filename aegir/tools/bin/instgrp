@@ -2385,13 +2385,14 @@ _WG_INVENTORY="\
 /opt/local/bin/xmass:_xmass_wg_promoted \
 /opt/local/bin/aegir2boa-stage2:_a2b_web_group_report"
 # The master's: its queue marker must stop runner.sh, and the site scripts
-# a hostmaster task runs must give its files the master's web group and
-# keep its private set's modes.
+# a hostmaster task runs must give its files the master's web group, also
+# while an identity outside the master holds it and root's record names it,
+# and keep its private set's modes.
 _WG_MINVENTORY="\
 /opt/local/bin/instgrp:_wg_table \
 /var/xdrago/runner.sh:boa_master_queue_stop \
-/usr/local/bin/fix-drupal-site-ownership.sh:_master_web_group \
-/usr/local/bin/fix-drupal-site-permissions.sh:_SITE_DENIED_RE"
+/usr/local/bin/fix-drupal-site-ownership.sh:_master_web_group_conv \
+/usr/local/bin/fix-drupal-site-permissions.sh:_master_web_group_conv"
 
 _WG_CALLER=""
 _WG_PHASE=""

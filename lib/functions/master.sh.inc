@@ -167,12 +167,43 @@ _master_web_group() {
     echo "held ${_gid} wg-aegir"
   fi
 }
+
+_master_web_group_conv() {
+  # The master's web group and its phase, "wg-aegir A" or "wg-aegir B", once
+  # the master is converted onto it; nothing otherwise: converted and phaseb
+  # as _master_web_group reads them, and a wg-aegir an identity outside the
+  # master has come to hold too (foreign) while root's record names its
+  # current gid at phase A or B, read as root (_web_group_conv's rule for an
+  # account). Every root writer of the master's group follows it, so a
+  # converted master's paths keep wg-aegir until its free gives the name
+  # back. $1, when given, the line _master_web_group printed (no second read).
+  local _s="${1:-}" _r="/root/.aegir.web-group.txt" _rg="" _rgid="" _rph="" IFS=$' \t\n'
+  [ -n "${_s}" ] || _s=$(_master_web_group)
+  case "${_s%% *}" in
+    converted) echo "wg-aegir A" ;;
+    phaseb) echo "wg-aegir B" ;;
+    foreign)
+      if [ "$(id -u)" = "0" ] && [ -f "${_r}" ] && [ ! -L "${_r}" ] \
+        && [ "$(stat -c %u -- "${_r}" 2> /dev/null)" = "0" ]; then
+        read -r _rg _rgid _rph _ < "${_r}" || :
+      fi
+      if [ "${_rg}" = "wg-aegir" ] && [ "${_rgid}" = "gid=$(printf '%s' "${_s}" | cut -d' ' -f2)" ]; then
+        case "${_rph}" in
+          phase=A) echo "wg-aegir A" ;;
+          phase=B) echo "wg-aegir B" ;;
+        esac
+      fi
+      ;;
+  esac
+  return 0
+}
 # The group the hostmaster site's files/ take: the master's own web group,
-# wg-aegir, once its record says the master is converted to it; www-data
-# otherwise, as always.
+# wg-aegir, once the master is converted to it (_master_web_group_conv, also
+# while an identity outside it holds the name and root's record names it);
+# www-data otherwise, as always.
 _master_files_group() {
-  case "$(_master_web_group)" in
-    converted\ *|phaseb\ *) echo "wg-aegir" ;;
+  case "$(_master_web_group_conv)" in
+    wg-aegir\ *) echo "wg-aegir" ;;
     *) echo "www-data" ;;
   esac
 }

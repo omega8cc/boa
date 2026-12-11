@@ -125,6 +125,14 @@
 
 @=> Important Fixes
 
+    * A converted master whose own web group (wg-aegir) an identity outside
+      it has come to hold too keeps that group in every root writer of the
+      master's paths while root's record names it: the hostmaster site's
+      files, the /var/www tools, the site scripts' settings and private
+      stores and the master pools' listings and group line went back to
+      www-data, which its phase B pools no longer hold. webconvert aegir
+      waits for site scripts that carry this.
+
     * The web group's set-group-ID sweep walks a file system again when its
       walk ended early, three walks at most, and stays owed with an alert
       after the third. GNU find ends the whole walk of a file system when a

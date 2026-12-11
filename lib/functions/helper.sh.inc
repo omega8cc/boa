@@ -531,12 +531,17 @@ _master_web_group() {
   fi
 }
 _master_web_group_rb() {
-  # "rb" when the master's record says phase B and carries the fourth field
-  # rb=1 (a rollback of its phase B cut short), empty otherwise: the master
-  # pool line group = wwwNN is then left out, whatever W says.
+  # "rb" when the master's record says phase B (_master_web_group phaseb,
+  # or foreign while the record names wg-aegir's current gid: the
+  # _master_web_group_conv rule) and carries the fourth field rb=1 (a
+  # rollback of its phase B cut short), empty otherwise: the master pool
+  # line group = wwwNN is then left out, whatever W says.
   local _s _rg="" _rgid="" _rph="" _rtk="" IFS=$' \t\n'
   _s=$(_master_web_group)
-  [ "${_s%% *}" = "phaseb" ] || return 0
+  case "${_s%% *}" in
+    phaseb|foreign) ;;
+    *) return 0 ;;
+  esac
   if [ -f /root/.aegir.web-group.txt ] && [ ! -L /root/.aegir.web-group.txt ] \
     && [ "$(stat -c %u -- /root/.aegir.web-group.txt 2> /dev/null)" = "0" ]; then
     read -r _rg _rgid _rph _rtk _ < /root/.aegir.web-group.txt || :
