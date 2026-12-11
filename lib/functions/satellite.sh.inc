@@ -6551,17 +6551,94 @@ _satellite_panel_db_server() {
 # Sync provision backend db_passwd.
 # Write the held new database password (_SAT_PANEL_PASS_SQL) into the
 # account's panel; once only, alerting when the panel did not take it.
+# With "late", after AegirSetupB: hostmaster-migrate's own Verify of
+# @server_master wrote the panel's old password into that alias, so the
+# panel's database server (_SAT_PANEL_PASS_SRV) is verified again to write
+# the new one back.
 _satellite_panel_pass_store() {
-  local _pUpd
+  local _pUpd _pSrv _tCliPth=""
   [ -n "${_SAT_PANEL_PASS_SQL}" ] || return 0
   su -s /bin/bash - ${_USER} -c "${_DRUSHCMD} @hostmaster \
     sqlq \"${_SAT_PANEL_PASS_SQL}\"" &> /dev/null
   _pUpd=$?
   wait
   _SAT_PANEL_PASS_SQL=""
+  _pSrv="${_SAT_PANEL_PASS_SRV}"
+  _SAT_PANEL_PASS_SRV=""
   if [ "${_pUpd}" != "0" ]; then
     _msg "${_STATUS} A: ALRT: the panel did not store the new ${_USER} database password; run this upgrade again once @hostmaster works, before any Verify of its database server"
+    return 0
   fi
+  [ "$1" = "late" ] || return 0
+  if [ -z "${_pSrv}" ]; then
+    _pSrv=server_master
+    [ -e "${_ROOT}/.drush/server_localhost.alias.drushrc.php" ] \
+      && _pSrv=server_localhost
+  fi
+  if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
+    _tCliPth="PATH=${_T_CLI}:\${PATH} "
+  fi
+  su -s /bin/bash - ${_USER} -c "${_tCliPth}${_DRUSHCMD:-drush8} @hostmaster \
+    hosting-task @${_pSrv} verify --force" &> /dev/null
+  wait
+}
+
+#
+# The option $2 (db_user, db_name, db_passwd) of the drushrc.php in the real
+# directory $1, parsed as before from a bounded read that never follows a
+# link or blocks on a FIFO.
+_satellite_drc_get() {
+  _acct_read_in "${1}" drushrc.php \
+    | grep "options\['${2}'\] = " \
+    | cut -d: -f2 \
+    | awk '{ print $3}' \
+    | sed "s/[\,';]//g" 2>&1
+}
+# True when no other hostmaster on this box, another account's or the
+# master's, has $1 as its database user. Each alias and drushrc.php is read
+# as _satellite_drc_get reads it, and a site path is followed only inside
+# that instance's own hostmaster tree.
+_satellite_hm_dbuser_own() {
+  local _a _p
+  for _a in /var/aegir /data/disk/*; do
+    [ "${_a}" = "${_ROOT}" ] && continue
+    [ -d "${_a}/.drush" ] || continue
+    _p=$(_acct_read_in "${_a}/.drush" hostmaster.alias.drushrc.php \
+      | grep "site_path'" \
+      | cut -d: -f2 \
+      | awk '{ print $3}' \
+      | sed "s/[\,']//g" 2>&1)
+    case "${_p}" in
+      *[!A-Za-z0-9._/-]*|*/../*) continue ;;
+      "${_a}"/aegir/distro/*/sites/?*|/var/aegir/*/sites/?*) ;;
+      *) continue ;;
+    esac
+    [ "$(_satellite_drc_get "${_p}" db_user)" = "${1}" ] && return 1
+  done
+  return 0
+}
+
+# Without Provision @hostmaster cannot load, and hostmaster-migrate's own
+# Verify of the panel's database server reads the panel's row: root writes
+# the held row (_SAT_PANEL_PASS_SQL) into the panel's own database, named
+# by its site's drushrc.php and checked as the frontend's sync checks it.
+_satellite_panel_pass_root() {
+  local _hSp _hDb
+  [ -n "${_SAT_PANEL_PASS_SQL}" ] || return 1
+  _hSp=$(_satellite_hm_alias_get "site_path'")
+  _satellite_hm_path_ok "${_hSp}" site || return 1
+  _hDb=$(_satellite_drc_get "${_hSp}" db_name)
+  if [[ ! "${_hDb}" =~ ^[A-Za-z0-9_]{1,32}$ ]] \
+    || [ "${_hDb}" = "mysql" ] \
+    || [ -e "/data/disk/${_hDb}" ] \
+    || [ "${_hDb}" != "$(_satellite_drc_get "${_hSp}" db_user)" ] \
+    || ! _satellite_hm_dbuser_own "${_hDb}"; then
+    return 1
+  fi
+  mysql --silent -u root -h"${_SQL_CONNECT}" -P"${_THIS_DB_PORT}" \
+    --protocol=tcp --database="${_hDb}" &> /dev/null <<EOFMYSQL
+${_SAT_PANEL_PASS_SQL};
+EOFMYSQL
 }
 
 _provision_backend_dbpass_sync() {
@@ -6570,6 +6647,7 @@ _provision_backend_dbpass_sync() {
     _debug_proc
   fi
   _SAT_PANEL_PASS_SQL=""
+  _SAT_PANEL_PASS_SRV=""
   _find_correct_ip
   _USE_RESOLVEIP="${_LOC_IP}"
   _RESOLVEIP="${_LOC_IP}"
@@ -6646,6 +6724,7 @@ _provision_backend_dbpass_sync() {
     if _pSrv=$(_satellite_panel_db_server); then
       _pWhere="db_user='${_USER}' AND nid IN (SELECT nid FROM hosting_context WHERE name='${_pSrv}')"
       _pAls="${_pSrv}.alias.drushrc.php"
+      _SAT_PANEL_PASS_SRV="${_pSrv}"
     else
       _msg "${_STATUS} A: ALRT: ${_USER}: its hostmaster alias names no database server; every server alias and panel record of the login ${_USER} take the new password"
       _pWhere="db_user='${_USER}'"
@@ -6654,11 +6733,16 @@ _provision_backend_dbpass_sync() {
     ### MySQL and the aliases take the new password below either way; a
     ### panel that kept the old one would write it back into the alias on
     ### its next Verify of the database server. With no Provision in the
-    ### account yet (a pass that repairs it), @hostmaster cannot load: the
-    ### panel takes the password right after AegirSetupB installs it.
+    ### account yet (a pass that repairs it), @hostmaster cannot load: root
+    ### writes the row into the panel's database before AegirSetupB, whose
+    ### hostmaster-migrate verifies the database server from it; failing
+    ### that, the panel takes it right after AegirSetupB installs Provision.
     _SAT_PANEL_PASS_SQL="UPDATE hosting_db_server SET db_passwd='${_ESC_PASS}' WHERE ${_pWhere}"
     if [ -e "${_ROOT}/.drush/sys/provision/provision.inc" ]; then
       _satellite_panel_pass_store
+    elif _satellite_panel_pass_root; then
+      _SAT_PANEL_PASS_SQL=""
+      _SAT_PANEL_PASS_SRV=""
     fi
     _ESC="*.*"
     _USE_DB_USER="${_USER}"
@@ -6770,41 +6854,6 @@ EOFMYSQL
     fi
     sleep 5
   done
-}
-
-#
-# The option $2 (db_user, db_name, db_passwd) of the drushrc.php in the real
-# directory $1, parsed as before from a bounded read that never follows a
-# link or blocks on a FIFO.
-_satellite_drc_get() {
-  _acct_read_in "${1}" drushrc.php \
-    | grep "options\['${2}'\] = " \
-    | cut -d: -f2 \
-    | awk '{ print $3}' \
-    | sed "s/[\,';]//g" 2>&1
-}
-# True when no other hostmaster on this box, another account's or the
-# master's, has $1 as its database user. Each alias and drushrc.php is read
-# as _satellite_drc_get reads it, and a site path is followed only inside
-# that instance's own hostmaster tree.
-_satellite_hm_dbuser_own() {
-  local _a _p
-  for _a in /var/aegir /data/disk/*; do
-    [ "${_a}" = "${_ROOT}" ] && continue
-    [ -d "${_a}/.drush" ] || continue
-    _p=$(_acct_read_in "${_a}/.drush" hostmaster.alias.drushrc.php \
-      | grep "site_path'" \
-      | cut -d: -f2 \
-      | awk '{ print $3}' \
-      | sed "s/[\,']//g" 2>&1)
-    case "${_p}" in
-      *[!A-Za-z0-9._/-]*|*/../*) continue ;;
-      "${_a}"/aegir/distro/*/sites/?*|/var/aegir/*/sites/?*) ;;
-      *) continue ;;
-    esac
-    [ "$(_satellite_drc_get "${_p}" db_user)" = "${1}" ] && return 1
-  done
-  return 0
 }
 
 #
@@ -7637,7 +7686,7 @@ _satellite_run_child_b() {
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
-      _satellite_panel_pass_store
+      _satellite_panel_pass_store late
     else
       ### .drush is the instance user's: root removes names there only
       ### inside the real directories. A missing Provision is not fetched
@@ -7799,7 +7848,7 @@ _satellite_run_child_b() {
           mv -f ${_ROOT}/backups/*boa.io* \${_d}/; \
           mv -f ${_ROOT}/backups/*aegir.cc* \${_d}/; \
           chmod 600 \${_d}/*" &> /dev/null
-        _satellite_panel_pass_store
+        _satellite_panel_pass_store late
         _hostmaster_frontend_dbpass_sync
       fi
       su -s /bin/bash - ${_USER} -c "drush8 @hm rr" &> /dev/null
