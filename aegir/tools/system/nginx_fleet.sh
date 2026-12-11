@@ -394,6 +394,29 @@ sub ts_epoch {
   return $TC{$ts} = $e;
 }
 
+# Where to read the log from: the last offset, found to within 64 KB and never
+# before $lo, whose next line was written before $t. nginx writes this log
+# unbuffered as each request ends, so its times rise but for the second its
+# workers may disagree on. A line with no time read is passed over, and no time
+# within 64 lines counts as late, so a doubt starts the read earlier.
+sub log_from {
+  my ($fh, $lo, $hi, $t) = @_;
+  while ($hi - $lo > 65536) {
+    my $mid = $lo + int(($hi - $lo) / 2);
+    seek $fh, $mid, 0;
+    <$fh>;
+    my $e;
+    for (1 .. 64) {
+      my $l = <$fh>;
+      last unless defined $l && substr($l, -1) eq "\n";
+      my ($ts) = $l =~ /\[([^\]]+)\]/ or next;
+      last if ($e = ts_epoch($ts));
+    }
+    if ($e && $e < $t) { $lo = $mid; } else { $hi = $mid; }
+  }
+  return $lo;
+}
+
 sub v6bin {
   my $a = shift;
   return undef unless defined $a && $a =~ /\A[0-9A-Fa-f:.]{2,45}\z/ && $a =~ /:/;
@@ -912,10 +935,15 @@ if ($MODE eq 'pass') {
   if ($K{detect} && defined $A{log} && open my $fh, '<', $A{log}) {
     my $size = -s $fh;
     my $start = $size > $K{tail_bytes} ? $size - $K{tail_bytes} : 0;
-    seek $fh, $start, 0;
-    <$fh> if $start > 0;
-    my (@recs, $lo);
     my $cut = $now - $K{window};
+    # Only the window's lines are scored, and one before it only says how far
+    # back the log goes, so the read starts a minute before the window, not at
+    # the tail's start: on a busy server's 64 MB that read took about 0.7 s of
+    # CPU a run for the few hundred lines a window holds.
+    my $from = log_from($fh, $start, $size, $cut - 60);
+    seek $fh, $from, 0;
+    <$fh> if $from > 0;
+    my (@recs, $lo);
     while (tell($fh) < $size) {
       my $l = <$fh>;
       last unless defined $l;

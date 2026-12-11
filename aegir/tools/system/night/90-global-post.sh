@@ -17,6 +17,136 @@
 # shellcheck disable=SC1091
 [ -r "/var/xdrago/night/night.inc.sh" ] && . /var/xdrago/night/night.inc.sh
 
+# A night.inc.sh older than this worker has no _path_real or _path_real_m;
+# an undefined function returns 127, which the codebase and platform checks
+# below would read as a path that does not resolve, judging one in use as
+# unused. Carry the library bodies.
+if ! declare -F _path_real > /dev/null 2>&1; then
+  # Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+  # GNU realpath walks links in user space, never ends on a link cycle an
+  # account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+  # its memory growing all the while) and takes seconds on a deep path of
+  # links. A directory is opened once and named through /proc (40 links at
+  # most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+  # in is never opened; a user other than root that may enter a folder it may
+  # not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+  # name is followed one hop at a time, 40 hops at most, so a chain of more
+  # than 40 links is refused as a loop, as the kernel refuses it. A name that
+  # holds a line end is refused, never shortened by the capture. Status 1,
+  # nothing printed, when the path or a link on it is missing or loops.
+  _path_real() {
+    local _p="${1}" _d _b _r _n=0
+    while :; do
+      case "${_p}" in
+        ""|*$'\n'*) return 1 ;;
+      esac
+      if [ -d "${_p}" ]; then
+        _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+          || { [ "${EUID}" -ne 0 ] \
+            && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+          || return 1
+        _r="${_r%.}"
+        _r="${_r%$'\n'}"
+        case "${_r}" in
+          *$'\n'*) return 1 ;;
+          /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+          /*) ;;
+          *) return 1 ;;
+        esac
+        printf '%s\n' "${_r}"
+        return 0
+      fi
+      [ -e "${_p}" ] || return 1
+      case "${_p}" in
+        */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+        *) _d="."; _b="${_p}" ;;
+      esac
+      _d="$(_path_real "${_d}")" || return 1
+      _d="${_d%/}"
+      if [ -L "${_d}/${_b}" ]; then
+        _n=$(( _n + 1 ))
+        [ "${_n}" -le 40 ] || return 1
+        _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+        _r="${_r%.}"
+        _r="${_r%$'\n'}"
+        case "${_r}" in
+          /*) _p="${_r}" ;;
+          *) _p="${_d}/${_r}" ;;
+        esac
+        continue
+      fi
+      printf '%s\n' "${_d}/${_b}"
+      return 0
+    done
+  }
+fi
+if ! declare -F _path_real_m > /dev/null 2>&1; then
+  # Where $1 would lead, printed as realpath -m prints it: a path that is
+  # there resolved by _path_real; otherwise one walk from the left in this
+  # shell, a name that is there resolved by _path_real, a missing one added by
+  # name ('..' taking off the last name, '.' none) and a dangling link followed
+  # one hop at a time, 40 hops at most for the whole call. A link cycle is
+  # refused even where GNU keeps the looping name. Status 1, nothing printed,
+  # on a loop, a path past 4096 bytes or a name holding a line end. With f as
+  # the second word it answers as readlink -f: a missing name may be followed
+  # by nothing but slashes, and a name that is not a folder by nothing at all.
+  _path_real_m() {
+    local _p="${1}" _f="${2:-}" _q _d _b _r _s _n=0
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    [ "${#_p}" -le 4096 ] || return 1
+    if [ -e "${_p}" ]; then
+      _path_real "${_p}"
+      return
+    fi
+    case "${_p}" in
+      /*) _d=""; _q="${_p#/}" ;;
+      *) _d="$(_path_real .)" || return 1; _d="${_d%/}"; _q="${_p}" ;;
+    esac
+    while [ -n "${_q}" ]; do
+      _b="${_q%%/*}"
+      _s=""
+      if [ "${_b}" = "${_q}" ]; then
+        _q=""
+      else
+        _q="${_q#*/}"
+        _s=/
+      fi
+      case "${_b}" in
+        ""|.) continue ;;
+        ..) _d="${_d%/*}"; continue ;;
+      esac
+      if [ -e "${_d}/${_b}" ]; then
+        _d="$(_path_real "${_d}/${_b}")" || return 1
+        _d="${_d%/}"
+        [ -z "${_f}" ] || [ -z "${_s}" ] || [ -d "${_d:-/}" ] || return 1
+        continue
+      fi
+      if [ -L "${_d}/${_b}" ]; then
+        _n=$(( _n + 1 ))
+        [ "${_n}" -le 40 ] || return 1
+        _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+        _r="${_r%.}"
+        _r="${_r%$'\n'}"
+        case "${_r}" in
+          ""|*$'\n'*) return 1 ;;
+          /*) _d=""; _r="${_r#/}" ;;
+        esac
+        _q="${_r}${_q:+/${_q}}"
+        continue
+      fi
+      if [ -n "${_f}" ]; then
+        case "${_q}" in
+          *[!/]*) return 1 ;;
+        esac
+      fi
+      _d="${_d}/${_b}"
+    done
+    printf '%s\n' "${_d:-/}"
+  }
+fi
+
 # night.inc.sh is delivered by its own fNN fetch, so this worker can land ahead
 # of a library that predates the in-flight gate. Every "_provision_running &&
 # return" below is fail-OPEN in that state -- an undefined function returns 127,
@@ -368,7 +498,7 @@ _night_master_platform_root_lines() {
     [ -n "${_r}" ] || continue
     _d=$(_detect_real_docroot "${_r}")
     printf '%s\t%s\t%s\t%s\n' "${_f}" "${_r}" "${_d:-${_r}}" \
-      "$(realpath -e -- "${_d:-${_r}}" 2> /dev/null)"
+      "$(_path_real "${_d:-${_r}}" 2> /dev/null)"
   done
   return 0
 }
@@ -490,7 +620,7 @@ _check_old_empty_hostmaster_platforms() {
           _rootNew=$(_night_master_platform_root_lines "$(( _snapT - 1 ))")
           _twin=$(awk -F '\t' -v f="${_Platform}" -v r="${_T_PFM_ROOT}" \
             -v d="${_T_PFM_DOC:-${_T_PFM_ROOT}}" \
-            -v x="$(realpath -e -- "${_T_PFM_DOC:-${_T_PFM_ROOT}}" 2> /dev/null)" \
+            -v x="$(_path_real "${_T_PFM_DOC:-${_T_PFM_ROOT}}" 2> /dev/null)" \
             '$1 != f && ($2 == r || $3 == d || (x != "" && $4 == x)) { print $1; exit }' \
             <<< "${_rootLines}"$'\n'"${_rootNew}")
           if [ -n "${_twin}" ]; then
@@ -574,7 +704,7 @@ _shared_codebases_note() {
       */|*//*|*/./*|*/../*|*/.|*/..)
         _l="$(realpath -m -s -- "${_l}" 2> /dev/null)" ;;
     esac
-    _x="$(realpath -m -- "${_p}" 2> /dev/null)"
+    _x="$(_path_real_m "${_p}" 2> /dev/null)"
     for _t in "${_l}" "${_x}"; do
       [ -n "${_t}" ] || continue
       _k=""
@@ -726,7 +856,7 @@ _shared_codebases_here() {
     grep -aqE "${_rxU}" -- "${1}" && _rc=1
     while IFS= read -r _r; do
       [ -n "${_r}" ] || continue
-      _x="$(realpath -e -- "${_r}" 2> /dev/null)" || continue
+      _x="$(_path_real "${_r}" 2> /dev/null)" || continue
       [ -z "${_rSeen[${_x}]:-}" ] || continue
       _rSeen[${_x}]=1
       _shared_codebases_note "${_gReal}" "" < <(printf '%s\0%s\0' "${_r}" "${_x}")
@@ -1913,7 +2043,7 @@ _ltd_account_trees() {
   for _d in "/data/disk/${1}/static" "/data/disk/${1}/distro"; do
     [ -d "${_d}" ] && [ ! -L "${_d}" ] && echo "${_d}"
   done
-  _s=$(realpath -e -- "/data/disk/${1}/static/files" 2> /dev/null) || return 0
+  _s=$(_path_real "/data/disk/${1}/static/files" 2> /dev/null) || return 0
   case "${_s}" in
     /mnt/?*/files/"${1}"/static/files)
       _m="${_s%/files/"${1}"/static/files}"

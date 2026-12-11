@@ -38,7 +38,7 @@
 # peak_req_mem.
 #
 # Final home (Phase 2b, after live validation): aegir/tools/system/monitor/check/
-# launched from minute.sh (self-throttles to ~5 min). Operator validation:
+# launched from minute.sh (self-throttles to five minutes). Operator validation:
 #
 #   bash fpm_tune.sh --force --stdout      # sample once, print + store records
 #
@@ -127,9 +127,11 @@ _manage_single_lock
 
 mkdir -p "${_pthDat}"
 
-# Self-throttle to ~5 min (minute.sh relaunches us every minute), unless --force.
+# Every five minutes, unless --force: minute.sh starts us on the first pass
+# of each minute, and the half minute keeps a start a second early or late
+# from moving the run by a minute.
 if [ "${_FORCE}" != "YES" ] && [ -e "${_STAMP}" ] \
-  && [ -z "$(find "${_STAMP}" -mmin +4 2>/dev/null)" ]; then
+  && [ -z "$(find "${_STAMP}" -mmin +4.5 2>/dev/null)" ]; then
   exit 0
 fi
 touch "${_STAMP}"

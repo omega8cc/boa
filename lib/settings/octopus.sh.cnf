@@ -57,51 +57,36 @@ _PHP_CLI_VERSION=8.4
 ###
 
 ### Drupal 12, for testing: built only where the list names it (never
-### through ALL, after its release too, until its build carries a released
-### Drush 15) and only in an instance at PHP 8.5 or newer
+### through ALL until its build carries a released Drush 15) and only in
+### an instance at PHP 8.5 or newer
 #
 # DT0 — Drupal 12 prod/stage/dev
 
-### Drupal 11.5, a pre-release for testing: built only where the list
-### names it (never through ALL) until its first stable release
+### Drupal 11.5
 #
-# DE5 — Drupal 11.5 pre-release prod/stage/dev
-
-### Drupal 11.4
-#
-# DE4 — Drupal 11.4 prod/stage/dev
+# DE5 — Drupal 11.5 prod/stage/dev
 # CK3 — Commerce v.3
 # CMS — Drupal CMS
 # DEC — CiviCRM on Drupal 11 (built only when named)
 # LGV — LocalGov
+
+### Drupal 11.4
+#
+# DE4 — Drupal 11.4 prod/stage/dev
 # OCS — OpenCulturas
 # THR — Thunder
 # VBX — Varbase 11
 
 ### Drupal 11.3
 #
-# DE3 — Drupal 11.3 prod/stage/dev
 # FOS — farmOS
-
-### Drupal 10.6
-#
-# DX6 — Drupal 10.6 prod/stage/dev
-# OFD — OpenFed
-# OPG — Opigno LMS
-# SOC — Social
-
-### Drupal 10.3
-#
-# EZC — EzContent
-
-### Drupal 10.1
-#
-# CK2 — Commerce v.2
 
 ### Retired, no longer built (platforms already on a server keep their sites)
 #
-# DE2 DE1 — Drupal 11.2 and 11.1
-# DX5 DX4 DX3 DX2 DX1 DX0 — Drupal 10.5 to 10.0
+# DE3 DE2 DE1 — Drupal 11.3 to 11.1
+# DX6 DX5 DX4 DX3 DX2 DX1 DX0 — Drupal 10.6 to 10.0
+# CK2 EZC OFD OPG SOC — Commerce v.2, EzContent, OpenFed, Opigno LMS and
+# Social, the Drupal 10 distributions
 
 ### Drupal 9
 #
@@ -127,12 +112,12 @@ _PHP_CLI_VERSION=8.4
 
 ### You can also use special keyword 'ALL' instead of any other symbols to have
 ### all available platforms installed, including newly added in all future BOA
-### system releases, except those built only when named: DE5, DT0, BDC and DEC
+### system releases, except those built only when named: DT0, BDC and DEC
 ### (ALL BDC builds everything and BDC).
 ###
 ### Examples:
 #
-# DX2 DX3 SOC UC7
+# DE4 VBX UC7
 # (or)
 # ALL
 
