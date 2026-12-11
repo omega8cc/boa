@@ -40,6 +40,19 @@ _verify_boa_keys() {
     # behind is removed an hour later.
     find /var/opt -maxdepth 1 -type d -name '_enck.*' -mmin +60 \
       -exec rm -rf -- {} + 2> /dev/null
+    # A host allowed on its name alone is never refused, whatever the key
+    # server answers, so this check, run on every self-update pass where
+    # remote backups are set up, does not ask it. The key file is written
+    # from the local value, as an answered fetch wrote it; a fetch that
+    # failed left it unwritten.
+    if [ "${_allw}" = "YES" ]; then
+      if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ] \
+        && [ ! -e "/var/aegir/key/barracuda_key.txt" ]; then
+        mkdir -p /var/aegir/key
+        echo "${_hName}.${_encName}" > /var/aegir/key/barracuda_key.txt
+      fi
+      return 0
+    fi
     _encDir="$(mktemp -d /var/opt/_enck.XXXXXXXX 2> /dev/null)"
     if [ -n "${_encDir}" ] && [ -d "${_encDir}" ]; then
       curl ${_crlGet} "${_urlEnc}/${_encName}" -o "${_encDir}/_encN.${_encName}.tmp"
@@ -68,14 +81,6 @@ _verify_boa_keys() {
           cat "${_encDir}/_encN_local.${_encName}.tmp" > /var/aegir/key/barracuda_key.txt
         fi
       fi
-    elif [ "${_allw}" = "YES" ]; then
-      # A fleet-domain host is allowed on its name alone; a key fetch that
-      # failed (resolver not up yet, key server unreachable) decides nothing
-      # for it, so it is noted and the tool proceeds.
-      echo
-      echo "NOTE: the key server could not be reached; ${_hName} is allowed by its hostname"
-      echo
-      if [ -n "${_encDir}" ]; then rm -rf -- "${_encDir}"; fi
     else
       echo
       echo "Your system requires valid license to use this BOA feature"
@@ -254,11 +259,11 @@ _setup_configuration() {
   fi
 
   echo "Step 7: Applying the duplicity backend patch when needed..."
-  # Non-fatal by design: the update path runs from nightly maintenance,
-  # and a deferred patch (missing venv, pin mismatch, compile refusal)
-  # must never abort the config regeneration above; the next update
-  # retries. The install path applies the same patch via the full
-  # dependencies run.
+  # Non-fatal by design: clear.sh runs the update path on every five-minute
+  # pass of a server with a backup schedule, and a deferred patch (missing
+  # venv, pin mismatch, compile refusal) must never abort the config
+  # regeneration above; the next update retries. The install path applies
+  # the same patch via the full dependencies run.
   # A copy that predates the arm ignores the flag and runs the whole
   # dependency install from a minute-cadence cron, so the arm is asked for
   # first; the agent pass refreshes the copy alongside this tool.

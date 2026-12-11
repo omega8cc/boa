@@ -297,28 +297,27 @@ _makeactions() {
   # which once exempted any address it named) never reach the anchor. NUL
   # bytes are dropped first, so a NUL block at the head of a line cannot hide
   # its stamp.
-  # Pure-bash field extraction: the former grep|tail subshell pair forked two
-  # processes for each of up to _AUTH_LOG_BASELINE lines on EVERY run — tens
-  # of CPU-seconds per minute on a login-busy box, and the longest pole in
-  # its minute-top load spikes. sshd itself frames the client address as
-  # " from <ip> port ", so match that directly; ::ffff: IPv4-mapped forms are
-  # unwrapped exactly as the old any-IPv4-in-line extractor did.
+  # The address is taken by one sed over the window, not by a bash test of
+  # each line: two bash regex tests a line cost about 0.2 ms, 0.4 s a run on a
+  # test server with 2114 logins in its log and up to 2 s at the window's
+  # 9999, every heavy pass of second.sh (and the grep|tail pair forked for
+  # each line before that cost more). sshd itself frames the client address as
+  # " from <ip> port ": the first such match in the line counts, ::ffff:
+  # IPv4-mapped forms unwrapped. The window still counts every login line,
+  # with an IPv4 address or not, and each address is judged by _is_ipv4 once.
   # Both greps read as text (-a): a NUL block an unclean shutdown leaves in
   # auth.log, alone or at the head of the next line, makes grep call its whole
   # input binary and print no line, and then no login exempted anyone.
-  # The address is kept before _is_ipv4 runs: its own =~ overwrites BASH_REMATCH,
-  # which left an octet as the only key and exempted no login at all.
-  local _acc_from_rx=" from (::[fF]{4}:)?((${_IPV4_OCTET_RX}\.){3}${_IPV4_OCTET_RX}) port "
   local _acc_ip
-  while IFS= read -r _acc_line; do
-    if [[ "${_acc_line}" =~ ${_acc_from_rx} ]]; then
-      _acc_ip="${BASH_REMATCH[2]}"
-      _is_ipv4 "${_acc_ip}" && _accepted["${_acc_ip}"]=1
-    fi
+  while IFS= read -r _acc_ip; do
+    _is_ipv4 "${_acc_ip}" && _accepted["${_acc_ip}"]=1
   done < <(grep -aF "Accepted " "${_AUTH_LOG}" 2>/dev/null \
     | tr -d '\000' \
     | sed -nE 's/^([A-Z][a-z]{2} +[0-9]{1,2} [0-9]{2}:[0-9]{2}:[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+) [^ ]+ sshd(-session)?\[[0-9]+\]: (Accepted .*)$/\3/p' \
-    | tail -n "${_AUTH_LOG_BASELINE}")
+    | tail -n "${_AUTH_LOG_BASELINE}" \
+    | sed -nE -e "s/ from (::[fF]{4}:)?((${_IPV4_OCTET_RX}\.){3}${_IPV4_OCTET_RX}) port .*/ \2/" \
+        -e 't ip' -e 'd' -e ':ip' -e 's/.* //p' \
+    | sort -u)
 
   # -------------------------------------------------------------------------
   # Byte-offset tracking — read only new lines since the last run.

@@ -100,10 +100,28 @@ _spawn_detached() {
   if [[ "$-" == *i* ]]; then disown; fi
 }
 
+# Whether nginx writes to the access log scan_nginx.sh reads. Not when the log
+# is missing, or when its master holds no descriptor of the current file: a
+# rotation nginx did not follow leaves it writing to the renamed copy. An
+# empty log alone is a quiet server: the reload it caused ran every minute on
+# a server with no traffic, each a config test and, with the account nginx
+# store on, a full store sync. With no master to read, the old test stands.
+_ngx_log_held() {
+  local _log="/var/log/nginx/access.log" _pid
+  [ -e "${_log}" ] || return 1
+  _pid=$(cat /run/nginx.pid 2> /dev/null)
+  if [[ "${_pid}" =~ ^[0-9]+$ ]] && [ -d "/proc/${_pid}/fd" ]; then
+    [ -n "$(find -L "/proc/${_pid}/fd" -mindepth 1 -maxdepth 1 \
+      -samefile "${_log}" -print -quit 2> /dev/null)" ]
+    return $?
+  fi
+  [ -s "${_log}" ]
+}
+
 if [ ! -e "/run/max_load.pid" ] && [ ! -e "/run/critical_load.pid" ]; then
 
-  # Reload nginx if access log is missing or empty
-  [ -s /var/log/nginx/access.log ] || service nginx reload
+  # Reload nginx if it lost its access log
+  _ngx_log_held || service nginx reload
 
   # Main execution. The gap between passes averages 5 s, the window the
   # scorer's thresholds are calibrated for, but varies between 4.5 and 5.5 s:
