@@ -20,6 +20,64 @@ if grep -qiE "^[[:space:]]*(export[[:space:]]+)?_DISABLE_USAGE_ACCOUNTING=[\"' ]
   exit 0
 fi
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
 ###
 ### Atomic lock/unlock to prevent TOCTOU race
 ###
@@ -330,8 +388,8 @@ _usage_in_site_dir() {
   local _d="${1%/}" _rd _ra
   shift
   [ -n "${_d}" ] && [ ! -L "${_d}" ] && [ -d "${_d}" ] || return 1
-  _rd=$(realpath -e -- "${_d}" 2> /dev/null) || return 1
-  _ra=$(realpath -e -- "${_usEr}" 2> /dev/null) || return 1
+  _rd=$(_path_real "${_d}" 2> /dev/null) || return 1
+  _ra=$(_path_real "${_usEr}" 2> /dev/null) || return 1
   case "${_rd}/" in
     "${_ra}"/?*) ;;
     *) return 1 ;;
@@ -386,8 +444,8 @@ _usage_stores() {
   local _acctR _n _r
   _uFiles=
   _uStores=()
-  _acctR=$(realpath -e -- "${_usEr}" 2> /dev/null) || return 0
-  _r=$(realpath -e -- "${_usEr}/static/files" 2> /dev/null)
+  _acctR=$(_path_real "${_usEr}" 2> /dev/null) || return 0
+  _r=$(_path_real "${_usEr}/static/files" 2> /dev/null)
   # The account's own static/files, or its store in migratefs' layout on
   # attached storage (/mnt/<mount>/files/<oN>/static/files), as the nightly
   # decides it.
@@ -415,7 +473,7 @@ _usage_stores() {
   [ -L "${_usEr}/static/files" ] && _uStores+=("${_uFiles}")
   for _n in backups src; do
     [ -L "${_usEr}/${_n}" ] || continue
-    _r=$(realpath -e -- "${_usEr}/${_n}" 2> /dev/null) || continue
+    _r=$(_path_real "${_usEr}/${_n}" 2> /dev/null) || continue
     case "${_r}/" in
       "${_uFiles}"/?*) _uStores+=("${_r}") ;;
     esac
@@ -815,7 +873,7 @@ _usage_count() {
           _sStores=()
           for _n in files private; do
             [ -n "${_uFiles}" ] && [ -L "${_Dir}/${_n}" ] || continue
-            _r=$(realpath -e -- "${_Dir}/${_n}" 2> /dev/null) || continue
+            _r=$(_path_real "${_Dir}/${_n}" 2> /dev/null) || continue
             case "${_r}/" in
               "${_uFiles}"/?*) _sStores+=("${_r}") ;;
             esac

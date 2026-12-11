@@ -25,6 +25,7 @@
 #   instgrp check
 #   instgrp webconvert <account>|aegir [--phase-a|--phase-b] [--force]
 #   instgrp webconvert <account> --from-octopus
+#   instgrp webconvert aegir --from-barracuda
 #   instgrp webconvert all [--phase-b]
 #   instgrp webrevert  <account>|aegir [--keep-enabled] [--force]
 #   instgrp webstatus  <account>|aegir|all
@@ -190,6 +191,7 @@ _WORKER_WAIT_MAX="${_INSTGRP_WORKER_WAIT_MAX:-180}"
 [[ "${_IDS_WAIT_MAX}" =~ ^[0-9]+$ ]] || _IDS_WAIT_MAX=60
 [[ "${_WORKER_WAIT_MAX}" =~ ^[0-9]+$ ]] || _WORKER_WAIT_MAX=180
 _FROM_OCTOPUS=NO
+_FROM_BARRACUDA=NO
 _FORCE=NO
 _KEEP_ENABLED=NO
 _HELD_LOCK=NO
@@ -211,6 +213,64 @@ _STAGE_DIRS="/root/.instgrp.home /var/backups/ltd/.pg-stage"
 # Exactly these forms: a name this matches moves with the account and never
 # counts as a foreign holder of its group.
 _SUB_ERE='[a-z0-9]+(-dev)?'
+
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
 
 _msg() {
   printf '%s\n' "$*"
@@ -256,6 +316,7 @@ Usage:
   instgrp check
   instgrp webconvert <account>|aegir [--phase-a|--phase-b] [--force]
   instgrp webconvert <account> --from-octopus
+  instgrp webconvert aegir --from-barracuda
   instgrp webconvert all [--phase-b]
   instgrp webrevert  <account>|aegir [--keep-enabled] [--force]
   instgrp webstatus  <account>|aegir|all
@@ -290,8 +351,11 @@ Usage:
            --phase-b (or the arm on a _WEB_GROUP_PHASE_B=YES box); --phase-a
            pins it at A (_WEB_GROUP=A in its cnf; --phase-b unpins). all:
            every account (phase B with --phase-b, a pinned one to A).
+           aegir: the master's, wg-aegir; the barracuda pass converts it
+           only with _WEB_GROUP_MASTER=YES in /root/.barracuda.cnf, and
+           webconvert aegir lifts a NO there.
   webrevert   back to www-data; writes _WEB_GROUP=NO first unless
-           --keep-enabled.
+           --keep-enabled (aegir: _WEB_GROUP_MASTER=NO).
   webstatus   traits, intent, record, what holds phase B back, and verdict.
   webcheck    the web-group writers and the arm stamp; --report per account
            and for the master.
@@ -303,6 +367,8 @@ Usage:
            residue too, not only in the settings files and store tops.
 
   --from-octopus  the octopus upgrade arm holds /run/boa_run.pid itself.
+  --from-barracuda  the barracuda upgrade arm of the master: the pass holds
+                  /run/boa_run.pid and /run/boa_wait.pid itself.
   --force         convert or reclaim an account frozen for a migration (log/proxied.pid)
                   or held by an unfinished aegir2boa import (/var/backups/a2b/<account>).
   --keep-enabled  revert without writing _INSTANCE_GROUP=NO into the cnf.
@@ -568,6 +634,23 @@ _web_group_phase_b() {
   return 0
 }
 
+_web_group_master() {
+  # The master's own web group setting as bash reads /root/.barracuda.cnf:
+  # the last _WEB_GROUP_MASTER assignment, with export, quotes or a trailing
+  # comment. YES (the barracuda pass converts the master) or NO (it leaves
+  # the master alone; webrevert aegir writes it) is printed; any other
+  # value, or none, prints nothing: only an operator's webconvert aegir
+  # converts the master then. Read as text, verbatim in instgrp and xmass.
+  local _l
+  _l=$(grep -aE "^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=" /root/.barracuda.cnf 2> /dev/null | tail -n 1 \
+    | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=(YES|\"YES\"|'YES'|NO|\"NO\"|'NO')([[:space:]]+#.*)?[[:space:]]*\$/\\2/p" \
+    | tr -d "\"'")
+  case "${_l}" in
+    YES|NO) printf '%s\n' "${_l}" ;;
+  esac
+  return 0
+}
+
 _grant_sup() {
   # Explicit supplementary membership, idempotent; verified by re-reading the
   # group database, never by id -nG.
@@ -816,8 +899,8 @@ _acct_store() {
   [ -n "${_mp}" ] || return 1
   _st="${_mp}/files/${_a}/static/files"
   [ -d "${_st}" ] && [ ! -L "${_st}" ] || return 1
-  _rm=$(realpath -e -- "${_mp}" 2> /dev/null) || return 1
-  [ "$(realpath -e -- "${_st}" 2> /dev/null)" = "${_rm}/files/${_a}/static/files" ] || return 1
+  _rm=$(_path_real "${_mp}" 2> /dev/null) || return 1
+  [ "$(_path_real "${_st}" 2> /dev/null)" = "${_rm}/files/${_a}/static/files" ] || return 1
   _uid=$(id -u "${_a}" 2> /dev/null)
   [ -n "${_uid}" ] || return 1
   _ou=$(stat -c '%u' "${_st}" 2> /dev/null)
@@ -2327,13 +2410,14 @@ _WG_INVENTORY="\
 /opt/local/bin/xmass:_xmass_wg_promoted \
 /opt/local/bin/aegir2boa-stage2:_a2b_web_group_report"
 # The master's: its queue marker must stop runner.sh, and the site scripts
-# a hostmaster task runs must give its files the master's web group and
-# keep its private set's modes.
+# a hostmaster task runs must give its files the master's web group, also
+# while an identity outside the master holds it and root's record names it,
+# and keep its private set's modes.
 _WG_MINVENTORY="\
 /opt/local/bin/instgrp:_wg_table \
 /var/xdrago/runner.sh:boa_master_queue_stop \
-/usr/local/bin/fix-drupal-site-ownership.sh:_master_web_group \
-/usr/local/bin/fix-drupal-site-permissions.sh:_SITE_DENIED_RE"
+/usr/local/bin/fix-drupal-site-ownership.sh:_master_web_group_conv \
+/usr/local/bin/fix-drupal-site-permissions.sh:_master_web_group_conv"
 
 _WG_CALLER=""
 _WG_PHASE=""
@@ -2358,11 +2442,13 @@ _wg_profile() {
   _WP_I="/var/log/boa/instgrp-web.${1}.txt"
   if [ "${1}" = "aegir" ]; then
     _WP_M=YES
+    _WP_N="the master"
     _WP_G=wg-aegir
     _WP_R=/root/.aegir.web-group.txt
     _WP_HOME=/var/aegir
   else
     _WP_M=NO
+    _WP_N="the account"
     _WP_G="wg-${1}"
     _WP_R="/root/.${1}.web-group.txt"
     _WP_HOME="/data/disk/${1}"
@@ -3079,10 +3165,12 @@ _wg_on_exit() {
 
 # Another BOA run must not overlap a conversion: the lock the wrappers use,
 # taken with the queue pause's idiom (a dead holder reaped, then created
-# exclusively). 0 held, 4 busy. The Octopus arm holds the wrapper's lock.
+# exclusively). 0 held, 4 busy. The Octopus arm holds the wrapper's lock,
+# and so does the master's barracuda arm (the pass keeps /run/boa_run.pid
+# and /run/boa_wait.pid until its very end).
 _wg_lock() {
   trap '_wg_on_exit' EXIT
-  if [ "${_FROM_OCTOPUS}" = "YES" ]; then
+  if [ "${_FROM_OCTOPUS}" = "YES" ] || [ "${_FROM_BARRACUDA}" = "YES" ]; then
     if [ ! -e "/run/boa_run.pid" ] \
       && ( set -C; echo "$$" > /run/boa_run.pid ) 2> /dev/null; then
       _HELD_LOCK=YES
@@ -3279,7 +3367,7 @@ _wg_classify() {
   # K not read (no live worker, no ping) takes nothing from B
   if [ "${_ac}" = "YES" ] && [ "${_WM_PALL}" = "YES" ] \
     && { [ "${_WM_KNO33}" = "YES" ] || [ "${_WM_KUNK}" = "YES" ]; } \
-    && [ "${_WM_W}" = "3" ] && [ "${_WM_RT}" = "NO" ]; then
+    && [ "${_WM_W}" = "3" ] && [ "${_WM_RT}" = "NO" ] && [ "${_WM_RB:-NO}" = "NO" ]; then
     _WM_LAM=B
   elif [ "${_WM_W}" = "2" ] || { [ "${_WM_W}" = "3" ] && [ "${_WP_M}" != "YES" ]; }; then
     # the account's own user out of www-data: only u13 takes it out
@@ -3827,17 +3915,54 @@ _wg_sweep_unwalked() {
 # account's uids owns, by name inside the directory find holds open, so a
 # directory the account renames or swaps for a link meanwhile cannot lead
 # root outside the walked tree. The network and FUSE mounts without nosuid
-# are named in the notes, not walked. 1 when one could not be cleared, or
-# when no file system was read to walk. The free's sweep of the old number
-# gives $1 (the gid), $2 (what the notes call it) and $3 (the step), and is
-# owed again as phase B's is (_wg_free_sweep); phase B's gives none:
-# www-data. The count cleared is left in _WG_SGID_N.
+# are named in the notes, not walked. A walk that ends early is made again,
+# three walks at most: GNU find ends the whole walk of a file system when a
+# folder it is more than four levels below moves meanwhile, which the
+# account can do to any of its own. An entry gone during the walk, or one
+# find could not read, does not end it; the second is logged and said in a
+# NOTE, as walking again would not read it either. The walk goes by name: a
+# file the account renames as find passes its folder can still be missed.
+# 1 when one could not be cleared, when a file system's walk ended early
+# three times, or when no file system was read to walk. The free's sweep
+# of the old number gives $1 (the gid), $2 (what the notes call it) and $3
+# (the step), and is owed again as phase B's is (_wg_free_sweep); phase B's
+# gives none: www-data. The count cleared is left in _WG_SGID_N.
 _WG_SGID_N=0
+# find's stderr judged for the walk of root $1. A line "find: '<path>':
+# <error>" (the C locale) whose path lies under $1 names one entry: gone
+# between find's read of its folder and its visit (No such file or
+# directory), or not read; the walk goes on past it. Any other line ends
+# the walk short: find giving up the rest of a file system or a start
+# point, a program -execdir could not run, or another program's line.
+# Prints the first short line as "J S <line>", the first three entry
+# errors that are not gone entries as "J E <line>", then "W <short lines>
+# <gone entries> <entry errors>".
+_wg_sweep_judge() {
+  local _x _s=0 _gn=0 _e=0 _pa="find: '${1%/}/"
+  local _ge=": No such file or directory\$"
+  while IFS= read -r _x || [ -n "${_x}" ]; do
+    _x="${_x//[^[:print:]]/?}"
+    if [[ "${_x}" != "find: '${1}': "* ]] && [[ "${_x}" == "${_pa}"* ]] \
+      && [[ "${_x}" == *"': "* ]]; then
+      if [[ "${_x}" =~ ${_ge} ]]; then
+        _gn=$((_gn + 1))
+      else
+        _e=$((_e + 1))
+        [ "${_e}" -le 3 ] && printf 'J E %s\n' "${_x}"
+      fi
+    else
+      _s=$((_s + 1))
+      [ "${_s}" = "1" ] && printf 'J S %s\n' "${_x}"
+    fi
+  done
+  echo "W ${_s} ${_gn} ${_e}"
+}
 _wg_sgid_sweep() {
-  local _uids _r _out _rc=0 _n=0 _u _w=() _l _roots=0 _t _m _un=""
+  local _uids _r _out _rc=0 _n=0 _u _w=() _l _roots=0 _t _m _un="" _ne=NO
+  local _try _done _ln=() _k _i _rf _jw _js _jg _je _jl _ec=0 _short=""
   local _g="${1:-${_WG_WWWGID}}" _what="${2:-www-data}" _step="${3:-phase B}"
   local _again="; the next run at B tries again"
-  [ -z "${1:-}" ] || _again="; a web verb of the account tries again a day later"
+  [ -z "${1:-}" ] || _again="; a web verb of ${_WP_N} tries again a day later"
   _WG_SGID_N=0
   _uids=$(_wg_own_uids)
   [ -n "${_uids}" ] && [[ "${_g}" =~ ^[0-9]+$ ]] || return 0
@@ -3847,23 +3972,50 @@ _wg_sgid_sweep() {
   while IFS= read -r _r; do
     [ -d "${_r}" ] || continue
     _roots=$((_roots + 1))
-    # find's own exit is not read: a file gone during the walk is no failure
-    _out=$(env PATH=/usr/local/bin:/usr/bin:/bin find -P "${_r}" -xdev -type f -perm -2000 \
-      -gid "${_g}" \( "${_w[@]:1}" \) \
-      -execdir perl -e "${_WG_SGID_PL}" "${_g}" "${_uids}" {} + 2> /dev/null < /dev/null)
-    [ -n "${_out}" ] || continue
-    while IFS= read -r _l; do
-      case "${_l}" in
-        "C "*)
-          _n=$((_n + 1))
-          _log "${_WP_A}: set-group-ID bit cleared: ${_l#C }"
-          ;;
-        "E "*)
-          _rc=1
-          _log "${_WP_A}: set-group-ID bit not cleared: ${_l#E }"
-          ;;
-      esac
-    done <<< "${_out}"
+    _done=NO
+    for _try in 1 2 3; do
+      # the clearer's lines, then the judge's line and "R <find's exit>"
+      _out=$( { env PATH=/usr/local/bin:/usr/bin:/bin LC_ALL=C find -P "${_r}" -xdev -type f -perm -2000 \
+        -gid "${_g}" \( "${_w[@]:1}" \) \
+        -execdir perl -e "${_WG_SGID_PL}" "${_g}" "${_uids}" {} + 2>&1 1>&3 3>&- < /dev/null \
+        | _wg_sweep_judge "${_r}" 3>&-
+        echo "R ${PIPESTATUS[0]}"; } 3>&1 )
+      mapfile -t _ln <<< "${_out}"
+      _k=${#_ln[@]}
+      _rf="${_ln[_k - 1]}"
+      _jw=""
+      _jl=""
+      [ "${_k}" -ge 2 ] && _jw="${_ln[_k - 2]}"
+      for ((_i = 0; _i < _k - 2; _i++)); do
+        _l="${_ln[_i]}"
+        case "${_l}" in
+          "C "*)
+            _n=$((_n + 1))
+            _log "${_WP_A}: set-group-ID bit cleared: ${_l#C }"
+            ;;
+          "E "*)
+            _ne=YES
+            _log "${_WP_A}: set-group-ID bit not cleared: ${_l#E }"
+            ;;
+          "J S "*)
+            _jl="${_l#J S }"
+            ;;
+          "J E "*)
+            _log "${_WP_A}: set-group-ID sweep: ${_l#J E }"
+            ;;
+        esac
+      done
+      read -r _l _js _jg _je <<< "${_jw}"
+      # whole: find ended 0, or 1 with no line but its entries' own
+      if [ "${_l}" = "W" ] && [[ "${_je}" =~ ^[0-9]+$ ]] \
+        && { [ "${_rf}" = "R 0" ] || { [ "${_rf}" = "R 1" ] && [ "${_js}" = "0" ]; }; }; then
+        _ec=$((_ec + _je))
+        _done=YES
+        break
+      fi
+      _log "${_WP_A}: set-group-ID sweep: the walk of ${_r} ended early (find exit ${_rf#R }; ${_jl:-no line}; walk ${_try} of 3)"
+    done
+    [ "${_done}" = "YES" ] || _short="${_short} ${_r}"
   done < <(_wg_sweep_roots)
   if [ "${_roots}" = "0" ]; then
     _alrt "${_WP_A}: no file system to walk was read from /proc/self/mounts; the set-group-ID sweep of ${_step} stays owed"
@@ -3880,8 +4032,17 @@ _wg_sgid_sweep() {
     _msg "NOTE: ${_WP_A}: the set-group-ID bit cleared on ${_n} ${_what} file(s) of the account (${_LOG})"
     _wg_note "${_step}: the set-group-ID bit cleared on ${_n} ${_what} file(s) of the account"
   fi
+  [ "${_ec}" -gt 0 ] \
+    && _msg "NOTE: ${_WP_A}: find could not read ${_ec} entry(ies) in the set-group-ID sweep of ${_step}; nothing under them was swept (${_LOG})"
   _WG_SGID_N="${_n}"
-  [ "${_rc}" = "0" ] || _alrt "${_WP_A}: a set-group-ID ${_what} file of the account could not be cleared (${_LOG})${_again}"
+  if [ "${_ne}" = "YES" ]; then
+    _rc=1
+    _alrt "${_WP_A}: a set-group-ID ${_what} file of the account could not be cleared (${_LOG})${_again}"
+  fi
+  if [ -n "${_short}" ]; then
+    _rc=1
+    _alrt "${_WP_A}: the set-group-ID sweep of ${_step} could not finish its walk of${_short}: find ended each of three walks early (${_LOG})${_again}"
+  fi
   return "${_rc}"
 }
 
@@ -3971,9 +4132,9 @@ _wg_mnt_stores() {
     [ -d "${_m}" ] || continue
     _st="${_m}/files/${_WP_A}/static/files"
     [ -d "${_st}" ] && [ ! -L "${_st}" ] || continue
-    _rm=$(realpath -e -- "${_m}" 2> /dev/null) || continue
+    _rm=$(_path_real "${_m}" 2> /dev/null) || continue
     _st="${_rm}/files/${_WP_A}/static/files"
-    [ "$(realpath -e -- "${_m}/files/${_WP_A}/static/files" 2> /dev/null)" = "${_st}" ] || continue
+    [ "$(_path_real "${_m}/files/${_WP_A}/static/files" 2> /dev/null)" = "${_st}" ] || continue
     _wg_clean "${_st}" && printf '%s\n' "${_st}"
   done
   return 0
@@ -4001,13 +4162,13 @@ _wg_store_gone() {
 # profile's by default).
 _wg_site_list() {
   local _h="${1:-${_WP_HOME}}" _rh _f _t _sp _rs _w _st _rst=""
-  _rh=$(realpath -e -- "${_h}" 2> /dev/null) || return 0
+  _rh=$(_path_real "${_h}" 2> /dev/null) || return 0
   _st="${_h%/}"
   case "${_st}" in
     /data/disk/*/*) ;;
     /data/disk/?*)
       _st=$(_acct_store "${_st##*/}" root 2> /dev/null) \
-        && _rst=$(realpath -e -- "${_st}" 2> /dev/null)
+        && _rst=$(_path_real "${_st}" 2> /dev/null)
       ;;
   esac
   for _f in "${_h}"/.drush/*.alias.drushrc.php; do
@@ -4019,7 +4180,7 @@ _wg_site_list() {
     _t=$(_ig_in_real_dir "${_h}/.drush" _ig_read_here "${_f##*/}")
     _sp=$(printf '%s\n' "${_t}" | sed -n "s/^[[:space:]]*'site_path' => '\([^']*\)',.*/\1/p" | head -n 1)
     [ -n "${_sp}" ] || continue
-    _rs=$(realpath -e -- "${_sp}" 2> /dev/null) || continue
+    _rs=$(_path_real "${_sp}" 2> /dev/null) || continue
     _wg_clean "${_rs}" || continue
     _w=out
     case "${_rs}/" in
@@ -4087,7 +4248,7 @@ _wg_store_own() {
   case "${_p}" in
     *[!A-Za-z0-9._/-]*) return 1 ;;
   esac
-  _rh=$(realpath -e -- "${_WP_HOME}" 2> /dev/null) || return 1
+  _rh=$(_path_real "${_WP_HOME}" 2> /dev/null) || return 1
   case "${_p}" in
     "${_rh}"/static/files/?*) _top="${_p#"${_rh}"/static/files/}" ;;
     *)
@@ -4121,7 +4282,7 @@ _wg_store_own() {
 _wg_child() {
   local _r
   [ -d "${1}/${2}" ] && [ ! -L "${1}/${2}" ] || return 1
-  _r=$(realpath -e -- "${1}/${2}" 2> /dev/null) || return 1
+  _r=$(_path_real "${1}/${2}" 2> /dev/null) || return 1
   _wg_clean "${_r}" || return 1
   case "${_r}/" in
     "${1}"/?*) printf '%s' "${_r}" ;;
@@ -4153,8 +4314,8 @@ _wg_public_parts() {
   esac
   _p="${_s%/sites/*}/cache/normal"
   [ -d "${_p}" ] && [ ! -L "${_p}" ] || return 0
-  _r=$(realpath -e -- "${_p}" 2> /dev/null) || return 0
-  _rh=$(realpath -e -- "${_WP_HOME}" 2> /dev/null) || return 0
+  _r=$(_path_real "${_p}" 2> /dev/null) || return 0
+  _rh=$(_path_real "${_WP_HOME}" 2> /dev/null) || return 0
   _wg_clean "${_r}" || return 0
   case "${_r}/" in
     "${_rh}"/?*) printf 'public %s\n' "${_r}" ;;
@@ -4181,8 +4342,8 @@ _wg_site_parts() {
     [ -f "${_s}/${_f}" ] && [ ! -L "${_s}/${_f}" ] && printf 'trio %s\n' "${_s}/${_f}"
   done
   [ -e "${_s}/drushrc.php" ] || return 0
-  _rp=$(realpath -e -- "${_s}/private" 2> /dev/null)
-  _rf=$(realpath -e -- "${_s}/files" 2> /dev/null)
+  _rp=$(_path_real "${_s}/private" 2> /dev/null)
+  _rf=$(_path_real "${_s}/files" 2> /dev/null)
   _wg_clean "${_rp}" || _rp=""
   _wg_clean "${_rf}" || _rf=""
   for _n in files private; do
@@ -4215,9 +4376,14 @@ _wg_site_parts() {
   _wg_public_parts "${_s}"
 }
 
-# Every own part of every site of the profile, each once.
+# Every own part of every site of the profile, each once. Inside _wg_m_t,
+# the parts it read at its start (_WG_PARTS_MEMO), read once a measure.
 _wg_parts() {
   local _al _s
+  if [ -n "${_WG_PARTS_MEMO+x}" ]; then
+    [ -z "${_WG_PARTS_MEMO}" ] || printf '%s\n' "${_WG_PARTS_MEMO}"
+    return 0
+  fi
   while read -r _al _s; do
     [ -n "${_s}" ] || continue
     _wg_site_parts "${_s}"
@@ -4227,41 +4393,6 @@ _wg_parts() {
 # The tops T reads: the trio, each store top, each private top.
 _wg_tops() {
   _wg_parts | awk '$1 == "trio" || $1 == "store" || $1 == "private"'
-}
-
-# The web class tops of every site: the settings trio, each accepted files
-# store and private store top. T holds when each is in the web group and
-# each private top is 02770; _WM_RT when any of them is in www-data.
-_wg_m_t() {
-  local _k _p _g _m
-  _WM_T=YES
-  _WM_RT=NO
-  while read -r _k _p; do
-    [ -n "${_p}" ] || continue
-    read -r _g _m < <(stat -c '%g %a' -- "${_p}" 2> /dev/null)
-    [ -n "${_g}" ] || continue
-    [ "${_g}" = "${_WG_WWWGID}" ] && _WM_RT=YES
-    [ "${_g}" = "${_WG_GID}" ] || _WM_T=NO
-    [ "${_k}" = "private" ] && [ "${_m}" != "2770" ] && _WM_T=NO
-  done < <(_wg_tops)
-  return 0
-}
-
-# Measures every trait the table reads and classifies them (lambda):
-# none, betw, A, betwP, betwK, betwB, B.
-_wg_measure() {
-  _WG_WWWGID=$(_gid_of "${_WEBG}")
-  _wg_m_g
-  _WG_VERS=$(_wg_versions)
-  _WM_LAM=none
-  [ "${_WM_G}" = "ours" ] || return 0
-  _wg_m_l
-  _wg_m_w
-  _wg_m_p
-  _wg_m_k
-  _wg_m_s
-  _wg_m_t
-  _wg_classify
 }
 
 # The walk's roots: an account's roots (instgrp's own list) and its PHP
@@ -4306,11 +4437,11 @@ _wg_parts_beyond() {
   local _k _p _r _x _st _rr=""
   while IFS= read -r _r; do
     [ -n "${_r}" ] || continue
-    _x=$(realpath -e -- "${_r}" 2> /dev/null) || continue
+    _x=$(_path_real "${_r}" 2> /dev/null) || continue
     _rr="${_rr}${_x}"$'\n'
   done < <(_wg_roots)
   if [ "${_WP_M}" != "YES" ] && _st=$(_acct_store "${_WP_A}" root 2> /dev/null) \
-    && _st=$(realpath -e -- "${_st}" 2> /dev/null) && _wg_clean "${_st}" \
+    && _st=$(_path_real "${_st}" 2> /dev/null) && _wg_clean "${_st}" \
     && ! _wg_under "${_st}" "${_rr}"; then
     printf '%s\n' "${_st}"
     _rr="${_rr}${_st}"$'\n'
@@ -4376,7 +4507,7 @@ _wg_left_prune() {
   local _r="${1}" _rr _p _q
   _WG_PRUNE=()
   [ -n "${_WG_LEFT}" ] || return 0
-  _rr=$(realpath -e -- "${_r}" 2> /dev/null) || _rr="${_r}"
+  _rr=$(_path_real "${_r}" 2> /dev/null) || _rr="${_r}"
   while IFS= read -r _p; do
     [ -n "${_p}" ] || continue
     case "${_p}/" in
@@ -4467,7 +4598,7 @@ _wg_group_drop() {
       _log "${_WP_A}: web group kept, paths still in gid ${_gid}"
       return 1
     fi
-    _x=$(realpath -e -- "${_r}" 2> /dev/null) && _seen="${_seen}${_x}"$'\n'
+    _x=$(_path_real "${_r}" 2> /dev/null) && _seen="${_seen}${_x}"$'\n'
   done
   while IFS= read -r _r; do
     [ -n "${_r}" ] || continue
@@ -4663,7 +4794,7 @@ _wg_web_residue() {
 _wg_b_beyond() {
   local _st="" _p
   if [ "${_WP_M}" = "YES" ] || ! _st=$(_acct_store "${_WP_A}" root 2> /dev/null) \
-    || ! _st=$(realpath -e -- "${_st}" 2> /dev/null) || ! _wg_clean "${_st}"; then
+    || ! _st=$(_path_real "${_st}" 2> /dev/null) || ! _wg_clean "${_st}"; then
     _st=""
   fi
   while IFS= read -r _p; do
@@ -4674,28 +4805,81 @@ _wg_b_beyond() {
   return 0
 }
 
+# The web class tops of every site: the settings trio, each accepted files
+# store and private store top. T holds when each is in the web group and
+# each private top is 02770; _WM_RT when any of them is in www-data. A top
+# in a part no walk takes (_wg_b_beyond: no single mountpoint under /mnt,
+# or a store a third uid owns) counts for neither: no walk gives www-data
+# there the web group, so phase A reads A in that layout. _WM_RB says one
+# of those tops is in www-data, which only phase B reads (_wg_classify): an
+# account whose B check read the parts whole (_wg_u8) reads short of B.
+_wg_m_t() {
+  local _k _p _g _m _bb _WG_PARTS_MEMO
+  _WM_T=YES
+  _WM_RT=NO
+  _WM_RB=NO
+  _WG_PARTS_MEMO=$(_wg_parts)
+  _bb=$(_wg_b_beyond)
+  while read -r _k _p; do
+    [ -n "${_p}" ] || continue
+    read -r _g _m < <(stat -c '%g %a' -- "${_p}" 2> /dev/null)
+    [ -n "${_g}" ] || continue
+    if [ -n "${_bb}" ] && _wg_under "${_p}" "${_bb}"; then
+      [ "${_g}" = "${_WG_WWWGID}" ] && _WM_RB=YES
+      continue
+    fi
+    [ "${_g}" = "${_WG_WWWGID}" ] && _WM_RT=YES
+    [ "${_g}" = "${_WG_GID}" ] || _WM_T=NO
+    [ "${_k}" = "private" ] && [ "${_m}" != "2770" ] && _WM_T=NO
+  done < <(_wg_tops)
+  return 0
+}
+
+# Measures every trait the table reads and classifies them (lambda):
+# none, betw, A, betwP, betwK, betwB, B.
+_wg_measure() {
+  _WG_WWWGID=$(_gid_of "${_WEBG}")
+  _wg_m_g
+  _WG_VERS=$(_wg_versions)
+  _WM_LAM=none
+  [ "${_WM_G}" = "ours" ] || return 0
+  _wg_m_l
+  _wg_m_w
+  _wg_m_p
+  _wg_m_k
+  _wg_m_s
+  _wg_m_t
+  _wg_classify
+}
+
 # The residue rule in full: www-data in the trio, a store top or anywhere
 # in the private set (a store's nginx-denied subtrees included), not
 # counting hard-linked files, FIFOs and entries no account identity owns.
 # $1 = part (the B check, u8, and the up leg's last read at B): only what
 # lies in a part (_wg_b_beyond), and every part read whole (a left-alone
 # path there excepted): no walk takes a part, while the walk up takes
-# everything else this reads and tests it again after u13. webdrift's
-# --deep read (no flag) stays on the private set. 0 when any is left.
+# everything else this reads and tests it again after u13. With no flag
+# (webdrift's --deep read, the nightly's) the parts are left out: the
+# reclaim it starts cannot change www-data there. 0 when any is left.
 _wg_residue_full() {
-  local _k _p _uids _u _o=() _WG_LEFT="" _WG_PRUNE=() _pt=""
+  local _k _p _uids _u _o=() _WG_LEFT="" _WG_PRUNE=() _pt="" _bx=""
+  local _WG_PARTS_MEMO
   _uids=$(_wg_own_uids)
   for _u in ${_uids//,/ }; do
     _o+=( -o -uid "${_u}" )
   done
   [ "${#_o[@]}" -gt 0 ] || return 1
   _o=( "${_o[@]:1}" )
+  _WG_PARTS_MEMO=$(_wg_parts)
   if [ "${1:-}" = "part" ]; then
     _pt=$(_wg_b_beyond)
     [ -n "${_pt}" ] || return 1
+  else
+    _bx=$(_wg_b_beyond)
   fi
   while read -r _k _p; do
     [ -n "${_pt}" ] && ! _wg_under "${_p}" "${_pt}" && continue
+    [ -n "${_bx}" ] && _wg_under "${_p}" "${_bx}" && continue
     case "${_k}" in
       trio|store)
         [ "$(stat -c %g -- "${_p}" 2> /dev/null)" = "${_WG_WWWGID}" ] && return 0
@@ -4771,7 +4955,7 @@ _wg_private_modes() {
   if [ -d "${_st}" ] && [ ! -L "${_st}" ]; then
     for _x in "${_st}"/*/*/private; do
       [ -d "${_x}" ] && [ ! -L "${_x}" ] || continue
-      _x=$(realpath -e -- "${_x}" 2> /dev/null) || continue
+      _x=$(_path_real "${_x}" 2> /dev/null) || continue
       _wg_store_own "${_x}" .archived || continue
       _wg_is_left "${_x}" && continue
       _wg_in "${_x}" _wg_private_here "${1}" "${2}" "${_uids}" "${_how}"
@@ -4780,7 +4964,7 @@ _wg_private_modes() {
   # legacy Ubercart keys/ of the account's platforms
   for _x in "/data/disk/${_WP_A}"/distro/*/keys; do
     [ -d "${_x}" ] && [ ! -L "${_x}" ] || continue
-    _x=$(realpath -e -- "${_x}" 2> /dev/null) || continue
+    _x=$(_path_real "${_x}" 2> /dev/null) || continue
     [ "$(_wg_path_owner "${_x}")" = "${_WP_A}" ] || continue
     _wg_is_left "${_x}" && continue
     _wg_in "${_x}" _wg_private_here "${1}" "${2}" "${_uids}" "${_how}"
@@ -5014,9 +5198,14 @@ _wg_alias_set() {
 
 # ---- the raise gates -----------------------------------------------------------
 
-# G1: _WEB_GROUP=NO in the account's cnf, as bash reads it.
+# G1: _WEB_GROUP=NO in the account's cnf, as bash reads it. The master's is
+# _WEB_GROUP_MASTER not YES in /root/.barracuda.cnf (absent or NO): only
+# the barracuda arm reads it, the master being in no webconvert all.
 _wg_g_optout() {
-  [ "${_WP_M}" = "YES" ] && return 1
+  if [ "${_WP_M}" = "YES" ]; then
+    [ "$(_web_group_master)" != "YES" ]
+    return
+  fi
   [ "$(_web_group_policy "/root/.${_WP_A}.octopus.cnf")" = "NO" ]
 }
 
@@ -5046,6 +5235,33 @@ _wg_g_pinned() {
   [ "$(_web_group_policy "/root/.${_WP_A}.octopus.cnf")" = "A" ]
 }
 
+# The same rewrite of any root cnf: $1 the cnf, $2 the key, $3 its value
+# (NO or A; anything else writes none). The master's policy line
+# (_WEB_GROUP_MASTER in /root/.barracuda.cnf) is written with it.
+_wg_cnf_put() {
+  local _cnf="${1}" _k="${2}" _t
+  [ -f "${_cnf}" ] && [ ! -L "${_cnf}" ] || return 1
+  if [ "$(tr -d '\000' < "${_cnf}" | wc -c)" != "$(wc -c < "${_cnf}")" ]; then
+    { rm -f -- "${_cnf}.nulheal" && perl -0777 -pe 's/(?<=[^\n\0])\0+/\n/g; tr/\0//d' < "${_cnf}" > "${_cnf}.nulheal" && chmod --reference="${_cnf}" -- "${_cnf}.nulheal" && mv -f -- "${_cnf}.nulheal" "${_cnf}"; } 2> /dev/null \
+      || rm -f -- "${_cnf}.nulheal"
+  fi
+  _t="${_cnf}.wg.$$"
+  rm -f -- "${_t}"
+  # renamed over the cnf only once it is written whole (grep's own status:
+  # 1 when it keeps no line, the copy still whole)
+  if ( grep -avE "^[[:space:]]*(export[[:space:]]+)?${_k}=" "${_cnf}"
+    [ $? -le 1 ] || exit 1
+    case "${3}" in
+      NO|A) printf '%s=%s\n' "${_k}" "${3}" ;;
+    esac ) > "${_t}" 2> /dev/null \
+    && chmod --reference="${_cnf}" -- "${_t}" 2> /dev/null \
+    && mv -f -- "${_t}" "${_cnf}" 2> /dev/null; then
+    return 0
+  fi
+  rm -f -- "${_t}"
+  return 1
+}
+
 # The account's cnf (root's) rewritten without any _WEB_GROUP line, and
 # with _WEB_GROUP=$1 when $1 is NO or A: a new file renamed over it once
 # it is written whole (status 1 and the cnf as it was otherwise). The
@@ -5056,32 +5272,22 @@ _wg_g_pinned() {
 # that cut a line short ends that line), the healed text renamed over the
 # cnf as the rewrite below is, so a heal that fails leaves the cnf as it was.
 _wg_policy_put() {
-  local _cnf="/root/.${_WP_A}.octopus.cnf" _t
-  [ -f "${_cnf}" ] && [ ! -L "${_cnf}" ] || return 1
-  if [ "$(tr -d '\000' < "${_cnf}" | wc -c)" != "$(wc -c < "${_cnf}")" ]; then
-    { rm -f -- "${_cnf}.nulheal" && perl -0777 -pe 's/(?<=[^\n\0])\0+/\n/g; tr/\0//d' < "${_cnf}" > "${_cnf}.nulheal" && chmod --reference="${_cnf}" -- "${_cnf}.nulheal" && mv -f -- "${_cnf}.nulheal" "${_cnf}"; } 2> /dev/null \
-      || rm -f -- "${_cnf}.nulheal"
-  fi
-  _t="/root/.${_WP_A}.octopus.cnf.wg.$$"
-  rm -f -- "${_t}"
-  # renamed over the cnf only once it is written whole (grep's own status:
-  # 1 when it keeps no line, the copy still whole)
-  if ( grep -avE "^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP=" "${_cnf}"
-    [ $? -le 1 ] || exit 1
-    case "${1}" in
-      NO|A) printf '_WEB_GROUP=%s\n' "${1}" ;;
-    esac ) > "${_t}" 2> /dev/null \
-    && chmod --reference="${_cnf}" -- "${_t}" 2> /dev/null \
-    && mv -f -- "${_t}" "${_cnf}" 2> /dev/null; then
-    return 0
-  fi
-  rm -f -- "${_t}"
-  return 1
+  _wg_cnf_put "/root/.${_WP_A}.octopus.cnf" _WEB_GROUP "${1}"
 }
 
 # d0: the opt-out, written first (over a pin's line); a per-account verb
-# removes it (L1a).
+# removes it (L1a). The master's is _WEB_GROUP_MASTER=NO in
+# /root/.barracuda.cnf, written unless the cnf says NO already: an absent
+# line keeps the barracuda arm off too, but a release that writes YES where
+# the line is absent would then convert a reverted master again.
 _wg_optout_write() {
+  if [ "${_WP_M}" = "YES" ]; then
+    [ "$(_web_group_master)" = "NO" ] && return 0
+    _wg_cnf_put /root/.barracuda.cnf _WEB_GROUP_MASTER NO \
+      && [ "$(_web_group_master)" = "NO" ] || return 1
+    _msg "NOTE: _WEB_GROUP_MASTER=NO written to /root/.barracuda.cnf: the barracuda pass leaves the master alone until webconvert aegir"
+    return 0
+  fi
   _wg_g_optout && return 0
   _wg_policy_put NO && _wg_g_optout || return 1
   _msg "NOTE: _WEB_GROUP=NO written to /root/.${_WP_A}.octopus.cnf: the arm and webconvert all leave ${_WP_A} alone until a per-account webconvert"
@@ -5093,7 +5299,16 @@ _wg_optout_write() {
 # webconvert keeping the pin); otherwise no _WEB_GROUP line, the opt-out
 # lifted (L1a) and --phase-b unpinning.
 _wg_policy_set() {
-  [ "${_WP_M}" = "YES" ] && return 0
+  # the master's pin lives in its intent alone; any webconvert aegir lifts
+  # its NO by removing the line (absent, the barracuda pass converts the
+  # master only once _WEB_GROUP_MASTER=YES is set or written by a release)
+  if [ "${_WP_M}" = "YES" ]; then
+    [ "$(_web_group_master)" = "NO" ] || return 0
+    _wg_cnf_put /root/.barracuda.cnf _WEB_GROUP_MASTER REMOVE \
+      && [ -z "$(_web_group_master)" ] || return 1
+    _msg "NOTE: _WEB_GROUP_MASTER=NO removed from /root/.barracuda.cnf (webconvert aegir lifts it; the barracuda pass converts the master only with _WEB_GROUP_MASTER=YES)"
+    return 0
+  fi
   if [ "${1}" = "phase-a" ]; then
     _wg_g_pinned && return 0
     _wg_policy_put A && _wg_g_pinned || return 1
@@ -5107,6 +5322,15 @@ _wg_policy_set() {
   _msg "NOTE: _WEB_GROUP removed from /root/.${_WP_A}.octopus.cnf (a per-account verb lifts the opt-out; only --phase-a pins)"
 }
 
+# The cnf that carries the profile's web group policy.
+_wg_policy_cnf() {
+  if [ "${_WP_M}" = "YES" ]; then
+    echo /root/.barracuda.cnf
+  else
+    echo "/root/.${_WP_A}.octopus.cnf"
+  fi
+}
+
 _wg_u1() {
   local _t _pin
   read -r _t _pin <<< "$(_wg_plan)"
@@ -5115,7 +5339,7 @@ _wg_u1() {
     conv|conv_a|conv_b)
       # before anything else changes: a policy not written stops the leg
       _wg_policy_set "${_pin}" \
-        || { _alrt "${_WP_A}: the web group policy could not be written to /root/.${_WP_A}.octopus.cnf"; return 1; }
+        || { _alrt "${_WP_A}: the web group policy could not be written to $(_wg_policy_cnf)"; return 1; }
       ;;
   esac
   return 0
@@ -5353,7 +5577,7 @@ _wg_g_share() {
     while read -r _al _s; do
       [ -n "${_s}" ] || continue
       for _p in files private; do
-        _k=$(realpath -e -- "${_s}/${_p}" 2> /dev/null) || continue
+        _k=$(_path_real "${_s}/${_p}" 2> /dev/null) || continue
         _wg_clean "${_k}" || continue
         case "${_k}/" in
           "${_s}"/*) continue ;;
@@ -5640,7 +5864,7 @@ _wg_leg_down() {
     conv|conv_a|conv_b)
       # before anything else changes: a policy not written stops the leg
       _wg_policy_set "${_pin}" \
-        || { _alrt "${_WP_A}: the web group policy could not be written to /root/.${_WP_A}.octopus.cnf"; return 1; }
+        || { _alrt "${_WP_A}: the web group policy could not be written to $(_wg_policy_cnf)"; return 1; }
       ;;
   esac
   # d2
@@ -5736,6 +5960,7 @@ _wg_reset() {
   _WM_S=""
   _WM_T=NO
   _WM_RT=NO
+  _WM_RB=NO
   _WM_LAM=none
   _WR_PH=""
   _WR_RB=NO
@@ -5863,11 +6088,12 @@ _wg_strip_owed() {
 }
 
 # The arm on a switched-off box (no arm stamp: _WEB_GROUP_ARM is not YES)
-# for an account with no web group, intent or record: every row it could
-# reach refuses, and it has nothing to report on every Octopus pass of every
-# account. An armed box whose inventory is stale still says why at G3.
+# for an account, or the master, with no web group, intent or record: every
+# row it could reach refuses, and it has nothing to report on every Octopus
+# or barracuda pass. An armed box whose inventory is stale still says why
+# at G3.
 _wg_off_quiet() {
-  [ "${_WG_CALLER}" = "arm" ] && [ "${_WP_M}" != "YES" ] && [ ! -s "${_WG_STAMP}" ] \
+  [ "${_WG_CALLER}" = "arm" ] && [ ! -s "${_WG_STAMP}" ] \
     && [ ! -e "${_WP_I}" ] && [ ! -e "${_WP_R}" ] && [ ! -L "${_WP_R}" ] || return 1
   _wg_m_g
   [ "${_WM_G}" = "none" ]
@@ -5902,8 +6128,10 @@ _wg_off_quiet() {
 # entry comes first. A guard that fails keeps E1's alarm and is named in it.
 # The arm and both forms of all free no name for an account they otherwise
 # leave alone (opted out, or not on its per-instance group yet) unless it is
-# converted onto that group already. The master's free waits for its own
-# caller.
+# converted onto that group already. The master's name is freed the same
+# way: its own names are aegir and the master pool users wwwNN, every
+# installed version is reloaded, and a migration's freeze and an aegir2boa
+# hold, which are an account's alone, are not read for it.
 _WG_FREE_DAYS=30
 _WG_ETC=/etc
 _wg_free_journal() {
@@ -5996,17 +6224,20 @@ _wg_free_named() {
 # What the next runs do with a free left in state $1 (_wg_free_held), its
 # held gid $2.
 _wg_free_says() {
+  local _rcl=", a reclaim puts the rename back"
+  # reclaim never runs for the master
+  [ "${_WP_M}" = "YES" ] && _rcl=""
   case "${1}" in
     renamed)
       if [ "$(getent group "$(_wg_free_aside "${2}" "${_WP_A}")" 2> /dev/null | cut -d: -f3)" = "${2}" ]; then
-        echo "the account's next web verb finishes it, a reclaim puts the rename back"
+        echo "${_WP_N}'s next web verb finishes it${_rcl}"
       elif [ -n "$(_wg_free_other "${2}")" ]; then
-        echo "an earlier version's rename, ${2}-wgheld, that another account's free journal names too: no run puts it back; a run that converts the account makes a new ${_WP_G}, and the next web verb of the account finishes the free from gid ${2}"
+        echo "an earlier version's rename, ${2}-wgheld, that another account's free journal names too: no run puts it back; a run that converts ${_WP_N} makes a new ${_WP_G}, and the next web verb of ${_WP_N} finishes the free from gid ${2}"
       else
-        echo "an earlier version's rename, ${2}-wgheld: the account's next web verb puts it back and frees the name again, a reclaim puts it back"
+        echo "an earlier version's rename, ${2}-wgheld: ${_WP_N}'s next web verb puts it back and frees the name again${_rcl/the rename/it}"
       fi
       ;;
-    finish) echo "the account's next web verb finishes it" ;;
+    finish) echo "${_WP_N}'s next web verb finishes it" ;;
     stale) echo "its rename never happened: the next reclaim or web verb removes the journal" ;;
     lost)
       if [[ "${2}" =~ ^[0-9]+$ ]]; then
@@ -6020,9 +6251,15 @@ _wg_free_says() {
   esac
 }
 
-# 0 when $1 is one of the account's own names (as _web_group_state reads
-# them: the account, oN.<sub>, oN.<sub>-dev, oN.NN.web).
+# 0 when $1 is one of the profile's own names: an account's as
+# _web_group_state reads them (the account, oN.<sub>, oN.<sub>-dev,
+# oN.NN.web), the master's as _master_web_group does (aegir and the master
+# pool users wwwNN).
 _wg_own_name() {
+  if [ "${_WP_M}" = "YES" ]; then
+    [[ "${1}" =~ ^(aegir|www[0-9][0-9])$ ]]
+    return
+  fi
   [[ "${1}" =~ ^${_WP_A}(\.[a-z0-9]+(-dev)?|\.[0-9]+\.web)?$ ]]
 }
 
@@ -6096,15 +6333,14 @@ _wg_free_gid() {
 }
 
 # Why the held name is not freed now, on one line (1); nothing when every
-# guard passes (0); 2 when this run is not one that frees (another caller,
-# or the master). _WG_GID is the held gid.
+# guard passes (0); 2 when this run is not one that frees (another
+# caller). _WG_GID is the held gid.
 _wg_free_guard() {
   local _l _u
   case "${_WG_CALLER}" in
     arm|all|all_b|conv|conv_a|conv_b) ;;
     *) return 2 ;;
   esac
-  [ "${_WP_M}" != "YES" ] || return 2
   # the arm and all leave an opted-out account, or one not on its
   # per-instance group yet, as it is: no name is freed for it unless root's
   # record has it converted onto the held group already (where the opt-out
@@ -6112,6 +6348,10 @@ _wg_free_guard() {
   case "${_WG_CALLER}" in
     arm|all|all_b)
       if ! _wg_free_rec "${_WG_GID}"; then
+        if [ "${_WP_M}" = "YES" ] && _wg_g_optout; then
+          echo "_WEB_GROUP_MASTER is not YES in /root/.barracuda.cnf; webconvert aegir frees it"
+          return 1
+        fi
         if _wg_g_optout; then
           echo "opted out (_WEB_GROUP=NO); a per-account webconvert frees it"
           return 1
@@ -6131,11 +6371,14 @@ _wg_free_guard() {
     echo "this box is a standby or is being prepared as one"
     return 1
   fi
-  if [ -e "/data/disk/${_WP_A}/log/proxied.pid" ] || [ -L "/data/disk/${_WP_A}/log/proxied.pid" ]; then
-    echo "frozen for a migration (log/proxied.pid)"
-    return 1
+  # a migration's freeze and an aegir2boa import hold accounts only
+  if [ "${_WP_M}" != "YES" ]; then
+    if [ -e "/data/disk/${_WP_A}/log/proxied.pid" ] || [ -L "/data/disk/${_WP_A}/log/proxied.pid" ]; then
+      echo "frozen for a migration (log/proxied.pid)"
+      return 1
+    fi
+    _a2b_held_why "${_WP_A}" && return 1
   fi
-  _a2b_held_why "${_WP_A}" && return 1
   # xmass maps the web group by name: a sync or a cutover meanwhile would
   # carry the paths still in the old number by that number alone
   if _l=$(_wg_verb_any); then
@@ -6188,6 +6431,7 @@ _wg_free_guard() {
 _wg_free_walk() {
   local _from="${1}" _to="${2}" _uids _r _pass=0
   _uids=$(_grp_owner_uids "${_WP_G}" "${_WP_A}")
+  [ "${_WP_M}" = "YES" ] && _uids=$(_wg_own_uids)
   while :; do
     _pass=$((_pass + 1))
     for _r in $(_wg_roots); do
@@ -6222,9 +6466,12 @@ _wg_free_reload() {
 
 # What the migration tools do with the account while a free of its name is
 # unfinished here: xoct still takes a frozen account's proxy --repair and
-# go-live, which carry no account path.
+# go-live, which carry no account path. A move carries no path of the
+# master (each box keeps its own), so nothing waits for the master's.
 _wg_free_tools_say() {
-  if [ -e "/data/disk/${_WP_A}/log/proxied.pid" ]; then
+  if [ "${_WP_M}" = "YES" ]; then
+    echo "the migration tools carry no path of the master, and none waits for it"
+  elif [ -e "/data/disk/${_WP_A}/log/proxied.pid" ]; then
     echo "xmass skips the account's legs and xcopy refuses it meanwhile; xoct takes only its proxy --repair and go-live, and the free waits while the account is frozen (log/proxied.pid)"
   else
     echo "xmass skips the account's legs and xoct and xcopy refuse it meanwhile"
@@ -6248,7 +6495,7 @@ _wg_free_sweep() {
   local _g="${1}" _rc=0 _f _l _keep=""
   _wg_sgid_sweep "${_g}" "old web group" "its web group renewed" || _rc=1
   [ "${_WG_SGID_N}" -gt 0 ] \
-    && _alrt "${_WP_A}: the set-group-ID bit cleared on ${_WG_SGID_N} file(s) of the account in gid ${_g} ($(_wg_free_named "${_g}")) outside its tree (${_LOG}); the next web verb of the account sweeps again"
+    && _alrt "${_WP_A}: the set-group-ID bit cleared on ${_WG_SGID_N} file(s) of ${_WP_N} in gid ${_g} ($(_wg_free_named "${_g}")) outside its tree (${_LOG}); the next web verb of ${_WP_N} sweeps again"
   _f=$(_wg_free_sgid_file)
   if [ -f "${_f}" ] && [ ! -L "${_f}" ]; then
     while IFS= read -r _l; do
@@ -6299,7 +6546,15 @@ _wg_free() {
   fi
   # the account's tasks drained and held from before the rename to after
   # the last walk: a task's process holds only the old number meanwhile
-  _wg_qhold || { _fail "${_WP_A}: the task queue did not drain; ${_WP_G} not freed"; return 1; }
+  _wg_qhold
+  _hr=$?
+  if [ "${_hr}" = "5" ]; then
+    _fail "${_WP_A}: runner.sh does not stop on the master's queue marker yet (instgrp webcheck); ${_WP_G} not freed"
+    return 1
+  elif [ "${_hr}" != "0" ]; then
+    _fail "${_WP_A}: the task queue did not drain; ${_WP_G} not freed"
+    return 1
+  fi
   # a migration verb that started while the holds were taken read no
   # journal yet, so it would carry the old number's paths by that number
   if _l=$(_wg_verb_any); then
@@ -6339,7 +6594,7 @@ _wg_free() {
       _fail "${_WP_A}: groupmod -n ${_held} ${_WP_G} failed; ${_WP_G} not freed"
       return 1
     fi
-    _log "${_WP_A}: ${_WP_G} (gid ${_old}) renamed ${_held}; held outside the account by ${_out:-?}"
+    _log "${_WP_A}: ${_WP_G} (gid ${_old}) renamed ${_held}; held outside ${_WP_N} by ${_out:-?}"
   fi
   if ! getent group "${_WP_G}" > /dev/null 2>&1; then
     if [ -z "${_new}" ] || getent group "${_new}" > /dev/null 2>&1 \
@@ -6441,8 +6696,8 @@ _wg_free() {
       [ "${_n}" -le 10 ] && _l="${_l:+${_l}, }${_p}"
     done < <(_wg_gid_paths "${_old}" 1001)
     [ "${_n}" -gt 10 ] && _l="${_l}, ..."
-    _alrt "${_WP_A}: paths of the account still carry gid ${_old} (${_nm}): ${_l:-?}: a hard link or an immutable file the walk leaves; see ${_WP_NOTES}"
-    _wg_note_log "paths of the account still carry the old number of its web group (a hard link or an immutable file the walk leaves as it is)"
+    _alrt "${_WP_A}: paths of ${_WP_N} still carry gid ${_old} (${_nm}): ${_l:-?}: a hard link or an immutable file the walk leaves; see ${_WP_NOTES}"
+    _wg_note_log "paths of ${_WP_N} still carry the old number of its web group (a hard link or an immutable file the walk leaves as it is)"
     _rc=1
   fi
   # the account's own files outside the walk keep the old number: a
@@ -6466,14 +6721,14 @@ _wg_free() {
   # an earlier version's <gid>-wgheld that another account's free journal
   # names too is that account's group: this free never renamed it
   if [ "${_nm}" != "${_held}" ] && [ -n "$(_wg_free_other "${_old}")" ]; then
-    _wg_note "its web group's name ${_WP_G} was held by an identity outside the account: the free finished from gid ${_old}, whose group${_nmT} another account's free journal names and keeps its name, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-    _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside the account: the free finished from gid ${_old}, whose group ${_nm} another account's free journal names and keeps its name, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-    _msg "${_WP_A}: the free of ${_WP_G} finished from gid ${_old}: ${_nm}, which another account's free journal names, keeps its name; a new ${_WP_G} (gid ${_new}) holds the account's paths"
+    _wg_note "its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: the free finished from gid ${_old}, whose group${_nmT} another account's free journal names and keeps its name, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+    _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: the free finished from gid ${_old}, whose group ${_nm} another account's free journal names and keeps its name, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+    _msg "${_WP_A}: the free of ${_WP_G} finished from gid ${_old}: ${_nm}, which another account's free journal names, keeps its name; a new ${_WP_G} (gid ${_new}) holds ${_WP_N}'s paths"
     return 0
   fi
-  _wg_note "its web group's name ${_WP_G} was held by an identity outside the account: that group${_nmG} was renamed${_nmT} with its members and number, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-  _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside the account: that group was renamed ${_nm} with its members and number, and the account was given a new ${_WP_G} (gid ${_new}) holding its paths"
-  _msg "${_WP_A}: ${_WP_G} was held by an identity outside it: renamed ${_nm}, a new ${_WP_G} made (gid ${_new}), the account's paths moved to it"
+  _wg_note "its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: that group${_nmG} was renamed${_nmT} with its members and number, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+  _log "${_WP_A}: its web group's name ${_WP_G} was held by an identity outside ${_WP_N}: that group was renamed ${_nm} with its members and number, and ${_WP_N} was given a new ${_WP_G} (gid ${_new}) holding its paths"
+  _msg "${_WP_A}: ${_WP_G} was held by an identity outside it: renamed ${_nm}, a new ${_WP_G} made (gid ${_new}), ${_WP_N}'s paths moved to it"
   return 0
 }
 
@@ -6501,7 +6756,7 @@ _wg_free_mend() {
   if ! getent group "${_WP_G}" > /dev/null 2>&1 \
     && [ "$(getent group "${_held}" 2> /dev/null | cut -d: -f3)" = "${_FJ_H}" ]; then
     if [ -n "${_w}" ]; then
-      _alrt "${_WP_A}: ${_held} at gid ${_FJ_H} is not put back as ${_WP_G}: the free journal of another account names that gid too (${_w}); that group keeps its name, a run that converts the account makes a new ${_WP_G}, and the next web verb of the account finishes the free from gid ${_FJ_H} (the journal $(_wg_free_journal))"
+      _alrt "${_WP_A}: ${_held} at gid ${_FJ_H} is not put back as ${_WP_G}: the free journal of another account names that gid too (${_w}); that group keeps its name, a run that converts ${_WP_N} makes a new ${_WP_G}, and the next web verb of ${_WP_N} finishes the free from gid ${_FJ_H} (the journal $(_wg_free_journal))"
       return 1
     fi
     groupmod -n "${_WP_G}" "${_held}" > /dev/null 2>&1
@@ -6514,7 +6769,7 @@ _wg_free_mend() {
   fi
   _new=$(getent group "${_WP_G}" 2> /dev/null | cut -d: -f3)
   if [ "${1}" = "reclaim" ]; then
-    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (the journal $(_wg_free_journal)); reclaim skipped until the next web verb of the account finishes it"
+    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (the journal $(_wg_free_journal)); reclaim skipped until the next web verb of ${_WP_N} finishes it"
     return 1
   fi
   if [ -n "${_new}" ] && [ "${_new}" != "${_FJ_H}" ]; then
@@ -6525,7 +6780,7 @@ _wg_free_mend() {
   if [ "${2:-}" = "guard" ]; then
     _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (${1}): its walk and reloads wait for a run that passes that guard"
   else
-    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (${1}): its walk and reloads wait for the account's next web verb"
+    _alrt "${_WP_A}: a free of ${_WP_G} that a kill cut short is unfinished (${1}): its walk and reloads wait for ${_WP_N}'s next web verb"
   fi
   return 1
 }
@@ -6647,10 +6902,12 @@ _wg_free_resweep() {
 # set-group-ID sweep a free left owed is made again.
 _wg_free_resume() {
   local _st _h _n _l _why="" _kind="" _hr
-  [ "${_WP_M}" != "YES" ] && [ "${_WG_CALLER}" != "reclaim" ] || return 0
+  [ "${_WG_CALLER}" != "reclaim" ] || return 0
   if [ -e "${_WG_STANDBY}" ] || [ -e "${_WG_PREP}" ]; then
     _why="this box is a standby or is being prepared as one"
     _kind=guard
+  elif [ "${_WP_M}" = "YES" ]; then
+    :
   elif [ -e "/data/disk/${_WP_A}/log/proxied.pid" ] || [ -L "/data/disk/${_WP_A}/log/proxied.pid" ]; then
     _why="frozen for a migration (log/proxied.pid)"
     _kind=guard
@@ -6829,7 +7086,7 @@ _wg_run_row() {
     A0g|B0g) _msg "NOTE: ${_WP_A}: $(_wg_held_start "${_WM_LAM}") ($(_wg_grounds), $(_wg_grounds_left); see ${_WP_NOTES})" ;;
   esac
   # webrevert writes the opt-out first, before anything else (d0)
-  if [ "${_WG_CALLER}" = "revert" ] && [ "${_leg}" = "down" ] && [ "${_WP_M}" != "YES" ]; then
+  if [ "${_WG_CALLER}" = "revert" ] && [ "${_leg}" = "down" ]; then
     _wg_optout_write || { _fail "${_WP_A}: the opt-out could not be written"; return 1; }
   fi
   if _wg_strip_owed; then
@@ -6841,7 +7098,9 @@ _wg_run_row() {
         S1) _msg "NOTE: ${_WP_A}: a revert is in progress (webrevert ${_WP_A} finishes it); skipped" ;;
         S3) _msg "NOTE: ${_WP_A}: pinned at A (only webconvert ${_WP_A} --phase-b unpins); skipped" ;;
         G1)
-          if _wg_g_optout; then
+          if [ "${_WP_M}" = "YES" ]; then
+            _msg "NOTE: ${_WP_A}: _WEB_GROUP_MASTER is not YES in /root/.barracuda.cnf; the barracuda pass leaves the master to webconvert aegir"
+          elif _wg_g_optout; then
             _msg "NOTE: ${_WP_A}: opted out (_WEB_GROUP=NO); a per-account webconvert lifts it"
           else
             _msg "NOTE: ${_WP_A}: opted out of the per-instance group (_INSTANCE_GROUP=NO), so of the web group too"
@@ -6992,12 +7251,11 @@ _wg_all() {
 
 # ---- webstatus ------------------------------------------------------------------
 
-# A free of the account's web group name left unfinished (its journal's
+# A free of the profile's web group name left unfinished (its journal's
 # state, _wg_free_held) and each set-group-ID sweep a free left owed, one
-# line each; nothing when there is none, and nothing for the master.
+# line each; nothing when there is none.
 _wg_free_status() {
   local _st _h _n _w _d _g _f
-  [ "${_WP_M}" != "YES" ] || return 0
   read -r _st _h _n <<< "$(_wg_free_held "${_WP_A}" state)"
   [ -n "${_st}" ] \
     && _msg "free:     unfinished (${_st}, held gid ${_h}, new gid ${_n}): $(_wg_free_says "${_st}" "${_h}"); $(_wg_free_journal)"
@@ -7006,8 +7264,8 @@ _wg_free_status() {
   while read -r _w _d _g; do
     [[ "${_g}" =~ ^gid=[0-9]+$ ]] || continue
     case "${_w}" in
-      failed) _msg "sgid:     the set-group-ID sweep of ${_g} a free left could not finish (${_d}): a web verb of the account tries again a day later; ${_f}" ;;
-      *) _msg "sgid:     the set-group-ID sweep of ${_g} a free left cleared a file (${_d}): the account's next web verb sweeps again; ${_f}" ;;
+      failed) _msg "sgid:     the set-group-ID sweep of ${_g} a free left could not finish (${_d}): a web verb of ${_WP_N} tries again a day later; ${_f}" ;;
+      *) _msg "sgid:     the set-group-ID sweep of ${_g} a free left cleared a file (${_d}): ${_WP_N}'s next web verb sweeps again; ${_f}" ;;
     esac
   done < "${_f}"
   return 0
@@ -7064,7 +7322,13 @@ _wg_status() {
     return 3
   fi
   _msg "intent:   ${_WI_T:-absent}${_WI_T:+ pin=${_WI_PIN} by=${_WI_BY} run=${_WI_RUN} rc=${_WI_RC}}"
-  if _wg_g_optout; then
+  if [ "${_WP_M}" = "YES" ]; then
+    case "$(_web_group_master)" in
+      YES) _msg "policy:   _WEB_GROUP_MASTER=YES (the barracuda pass converts the master)" ;;
+      NO) _msg "policy:   _WEB_GROUP_MASTER=NO (the barracuda pass leaves the master alone; webconvert aegir lifts it)" ;;
+      *) _msg "policy:   _WEB_GROUP_MASTER not YES (the barracuda pass leaves the master to webconvert aegir)" ;;
+    esac
+  elif _wg_g_optout; then
     _msg "policy:   _WEB_GROUP=NO (opted out: the arm and webconvert all leave it alone)"
   elif _wg_g_v1_optout; then
     _msg "policy:   _INSTANCE_GROUP=NO (opted out of the per-instance group: the arm and webconvert all leave it alone)"
@@ -7116,7 +7380,7 @@ _wg_status() {
     _WM_S=""
   fi
   _msg "alias:    ${_s:-unknown}"
-  _msg "tops:     $( [ "${_WM_T}" = "YES" ] && echo "in ${_WP_G}" || echo "not all in ${_WP_G}" )$( [ "${_WM_RT}" = "YES" ] && echo ", www-data residue" )"
+  _msg "tops:     $( [ "${_WM_T}" = "YES" ] && echo "in ${_WP_G}" || echo "not all in ${_WP_G}" )$( [ "${_WM_RT}" = "YES" ] && echo ", www-data residue" )$( [ "${_WM_RB}" = "YES" ] && echo ", www-data on a store no walk takes" )"
   [ -s "/var/log/boa/instgrp-web.${_WP_A}.procs.txt" ] \
     && _msg "procs:    B, $(head -c 16 "/var/log/boa/instgrp-web.${_WP_A}.procs.txt" | tr -cd '0-9') processes still hold www-data"
   [ -e "/var/log/boa/instgrp-web.${_WP_A}.sgid.txt" ] \
@@ -7165,9 +7429,11 @@ _wg_status() {
 # witness that fires, "ALRT <text>" or "NOTE <text>"; with --report a line
 # RESIDUE when the account carries a record and www-data is back in its
 # trio or store tops, and with --deep also anywhere in its private set (the
-# residue rule in full; only the B check and every run at B also read the
-# sites' stores no walk takes (_wg_b_beyond) whole; the nightly passes it
-# and then runs instgrp reclaim). With --own night the caller is the
+# residue rule in full; the nightly passes it and then runs instgrp
+# reclaim). The sites' stores no walk takes (_wg_b_beyond) are left out,
+# as the reclaim cannot change www-data there: at a record of B a top of
+# theirs in www-data reads short of B (DR2), and the B check and every run
+# at B read them whole and name what is left. With --own night the caller is the
 # account's nightly pass: its own hold (the nightly marker naming a
 # process this run descends from) is not a live hold here, and DR10 is
 # read for this caller alone.
@@ -7252,7 +7518,7 @@ _wg_drift_held() {
 # cleared a file (the next web verb sweeps again).
 _wg_drift_free() {
   local _st _h _n _w _d _g _f
-  [ "${_WP_M}" != "YES" ] && [ "${2}" = "NO" ] || return 0
+  [ "${2}" = "NO" ] || return 0
   read -r _st _h _n <<< "$(_wg_free_held "${1}" state)"
   [ -n "${_st}" ] \
     && echo "ALRT DR11 ${1}: a free of ${_WP_G} is unfinished (${_st}, held gid ${_h}, new gid ${_n}; $(_wg_free_journal)): $(_wg_free_says "${_st}" "${_h}"); $(_wg_free_tools_say)"
@@ -7261,8 +7527,8 @@ _wg_drift_free() {
   while read -r _w _d _g; do
     [[ "${_g}" =~ ^gid=[0-9]+$ ]] || continue
     case "${_w}" in
-      failed) echo "ALRT DR12 ${1}: the set-group-ID sweep of ${_g} a free left could not finish (${_d}; ${_f}): a file of the account there keeps the bit; a web verb of the account tries again a day later" ;;
-      *) echo "NOTE DR12 ${1}: the set-group-ID sweep of ${_g} a free left cleared a file (${_d}; ${_f}): the account's next web verb sweeps again" ;;
+      failed) echo "ALRT DR12 ${1}: the set-group-ID sweep of ${_g} a free left could not finish (${_d}; ${_f}): a file of ${_WP_N} there keeps the bit; a web verb of ${_WP_N} tries again a day later" ;;
+      *) echo "NOTE DR12 ${1}: the set-group-ID sweep of ${_g} a free left cleared a file (${_d}; ${_f}): ${_WP_N}'s next web verb sweeps again" ;;
     esac
   done < "${_f}"
   return 0
@@ -7493,8 +7759,9 @@ _wg_check() {
     _wg_profile "${_a}"
     _msg "== ${_a}"
     # the master: no per-instance group, policy or provision copy of its
-    # own to read here, only its grounds
+    # own to read here, only its barracuda arm setting and its grounds
     if [ "${_WP_M}" = "YES" ]; then
+      _msg "arm:     _WEB_GROUP_MASTER=$(_web_group_master | grep . || echo unset)"
       _wg_shares_line "shares:  "
       continue
     fi
@@ -7531,6 +7798,11 @@ esac
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --from-octopus) _FROM_OCTOPUS=YES; shift ;;
+    --from-barracuda)
+      [ "${_ACTION}" = "webconvert" ] || _usage
+      _FROM_BARRACUDA=YES
+      shift
+      ;;
     --force)        _FORCE=YES; shift ;;
     --keep-enabled) _KEEP_ENABLED=YES; shift ;;
     --phase-a)      _WG_PHASE=A; shift ;;
@@ -7614,9 +7886,13 @@ case "${_ACTION}" in
   ;;
   webconvert)
     [ -n "${_TARGET}" ] || _usage
-    # the caller, as the decision table names it: the arm, both forms of
-    # all, and the three per-account verbs (the master takes these only)
-    if [ "${_FROM_OCTOPUS}" = "YES" ]; then
+    # the caller, as the decision table names it: the arm (the Octopus pass
+    # for an account, the barracuda pass for the master), both forms of
+    # all, and the three per-account verbs, which the master takes too
+    if [ "${_FROM_BARRACUDA}" = "YES" ]; then
+      [ "${_TARGET}" = "aegir" ] && [ -z "${_WG_PHASE}" ] && [ "${_FROM_OCTOPUS}" != "YES" ] || _usage
+      _WG_CALLER=arm
+    elif [ "${_FROM_OCTOPUS}" = "YES" ]; then
       [ "${_TARGET}" != "all" ] && [ "${_TARGET}" != "aegir" ] && [ -z "${_WG_PHASE}" ] || _usage
       _WG_CALLER=arm
     elif [ "${_TARGET}" = "all" ]; then

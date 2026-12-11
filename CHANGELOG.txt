@@ -4,6 +4,12 @@
 
 @=> Security
 
+    * An account whose Provision tree is missing gets the signed backend
+      archive, never a copy cloned from GitHub: the octopus command's
+      repair and the account's panel upgrade clone nothing, and a
+      platforms pass that finds the tree missing upgrades the panel too,
+      whose install of the archive it would otherwise skip.
+
     * Nginx 1.31.11, upstream's security release of 9 December 2026, fixes
       a worker crash any client can cause with a TLS 1.3 key update on a
       connection kept open between requests, a heap overflow a crafted MP4
@@ -18,7 +24,95 @@
       liked. Chromium then runs without its sandbox, as BOA's docs already
       give it with --no-sandbox; BOA adds the flag for accounts.
 
+    * Root's tools no longer follow an account's links with GNU realpath
+      or readlink -f, which never end on a loop of links an account can
+      make in its own files: the nightly, the limited shell worker, the
+      backup, restore, permission and link tools, and the migration and
+      repair tools (xmass, xoct, xcopy, xtrim, renameaegirhost, fixrepo)
+      resolve those paths through the kernel, one 40-link budget a call,
+      and a restore into a folder that loops is refused.
+
+    * xmass stops an account's move on a link to a file whose way holds
+      a name with a line break, when it leads out of the account's files
+      from outside the folders the move copies link for link, and on any
+      such link inside a store it copies through a link: nothing is
+      copied through it, and the move names the link until it is renamed.
+
+    * backboa and duobackboa stage every restore, also one into a path
+      that names no account: it is written in a root-only folder and
+      renamed into place, only where root's own links alone lead, and
+      never over a name that already exists. A folder outside the
+      accounts can still be one an account writes, such as /tmp, and a
+      restore written there by its path could be led anywhere. The
+      restored files are handed to an account only when they land on
+      that account's own ground: a name such as /home/<account>.old,
+      outside every account, no longer gives them to that account.
+
+    * New catalogue platforms are built on the builds of 11 December 2026,
+      which drop the advisories of the builds before them: Drupal CMS 2.3.0
+      leaves a Webform with drupal.org's 23 Webform advisories of 9
+      December, OpenCulturas 3.1.11 a PHPMailer with eight, and both of
+      them, LocalGov 4.0.6, Commerce v.3 5.1.0 and CiviCRM 6.21.2 for
+      Drupal 11 a Guzzle with one. CiviCRM keeps PhpSpreadsheet 5.9.0,
+      whose four advisories 5.10 fixes, because civicrm-core 6.21.2
+      requires a release below it. A site gets the fixes with a Migrate to
+      the new platform.
+
+    * New Grav platforms are built on Grav 2.2.44: Twig in page content no
+      longer reads an unpublished page, or one with access rules, through
+      page.find(), collections, theme_var() or header_var().
+
 @=> Changes and Upgrades
+
+    * Drupal 11.3 and 10.6 leave the platform catalogue (DE3, DX6), and with
+      them the Drupal 10 distributions Commerce v.2, EzContent, OpenFed,
+      Opigno LMS and Social (CK2, EZC, OFD, OPG, SOC): Drupal 10 reached its
+      end of life on 9 December 2026, and 11.3 lost its security support
+      when 11.5.0 came out. No new platform is built from them, platforms
+      already on a server keep their sites, and an Octopus pass whose
+      platforms.info names one says so in its log.
+
+    * The catalogue builder makes core platforms from Drupal 11.4 up, 11.5
+      and 12.0 now as released minors, and keeps 10.6 beside 8.9 and 9.5 as
+      a core for rehearsing a site's upgrade; building everything no longer
+      builds the Drupal 10 distributions, which stay buildable by name.
+
+    * The Drupal 11.5 platform (DE5) is Drupal 11.5.0, and ALL builds it
+      now that it is a release; Drupal CMS, Commerce v.3, LocalGov and the
+      Drupal 11 CiviCRM platform move to it from 11.4.
+
+    * Drupal 12.0.0 is the Drupal 12 platform (DT0), for testing: built
+      where platforms.info names it, never through ALL until its build
+      carries a released Drush 15 (it has 15.0.0-rc1), in an instance whose
+      command line and web PHP are 8.5 or newer, on a server with Percona
+      8.4. A Drupal 12 site uses Valkey through BOA's copy of the redis
+      module's 2.x line.
+
+    * The shell users' pass, every three minutes, no longer asks every
+      mirror twice for the fastest one: only its fetch of a missing or
+      broken websh needs a mirror, and it now picks one there. That was
+      about two seconds of each pass on a test server.
+
+    * The SSH abuse monitor reads the addresses of past logins with one
+      pass of sed instead of a bash test of each login line: a run took
+      about 0.4 s on a test server with 2114 logins in its log, up to 2 s
+      on a busy one, on every heavy pass of the system monitor.
+
+    * The crawler fleet detector reads its access log from a minute before
+      its five-minute window instead of the whole last 64 MB: on a busy
+      server that read took about 0.7 s of CPU every minute for the few
+      hundred lines the window holds.
+
+    * The account nginx store's sync, every minute and at each nginx
+      reload, parses an nginx file again only when its text changed: the
+      parse of each text is kept in the root-only store. A sync that
+      found nothing changed took 0.35 s of CPU on a test server with two
+      accounts, now 0.14 s; most of it was that parsing.
+
+    * The system monitor starts the watchdogs of bind9, ProxySQL, collectd,
+      lsyncd, xinetd, the droplet agent and New Relic only on a server that
+      has the service: on the others each one started to do nothing, eight
+      processes up to ten times a minute.
 
     * Valkey 9.2.2 replaces 9.1.4, with the upstream security fixes of
       9 December 2026; a server set to Valkey 8 or 7 gets 8.1.13 or 7.2.17.
@@ -74,13 +168,119 @@
       once, and a stopped PHP-FPM master still starts again within the
       minute. Other servers run all of them as before.
 
+    * The monitor's samplers (PHP-FPM tuning, the SQL probe and the
+      traffic harvest) and its guards of batches, tasks, cron and
+      containers start once a minute, on the first pass of minute.sh,
+      instead of on each of its passes. Each does its work every five,
+      ten or sixty minutes by a stamp of its own, so the other starts
+      only read that stamp and exited, at a fifth of a second of CPU or
+      more each on a small server. The traffic harvest reads up to nine
+      blocks of 1 MiB from each log a start, so a flood drains as fast
+      as before.
+
+    * The PHP-FPM check, which still runs on every pass, repeats less
+      work: one list of every version's masters a run instead of a pgrep
+      for each version and a ps for each master, one stat of the logs it
+      watches, and one listing for the names of the codebases whose
+      compiled copies it drops. The PHP-FPM, nginx and Valkey checks
+      read every account's settings for its plan only once an account
+      has asked for a reload or restart, not on every pass.
+
     * The five-minute self-update check tells the known attacker ranges
       csf.deny already lists from one read of the file. It started csf once
       for each of the ten ranges on every run, each start reading the whole
       allow and deny lists, which cost seconds of CPU on a small server
       every five minutes.
 
+    * The five-minute self-update check, and the remote backup setup it
+      runs where remote backups are set up, no longer ask the licence key
+      server about a server allowed by its host name alone, whose answer
+      never refused it. The key file is then written from the local
+      value; a fetch that failed left it unwritten.
+
+    * Each account's task runner clears the account Drush's command file
+      cache only when a folder of the account's Drush trees changed since
+      the last clear, and on every run while an Octopus install or upgrade
+      goes on. It started Drush for that clear every minute before the
+      panel's dispatch, about a third of a second of CPU per account. The
+      ltd worker sets the modes of ~/.drush and ~/.drush/sites only when
+      they differ, since each of its passes otherwise read as a change.
+
+    * A barracuda pass can convert the Aegir master to its own web group
+      (wg-aegir), as an Octopus pass converts an account: with
+      _WEB_GROUP_MASTER=YES in /root/.barracuda.cnf on an armed server it
+      runs webconvert aegir at its end, phase A first and phase B at a
+      later pass where _WEB_GROUP_PHASE_B=YES, and frees the name when an
+      identity outside the master holds wg-aegir too. Off by default, and
+      no release sets it yet. webrevert aegir writes _WEB_GROUP_MASTER=NO,
+      so the passes leave a reverted master alone, and a webconvert aegir
+      by hand removes that line again. A server promoted from a mirror
+      keeps its master out while its own cnf says NO, and xmass notes a
+      pair whose two servers set _WEB_GROUP_MASTER differently.
+
+    * The five-minute self-update check finds broken library links with
+      the shell's own test. It started a test process for each of the
+      800 or so links in the three library folders on every run, about
+      0.7 s of CPU every five minutes on any server.
+
 @=> Important Fixes
+
+    * A Composer script finds a tool its project installed by the bare
+      name, as Composer means it to: Drupal CMS 2.3 runs "dload get" in
+      every install and update, and websh's PATH left the project's
+      vendor/bin out, so the script failed and the install with it, for an
+      account and for staticbuild alike. The folder is added after websh's
+      own, so a system command is never replaced, and only under a
+      Composer run of the same user, for a real folder inside the one the
+      script runs in; the scripts of a Composer that a script starts
+      (@composer) find it too.
+
+    * The traffic harvest keeps the lines a monitor log got after its last
+      read when logrotate renames it: it reads them from the log's .1 copy
+      to its end, then the new log from its start. Before, they were lost,
+      up to a minute of them now that the harvest starts once a minute.
+
+    * webconvert aegir frees the master's web group name (wg-aegir) when an
+      identity outside the master holds it too, as it already does for an
+      account: the held group is renamed with its members and number, a new
+      wg-aegir is made for aegir and the master pool users, every installed
+      PHP version is reloaded and the master's paths move to it. Before,
+      the master was left alone with an alarm and no way out but by hand.
+      An xmass promotion converts such a master on the promoted server
+      too, where the server it was promoted from ran it.
+
+    * A converted master whose own web group (wg-aegir) an identity outside
+      it has come to hold too keeps that group in every root writer of the
+      master's paths while root's record names it: the hostmaster site's
+      files, the /var/www tools, the site scripts' settings and private
+      stores and the master pools' listings and group line went back to
+      www-data, which its phase B pools no longer hold. webconvert aegir
+      waits for site scripts that carry this.
+
+    * fix-drupal-site-permissions.sh keeps the Aegir master panel's
+      drushrc.php at 0400 also where the panel lives in
+      /var/aegir/hostmaster-<tree>, as it already did in host_master/<n>.
+      BOA.sh.txt's one-time repair of that file covers it there too.
+
+    * The nginx log guard reloads nginx only when it lost the server-wide
+      access log: the file is missing, or nginx still writes to the copy a
+      rotation renamed. An empty log on a server with no traffic made it
+      reload nginx every minute, each reload a configuration test and, with
+      the account nginx store on, a full store sync.
+
+    * The web group's set-group-ID sweep walks a file system again when its
+      walk ended early, three walks at most, and stays owed with an alert
+      after the third. GNU find ends the whole walk of a file system when a
+      folder far above the one it reads is moved meanwhile, and the sweep
+      took such a walk as whole, so a file in a folder the account kept
+      moving could keep its bit. An entry find cannot read does not end the
+      walk: it is logged and named in a NOTE.
+
+    * With no single mountpoint under /mnt, an account converted to the web
+      group's first phase reads as that phase: its store on attached
+      storage, which the conversion leaves alone in that layout, was read
+      as not converted, so webdrift reported drift and the nightly reclaim
+      gave the store's paths the web group.
 
     * A valkey.conf with fewer than 16 databases gets 16 at the next
       barracuda upgrade, a custom one included. BOA's Valkey 7 and 8
@@ -357,6 +557,19 @@
       of its PHP files was written for five minutes; a kept copy moved back
       into place has its whole codebase dropped. A site could answer
       "Cannot redeclare" errors until PHP-FPM was restarted.
+
+    * What the control panel's task dispatch prints, run every minute from
+      the aegir user's crontab, is kept in /var/aegir/hosting-dispatch.log,
+      rotated weekly, instead of going to cron mail that no one read. The
+      dispatch refused on a busy server, "load on system too heavy", said so
+      only there; a log that cannot be written runs the dispatch as before.
+
+    * When a prebuilt package of a new version is not published for the
+      system yet and the component is built from sources, the package
+      record of the version installed before is dropped, its files kept:
+      dpkg no longer names a PHP, ICU, OpenSSL, cURL, Valkey or Pure-FTPd
+      version the server does not run. boa-nginx and boa-unbound keep
+      theirs, which is what stops a distro update overwriting BOA's build.
 
 ###
 ### Stable BOA-5.88.900 PRO/LTS - SPHINX EDITION

@@ -523,6 +523,18 @@ _acct_req_take() {
     rm -f "${_ACCT_REQ_DIR}/${_svc}.${_a}.noted"
   done
 }
+# Status 0 when the static/control of any account holds an entry under any
+# of the names $@, of any kind: what counts is for _acct_req_scan to judge.
+# Tested before the plan greps, so a pass no account asked starts none.
+_acct_req_any() {
+  local _p _n
+  for _p in /data/disk/*/static/control; do
+    for _n in "$@"; do
+      { [ -e "${_p}/${_n}" ] || [ -L "${_p}/${_n}" ]; } && return 0
+    done
+  done
+  return 1
+}
 
 ###
 ### Stand down while the database is being deliberately restarted
@@ -890,6 +902,8 @@ _if_nginx_restart() {
   # later removal of that exit, not the guard itself.
   [ -e "/root/.standby.cnf" ] && return 0
   [ -e "/var/log/boa/.standby_web_held.pid" ] && return 0
+  # Nothing to do unless an account asked: the plan's greps wait for that.
+  _acct_req_any run-nginx-restart.pid || return 0
 
   _PrTestPower=$(grep "POWER" /root/.*.octopus.cnf 2>&1)
   _PrTestPhantom=$(grep "PHANTOM" /root/.*.octopus.cnf 2>&1)
