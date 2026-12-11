@@ -17,10 +17,11 @@
 # this script ever deletes or truncates archive content; the only writers are
 # appends and the month-end gzip of past days' event/sample files.
 #
-# Three passes per launch (minute.sh relaunches us every fan-out pass):
+# Three passes per launch (minute.sh starts us on the first pass of each
+# minute):
 #   1. harvest  — every launch: inode-tracked byte-offset incremental read of
 #                 each source, complete lines only, bounded per pass.
-#   2. sample   — at most every ~5 min: load/mem/disk/net/SYNPROXY/csf counts.
+#   2. sample   — every five minutes: load/mem/disk/net/SYNPROXY/csf counts.
 #   3. rollup   — first launch after a date change: aggregate YESTERDAY into
 #                 rollup.jsonl, then gzip past-month event/sample files.
 #
@@ -50,6 +51,10 @@ _pthLog="${_pthSta}/xdr9000.log"
 _SMP_STAMP="${_pthSta}/.last_sample"
 _ROL_STAMP="${_pthSta}/.last_rollup"
 _MAX_CHUNK=1048576
+# Chunks one source may give in one launch: as many as the nine passes a
+# minute that once started us each took, so a source a flood fills drains no
+# slower now that one launch a minute reads it.
+_MAX_CHUNKS=9
 _MAX_DETAIL=300
 
 _FORCE=NO
@@ -137,8 +142,9 @@ _SAMPLES="${_day_dir}/samples-${_day_tag}.jsonl"
 ### Copies only the bytes appended since the previous pass, never past the last
 ### complete line. Offset state is `<inode> <offset>`; an inode change or a
 ### shrink (rotation, wipe, recreation) resets to 0 so the new file is read
-### from its start. Reads are bounded per source per pass; the remainder is
-### picked up on subsequent passes via the carried offset.
+### from its start. Reads are bounded per source per pass (_MAX_CHUNKS reads of
+### _MAX_CHUNK); the remainder is picked up on subsequent passes via the
+### carried offset.
 ###
 # Inode and size of every source a pass reads, from one stat call per pass
 # (_stat_fill) instead of one per file: a pass looks at some seventy files and
@@ -216,27 +222,35 @@ _AWK_ESC='function esc(s){gsub(/\\/,"\\\\",s);gsub(/"/,"\\\"",s);gsub(/[^[:print
 
 # Attack ledgers: `<IP> # [xN] <yymmdd-HHMMSS>` (scan_nginx.sh:982, hackcheck.sh:363).
 _harvest_attack() {
-  local _src="$1" _key="$2" _kind="$3" _tmp_f
-  _tmp_f=$(_read_new_lines "${_src}" "${_key}") || return 0
-  awk -v T="${_now}" -v K="${_kind}" -v MAXD="${_MAX_DETAIL}" "${_AWK_ESC}"'
-    /^[0-9a-fA-F.:]+ # \[x[0-9]+\] / {
-      ip=$1; n=$3; sub(/^\[x/,"",n); sub(/\]$/,"",n); m=$4
-      printf "{\"t\":%s,\"c\":\"atk\",\"k\":\"%s\",\"ip\":\"%s\",\"n\":%s,\"m\":\"%s\"}\n", T, K, esc(ip), n+0, esc(m)
-      next
-    }
-    NF { printf "{\"t\":%s,\"c\":\"atk\",\"k\":\"%s\",\"d\":\"%s\"}\n", T, K, esc($0) }
-  ' "${_tmp_f}" >> "${_EVENTS}"
-  rm -f "${_tmp_f}"
+  local _src="$1" _key="$2" _kind="$3" _tmp_f _c=0
+  while (( _c < _MAX_CHUNKS )) \
+    && _tmp_f=$(_read_new_lines "${_src}" "${_key}"); do
+    _c=$(( _c + 1 ))
+    awk -v T="${_now}" -v K="${_kind}" -v MAXD="${_MAX_DETAIL}" "${_AWK_ESC}"'
+      /^[0-9a-fA-F.:]+ # \[x[0-9]+\] / {
+        ip=$1; n=$3; sub(/^\[x/,"",n); sub(/\]$/,"",n); m=$4
+        printf "{\"t\":%s,\"c\":\"atk\",\"k\":\"%s\",\"ip\":\"%s\",\"n\":%s,\"m\":\"%s\"}\n", T, K, esc(ip), n+0, esc(m)
+        next
+      }
+      NF { printf "{\"t\":%s,\"c\":\"atk\",\"k\":\"%s\",\"d\":\"%s\"}\n", T, K, esc($0) }
+    ' "${_tmp_f}" >> "${_EVENTS}"
+    rm -f "${_tmp_f}"
+  done
+  return 0
 }
 
 # Free-text event logs: preserve the raw line under a class/source label.
 _harvest_raw() {
-  local _src="$1" _key="$2" _class="$3" _label="$4" _tmp_f
-  _tmp_f=$(_read_new_lines "${_src}" "${_key}") || return 0
-  awk -v T="${_now}" -v C="${_class}" -v S="${_label}" -v MAXD="${_MAX_DETAIL}" "${_AWK_ESC}"'
-    NF { printf "{\"t\":%s,\"c\":\"%s\",\"s\":\"%s\",\"d\":\"%s\"}\n", T, C, S, esc($0) }
-  ' "${_tmp_f}" >> "${_EVENTS}"
-  rm -f "${_tmp_f}"
+  local _src="$1" _key="$2" _class="$3" _label="$4" _tmp_f _c=0
+  while (( _c < _MAX_CHUNKS )) \
+    && _tmp_f=$(_read_new_lines "${_src}" "${_key}"); do
+    _c=$(( _c + 1 ))
+    awk -v T="${_now}" -v C="${_class}" -v S="${_label}" -v MAXD="${_MAX_DETAIL}" "${_AWK_ESC}"'
+      NF { printf "{\"t\":%s,\"c\":\"%s\",\"s\":\"%s\",\"d\":\"%s\"}\n", T, C, S, esc($0) }
+    ' "${_tmp_f}" >> "${_EVENTS}"
+    rm -f "${_tmp_f}"
+  done
+  return 0
 }
 
 _harvest_pass() {
@@ -282,10 +296,14 @@ _harvest_pass() {
 # Verbatim stream copy: the metric corpora are already JSONL, so their lines
 # land unchanged in per-day archive streams (provenance via filename).
 _harvest_verbatim() {
-  local _src="$1" _key="$2" _dst="$3" _tmp_f
-  _tmp_f=$(_read_new_lines "${_src}" "${_key}") || return 0
-  cat "${_tmp_f}" >> "${_dst}"
-  rm -f "${_tmp_f}"
+  local _src="$1" _key="$2" _dst="$3" _tmp_f _c=0
+  while (( _c < _MAX_CHUNKS )) \
+    && _tmp_f=$(_read_new_lines "${_src}" "${_key}"); do
+    _c=$(( _c + 1 ))
+    cat "${_tmp_f}" >> "${_dst}"
+    rm -f "${_tmp_f}"
+  done
+  return 0
 }
 
 ###
@@ -367,7 +385,7 @@ _counter_delta() {
 
 _sample_pass() {
   if [ "${_FORCE}" != "YES" ] && [ -e "${_SMP_STAMP}" ] \
-    && [ -z "$(find "${_SMP_STAMP}" -mmin +4 2>/dev/null)" ]; then
+    && [ -z "$(find "${_SMP_STAMP}" -mmin +4.5 2>/dev/null)" ]; then
     return 0
   fi
   touch "${_SMP_STAMP}"
@@ -451,7 +469,7 @@ _svc_check() {
 
 _fact_pass() {
   if [ "${_FORCE}" != "YES" ] && [ -e "${_FCT_STAMP}" ] \
-    && [ -z "$(find "${_FCT_STAMP}" -mmin +55 2>/dev/null)" ]; then
+    && [ -z "$(find "${_FCT_STAMP}" -mmin +55.5 2>/dev/null)" ]; then
     return 0
   fi
   touch "${_FCT_STAMP}"

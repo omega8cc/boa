@@ -91,6 +91,16 @@
       once, and a stopped PHP-FPM master still starts again within the
       minute. Other servers run all of them as before.
 
+    * The monitor's samplers (PHP-FPM tuning, the SQL probe and the
+      traffic harvest) and its guards of batches, tasks, cron and
+      containers start once a minute, on the first pass of minute.sh,
+      instead of on each of its passes. Each does its work every five,
+      ten or sixty minutes by a stamp of its own, so the other starts
+      only read that stamp and exited, at a fifth of a second of CPU or
+      more each on a small server. The traffic harvest reads up to nine
+      blocks of 1 MiB from each log a start, so a flood drains as fast
+      as before.
+
     * The five-minute self-update check tells the known attacker ranges
       csf.deny already lists from one read of the file. It started csf once
       for each of the ten ranges on every run, each start reading the whole

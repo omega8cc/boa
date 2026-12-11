@@ -279,12 +279,13 @@ _manage_single_lock
 
 mkdir -p "${_pthDat}"
 
-# Self-throttle to ~5 min (minute.sh relaunches us every minute), unless
-# --force. This tick is also the two-pass confirmation clock: a candidate
-# recorded on one pass cannot heal before the next, so no batch is judged
-# over less than a full FPM request lifetime.
+# Every five minutes, unless --force: minute.sh starts us on the first pass
+# of each minute, and the half minute keeps a start a second early or late
+# from moving the run by a minute. This tick is also the two-pass
+# confirmation clock: a candidate recorded on one pass cannot heal before the
+# next, so no batch is judged over less than a full FPM request lifetime.
 if [ "${_FORCE}" != "YES" ] && [ -e "${_STAMP}" ] \
-  && [ -z "$(find "${_STAMP}" -mmin +4 2>/dev/null)" ]; then
+  && [ -z "$(find "${_STAMP}" -mmin +4.5 2>/dev/null)" ]; then
   exit 0
 fi
 touch "${_STAMP}"
@@ -339,12 +340,11 @@ _BATCH_GUARD_FLAP_WINDOW_SECS=$(_bg_num "${_BATCH_GUARD_FLAP_WINDOW_SECS}" 7200)
 # The window has to be wide enough to still hold _BATCH_GUARD_FLAP_MAX heals
 # at the pace they actually land, or the oldest entry ages out before the
 # breaker can count it and the circuit never opens — silently. Heals here
-# quantise to the 5-minute self-throttle tick on top of the cooldown, so the
-# slack per heal is minutes, not seconds — the same four minutes the database
-# and cache watchdogs allow, and it must clear the achievable pace strictly,
-# because the ledger's window test drops an entry that lands exactly on the
-# boundary.
-_BATCH_GUARD_FLAP_FLOOR=$(( _BATCH_GUARD_FLAP_MAX * (_BATCH_GUARD_COOLDOWN_SECS + 240) ))
+# quantise to the five-minute self-throttle tick on top of the cooldown, so
+# the slack per heal is up to that tick, 300 seconds, and it must clear the
+# achievable pace strictly, because the ledger's window test drops an entry
+# that lands exactly on the boundary.
+_BATCH_GUARD_FLAP_FLOOR=$(( _BATCH_GUARD_FLAP_MAX * (_BATCH_GUARD_COOLDOWN_SECS + 300) ))
 if [ "${_BATCH_GUARD_FLAP_WINDOW_SECS}" -lt "${_BATCH_GUARD_FLAP_FLOOR}" ]; then
   _BATCH_GUARD_FLAP_WINDOW_SECS="${_BATCH_GUARD_FLAP_FLOOR}"
 fi

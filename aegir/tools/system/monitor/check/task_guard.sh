@@ -194,11 +194,13 @@ _manage_single_lock
 
 mkdir -p "${_pthDat}"
 
-# Self-throttle to ~5 min (minute.sh relaunches us every minute), unless
-# --force. With the grace below, a corpse heals within one tick plus its
-# grace — minutes against the 8h the dispatch window would take.
+# Every five minutes, unless --force: minute.sh starts us on the first pass
+# of each minute, and the half minute keeps a start a second early or late
+# from moving the run by a minute. With the grace below, a corpse heals
+# within one tick plus its grace — minutes against the 8h the dispatch
+# window would take.
 if [ "${_FORCE}" != "YES" ] && [ -e "${_STAMP}" ] \
-  && [ -z "$(find "${_STAMP}" -mmin +4 2>/dev/null)" ]; then
+  && [ -z "$(find "${_STAMP}" -mmin +4.5 2>/dev/null)" ]; then
   exit 0
 fi
 touch "${_STAMP}"
