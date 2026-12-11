@@ -2086,7 +2086,11 @@ _crontab_update() {
     if [ "${_ADD_XTRA}" = "YES" ]; then
       ### 3-59/19 (minutes 3, 22, 41) never coincides with the */5 root-crontab
       ### line, so the redundant schedule can no longer double-start clear.sh.
-      echo "3-59/19 *  * * *   root    bash /var/xdrago/clear.sh >/dev/null 2>&1" >> /etc/crontab
+      ### It is the fallback for a lost root crontab: "fallback" makes
+      ### clear.sh run its pass only when no pass ended in the last ten
+      ### minutes, so a box whose */5 line runs does not pay three extra
+      ### passes an hour.
+      echo "3-59/19 *  * * *   root    bash /var/xdrago/clear.sh fallback >/dev/null 2>&1" >> /etc/crontab
     fi
 
     _crontab_monitor_cleanup
@@ -2207,7 +2211,11 @@ _crontab_cleanup() {
     if [ "${_ADD_XTRA}" = "YES" ]; then
       ### 3-59/19 (minutes 3, 22, 41) never coincides with the */5 root-crontab
       ### line, so the redundant schedule can no longer double-start clear.sh.
-      echo "3-59/19 *  * * *   root    bash /var/xdrago/clear.sh >/dev/null 2>&1" >> /etc/crontab
+      ### It is the fallback for a lost root crontab: "fallback" makes
+      ### clear.sh run its pass only when no pass ended in the last ten
+      ### minutes, so a box whose */5 line runs does not pay three extra
+      ### passes an hour.
+      echo "3-59/19 *  * * *   root    bash /var/xdrago/clear.sh fallback >/dev/null 2>&1" >> /etc/crontab
     fi
 
     _crontab_monitor_cleanup
@@ -2428,14 +2436,14 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
 
   # Second-level: per-tree PID; only cleared once when lock toggles
   if [ -e "/root/.dev.server.cnf" ]; then
-    if [ ! -e "/var/log/boa/.etc_crontab_update_dev_ctrl_588900v01.${_tRee}.${_xSrl}.pid" ]; then
+    if [ ! -e "/var/log/boa/.etc_crontab_update_dev_ctrl_588900v02.${_tRee}.${_xSrl}.pid" ]; then
       rm -f /var/log/boa/.etc_crontab_update_dev_ctrl*.pid
       _crontab_cleanup
       service cron restart
-      touch "/var/log/boa/.etc_crontab_update_dev_ctrl_588900v01.${_tRee}.${_xSrl}.pid"
+      touch "/var/log/boa/.etc_crontab_update_dev_ctrl_588900v02.${_tRee}.${_xSrl}.pid"
     fi
   else
-    if [ ! -e "/var/log/boa/.etc_crontab_update_prod_ctrl_588900v01.${_tRee}.${_xSrl}.pid" ]; then
+    if [ ! -e "/var/log/boa/.etc_crontab_update_prod_ctrl_588900v02.${_tRee}.${_xSrl}.pid" ]; then
       rm -f /var/log/boa/.etc_crontab_update_prod_ctrl*.pid
       if [ -n "${_AUTO_UP_MONTH}" ] && [ -n "${_AUTO_UP_DAY}" ]; then
         _crontab_update
@@ -2443,7 +2451,7 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
         _crontab_cleanup
       fi
       service cron restart
-      touch "/var/log/boa/.etc_crontab_update_prod_ctrl_588900v01.${_tRee}.${_xSrl}.pid"
+      touch "/var/log/boa/.etc_crontab_update_prod_ctrl_588900v02.${_tRee}.${_xSrl}.pid"
     fi
   fi
 
