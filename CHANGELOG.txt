@@ -156,6 +156,7 @@
     * fix-drupal-site-permissions.sh keeps the Aegir master panel's
       drushrc.php at 0400 also where the panel lives in
       /var/aegir/hostmaster-<tree>, as it already did in host_master/<n>.
+      BOA.sh.txt's one-time repair of that file covers it there too.
 
     * The web group's set-group-ID sweep walks a file system again when its
       walk ended early, three walks at most, and stays owed with an alert

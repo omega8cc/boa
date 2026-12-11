@@ -688,9 +688,12 @@ _ctrl_upgrade_here() {
 ### every directory on the way to its own drushrc.php, so there the mode is
 ### set through a handle inside the pinned real site directory, on a
 ### single-link regular file only. Runs once per box per stamp serial;
-### decrement the serial to re-run fleet-wide.
-if [ ! -e "${_pthLog}/hostmaster-drushrc-0400.ctrl.f99.${_tRee}.${_xSrl}.pid" ]; then
-  for _hmRc in /var/aegir/host_master/*/sites/*/drushrc.php; do
+### decrement the serial to re-run fleet-wide. The master's panel lives in
+### host_master/<n> after an upgrade and in hostmaster-<tree> on a box
+### installed since.
+if [ ! -e "${_pthLog}/hostmaster-drushrc-0400.ctrl.f98.${_tRee}.${_xSrl}.pid" ]; then
+  for _hmRc in /var/aegir/host_master/*/sites/*/drushrc.php \
+    /var/aegir/hostmaster-*/sites/*/drushrc.php; do
     [ -f "${_hmRc}" ] && [ ! -L "${_hmRc}" ] && chmod 0400 "${_hmRc}" &> /dev/null
   done
   for _hmRc in /data/disk/*/aegir/distro/*/sites/*/drushrc.php; do
@@ -698,7 +701,7 @@ if [ ! -e "${_pthLog}/hostmaster-drushrc-0400.ctrl.f99.${_tRee}.${_xSrl}.pid" ];
     _acct_in_real_dir "${_hmRc%/*}" \
       perl -e "${_BOA_FCHMOD_PL}" 0400 drushrc.php &> /dev/null
   done
-  touch "${_pthLog}/hostmaster-drushrc-0400.ctrl.f99.${_tRee}.${_xSrl}.pid"
+  touch "${_pthLog}/hostmaster-drushrc-0400.ctrl.f98.${_tRee}.${_xSrl}.pid"
 fi
 
 _os_detection_minimal() {
