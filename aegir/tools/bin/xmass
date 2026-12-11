@@ -13068,46 +13068,50 @@ _xmass_wg_notes() {
   printf '%s\n' "${_out}" | sed 's/^/  /'
   return 0
 }
-### The box's web-group facts, one line: "XMWB:<armed>:<phase B>:<master>":
-### YES when the box carries the arm stamp a barracuda pass writes while
-### _WEB_GROUP_ARM=YES, YES when /root/.barracuda.cnf sets
-### _WEB_GROUP_PHASE_B=YES, and the master's own web group as
-### _master_web_group reads it. Run here, or sent to the other box.
+### The box's web-group facts, one line:
+### "XMWB:<armed>:<phase B>:<master>:<master setting>": YES when the box
+### carries the arm stamp a barracuda pass writes while _WEB_GROUP_ARM=YES,
+### YES when /root/.barracuda.cnf sets _WEB_GROUP_PHASE_B=YES, the master's
+### own web group as _master_web_group reads it, and _WEB_GROUP_MASTER as
+### _web_group_master reads it (YES, NO, or unset). Run here, or sent to
+### the other box.
 # shellcheck disable=SC2329
 _web_group_box_facts_here() {
-  local _r=NO _b=NO _m
+  local _r=NO _b=NO _m _s
   [ -s /etc/boa/control/instgrp-web-arm.ready.txt ] && _r=YES
   [ "$(_web_group_phase_b)" = "YES" ] && _b=YES
   _m=$(_master_web_group 2> /dev/null)
-  echo "XMWB:${_r}:${_b}:${_m%% *}"
+  _s=$(_web_group_master)
+  echo "XMWB:${_r}:${_b}:${_m%% *}:${_s:-unset}"
 }
-### The facts above asked of the box $1: "<armed>:<phase B>:<master>";
-### nothing and 1 when it cannot be asked.
+### The facts above asked of the box $1:
+### "<armed>:<phase B>:<master>:<master setting>"; nothing and 1 when it
+### cannot be asked.
 _xmass_wg_box_facts_on() {
   local _o
-  _o=$( { declare -f _master_web_group _web_group_phase_b _web_group_box_facts_here
+  _o=$( { declare -f _master_web_group _web_group_phase_b _web_group_master _web_group_box_facts_here
     printf '%s\n' "_web_group_box_facts_here"; } \
     | ssh -o BatchMode=yes -o ConnectTimeout=15 root@"${1}" "bash -s" 2> /dev/null \
-    | grep -m1 -x -E 'XMWB:(YES|NO):(YES|NO):(none|foreign|held|converted|phaseb)')
+    | grep -m1 -x -E 'XMWB:(YES|NO):(YES|NO):(none|foreign|held|converted|phaseb):(YES|NO|unset)')
   [ -n "${_o}" ] || return 1
   echo "${_o#XMWB:}"
 }
-### A pair whose boxes differ in what converts: the arm, phase B, or the
+### A pair whose boxes differ in what converts: the arm, phase B, the
 ### master's own web group (an operator's webconvert aegir converts it, or a
-### barracuda pass with _WEB_GROUP_MASTER=YES). A NOTE each, never a
-### refusal; $1 the other box. A switch onto a box that is not armed leaves
-### every account at no web group for good, and one with phase B off stops
-### them at A.
+### barracuda pass with _WEB_GROUP_MASTER=YES) or that setting. A NOTE
+### each, never a refusal; $1 the other box. A switch onto a box that is not
+### armed leaves every account at no web group for good, and one with phase
+### B off stops them at A; NO keeps the master out also after a promotion.
 _xmass_wg_box_notes() {
-  local _h="${1}" _here _there _ra _ba _ma _rb _bb _mb
+  local _h="${1}" _here _there _ra _ba _ma _sa _rb _bb _mb _sb
   _here=$(_web_group_box_facts_here)
   _here="${_here#XMWB:}"
   if ! _there=$(_xmass_wg_box_facts_on "${_h}"); then
     echo "NOTE: the web-group settings of ${_h} could not be read; run 'instgrp webcheck' there"
     return 0
   fi
-  IFS=: read -r _ra _ba _ma <<< "${_here}"
-  IFS=: read -r _rb _bb _mb <<< "${_there}"
+  IFS=: read -r _ra _ba _ma _sa <<< "${_here}"
+  IFS=: read -r _rb _bb _mb _sb <<< "${_there}"
   if [ "${_ra}" = "YES" ] && [ "${_rb}" != "YES" ]; then
     echo "NOTE: this box is armed for the web group and ${_h} is not: after a switch no account converts there, ever (set _WEB_GROUP_ARM=YES in its /root/.barracuda.cnf; its next barracuda pass stamps it)"
   elif [ "${_rb}" = "YES" ] && [ "${_ra}" != "YES" ]; then
@@ -13115,6 +13119,9 @@ _xmass_wg_box_notes() {
   fi
   if [ "${_ba}" != "${_bb}" ]; then
     echo "NOTE: _WEB_GROUP_PHASE_B is ${_ba} here and ${_bb} on ${_h}: each box takes its accounts to a different phase (set it alike on both boxes of a standing mirror)"
+  fi
+  if [ "${_sa}" != "${_sb}" ]; then
+    echo "NOTE: _WEB_GROUP_MASTER is ${_sa} here and ${_sb} on ${_h}: the two boxes treat the master's web group differently (set it alike on both boxes of a standing mirror)"
   fi
   case "${_ma}:${_mb}" in
     converted:none|converted:held)

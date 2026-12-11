@@ -132,7 +132,8 @@
       no release sets it yet. webrevert aegir writes _WEB_GROUP_MASTER=NO,
       so the passes leave a reverted master alone, and a webconvert aegir
       by hand removes that line again. A server promoted from a mirror
-      keeps its master out while its own cnf says NO.
+      keeps its master out while its own cnf says NO, and xmass notes a
+      pair whose two servers set _WEB_GROUP_MASTER differently.
 
 @=> Important Fixes
 
