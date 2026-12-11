@@ -116,13 +116,14 @@ _launch_checker() {
 # The marker alone is not enough: a promoted ha-switch box can keep it while
 # it serves sites, and a move onto a finalized proxy sets the PHP lines
 # aside until the move is undone. Its relay watchdogs
-# (nginx.sh, nginx_guard.sh), the system one and the panels' PHP one start on
-# every pass, as elsewhere. Those of the panels' other services and the
+# (nginx.sh, nginx_guard.sh) and the system one start on every pass, as
+# elsewhere. Those of the panels' services, their PHP among them, and the
 # samplers start on a run's first pass only: a service still heals within the
-# minute, and each sampler keeps its own five-minute or hourly stamp. The
-# guards of local sites, tasks and Java do not start there at all: the box
-# runs no site, no task and no Solr (finalize disarms it), and three of them
-# only started to read the marker and exit.
+# minute, a panel held in maintenance can wait that minute, and each sampler
+# keeps its own five-minute or hourly stamp. On one CPU the PHP check every
+# pass cost about 3% of it. The guards of local sites, tasks and Java do not
+# start there at all: the box runs no site, no task and no Solr (finalize
+# disarms it), and three of them only started to read the marker and exit.
 _FIN_PROXY=NO
 if [ -f "/root/.proxy.cnf" ] && [ ! -e "/root/.standby.cnf" ] \
   && [ ! -e "/root/.standby.prep.cnf" ] \
@@ -142,9 +143,7 @@ _launch_auto_healing() {
       _launch_checker /var/xdrago/monitor/check/valkey.sh
     fi
     _launch_checker /var/xdrago/monitor/check/mysql.sh
-  fi
-  _launch_checker /var/xdrago/monitor/check/php.sh
-  if [ "${_all}" = "YES" ]; then
+    _launch_checker /var/xdrago/monitor/check/php.sh
     if [ -e "/var/xdrago/monitor/check/fpm_tune.sh" ]; then
       _launch_checker /var/xdrago/monitor/check/fpm_tune.sh
     fi

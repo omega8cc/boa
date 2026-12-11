@@ -3203,7 +3203,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/mysql_cluster_backup.sh "${_urlHmr}/tools/system/mysql_cluster_backup.sh" f54 --guard mysql_cluster_backup.sh
     _runner_parked runner.sh \
       || _fetch_versioned /var/xdrago/runner.sh "${_urlHmr}/tools/system/runner.sh" f52
-    _fetch_versioned /var/xdrago/minute.sh "${_urlHmr}/tools/system/minute.sh" f64
+    _fetch_versioned /var/xdrago/minute.sh "${_urlHmr}/tools/system/minute.sh" f63
     _fetch_versioned /var/xdrago/second.sh "${_urlHmr}/tools/system/second.sh" f52
     _fetch_versioned /var/xdrago/ip_access.sh "${_urlHmr}/tools/system/ip_access.sh" f58
     _fetch_versioned /var/xdrago/user_admin_access.sh "${_urlHmr}/tools/system/user_admin_access.sh" f64
@@ -3369,7 +3369,7 @@ _update_agents() {
     # post-install steps run only when the file actually changed.
     if ! _runner_parked manage_ltd_users.sh; then
       _ltdSum="$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)"
-      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f87 --guard /xdrago/manage_ltd_users.sh
+      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f86 --guard /xdrago/manage_ltd_users.sh
       if [ -s "/var/xdrago/manage_ltd_users.sh" ] \
         && [ "$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)" != "${_ltdSum}" ]; then
         [ -e "/run/manage_ltd_users.pid" ] && rm -f /run/manage_ltd_users.pid
@@ -6592,8 +6592,8 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/fixrepo "${_urlHmr}/${_tBn}/fixrepo" f90 --guard /local/bin/fixrepo
     _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f98 --guard /local/bin/instgrp
     _fetch_versioned ${_optBin}/linkguard "${_urlHmr}/${_tBn}/linkguard" f85 --guard /local/bin/linkguard
-    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f00 --guard /local/bin/ngxstore
-    _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f95 --guard /local/bin/valkeyacct
+    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f98 --guard /local/bin/ngxstore
+    _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f96 --guard /local/bin/valkeyacct
     _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f98 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
     _fetch_core_coverage
     _fetch_versioned ${_optBin}/floodreport "${_urlHmr}/${_tBn}/floodreport" f99 --symlink ${_usrBin}/floodreport --guard /local/bin/floodreport
@@ -6929,7 +6929,7 @@ _if_update_boa_key_tools_only() {
           echo "ip6tables -C INPUT -p tcp -m tcpmss --mss 1:500 -j DROP >/dev/null 2>&1 || ip6tables -A INPUT -p tcp -m tcpmss --mss 1:500 -j DROP" >> /etc/csf/csfpost.sh
           echo "### BOA-SACK-MITIGATION end" >> /etc/csf/csfpost.sh
         fi
-        _SACK_TEST=$(ip6tables --list | grep tcpmss)
+        _SACK_TEST=$(ip6tables -n --list | grep tcpmss)
         if [[ ! "${_SACK_TEST}" =~ "tcpmss" ]]; then
           sysctl net.ipv4.tcp_mtu_probing=0 &> /dev/null
           iptables -A INPUT -p tcp -m tcpmss --mss 1:500 -j DROP &> /dev/null
@@ -8599,7 +8599,7 @@ if [ "$(id -u)" -eq 0 ]; then
       echo "ip6tables -C INPUT -p tcp -m tcpmss --mss 1:500 -j DROP >/dev/null 2>&1 || ip6tables -A INPUT -p tcp -m tcpmss --mss 1:500 -j DROP" >> /etc/csf/csfpost.sh
       echo "### BOA-SACK-MITIGATION end" >> /etc/csf/csfpost.sh
     fi
-    _SACK_TEST=$(ip6tables --list | grep tcpmss)
+    _SACK_TEST=$(ip6tables -n --list | grep tcpmss)
     if [[ ! "${_SACK_TEST}" =~ "tcpmss" ]]; then
       sysctl net.ipv4.tcp_mtu_probing=0 &> /dev/null
       iptables -A INPUT -p tcp -m tcpmss --mss 1:500 -j DROP &> /dev/null
@@ -8617,13 +8617,17 @@ if [ "$(id -u)" -eq 0 ]; then
   # fi
 
   ### Block known attackers IPs
+  ### A range csf.deny already lists is told from one read of the file. A
+  ### csf -g per range started csf's perl ten times on every run, each one
+  ### reading the whole allow and deny lists, about a second apiece on a
+  ### small box; and csf -d adds nothing for a range the file already has,
+  ### whatever the live rules say.
   _CSF_TEST="$(which csf)"
   if [ -x "${_CSF_TEST}" ]; then
     _IP_BLOCK="47.82.0.0/16 47.79.0.0/16 2.57.121.0/24 2.57.122.0/24 45.148.10.0/24 80.94.92.0/24 92.118.39.0/24 185.177.72.0/24 185.194.178.0/24 142.248.80.0/24"
+    _DENY_HAVE=" $(awk '{ sub(/#.*/, ""); if ($1 != "") printf "%s ", $1 }' /etc/csf/csf.deny 2> /dev/null) "
     for _IP in ${_IP_BLOCK}; do
-      _FW_TEST=$(csf -g ${_IP} 2>&1)
-      if [[ "${_FW_TEST}" =~ "DENY Match:${_IP} Setting" ]] \
-        && [[ "${_FW_TEST}" =~ "csf.deny: ${_IP}" ]]; then
+      if [[ "${_DENY_HAVE}" == *" ${_IP} "* ]]; then
         echo "${_IP} already denied for Brute force SSH/Web Server attacks"
       else
         csf -d ${_IP} do not delete Brute force SSH/Web Server attacks
