@@ -59,6 +59,12 @@
       server that read took about 0.7 s of CPU every minute for the few
       hundred lines the window holds.
 
+    * The account nginx store's sync, every minute and at each nginx
+      reload, parses an nginx file again only when its text changed: the
+      parse of each text is kept in the root-only store. A sync that
+      found nothing changed took 0.35 s of CPU on a test server with two
+      accounts, now 0.14 s; most of it was that parsing.
+
     * The system monitor starts the watchdogs of bind9, ProxySQL, collectd,
       lsyncd, xinetd, the droplet agent and New Relic only on a server that
       has the service: on the others each one started to do nothing, eight
