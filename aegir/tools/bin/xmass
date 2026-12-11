@@ -13151,7 +13151,9 @@ _xmass_wg_box_tell() {
 ### a barracuda pass, only with _WEB_GROUP_MASTER=YES), when the box it was
 ### promoted from ran it at A or B ($1; - when that is not known: told
 ### only), unless _WEB_GROUP_MASTER=NO here keeps it out (told only: a
-### webconvert aegir would lift that NO). $2 loud names a box that is not
+### webconvert aegir would lift that NO). A wg-aegir an identity outside the
+### master holds here is freed by that webconvert aegir as by an operator's.
+### $2 loud names a box that is not
 ### armed (the box it was promoted from uses the web group); quiet says
 ### nothing there. One line per outcome, XMWP prefixed; instgrp's own lines
 ### XMWO prefixed.
@@ -13176,7 +13178,7 @@ _xmass_wg_promoted_here() {
   _ms=$(_master_web_group 2> /dev/null)
   _ms="${_ms%% *}"
   case "${_m}:${_ms}" in
-    A:none|A:held|B:none|B:held|B:converted)
+    A:none|A:held|A:foreign|B:none|B:held|B:converted|B:foreign)
       if [ "$(_web_group_master)" = "NO" ]; then
         echo "XMWP:NOTE:_WEB_GROUP_MASTER=NO here keeps the master out (the box this one was promoted from ran it at ${_m}): 'instgrp webconvert aegir' converts it and lifts that NO"
       else
@@ -13188,6 +13190,9 @@ _xmass_wg_promoted_here() {
       ;;
     -:none|-:held)
       echo "XMWP:NOTE:the master has no web group here: if the box this one was promoted from had converted it, run 'instgrp webconvert aegir' here (with --phase-b for phase B)"
+      ;;
+    -:foreign)
+      echo "XMWP:NOTE:an identity outside the master holds its web group name wg-aegir here: 'instgrp webconvert aegir' frees the name and converts the master (with --phase-b for phase B)"
       ;;
   esac
   return 0

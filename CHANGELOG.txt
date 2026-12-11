@@ -142,6 +142,8 @@
       wg-aegir is made for aegir and the master pool users, every installed
       PHP version is reloaded and the master's paths move to it. Before,
       the master was left alone with an alarm and no way out but by hand.
+      An xmass promotion converts such a master on the promoted server
+      too, where the server it was promoted from ran it.
 
     * A converted master whose own web group (wg-aegir) an identity outside
       it has come to hold too keeps that group in every root writer of the
