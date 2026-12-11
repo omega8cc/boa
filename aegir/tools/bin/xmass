@@ -202,6 +202,129 @@ _die() {
   exit 1
 }
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
+# Where $1 would lead, printed as realpath -m prints it: a path that is
+# there resolved by _path_real; otherwise one walk from the left in this
+# shell, a name that is there resolved by _path_real, a missing one added by
+# name ('..' taking off the last name, '.' none) and a dangling link followed
+# one hop at a time, 40 hops at most for the whole call. A link cycle is
+# refused even where GNU keeps the looping name. Status 1, nothing printed,
+# on a loop, a path past 4096 bytes or a name holding a line end. With f as
+# the second word it answers as readlink -f: a missing name may be followed
+# by nothing but slashes, and a name that is not a folder by nothing at all.
+_path_real_m() {
+  local _p="${1}" _f="${2:-}" _q _d _b _r _s _n=0
+  case "${_p}" in
+    ""|*$'\n'*) return 1 ;;
+  esac
+  [ "${#_p}" -le 4096 ] || return 1
+  if [ -e "${_p}" ]; then
+    _path_real "${_p}"
+    return
+  fi
+  case "${_p}" in
+    /*) _d=""; _q="${_p#/}" ;;
+    *) _d="$(_path_real .)" || return 1; _d="${_d%/}"; _q="${_p}" ;;
+  esac
+  while [ -n "${_q}" ]; do
+    _b="${_q%%/*}"
+    _s=""
+    if [ "${_b}" = "${_q}" ]; then
+      _q=""
+    else
+      _q="${_q#*/}"
+      _s=/
+    fi
+    case "${_b}" in
+      ""|.) continue ;;
+      ..) _d="${_d%/*}"; continue ;;
+    esac
+    if [ -e "${_d}/${_b}" ]; then
+      _d="$(_path_real "${_d}/${_b}")" || return 1
+      _d="${_d%/}"
+      [ -z "${_f}" ] || [ -z "${_s}" ] || [ -d "${_d:-/}" ] || return 1
+      continue
+    fi
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        ""|*$'\n'*) return 1 ;;
+        /*) _d=""; _r="${_r#/}" ;;
+      esac
+      _q="${_r}${_q:+/${_q}}"
+      continue
+    fi
+    if [ -n "${_f}" ]; then
+      case "${_q}" in
+        *[!/]*) return 1 ;;
+      esac
+    fi
+    _d="${_d}/${_b}"
+  done
+  printf '%s\n' "${_d:-/}"
+}
+
 ### A connection sshd drops before login (MaxStartups, or a per-source
 ### penalty while a scanner holds its slots) ran nothing on the far box, so
 ### it is opened again: up to 20 more times, 10 s apart at first and 25 s at
@@ -5991,7 +6114,7 @@ _xmass_check_le_health() {
     # block on one).
     _a="${_c#/data/disk/}"
     _a="${_a%%/*}"
-    _r="$(readlink -f -- "${_c}" 2>/dev/null)"
+    _r="$(_path_real_m "${_c}" f 2> /dev/null)" || _r=""
     if [ -z "${_r}" ] || ! _xmass_own_path "${_a}" "${_r%/*}"; then
       _alrt "  certificate resolves outside ${_a}'s own tree: ${_c} -> ${_r:-nothing} -- not read"
       _bad=$(( _bad + 1 ))
@@ -11197,11 +11320,15 @@ _xmass_solr_check() {   # 1 src  2 target-dest-dir  3 label  4 the copy's own de
 #                                    link written with the mount's own path,
 #                                    or a link onto a folder that holds it,
 #                                    the account's own on the mount or deeper)
-#   UNSURE <K> <copy> <store>        the link scan did not finish in ten minutes
+#   UNSURE <K> <copy> <store>        the link scan did not finish in ten minutes,
+#                                    or met a link the kernel follows that the
+#                                    bounded reader refuses
 # A store whose path reaches the copy itself (/data/disk/<oN>/static, or the
 # account, a link onto the mount) is the live store: no line. The size waits
 # at most two minutes ('?' after that). No DONE when the mount cannot be read.
+# The bounded path reader goes with it: an account's link loop never stalls it.
 _xmass_left_store_copies_sh() {
+  declare -f _path_real
   cat <<'LEFT'
 _m="$1"
 case "${_m}" in /mnt/?*) ;; *) echo DONE; exit 0 ;; esac
@@ -11215,7 +11342,9 @@ trap 'rm -f "${_L}"' EXIT
 # path is written as '?', so each link stays one line and names its reader)
 timeout 600 find -H /data/disk -type l \( -lname '/mnt/*' -o -lname '*/mnt/*' \) -print0 2> /dev/null \
   | while LC_ALL=C IFS= read -r -d '' _l; do
-      _r="$(readlink -e -- "${_l}")" || continue
+      # a link the kernel follows that the reader refuses is a reader not
+      # seen: marked, so no copy is called unused
+      _r="$(_path_real "${_l}")" || { [ -e "${_l}" ] && printf '?\t?\n'; continue; }
       _r="${_r//[$'\t\n']/?}"
       _l="${_l//[$'\t\n']/?}"
       printf '%s\t%s\n' "${_r}" "${_l:-?}"
@@ -11223,6 +11352,7 @@ timeout 600 find -H /data/disk -type l \( -lname '/mnt/*' -o -lname '*/mnt/*' \)
 _fr="${PIPESTATUS[0]}"
 _scan=DONE
 [ "${_fr}" = "124" ] && _scan=UNSURE
+grep -q $'^?\t' "${_L}" && _scan=UNSURE
 for _d in "${_m}"/files/*/static/files "${_m}"/files/system/arch; do
   [ -d "${_d}" ] && [ ! -L "${_d}" ] || continue
   case "${_d}" in
@@ -11469,7 +11599,7 @@ _xmass_handle_store() {
     _act=DENY; _reason="${_dstRoot} is not a path inside an account on the target"
   elif [ -L "${_src}" ]; then
     _link="$(readlink "${_src}" 2>/dev/null)"
-    _real="$(readlink -f "${_src}" 2>/dev/null)"
+    _real="$(_path_real_m "${_src}" f 2> /dev/null)" || _real=""
     if [ -z "${_real}" ] || [ ! -d "${_real}" ]; then
       _act=DENY; _reason="${_src} is a dangling symlink (attached disk not mounted?)"
     elif [ -n "${_acct}" ] && ! _xmass_store_is_own "${_acct}" "${_real}" "${_rule}"; then
@@ -11659,7 +11789,14 @@ _xmass_link_class() {
     /*) _hop="${_raw}" ;;
     *)  _hop="$(realpath -sm "$(dirname "${_l}")/${_raw}" 2>/dev/null)" ;;
   esac
-  _fin="$(readlink -f "${_l}" 2>/dev/null)"
+  _fin="$(_path_real_m "${_l}" f 2> /dev/null)" || _fin=""
+  # a link the kernel follows but the bounded reader refuses (a line end in
+  # a name on its way) is never read as dangling: nothing is materialised
+  if [ -z "${_fin}" ] && [ -e "${_l}" ]; then
+    _LNK_CLASS=unsafe
+    _LNK_REAL="${_hop}"
+    return 0
+  fi
   if [ -z "${_fin}" ] || [ ! -e "${_fin}" ]; then
     _LNK_CLASS=dangling
     _LNK_REAL="${_hop}"
@@ -11913,7 +12050,7 @@ _xmass_materialise_own_files() {
   _XMASS_SSH_SHARE="${_cm}"
   while IFS= read -r _rel <&3; do
     [ -n "${_rel}" ] || continue
-    _real="$(readlink -f "${_root}/${_rel}" 2>/dev/null)"
+    _real="$(_path_real_m "${_root}/${_rel}" f 2> /dev/null)" || _real=""
     if [ -z "${_real}" ] || [ ! -f "${_real}" ] \
       || ! _xmass_store_is_own "${_acct}" "${_real}" uid; then
       _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
@@ -12003,7 +12140,14 @@ _xmass_materialise_out_links() {
   # ssh whose stdin would otherwise drain the list after the first entry.
   while IFS= read -r _rel <&3; do
     [ -n "${_rel}" ] || continue
-    _real="$(readlink -f "${_root}/${_rel}" 2>/dev/null)"
+    _real="$(_path_real_m "${_root}/${_rel}" f 2> /dev/null)" || _real=""
+    # Nothing read where the kernel follows the link (a line end in a name on
+    # its way): never handled as a dangling link, whose leg copies the tree.
+    if [ -z "${_real}" ] && [ -e "${_root}/${_rel}" ]; then
+      [ -n "${_acct}" ] && _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
+      _alrt "  out-of-root link ${_root}/${_rel} cannot be read safely (a line end in a name on its way) -- skipped, its content does NOT travel"
+      continue
+    fi
     if [ -n "${_acct}" ] && [ -n "${_real}" ] \
       && ! _xmass_store_is_own "${_acct}" "${_real}" uid; then
       _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
@@ -21273,7 +21417,7 @@ _xmass_cmd_verify() {
             ;;
           UNSURE)
             _ln=$(( _ln + 1 ))
-            _alrt "a store copy on the target mount: ${_ld} (${_lk}K): ${_lu} is a real directory on the root now, but the scan for links into the copy did not finish -- re-run verify before removing it"
+            _alrt "a store copy on the target mount: ${_ld} (${_lk}K): ${_lu} is a real directory on the root now, but the scan for links into the copy did not finish, or met a link it could not read -- re-run verify, and read the links into it, before removing it"
             ;;
         esac
       done <<< "${_lc}"

@@ -20,10 +20,11 @@
 
     * Root's tools no longer follow an account's links with GNU realpath
       or readlink -f, which never end on a loop of links an account can
-      make in its own files: the nightly, the limited shell worker and
-      the backup, restore, permission and link tools resolve those paths
-      through the kernel, one 40-link budget a call, and a restore into a
-      folder that loops is refused.
+      make in its own files: the nightly, the limited shell worker, the
+      backup, restore, permission and link tools, and the migration and
+      repair tools (xmass, xoct, xcopy, xtrim, renameaegirhost, fixrepo)
+      resolve those paths through the kernel, one 40-link budget a call,
+      and a restore into a folder that loops is refused.
 
     * backboa and duobackboa stage every restore, also one into a path
       that names no account: it is written in a root-only folder and
