@@ -123,6 +123,17 @@
       ltd worker sets the modes of ~/.drush and ~/.drush/sites only when
       they differ, since each of its passes otherwise read as a change.
 
+    * A barracuda pass can convert the Aegir master to its own web group
+      (wg-aegir), as an Octopus pass converts an account: with
+      _WEB_GROUP_MASTER=YES in /root/.barracuda.cnf on an armed server it
+      runs webconvert aegir at its end, phase A first and phase B at a
+      later pass where _WEB_GROUP_PHASE_B=YES, and frees the name when an
+      identity outside the master holds wg-aegir too. Off by default, and
+      no release sets it yet. webrevert aegir writes _WEB_GROUP_MASTER=NO,
+      so the passes leave a reverted master alone, and a webconvert aegir
+      by hand removes that line again. A server promoted from a mirror
+      keeps its master out while its own cnf says NO.
+
 @=> Important Fixes
 
     * webconvert aegir frees the master's web group name (wg-aegir) when an

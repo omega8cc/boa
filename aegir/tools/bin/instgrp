@@ -25,6 +25,7 @@
 #   instgrp check
 #   instgrp webconvert <account>|aegir [--phase-a|--phase-b] [--force]
 #   instgrp webconvert <account> --from-octopus
+#   instgrp webconvert aegir --from-barracuda
 #   instgrp webconvert all [--phase-b]
 #   instgrp webrevert  <account>|aegir [--keep-enabled] [--force]
 #   instgrp webstatus  <account>|aegir|all
@@ -190,6 +191,7 @@ _WORKER_WAIT_MAX="${_INSTGRP_WORKER_WAIT_MAX:-180}"
 [[ "${_IDS_WAIT_MAX}" =~ ^[0-9]+$ ]] || _IDS_WAIT_MAX=60
 [[ "${_WORKER_WAIT_MAX}" =~ ^[0-9]+$ ]] || _WORKER_WAIT_MAX=180
 _FROM_OCTOPUS=NO
+_FROM_BARRACUDA=NO
 _FORCE=NO
 _KEEP_ENABLED=NO
 _HELD_LOCK=NO
@@ -314,6 +316,7 @@ Usage:
   instgrp check
   instgrp webconvert <account>|aegir [--phase-a|--phase-b] [--force]
   instgrp webconvert <account> --from-octopus
+  instgrp webconvert aegir --from-barracuda
   instgrp webconvert all [--phase-b]
   instgrp webrevert  <account>|aegir [--keep-enabled] [--force]
   instgrp webstatus  <account>|aegir|all
@@ -348,8 +351,11 @@ Usage:
            --phase-b (or the arm on a _WEB_GROUP_PHASE_B=YES box); --phase-a
            pins it at A (_WEB_GROUP=A in its cnf; --phase-b unpins). all:
            every account (phase B with --phase-b, a pinned one to A).
+           aegir: the master's, wg-aegir; the barracuda pass converts it
+           only with _WEB_GROUP_MASTER=YES in /root/.barracuda.cnf, and
+           webconvert aegir lifts a NO there.
   webrevert   back to www-data; writes _WEB_GROUP=NO first unless
-           --keep-enabled.
+           --keep-enabled (aegir: _WEB_GROUP_MASTER=NO).
   webstatus   traits, intent, record, what holds phase B back, and verdict.
   webcheck    the web-group writers and the arm stamp; --report per account
            and for the master.
@@ -361,6 +367,8 @@ Usage:
            residue too, not only in the settings files and store tops.
 
   --from-octopus  the octopus upgrade arm holds /run/boa_run.pid itself.
+  --from-barracuda  the barracuda upgrade arm of the master: the pass holds
+                  /run/boa_run.pid and /run/boa_wait.pid itself.
   --force         convert or reclaim an account frozen for a migration (log/proxied.pid)
                   or held by an unfinished aegir2boa import (/var/backups/a2b/<account>).
   --keep-enabled  revert without writing _INSTANCE_GROUP=NO into the cnf.
@@ -623,6 +631,23 @@ _web_group_phase_b() {
     | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_PHASE_B=(YES|\"YES\"|'YES')([[:space:]]+#.*)?[[:space:]]*\$/\\2/p" \
     | tr -d "\"'")
   [ "${_l}" = "YES" ] && printf '%s\n' YES
+  return 0
+}
+
+_web_group_master() {
+  # The master's own web group setting as bash reads /root/.barracuda.cnf:
+  # the last _WEB_GROUP_MASTER assignment, with export, quotes or a trailing
+  # comment. YES (the barracuda pass converts the master) or NO (it leaves
+  # the master alone; webrevert aegir writes it) is printed; any other
+  # value, or none, prints nothing: only an operator's webconvert aegir
+  # converts the master then. Read as text, verbatim in instgrp and xmass.
+  local _l
+  _l=$(grep -aE "^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=" /root/.barracuda.cnf 2> /dev/null | tail -n 1 \
+    | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=(YES|\"YES\"|'YES'|NO|\"NO\"|'NO')([[:space:]]+#.*)?[[:space:]]*\$/\\2/p" \
+    | tr -d "\"'")
+  case "${_l}" in
+    YES|NO) printf '%s\n' "${_l}" ;;
+  esac
   return 0
 }
 
@@ -3140,10 +3165,12 @@ _wg_on_exit() {
 
 # Another BOA run must not overlap a conversion: the lock the wrappers use,
 # taken with the queue pause's idiom (a dead holder reaped, then created
-# exclusively). 0 held, 4 busy. The Octopus arm holds the wrapper's lock.
+# exclusively). 0 held, 4 busy. The Octopus arm holds the wrapper's lock,
+# and so does the master's barracuda arm (the pass keeps /run/boa_run.pid
+# and /run/boa_wait.pid until its very end).
 _wg_lock() {
   trap '_wg_on_exit' EXIT
-  if [ "${_FROM_OCTOPUS}" = "YES" ]; then
+  if [ "${_FROM_OCTOPUS}" = "YES" ] || [ "${_FROM_BARRACUDA}" = "YES" ]; then
     if [ ! -e "/run/boa_run.pid" ] \
       && ( set -C; echo "$$" > /run/boa_run.pid ) 2> /dev/null; then
       _HELD_LOCK=YES
@@ -5171,9 +5198,14 @@ _wg_alias_set() {
 
 # ---- the raise gates -----------------------------------------------------------
 
-# G1: _WEB_GROUP=NO in the account's cnf, as bash reads it.
+# G1: _WEB_GROUP=NO in the account's cnf, as bash reads it. The master's is
+# _WEB_GROUP_MASTER not YES in /root/.barracuda.cnf (absent or NO): only
+# the barracuda arm reads it, the master being in no webconvert all.
 _wg_g_optout() {
-  [ "${_WP_M}" = "YES" ] && return 1
+  if [ "${_WP_M}" = "YES" ]; then
+    [ "$(_web_group_master)" != "YES" ]
+    return
+  fi
   [ "$(_web_group_policy "/root/.${_WP_A}.octopus.cnf")" = "NO" ]
 }
 
@@ -5203,6 +5235,33 @@ _wg_g_pinned() {
   [ "$(_web_group_policy "/root/.${_WP_A}.octopus.cnf")" = "A" ]
 }
 
+# The same rewrite of any root cnf: $1 the cnf, $2 the key, $3 its value
+# (NO or A; anything else writes none). The master's policy line
+# (_WEB_GROUP_MASTER in /root/.barracuda.cnf) is written with it.
+_wg_cnf_put() {
+  local _cnf="${1}" _k="${2}" _t
+  [ -f "${_cnf}" ] && [ ! -L "${_cnf}" ] || return 1
+  if [ "$(tr -d '\000' < "${_cnf}" | wc -c)" != "$(wc -c < "${_cnf}")" ]; then
+    { rm -f -- "${_cnf}.nulheal" && perl -0777 -pe 's/(?<=[^\n\0])\0+/\n/g; tr/\0//d' < "${_cnf}" > "${_cnf}.nulheal" && chmod --reference="${_cnf}" -- "${_cnf}.nulheal" && mv -f -- "${_cnf}.nulheal" "${_cnf}"; } 2> /dev/null \
+      || rm -f -- "${_cnf}.nulheal"
+  fi
+  _t="${_cnf}.wg.$$"
+  rm -f -- "${_t}"
+  # renamed over the cnf only once it is written whole (grep's own status:
+  # 1 when it keeps no line, the copy still whole)
+  if ( grep -avE "^[[:space:]]*(export[[:space:]]+)?${_k}=" "${_cnf}"
+    [ $? -le 1 ] || exit 1
+    case "${3}" in
+      NO|A) printf '%s=%s\n' "${_k}" "${3}" ;;
+    esac ) > "${_t}" 2> /dev/null \
+    && chmod --reference="${_cnf}" -- "${_t}" 2> /dev/null \
+    && mv -f -- "${_t}" "${_cnf}" 2> /dev/null; then
+    return 0
+  fi
+  rm -f -- "${_t}"
+  return 1
+}
+
 # The account's cnf (root's) rewritten without any _WEB_GROUP line, and
 # with _WEB_GROUP=$1 when $1 is NO or A: a new file renamed over it once
 # it is written whole (status 1 and the cnf as it was otherwise). The
@@ -5213,32 +5272,22 @@ _wg_g_pinned() {
 # that cut a line short ends that line), the healed text renamed over the
 # cnf as the rewrite below is, so a heal that fails leaves the cnf as it was.
 _wg_policy_put() {
-  local _cnf="/root/.${_WP_A}.octopus.cnf" _t
-  [ -f "${_cnf}" ] && [ ! -L "${_cnf}" ] || return 1
-  if [ "$(tr -d '\000' < "${_cnf}" | wc -c)" != "$(wc -c < "${_cnf}")" ]; then
-    { rm -f -- "${_cnf}.nulheal" && perl -0777 -pe 's/(?<=[^\n\0])\0+/\n/g; tr/\0//d' < "${_cnf}" > "${_cnf}.nulheal" && chmod --reference="${_cnf}" -- "${_cnf}.nulheal" && mv -f -- "${_cnf}.nulheal" "${_cnf}"; } 2> /dev/null \
-      || rm -f -- "${_cnf}.nulheal"
-  fi
-  _t="/root/.${_WP_A}.octopus.cnf.wg.$$"
-  rm -f -- "${_t}"
-  # renamed over the cnf only once it is written whole (grep's own status:
-  # 1 when it keeps no line, the copy still whole)
-  if ( grep -avE "^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP=" "${_cnf}"
-    [ $? -le 1 ] || exit 1
-    case "${1}" in
-      NO|A) printf '_WEB_GROUP=%s\n' "${1}" ;;
-    esac ) > "${_t}" 2> /dev/null \
-    && chmod --reference="${_cnf}" -- "${_t}" 2> /dev/null \
-    && mv -f -- "${_t}" "${_cnf}" 2> /dev/null; then
-    return 0
-  fi
-  rm -f -- "${_t}"
-  return 1
+  _wg_cnf_put "/root/.${_WP_A}.octopus.cnf" _WEB_GROUP "${1}"
 }
 
 # d0: the opt-out, written first (over a pin's line); a per-account verb
-# removes it (L1a).
+# removes it (L1a). The master's is _WEB_GROUP_MASTER=NO in
+# /root/.barracuda.cnf, written unless the cnf says NO already: an absent
+# line keeps the barracuda arm off too, but a release that writes YES where
+# the line is absent would then convert a reverted master again.
 _wg_optout_write() {
+  if [ "${_WP_M}" = "YES" ]; then
+    [ "$(_web_group_master)" = "NO" ] && return 0
+    _wg_cnf_put /root/.barracuda.cnf _WEB_GROUP_MASTER NO \
+      && [ "$(_web_group_master)" = "NO" ] || return 1
+    _msg "NOTE: _WEB_GROUP_MASTER=NO written to /root/.barracuda.cnf: the barracuda pass leaves the master alone until webconvert aegir"
+    return 0
+  fi
   _wg_g_optout && return 0
   _wg_policy_put NO && _wg_g_optout || return 1
   _msg "NOTE: _WEB_GROUP=NO written to /root/.${_WP_A}.octopus.cnf: the arm and webconvert all leave ${_WP_A} alone until a per-account webconvert"
@@ -5250,7 +5299,16 @@ _wg_optout_write() {
 # webconvert keeping the pin); otherwise no _WEB_GROUP line, the opt-out
 # lifted (L1a) and --phase-b unpinning.
 _wg_policy_set() {
-  [ "${_WP_M}" = "YES" ] && return 0
+  # the master's pin lives in its intent alone; any webconvert aegir lifts
+  # its NO by removing the line (absent, the barracuda pass converts the
+  # master only once _WEB_GROUP_MASTER=YES is set or written by a release)
+  if [ "${_WP_M}" = "YES" ]; then
+    [ "$(_web_group_master)" = "NO" ] || return 0
+    _wg_cnf_put /root/.barracuda.cnf _WEB_GROUP_MASTER REMOVE \
+      && [ -z "$(_web_group_master)" ] || return 1
+    _msg "NOTE: _WEB_GROUP_MASTER=NO removed from /root/.barracuda.cnf (webconvert aegir lifts it; the barracuda pass converts the master only with _WEB_GROUP_MASTER=YES)"
+    return 0
+  fi
   if [ "${1}" = "phase-a" ]; then
     _wg_g_pinned && return 0
     _wg_policy_put A && _wg_g_pinned || return 1
@@ -5264,6 +5322,15 @@ _wg_policy_set() {
   _msg "NOTE: _WEB_GROUP removed from /root/.${_WP_A}.octopus.cnf (a per-account verb lifts the opt-out; only --phase-a pins)"
 }
 
+# The cnf that carries the profile's web group policy.
+_wg_policy_cnf() {
+  if [ "${_WP_M}" = "YES" ]; then
+    echo /root/.barracuda.cnf
+  else
+    echo "/root/.${_WP_A}.octopus.cnf"
+  fi
+}
+
 _wg_u1() {
   local _t _pin
   read -r _t _pin <<< "$(_wg_plan)"
@@ -5272,7 +5339,7 @@ _wg_u1() {
     conv|conv_a|conv_b)
       # before anything else changes: a policy not written stops the leg
       _wg_policy_set "${_pin}" \
-        || { _alrt "${_WP_A}: the web group policy could not be written to /root/.${_WP_A}.octopus.cnf"; return 1; }
+        || { _alrt "${_WP_A}: the web group policy could not be written to $(_wg_policy_cnf)"; return 1; }
       ;;
   esac
   return 0
@@ -5797,7 +5864,7 @@ _wg_leg_down() {
     conv|conv_a|conv_b)
       # before anything else changes: a policy not written stops the leg
       _wg_policy_set "${_pin}" \
-        || { _alrt "${_WP_A}: the web group policy could not be written to /root/.${_WP_A}.octopus.cnf"; return 1; }
+        || { _alrt "${_WP_A}: the web group policy could not be written to $(_wg_policy_cnf)"; return 1; }
       ;;
   esac
   # d2
@@ -6021,11 +6088,12 @@ _wg_strip_owed() {
 }
 
 # The arm on a switched-off box (no arm stamp: _WEB_GROUP_ARM is not YES)
-# for an account with no web group, intent or record: every row it could
-# reach refuses, and it has nothing to report on every Octopus pass of every
-# account. An armed box whose inventory is stale still says why at G3.
+# for an account, or the master, with no web group, intent or record: every
+# row it could reach refuses, and it has nothing to report on every Octopus
+# or barracuda pass. An armed box whose inventory is stale still says why
+# at G3.
 _wg_off_quiet() {
-  [ "${_WG_CALLER}" = "arm" ] && [ "${_WP_M}" != "YES" ] && [ ! -s "${_WG_STAMP}" ] \
+  [ "${_WG_CALLER}" = "arm" ] && [ ! -s "${_WG_STAMP}" ] \
     && [ ! -e "${_WP_I}" ] && [ ! -e "${_WP_R}" ] && [ ! -L "${_WP_R}" ] || return 1
   _wg_m_g
   [ "${_WM_G}" = "none" ]
@@ -6280,6 +6348,10 @@ _wg_free_guard() {
   case "${_WG_CALLER}" in
     arm|all|all_b)
       if ! _wg_free_rec "${_WG_GID}"; then
+        if [ "${_WP_M}" = "YES" ] && _wg_g_optout; then
+          echo "_WEB_GROUP_MASTER is not YES in /root/.barracuda.cnf; webconvert aegir frees it"
+          return 1
+        fi
         if _wg_g_optout; then
           echo "opted out (_WEB_GROUP=NO); a per-account webconvert frees it"
           return 1
@@ -7014,7 +7086,7 @@ _wg_run_row() {
     A0g|B0g) _msg "NOTE: ${_WP_A}: $(_wg_held_start "${_WM_LAM}") ($(_wg_grounds), $(_wg_grounds_left); see ${_WP_NOTES})" ;;
   esac
   # webrevert writes the opt-out first, before anything else (d0)
-  if [ "${_WG_CALLER}" = "revert" ] && [ "${_leg}" = "down" ] && [ "${_WP_M}" != "YES" ]; then
+  if [ "${_WG_CALLER}" = "revert" ] && [ "${_leg}" = "down" ]; then
     _wg_optout_write || { _fail "${_WP_A}: the opt-out could not be written"; return 1; }
   fi
   if _wg_strip_owed; then
@@ -7026,7 +7098,9 @@ _wg_run_row() {
         S1) _msg "NOTE: ${_WP_A}: a revert is in progress (webrevert ${_WP_A} finishes it); skipped" ;;
         S3) _msg "NOTE: ${_WP_A}: pinned at A (only webconvert ${_WP_A} --phase-b unpins); skipped" ;;
         G1)
-          if _wg_g_optout; then
+          if [ "${_WP_M}" = "YES" ]; then
+            _msg "NOTE: ${_WP_A}: _WEB_GROUP_MASTER is not YES in /root/.barracuda.cnf; the barracuda pass leaves the master to webconvert aegir"
+          elif _wg_g_optout; then
             _msg "NOTE: ${_WP_A}: opted out (_WEB_GROUP=NO); a per-account webconvert lifts it"
           else
             _msg "NOTE: ${_WP_A}: opted out of the per-instance group (_INSTANCE_GROUP=NO), so of the web group too"
@@ -7248,7 +7322,13 @@ _wg_status() {
     return 3
   fi
   _msg "intent:   ${_WI_T:-absent}${_WI_T:+ pin=${_WI_PIN} by=${_WI_BY} run=${_WI_RUN} rc=${_WI_RC}}"
-  if _wg_g_optout; then
+  if [ "${_WP_M}" = "YES" ]; then
+    case "$(_web_group_master)" in
+      YES) _msg "policy:   _WEB_GROUP_MASTER=YES (the barracuda pass converts the master)" ;;
+      NO) _msg "policy:   _WEB_GROUP_MASTER=NO (the barracuda pass leaves the master alone; webconvert aegir lifts it)" ;;
+      *) _msg "policy:   _WEB_GROUP_MASTER not YES (the barracuda pass leaves the master to webconvert aegir)" ;;
+    esac
+  elif _wg_g_optout; then
     _msg "policy:   _WEB_GROUP=NO (opted out: the arm and webconvert all leave it alone)"
   elif _wg_g_v1_optout; then
     _msg "policy:   _INSTANCE_GROUP=NO (opted out of the per-instance group: the arm and webconvert all leave it alone)"
@@ -7679,8 +7759,9 @@ _wg_check() {
     _wg_profile "${_a}"
     _msg "== ${_a}"
     # the master: no per-instance group, policy or provision copy of its
-    # own to read here, only its grounds
+    # own to read here, only its barracuda arm setting and its grounds
     if [ "${_WP_M}" = "YES" ]; then
+      _msg "arm:     _WEB_GROUP_MASTER=$(_web_group_master | grep . || echo unset)"
       _wg_shares_line "shares:  "
       continue
     fi
@@ -7717,6 +7798,11 @@ esac
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --from-octopus) _FROM_OCTOPUS=YES; shift ;;
+    --from-barracuda)
+      [ "${_ACTION}" = "webconvert" ] || _usage
+      _FROM_BARRACUDA=YES
+      shift
+      ;;
     --force)        _FORCE=YES; shift ;;
     --keep-enabled) _KEEP_ENABLED=YES; shift ;;
     --phase-a)      _WG_PHASE=A; shift ;;
@@ -7800,9 +7886,13 @@ case "${_ACTION}" in
   ;;
   webconvert)
     [ -n "${_TARGET}" ] || _usage
-    # the caller, as the decision table names it: the arm, both forms of
-    # all, and the three per-account verbs (the master takes these only)
-    if [ "${_FROM_OCTOPUS}" = "YES" ]; then
+    # the caller, as the decision table names it: the arm (the Octopus pass
+    # for an account, the barracuda pass for the master), both forms of
+    # all, and the three per-account verbs, which the master takes too
+    if [ "${_FROM_BARRACUDA}" = "YES" ]; then
+      [ "${_TARGET}" = "aegir" ] && [ -z "${_WG_PHASE}" ] && [ "${_FROM_OCTOPUS}" != "YES" ] || _usage
+      _WG_CALLER=arm
+    elif [ "${_FROM_OCTOPUS}" = "YES" ]; then
       [ "${_TARGET}" != "all" ] && [ "${_TARGET}" != "aegir" ] && [ -z "${_WG_PHASE}" ] || _usage
       _WG_CALLER=arm
     elif [ "${_TARGET}" = "all" ]; then

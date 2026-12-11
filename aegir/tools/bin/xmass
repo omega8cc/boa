@@ -864,6 +864,23 @@ _web_group_phase_b() {
   return 0
 }
 
+_web_group_master() {
+  # The master's own web group setting as bash reads /root/.barracuda.cnf:
+  # the last _WEB_GROUP_MASTER assignment, with export, quotes or a trailing
+  # comment. YES (the barracuda pass converts the master) or NO (it leaves
+  # the master alone; webrevert aegir writes it) is printed; any other
+  # value, or none, prints nothing: only an operator's webconvert aegir
+  # converts the master then. Read as text, verbatim in instgrp and xmass.
+  local _l
+  _l=$(grep -aE "^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=" /root/.barracuda.cnf 2> /dev/null | tail -n 1 \
+    | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=(YES|\"YES\"|'YES'|NO|\"NO\"|'NO')([[:space:]]+#.*)?[[:space:]]*\$/\\2/p" \
+    | tr -d "\"'")
+  case "${_l}" in
+    YES|NO) printf '%s\n' "${_l}" ;;
+  esac
+  return 0
+}
+
 # The web-group facts of the account $1 on this box, one line for the
 # helper below: "XMWF:<state>:<phase B>:<policy>:<armed>:<standby>", the
 # state as _web_group_state prints it; YES when /root/.barracuda.cnf sets
@@ -13076,7 +13093,8 @@ _xmass_wg_box_facts_on() {
   echo "${_o#XMWB:}"
 }
 ### A pair whose boxes differ in what converts: the arm, phase B, or the
-### master's own web group (which no arm converts). A NOTE each, never a
+### master's own web group (an operator's webconvert aegir converts it, or a
+### barracuda pass with _WEB_GROUP_MASTER=YES). A NOTE each, never a
 ### refusal; $1 the other box. A switch onto a box that is not armed leaves
 ### every account at no web group for good, and one with phase B off stops
 ### them at A.
@@ -13129,9 +13147,11 @@ _xmass_wg_box_tell() {
 ### 'instgrp webconvert all', with --phase-b where _WEB_GROUP_PHASE_B=YES,
 ### each account gated as any first conversion (its opt-out, its pin; an
 ### outbound share, or a site or store outside the account, holds its
-### phase B only); only on an armed box. Then the master, which no arm
-### converts, when the box it was promoted from ran it at A or B ($1; -
-### when that is not known: told only). $2 loud names a box that is not
+### phase B only); only on an armed box. Then the master (whose own arm is
+### a barracuda pass, only with _WEB_GROUP_MASTER=YES), when the box it was
+### promoted from ran it at A or B ($1; - when that is not known: told
+### only), unless _WEB_GROUP_MASTER=NO here keeps it out (told only: a
+### webconvert aegir would lift that NO). $2 loud names a box that is not
 ### armed (the box it was promoted from uses the web group); quiet says
 ### nothing there. One line per outcome, XMWP prefixed; instgrp's own lines
 ### XMWO prefixed.
@@ -13157,10 +13177,14 @@ _xmass_wg_promoted_here() {
   _ms="${_ms%% *}"
   case "${_m}:${_ms}" in
     A:none|A:held|B:none|B:held|B:converted)
-      _b=""
-      [ "${_m}" = "B" ] && _b=--phase-b
-      bash /opt/local/bin/instgrp webconvert aegir ${_b} 2>&1 | sed 's/^/XMWO: /'
-      echo "XMWP:RC:aegir:${PIPESTATUS[0]}:${_b}"
+      if [ "$(_web_group_master)" = "NO" ]; then
+        echo "XMWP:NOTE:_WEB_GROUP_MASTER=NO here keeps the master out (the box this one was promoted from ran it at ${_m}): 'instgrp webconvert aegir' converts it and lifts that NO"
+      else
+        _b=""
+        [ "${_m}" = "B" ] && _b=--phase-b
+        bash /opt/local/bin/instgrp webconvert aegir ${_b} 2>&1 | sed 's/^/XMWO: /'
+        echo "XMWP:RC:aegir:${PIPESTATUS[0]}:${_b}"
+      fi
       ;;
     -:none|-:held)
       echo "XMWP:NOTE:the master has no web group here: if the box this one was promoted from had converted it, run 'instgrp webconvert aegir' here (with --phase-b for phase B)"
@@ -13171,14 +13195,15 @@ _xmass_wg_promoted_here() {
 ### The promotion's web groups: $1 the promoted box (here: post-mig on it),
 ### $2 the master's level on the box it was promoted from (A, B, none, or -
 ### when not known), $3 loud or quiet (see above). Never fatal: the arm's
-### next Octopus pass runs each account again (no arm runs the master),
+### next Octopus pass runs each account again (the master's only with
+### _WEB_GROUP_MASTER=YES, at its next barracuda pass),
 ### and instgrp's lines say what this leaves and why.
 _xmass_wg_promoted() {
   local _h="${1}" _m="${2:--}" _how="${3:-quiet}" _out _l _k _rc _b _left=NO
   if [ "${_h}" = "here" ]; then
     _out=$(_xmass_wg_promoted_here "${_m}" "${_how}")
   else
-    _out=$( { declare -f _master_web_group _web_group_phase_b _xmass_wg_promoted_here
+    _out=$( { declare -f _master_web_group _web_group_phase_b _web_group_master _xmass_wg_promoted_here
       printf '%s\n' "_xmass_wg_promoted_here '${_m}' '${_how}'"; } \
       | ssh -o BatchMode=yes -o ConnectTimeout=15 root@"${_h}" "bash -s" 2> /dev/null \
       || echo "XMWP:NONE")
@@ -21268,7 +21293,7 @@ _xmass_cmd_verify() {
   _info "Control panels on the target, by their new names ..."
   _xmass_probe_target_panels "${_tgt}" warn
   # what converts on each box of the pair: the arm, phase B and the master's
-  # own web group, which no arm converts (read only; told when they differ)
+  # own web group (read only; told when they differ)
   _xmass_wg_box_notes "${_tgt}" | sed 's/^/  /'
   _info "verify sweep complete (read-only)"
 }
