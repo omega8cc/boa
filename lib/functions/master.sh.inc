@@ -1890,7 +1890,7 @@ _aegir_master_upgrade() {
 #
 # Update php-cli in the cron entry.
 _php_cli_cron_update() {
-  local _mCron
+  local _mCron _dispLog _dispLine
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _php_cli_cron_update"
   fi
@@ -1912,9 +1912,17 @@ _php_cli_cron_update() {
   if [ ! -e "${_mCron}" ]; then
     #_DRUSH_HOSTING_TASKS_CMD="/usr/bin/drush @hostmaster hosting-tasks --force;"
     _DRUSH_HOSTING_DISPATCH_CMD="/usr/bin/env php /var/aegir/drush/drush.php @hostmaster hosting-dispatch"
+    # What the dispatch and the task runners it forks print (the load
+    # guard's refusal on a busy server above all) went to cron mail, read
+    # by no one. It is appended to a log of the aegir user's, which
+    # logrotate.d/boa rotates. The log is opened first by a builtin: a
+    # redirection that fails skips its command, so a log that cannot be
+    # written runs the dispatch as before, never not at all.
+    _dispLog="/var/aegir/hosting-dispatch.log"
+    _dispLine="if true 2>/dev/null >> ${_dispLog}; then ${_DRUSH_HOSTING_DISPATCH_CMD} >> ${_dispLog} 2>&1; else ${_DRUSH_HOSTING_DISPATCH_CMD}; fi"
     echo -e \
     "\nSHELL=/bin/sh\nPATH=/opt/php84/bin:/usr/bin\n\n*/1 * * * * \
-    ${_DRUSH_HOSTING_DISPATCH_CMD}" \
+    ${_dispLine}" \
     | fmt -su -w 2500 \
     | tee -a "${_mCron}" >/dev/null 2>&1
   fi
