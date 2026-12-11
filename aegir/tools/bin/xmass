@@ -11779,9 +11779,11 @@ _xmass_handle_store() {
 #              not mounted -- the summary says so)
 #   unread   - the kernel follows it to a file, but the bounded reader
 #              refuses a name on its way (a line end): nothing is copied
-#              through it, and an account's pass fails on one whose first
-#              hop leaves the tree, outside the delta-synced subtrees, as on
-#              a link to content not its own
+#              through it, and an account's pass fails on it, as on a link
+#              to content not its own, unless the account's own legs carry
+#              it (its first hop stays in the account's tree, or it sits in
+#              a delta-synced subtree); in a store copied through a link
+#              nothing does
 # Report-only classes never block a run. Materialised legs are space-gated per
 # store/batch and any transfer failure rides the normal DENY plumbing.
 _XMASS_LINK_DEPTH_MAX=3
@@ -11883,6 +11885,11 @@ _xmass_link_class() {
 # $4 (optional) - the account whose tree this is: an out-link that does not
 #                 resolve to its own (_xmass_store_is_own, uid rule) is
 #                 reported as skipped and never measured or materialised
+# $5 (optional) - legs: the tree's own legs ran before this sweep (an
+#                 account's pass), so its excludes are dead and a link those
+#                 legs carry needs nothing more; a store copied through a
+#                 link is swept before its copy, with live excludes, and
+#                 passes nothing here
 # The traversal behind the sweep. On an AUTO pass it PRUNES the covered
 # subtrees ($2, the caller's list of top-level names whose own delta legs
 # re-send their links every pass) instead of descending them.
@@ -11915,7 +11922,7 @@ _xmass_link_find() {
 }
 
 _xmass_scan_out_links() {
-  local _root="$1" _skip="$2" _cov="$3" _acct="$4"
+  local _root="$1" _skip="$2" _cov="$3" _acct="$4" _legs="$5"
   local _l _rel _top _sz _covered _uNm
   local _nfab=0 _nin=0 _nout=0 _nchain=0 _nind=0 _ndang=0 _nskip=0 _mntdang=0
   _XMASS_OUT_DIRS=""; _XMASS_OUT_FILES=""; _XMASS_OUT_EXCL=""
@@ -11968,27 +11975,31 @@ _xmass_scan_out_links() {
         _alrt "  refusing to materialise ${_l} -> ${_LNK_REAL} (${_LNK_CLASS})"
         ;;
       unread)
-        # A first hop inside the tree is left to the tree's own legs, as an
-        # intree or fabric link is; under a delta-synced subtree its own leg
-        # carries the link, as an out link there. One leaving the tree
-        # anywhere else fails the pass, as the materialise pass fails on a
-        # link it cannot read: never a cutover without its content.
+        # Where the tree's own legs ran before this sweep, a first hop inside
+        # the tree is left to them, as an intree or fabric link is, and under
+        # a delta-synced subtree its own leg carries the link, as an out link
+        # there. Anywhere else nothing carries it (a store's copy runs with
+        # this sweep's excludes, its own among them), so the pass fails, as
+        # the materialise pass fails on a link it cannot read: never a
+        # cutover without it.
         _nskip=$(( _nskip + 1 ))
         _alrt "  link cannot be read safely (a line end in a name on its way): ${_l} -> ${_LNK_REAL} -- nothing is copied through it"
         _covered=""
-        case "${_LNK_REAL}/" in
-          "${_root}"/*) _covered=YES ;;
-        esac
-        case "${_rel}" in
-          */*)
-            case " ${_cov} " in
-              *" ${_rel%%/*} "*) _covered=YES ;;
-            esac
-            ;;
-        esac
+        if [ "${_legs}" = "legs" ]; then
+          case "${_LNK_REAL}/" in
+            "${_root}"/*) _covered=YES ;;
+          esac
+          case "${_rel}" in
+            */*)
+              case " ${_cov} " in
+                *" ${_rel%%/*} "*) _covered=YES ;;
+              esac
+              ;;
+          esac
+        fi
         if [ -n "${_acct}" ] && [ -z "${_covered}" ]; then
           _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
-          _alrt "    it leads out of ${_root}: rename that name on the source; the pass fails until then"
+          _alrt "    nothing carries it: rename that name on the source; the pass fails until then"
         fi
         ;;
       out)
@@ -12352,7 +12363,7 @@ _xmass_report_out_links() {
         continue ;;
     esac
     _xmass_scan_out_links "${_d}" "${_d}/static/files" \
-      "distro static log .drush config clients backups undo tools" "${_d##*/}"
+      "distro static log .drush config clients backups undo tools" "${_d##*/}" legs
     case "${_XMASS_LNK_RPT}" in
       *"materialise=0 chain=0 indirect=0 dangling=0 skipped=0") : ;;
       *) _info "  ${_d}: ${_XMASS_LNK_RPT}" ;;
@@ -13895,7 +13906,7 @@ _xmass_sync_account() {
   # content until the link is moved or its store relinked.
   _XMASS_OUT_NOT_OWN=0
   _xmass_scan_out_links "${_udir}" "${_udir}/static/files" \
-    "distro static log .drush config clients backups undo tools" "${_oct}"
+    "distro static log .drush config clients backups undo tools" "${_oct}" legs
   _info "  link sweep ${_oct}: ${_XMASS_LNK_RPT}"
   _xmass_materialise_out_links "${_udir}" "${_dst}" 1 "${_oct}"
   if [ "${_XMASS_OUT_NOT_OWN}" -gt 0 ]; then
