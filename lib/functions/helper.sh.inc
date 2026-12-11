@@ -1402,16 +1402,72 @@ _apt_clean_update() {
 }
 
 #
+# Drop an installed boa-* package record without touching a file it lists.
+# Called when the prebuilt path falls back to sources: the source build then
+# overwrites those files, and a record left behind names a version the system
+# no longer runs. boa-* packages carry no conffiles and no maintainer scripts
+# (DEBIAN/control only), so a purge after emptying the record's file list
+# removes the record alone; a package with either keeps its record. So does
+# one with Replaces: (boa-nginx, boa-unbound): its record is what makes an
+# update of the distro package skip the overlaid binaries, and dpkg never
+# hands those paths back, so without it a distro update of unbound, which is
+# not held, would put the distro build over the one BOA installed.
+_boa_deb_forget() {
+  local _pkgName="${1}"
+  local _dpkgInfo="/var/lib/dpkg/info"
+  local _pkgOld=""
+  local _pkgKey=""
+  local _pkgSfx=""
+  case "${_pkgName}" in
+    boa-*) ;;
+    *) return 0 ;;
+  esac
+  if ! dpkg-query -W -f='${Status}' "${_pkgName}" 2>/dev/null \
+    | grep -q "^install ok installed$"; then
+    return 0
+  fi
+  _pkgOld=$(dpkg-query -W -f='${Version}' "${_pkgName}" 2>/dev/null)
+  if [ -n "$(dpkg-query -W -f='${Replaces}' "${_pkgName}" 2>/dev/null)" ]; then
+    return 1
+  fi
+  for _pkgKey in "${_pkgName}" "${_pkgName}:amd64"; do
+    for _pkgSfx in conffiles preinst postinst prerm postrm; do
+      if [ -e "${_dpkgInfo}/${_pkgKey}.${_pkgSfx}" ]; then
+        return 1
+      fi
+    done
+  done
+  for _pkgKey in "${_pkgName}" "${_pkgName}:amd64"; do
+    if [ -e "${_dpkgInfo}/${_pkgKey}.list" ]; then
+      : > "${_dpkgInfo}/${_pkgKey}.list"
+    fi
+    rm -f "${_dpkgInfo}/${_pkgKey}.md5sums"
+  done
+  dpkg --purge "${_pkgName}" &> /dev/null
+  if dpkg-query -W -f='${Status}' "${_pkgName}" 2>/dev/null \
+    | grep -q " installed$"; then
+    _msg "NOTE: The ${_pkgName} ${_pkgOld} package record could not be dropped"
+    return 1
+  fi
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "INFO: Dropped the ${_pkgName} ${_pkgOld} package record, its files stay"
+  fi
+  return 0
+}
+
+#
 # Fetch a prebuilt boa-* .deb with its sha256 sidecar from the dev mirror and
 # install it with dpkg. Generalizes the mydumper prebuilt-deb precedent for the
 # heavy stack components behind _USE_PREBUILT_PKGS. The sidecar hashes the
 # COMPRESSED file, so verification happens before gunzip. Any failure cleans up
 # and returns 1 so the caller falls through to its untouched source-build
 # branch; a failed dpkg -i is purged first so no half-installed record lingers
-# under files the source build then overwrites. Callers own the inter-package
-# ordering and the component health check -- control files carry distro-lib
-# Depends only, because a companion installed via source fallback has the
-# correct tree but no dpkg record.
+# under files the source build then overwrites, and a fallback taken before
+# dpkg -i drops the record an earlier package version left (_boa_deb_forget),
+# so the package list names no version the system no longer runs. Callers own
+# the inter-package ordering and the component health check -- control files
+# carry distro-lib Depends only, because a companion installed via source
+# fallback has the correct tree but no dpkg record.
 _install_boa_deb() {
   local _pkgName="${1}"
   local _pkgVrn="${2}"
@@ -1435,6 +1491,7 @@ _install_boa_deb() {
   # sources until _usrmerge_enforce has converted it.
   if _usrmerge_is_split; then
     _msg "NOTE: Split /usr on this system, ${_pkgName} is built from sources"
+    _boa_deb_forget "${_pkgName}"
     return 1
   fi
   mkdir -p /var/opt
@@ -1450,11 +1507,13 @@ _install_boa_deb() {
       _msg "INFO: No prebuilt ${_debFile}.gz published for ${_OS_CODE}"
     fi
     rm -f "${_debFile}.gz.sha256"
+    _boa_deb_forget "${_pkgName}"
     return 1
   fi
   if ! curl ${_crlGet} "${_urlDev}/${_debFile}.gz" -o "${_debFile}.gz"; then
     _msg "NOTE: Fetch of prebuilt ${_debFile}.gz failed; falling back to sources"
     rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
+    _boa_deb_forget "${_pkgName}"
     return 1
   fi
   _debSum=$(awk '{print $1}' "${_debFile}.gz.sha256" 2>/dev/null)
@@ -1462,11 +1521,13 @@ _install_boa_deb() {
     || ! echo "${_debSum}  ${_debFile}.gz" | sha256sum -c - &> /dev/null; then
     _msg "NOTE: Checksum mismatch on ${_debFile}.gz; falling back to sources"
     rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
+    _boa_deb_forget "${_pkgName}"
     return 1
   fi
   if ! _boa_sign_dl "${_urlDev}/${_debFile}.gz" "${_debFile}.gz"; then
     _msg "NOTE: ${_debFile}.gz is not the signed copy; falling back to sources"
     rm -f "${_debFile}.gz" "${_debFile}.gz.sha256"
+    _boa_deb_forget "${_pkgName}"
     return 1
   fi
   gunzip -q "${_debFile}.gz"
