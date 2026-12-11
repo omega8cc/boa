@@ -142,7 +142,8 @@ _SAMPLES="${_day_dir}/samples-${_day_tag}.jsonl"
 ### Copies only the bytes appended since the previous pass, never past the last
 ### complete line. Offset state is `<inode> <offset>`; an inode change or a
 ### shrink (rotation, wipe, recreation) resets to 0 so the new file is read
-### from its start. Reads are bounded per source per pass (_MAX_CHUNKS reads of
+### from its start. A file logrotate renamed is first read to its end in its
+### `.1` copy, so the lines it got after the last read are kept too. Reads are bounded per source per pass (_MAX_CHUNKS reads of
 ### _MAX_CHUNK); the remainder is picked up on subsequent passes via the
 ### carried offset.
 ###
@@ -180,6 +181,20 @@ _read_new_lines() {
   fi
   read -r _ino _size < <(stat -c '%i %s' "${_src}" 2>/dev/null)
   [ -z "${_ino}" ] && return 1
+  # logrotate renames the file to <name>.1 (no dateext; delaycompress leaves
+  # that copy plain for a rotation): while it still holds bytes past the
+  # recorded offset, they are read from it, then the new file from its start.
+  local _rot=NO _r_ino _r_size
+  if [ "${_ino}" != "${_p_ino}" ] && [ "${_p_ino}" != 0 ]; then
+    read -r _r_ino _r_size < <(stat -c '%i %s' "${_src}.1" 2>/dev/null)
+    if [ "${_r_ino}" = "${_p_ino}" ] && [[ "${_r_size}" =~ ^[0-9]+$ ]] \
+      && (( _r_size > _p_off )); then
+      _src="${_src}.1"
+      _ino="${_r_ino}"
+      _size="${_r_size}"
+      _rot=YES
+    fi
+  fi
   [ "${_ino}" != "${_p_ino}" ] && _p_off=0
   (( _size < _p_off )) && _p_off=0
   if (( _size <= _p_off )); then
@@ -198,8 +213,12 @@ _read_new_lines() {
     return 1
   fi
   # Trim a trailing partial line: it stays unconsumed for the next pass.
-  # `$(tail -c 1)` of a newline collapses to the empty string.
-  if [ -n "$(tail -c 1 "${_tmp_f}")" ]; then
+  # `$(tail -c 1)` of a newline collapses to the empty string. A rotated
+  # copy's last line gets no more bytes, so it is ended here instead.
+  if [ -n "$(tail -c 1 "${_tmp_f}")" ] && [ "${_rot}" = YES ] \
+    && (( _p_off + _got == _size )); then
+    echo >> "${_tmp_f}"
+  elif [ -n "$(tail -c 1 "${_tmp_f}")" ]; then
     local _part
     _part=$(tail -n 1 "${_tmp_f}" | wc -c)
     if (( _part >= _got )); then

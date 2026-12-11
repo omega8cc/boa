@@ -175,6 +175,11 @@
 
 @=> Important Fixes
 
+    * The traffic harvest keeps the lines a monitor log got after its last
+      read when logrotate renames it: it reads them from the log's .1 copy
+      to its end, then the new log from its start. Before, they were lost,
+      up to a minute of them now that the harvest starts once a minute.
+
     * webconvert aegir frees the master's web group name (wg-aegir) when an
       identity outside the master holds it too, as it already does for an
       account: the held group is renamed with its members and number, a new
