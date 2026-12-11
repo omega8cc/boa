@@ -254,11 +254,11 @@ _setup_configuration() {
   fi
 
   echo "Step 7: Applying the duplicity backend patch when needed..."
-  # Non-fatal by design: the update path runs from nightly maintenance,
-  # and a deferred patch (missing venv, pin mismatch, compile refusal)
-  # must never abort the config regeneration above; the next update
-  # retries. The install path applies the same patch via the full
-  # dependencies run.
+  # Non-fatal by design: clear.sh runs the update path on every five-minute
+  # pass of a server with a backup schedule, and a deferred patch (missing
+  # venv, pin mismatch, compile refusal) must never abort the config
+  # regeneration above; the next update retries. The install path applies
+  # the same patch via the full dependencies run.
   # A copy that predates the arm ignores the flag and runs the whole
   # dependency install from a minute-cadence cron, so the arm is asked for
   # first; the agent pass refreshes the copy alongside this tool.
