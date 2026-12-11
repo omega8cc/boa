@@ -1058,8 +1058,42 @@ _os_detection_minimal() {
       _APT_UPDATE="apt-get update --allow-releaseinfo-change"
     fi
   done
+  # The same check as boa's own copy, which ran on every pass while this
+  # script read its answers from boa info.
+  if [ "${_OS_CODE}" = "excalibur" ] \
+    && [ -e "/lib/systemd/systemd" ] ; then
+    ${_APT_UPDATE} -qq 2> /dev/null
+    # On a box halfway through autoinit's move from Debian, nothing may
+    # provide the systemd-sysusers that openssh-server needs yet: removing
+    # systemd then would take the SSH server, so leave it to autoinit.
+    if ! apt-get -s purge systemd libnss-systemd 2> /dev/null \
+      | grep -qE '^(Remv|Purg) (openssh-server|ssh) '; then
+      apt-get purge systemd libnss-systemd -y -qq 2> /dev/null
+    fi
+    apt-get remove stunnel4 -y --purge --auto-remove -qq 2> /dev/null
+  fi
 }
 _os_detection_minimal
+
+# The two answers this script read from boa info, read where boa info reads
+# them: boa info also runs the virt check, csf, mysql, PHP and dmidecode,
+# seconds of each five-minute pass on a small server. Percona lines: those
+# among the last five of the barracuda log, one line a completed pass. A
+# staged kernel: the newest /boot/vmlinuz-* is not the running one. A server
+# boa's virt check refuses read 0 for both from boa info; it reads the facts
+# now, and BOA does not install there.
+_bcda_percona_lines() {
+  if [ -e "/var/log/barracuda_log.txt" ]; then
+    tail --lines=5 /var/log/barracuda_log.txt 2> /dev/null | grep -c Percona
+  else
+    echo 0
+  fi
+}
+_new_kernel_staged() {
+  local _xsN
+  _xsN=$(ls -1 /boot/vmlinuz-* 2> /dev/null | sort -V | tail -n 1 | sed 's/\/boot\/vmlinuz-//')
+  [ "$(uname -r)" != "${_xsN}" ]
+}
 
 _apt_clean_update() {
   ${_APT_UPDATE} -qq 2>/dev/null
@@ -1564,7 +1598,7 @@ _if_restrict_sendmail() {
   fi
 }
 
-if [ "$(boa info | grep -c Percona)" -ge 3 ] && [ -e "/usr/sbin/csf" ]; then
+if [ "$(_bcda_percona_lines)" -ge 3 ] && [ -e "/usr/sbin/csf" ]; then
   _is_protected_run
   if [ "${_protectedRun}" = "FALSE" ]; then
     _if_restrict_sendmail
@@ -1999,7 +2033,7 @@ _if_new_kernel_reboot() {
         _isReboot=REQ
       fi
     fi
-    if [ "$(boa info | grep -c Next)" -ge 1 ]; then
+    if _new_kernel_staged; then
       _isReboot=REQ
     fi
     if [ "${_isReboot}" = "REQ" ]; then
