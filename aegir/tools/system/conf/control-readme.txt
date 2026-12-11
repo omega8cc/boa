@@ -117,9 +117,8 @@ file is removed automatically. Without platforms.info the trigger is
 ignored. Note that platforms.info REPLACES the default list — pinned
 symbols mean you skip distributions added in future releases, while
 ALL skips only the platforms built when named: the CiviCRM ones (BDC
-DEC), the pre-release core DE5 and Drupal 12 (DT0), which stays out of
-ALL until its build carries a released Drush 15. ALL BDC gets everything
-and BDC.
+DEC) and Drupal 12 (DT0), which stays out of ALL until its build carries
+a released Drush 15. ALL BDC gets everything and BDC.
 
 The Drupal 8+ platforms BOA provides (every distribution and the plain
 Drupal 9, 10 and 11 cores) and both CiviCRM platforms are for
@@ -132,11 +131,16 @@ CiviCRM) come with CiviCRM installed on every new site. Each is one
 platform, built only when named, of about 240 MB (BDC) or 520 MB (DEC).
 DEC needs PHP 8.4 or newer.
 
-Drupal 11 symbols (DE5 DE4 and the Drupal 11 distributions CMS CK3
-LGV THR VBX FOS OCS DEC) need MySQL 8, which on BOA means Percona 8.4. On a
-Percona 5.7 server they are skipped with a NOTE in the upgrade log, and a
-Drupal 11 site Install stops with that one reason; ask your host to upgrade
-the server's Percona to 8.4 first (docs.boa.io: Percona 8 upgrade readiness).
+DT0 builds Drupal 12 (12.0) for testing, built only when named: it needs
+PHP 8.5 or 8.6 in both fpm.info and cli.info, and the upgrade skips it
+with a NOTE in its log while either is older than 8.5.
+
+Drupal 11 and 12 symbols (DT0 DE5 DE4 and the Drupal 11 distributions CMS
+CK3 LGV THR VBX FOS OCS DEC) need MySQL 8, which on BOA means Percona 8.4.
+On a Percona 5.7 server they are skipped with a NOTE in the upgrade log, and
+a Drupal 11 or 12 site Install stops with that one reason; ask your host to
+upgrade the server's Percona to 8.4 first (docs.boa.io: Percona 8 upgrade
+readiness).
 
 Platform symbols:
 
@@ -153,15 +157,15 @@ Platform symbols:
   Drupal 12 (for testing, built only when named, on the PHP it needs)
     DT0 — Drupal 12 prod/stage/dev
 
-  Drupal 11.5 (a pre-release for testing, built only when named)
-    DE5 — Drupal 11.5 pre-release prod/stage/dev
-
-  Drupal 11.4
-    DE4 — Drupal 11.4 prod/stage/dev
+  Drupal 11.5
+    DE5 — Drupal 11.5 prod/stage/dev
     CK3 — Commerce v.3
     CMS — Drupal CMS
     DEC — CiviCRM on Drupal 11 (built only when named)
     LGV — LocalGov
+
+  Drupal 11.4
+    DE4 — Drupal 11.4 prod/stage/dev
     OCS — OpenCulturas
     THR — Thunder
     VBX — Varbase 11

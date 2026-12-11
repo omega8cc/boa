@@ -1906,14 +1906,14 @@ declare -A _distros_names=(
 
 # Define distros versions for configuration
 declare -A _distros_versions=(
-  ["CMS"]="2.2.10"
+  ["CMS"]="2.3.0"
   ["CK1"]="2.77"
   ["CK2"]="2.41"
   ["CK3"]="5.1.0"
   ["EZC"]="2.2.15"
   ["FOS"]="4.0.13"
-  ["LGV"]="4.0.5"
-  ["OCS"]="3.1.10"
+  ["LGV"]="4.0.6"
+  ["OCS"]="3.1.11"
   ["OFD"]="13.6.12"
   ["OPG"]="3.2.7"
   ["SOC"]="13.1.0"
@@ -1936,7 +1936,7 @@ declare -A _distros_versions=(
   ["DE3"]="${_SMALLCORE11_3_V}"
   ["DE4"]="${_SMALLCORE11_4_V}"
   ["DE5"]="${_SMALLCORE11_5_V}"
-  ["DEC"]="6.21.1"
+  ["DEC"]="6.21.2"
   ["DT0"]="${_SMALLCORE12_0_V}"
   ["BDR"]="${_BACKDROP_V}"
   ["BDC"]="${_BDC_V}"
@@ -1946,13 +1946,13 @@ declare -A _distros_versions=(
 
 # Define distros Drupal cores versions for configuration
 declare -A _distros_drupal_cores=(
-  ["CMS"]="${_SMALLCORE11_4_V}"
+  ["CMS"]="${_SMALLCORE11_5_V}"
   ["CK1"]="${_SMALLCORE7_V}"
   ["CK2"]="${_SMALLCORE10_1_V}"
-  ["CK3"]="${_SMALLCORE11_4_V}"
+  ["CK3"]="${_SMALLCORE11_5_V}"
   ["EZC"]="10.3.6"
   ["FOS"]="11.3.23"
-  ["LGV"]="${_SMALLCORE11_4_V}"
+  ["LGV"]="${_SMALLCORE11_5_V}"
   ["OCS"]="${_SMALLCORE11_4_V}"
   ["OFD"]="${_SMALLCORE10_6_V}"
   ["OPG"]="${_SMALLCORE10_6_V}"
@@ -1976,7 +1976,7 @@ declare -A _distros_drupal_cores=(
   ["DE3"]="${_SMALLCORE11_3_V}"
   ["DE4"]="${_SMALLCORE11_4_V}"
   ["DE5"]="${_SMALLCORE11_5_V}"
-  ["DEC"]="${_SMALLCORE11_4_V}"
+  ["DEC"]="${_SMALLCORE11_5_V}"
   ["DT0"]="${_SMALLCORE12_0_V}"
   ["BDR"]="${_BACKDROP_V}"
   ["BDC"]="${_BDC_CORE_V}"
@@ -2879,16 +2879,17 @@ _d_dist_loop() {
         continue
         ;;
     esac
-    # A core still at a pre-release (11.5.0-rc1, 12.0.0-rc1) is built only where the
-    # list names it, never through ALL: it is for testing, not for sites.
+    # A core pinned at a pre-release (a version with a '-', such as an rc1) is
+    # built only where the list names it, never through ALL: it is for testing,
+    # not for sites.
     if [[ "${_dist}" =~ ^D[LXET][0-9]$ ]] && [[ "${_d_vers}" == *-* ]] \
       && [[ ! "${_PLATFORMS_LIST}" =~ ${_dist} ]]; then
       continue
     fi
     # Drupal 12 stays out of ALL after its release as well: no Drush that runs
-    # on it has a release yet (Drush 14 never will, Drush 15 is not tagged),
-    # and a development Drush has no security support. Built where the list
-    # names it, until its build takes a released Drush 15.
+    # on it has a release yet (Drush 14 never will, Drush 15 has only a release
+    # candidate), and a development Drush has no security support. Built where
+    # the list names it, until its build takes a released Drush 15.
     if [[ "${_dist}" =~ ^DT[0-9]$ ]] && [[ ! "${_PLATFORMS_LIST}" =~ ${_dist} ]]; then
       continue
     fi
