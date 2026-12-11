@@ -135,6 +135,11 @@
       keeps its master out while its own cnf says NO, and xmass notes a
       pair whose two servers set _WEB_GROUP_MASTER differently.
 
+    * The five-minute self-update check finds broken library links with
+      the shell's own test. It started a test process for each of the
+      800 or so links in the three library folders on every run, about
+      0.7 s of CPU every five minutes on any server.
+
 @=> Important Fixes
 
     * webconvert aegir frees the master's web group name (wg-aegir) when an

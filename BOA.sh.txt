@@ -6151,8 +6151,15 @@ _force_rebuild() {
 _check_and_remove_broken_symlinks() {
   local _dir=$1
 
-  # Find broken symlinks in the directory
-  _broken_symlinks=$(find "${_dir}" -maxdepth 1 -type l ! -exec test -e {} \; -print)
+  # Find broken symlinks in the directory: a link whose target does not
+  # resolve, a loop included. The shell's own -e test, not a test process
+  # for each of the 800 or so links (0.7 s a pass); find's -xtype l would
+  # keep loops. LC_ALL=C on the read: in a UTF-8 locale bash 5.2 joins two
+  # names when the first ends in a byte that is not UTF-8.
+  _broken_symlinks=$(find "${_dir}" -mindepth 1 -maxdepth 1 -type l -print0 \
+    | while LC_ALL=C IFS= read -r -d '' _lnk; do
+        [ -e "${_lnk}" ] || printf '%s\n' "${_lnk}"
+      done)
 
   if [ -n "${_broken_symlinks}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
