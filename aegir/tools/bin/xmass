@@ -11321,8 +11321,8 @@ _xmass_solr_check() {   # 1 src  2 target-dest-dir  3 label  4 the copy's own de
 #                                    or a link onto a folder that holds it,
 #                                    the account's own on the mount or deeper)
 #   UNSURE <K> <copy> <store>        the link scan did not finish in ten minutes,
-#                                    or met a link the kernel follows that the
-#                                    bounded reader refuses
+#                                    or met a link to a file the kernel follows
+#                                    that the bounded reader refuses
 # A store whose path reaches the copy itself (/data/disk/<oN>/static, or the
 # account, a link onto the mount) is the live store: no line. The size waits
 # at most two minutes ('?' after that). No DONE when the mount cannot be read.
@@ -11342,9 +11342,12 @@ trap 'rm -f "${_L}"' EXIT
 # path is written as '?', so each link stays one line and names its reader)
 timeout 600 find -H /data/disk -type l \( -lname '/mnt/*' -o -lname '*/mnt/*' \) -print0 2> /dev/null \
   | while LC_ALL=C IFS= read -r -d '' _l; do
-      # a link the kernel follows that the reader refuses is a reader not
-      # seen: marked, so no copy is called unused
-      _r="$(_path_real "${_l}")" || { [ -e "${_l}" ] && printf '?\t?\n'; continue; }
+      # a name holding a line end the reader refuses: a folder is named by the
+      # kernel itself; any other link the kernel follows is a reader not seen,
+      # marked, so no copy is called unused
+      _r="$(_path_real "${_l}")" \
+        || { [ -d "${_l}" ] && _r="$(cd -P -- "${_l}" 2> /dev/null && /bin/pwd -P)" && [ -n "${_r}" ]; } \
+        || { [ -e "${_l}" ] && printf '?\t?\n'; continue; }
       _r="${_r//[$'\t\n']/?}"
       _l="${_l//[$'\t\n']/?}"
       printf '%s\t%s\n' "${_r}" "${_l:-?}"
@@ -11789,9 +11792,12 @@ _xmass_link_class() {
     /*) _hop="${_raw}" ;;
     *)  _hop="$(realpath -sm "$(dirname "${_l}")/${_raw}" 2>/dev/null)" ;;
   esac
-  _fin="$(_path_real_m "${_l}" f 2> /dev/null)" || _fin=""
-  # a link the kernel follows but the bounded reader refuses (a line end in
-  # a name on its way) is never read as dangling: nothing is materialised
+  # a name holding a line end the bounded reader refuses: a folder is named
+  # by the kernel itself; a link to anything else the kernel follows is
+  # never read as dangling: nothing is materialised
+  _fin="$(_path_real_m "${_l}" f 2> /dev/null)" \
+    || { [ -d "${_l}" ] && _fin="$(cd -P -- "${_l}" 2> /dev/null && /bin/pwd -P)"; } \
+    || _fin=""
   if [ -z "${_fin}" ] && [ -e "${_l}" ]; then
     _LNK_CLASS=unsafe
     _LNK_REAL="${_hop}"
@@ -12140,9 +12146,13 @@ _xmass_materialise_out_links() {
   # ssh whose stdin would otherwise drain the list after the first entry.
   while IFS= read -r _rel <&3; do
     [ -n "${_rel}" ] || continue
-    _real="$(_path_real_m "${_root}/${_rel}" f 2> /dev/null)" || _real=""
-    # Nothing read where the kernel follows the link (a line end in a name on
-    # its way): never handled as a dangling link, whose leg copies the tree.
+    # A name holding a line end the bounded reader refuses: a folder is named
+    # by the kernel itself; nothing read where the kernel follows the link to
+    # anything else is never handled as a dangling link, whose leg copies the
+    # tree.
+    _real="$(_path_real_m "${_root}/${_rel}" f 2> /dev/null)" \
+      || { [ -d "${_root}/${_rel}" ] && _real="$(cd -P -- "${_root}/${_rel}" 2> /dev/null && /bin/pwd -P)"; } \
+      || _real=""
     if [ -z "${_real}" ] && [ -e "${_root}/${_rel}" ]; then
       [ -n "${_acct}" ] && _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
       _alrt "  out-of-root link ${_root}/${_rel} cannot be read safely (a line end in a name on its way) -- skipped, its content does NOT travel"
