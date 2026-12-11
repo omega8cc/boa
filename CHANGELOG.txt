@@ -101,6 +101,14 @@
       blocks of 1 MiB from each log a start, so a flood drains as fast
       as before.
 
+    * The PHP-FPM check, which still runs on every pass, repeats less
+      work: one list of every version's masters a run instead of a pgrep
+      for each version and a ps for each master, one stat of the logs it
+      watches, and one listing for the names of the codebases whose
+      compiled copies it drops. The PHP-FPM, nginx and Valkey checks
+      read every account's settings for its plan only once an account
+      has asked for a reload or restart, not on every pass.
+
     * The five-minute self-update check tells the known attacker ranges
       csf.deny already lists from one read of the file. It started csf once
       for each of the ten ranges on every run, each start reading the whole
