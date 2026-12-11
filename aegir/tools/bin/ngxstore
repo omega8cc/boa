@@ -27,6 +27,10 @@
 ###
 ### Armed when /root/.barracuda.cnf sets _NGINX_ACCT_STORE=YES.
 ###
+### A sync keeps what it parsed of each text in the store
+### (.ngxstore.parse-cache) and parses a text again only once it changed,
+### or once this tool did; every file is still read and judged each run.
+###
 ### A file BOA writes is kept only in the forms BOA's own writers use (the
 ### vhosts, Let's Encrypt's certificate links, basic auth, a move's proxies).
 ### A file an operator writes by hand (post.d's fpm_include*,
@@ -65,7 +69,7 @@ _die() { echo "ngxstore: ERROR: $*" >&2; exit 2; }
 [ "$(id -u)" = "0" ] || [ "${NGXS_TEST}" = "1" ] || _die "run as root"
 
 _ngxs_perl() {
-  perl - "$@" <<'NGXPL'
+  NGXS_SELF="$0" perl - "$@" <<'NGXPL'
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY O_WRONLY O_CREAT O_EXCL O_NOFOLLOW O_NONBLOCK S_ISREG S_ISDIR S_ISLNK);
@@ -199,7 +203,13 @@ sub ngx_parse_soft {
   return $tree;
 }
 
-sub ngx_parse {
+# A sync parses each text once while it and this tool stay as they are: the
+# tree, or the parse error, is kept by the text's SHA-256 in the root-only
+# store and read back by later syncs (pc_load, pc_save). Each call gets a
+# copy of its own. An entry that cannot be read back is parsed again.
+my %PC = (on => 0, src => '', old => {}, new => {}, dirty => 0, loaded => 0);
+
+sub ngx_parse_text {
   my ($text) = @_;
   my @stack = ([]);
   my $depth = 0;
@@ -225,6 +235,30 @@ sub ngx_parse {
     }
   }
   return $stack[0];
+}
+
+sub ngx_parse {
+  my ($text) = @_;
+  return ngx_parse_text($text) if !$PC{on} || utf8::is_utf8($text);
+  my $k = Digest::SHA::sha256_hex($text);
+  my $e = $PC{new}{$k} // $PC{old}{$k};
+  if (defined $e) {
+    $PC{new}{$k} = $e;
+    die substr($e, 1) if substr($e, 0, 1) eq 'E';
+    my $tree = eval { Storable::thaw(substr($e, 1)) };
+    return $tree if ref $tree eq 'ARRAY';
+    delete $PC{new}{$k};
+  }
+  my $tree = eval { ngx_parse_text($text) };
+  if (!$tree) {
+    my $err = $@;
+    # an error of the text alone, never a signal's stop
+    if ($err =~ /\Aline \d+: [^\n]*\n\z/) { $PC{new}{$k} = "E$err"; $PC{dirty} = 1; }
+    die $err;
+  }
+  $PC{new}{$k} = 'T' . Storable::nfreeze($tree);
+  $PC{dirty} = 1;
+  return $tree;
 }
 
 ### -------- the canonical copy: exactly the judged tokens, each argument quoted --------
@@ -1655,6 +1689,38 @@ sub put_file {
   return 1;
 }
 
+sub pc_file { return "$O{store}/.ngxstore.parse-cache"; }
+
+# Once a run, after the store is found root's alone. The cache is on only
+# when this tool's own text can be read: it keys the cache, so a changed
+# parser never reads trees an older one made.
+sub pc_load {
+  return if $PC{loaded}++;
+  return unless eval { require Storable; require Digest::SHA; 1 };
+  my $self = slurp($ENV{NGXS_SELF} // '');
+  return unless defined $self && length $self;
+  $PC{src} = Digest::SHA::sha256_hex($self);
+  $PC{on} = 1;
+  my $f = pc_file();
+  return if -l $f;
+  my $t = slurp($f) // return;
+  my ($src, $sum, $body) = $t =~ /\Angxstore parse cache ([0-9a-f]{64}) ([0-9a-f]{64})\n(.*)\z/s or return;
+  return unless $src eq $PC{src} && Digest::SHA::sha256_hex($body) eq $sum;
+  my $h = eval { Storable::thaw($body) };
+  $PC{old} = $h if ref $h eq 'HASH';
+}
+
+# Written when the run parsed a text or no longer read one the cache held:
+# it keeps the texts this run read, no others.
+sub pc_save {
+  return unless $PC{on};
+  return unless $PC{dirty} || keys %{ $PC{new} } != keys %{ $PC{old} };
+  return if !-d $O{store} || -l $O{store};
+  my $body = Storable::nfreeze($PC{new});
+  put_file(pc_file(), "ngxstore parse cache $PC{src} " . Digest::SHA::sha256_hex($body) . "\n$body",
+    0, 0, 0600) or unlink pc_file();
+}
+
 # Each file and folder of a set on disk (fsync), so a power loss cannot leave
 # a judged set empty once nothing is left to put back. 0 when one cannot be
 # read or synced. NGXS_TEST only: NGXS_SYNC_FAIL=<name> fails the store's
@@ -2040,10 +2106,11 @@ sub cmd_sync {
   for my $run (1 .. 3) {
     @ROOT_MOVED = ();
     $rc = sync_once($run < 3);
-    return $rc unless @ROOT_MOVED;
+    last unless @ROOT_MOVED;
     my %u = map { $_ => 1 } @ROOT_MOVED;
     print "ROOT-MOVED $_: changed while it was read, read again\n" for sort keys %u;
   }
+  pc_save();
   return $rc;
 }
 
@@ -2073,6 +2140,7 @@ sub sync_once {
   die "the store $O{store} is not root's alone\n"
     if -e $O{store} && !root_chain_ok($O{store});
   mkdirs_0700($O{store}) or die "cannot make $O{store}\n";
+  pc_load();
   # a sync holds the store's lock: its pair tests run in the store (pair_test)
   $PAIR_BASE = $O{store};
   # A run that ended before its verdict (killed outright, power lost, or an

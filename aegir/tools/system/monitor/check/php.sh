@@ -240,16 +240,35 @@ _fpm_reload() {
 }
 
 _fpm_master_pids() {
-  # ${1} = the master title pattern. A master's just-forked child carries the
-  # master's title until it names its pool, a window a stalled box stretches
-  # to seconds: only a match whose parent is not itself a match is a master.
-  local _all _pid _ppid
-  _all=" $(pgrep -u root -U root -f "${1}" 2> /dev/null | tr '\n' ' ') "
-  for _pid in ${_all}; do
-    _ppid=$(ps -o ppid= -p "${_pid}" 2> /dev/null | tr -d ' ')
-    [ -n "${_ppid}" ] || continue
+  # ${1} = the master title pattern; ${2}, when given, = the "pid title" lines
+  # of one pgrep -a of every master title, read instead of a pgrep of its own.
+  # A master's just-forked child carries the master's title until it names
+  # its pool, a window a stalled box stretches to seconds: only a match whose
+  # parent is not itself a match is a master. The masters are left in
+  # _FPM_MPIDS, each parent read from /proc: no process started per match.
+  local _ls _l _pid _s _ppid _all=" "
+  local -a _pids=()
+  _FPM_MPIDS=()
+  if [ "$#" -gt 1 ]; then
+    _ls="${2}"
+  else
+    _ls="$(pgrep -u root -U root -af "${1}" 2> /dev/null)"
+  fi
+  while IFS= read -r _l; do
+    _pid="${_l%% *}"
+    [[ "${_pid}" =~ ^[0-9]+$ ]] && [[ "${_l#* }" =~ ${1} ]] || continue
+    _pids+=("${_pid}")
+    _all+="${_pid} "
+  done <<< "${_ls}"
+  for _pid in "${_pids[@]}"; do
+    _s=""
+    { read -r _s < "/proc/${_pid}/stat"; } 2> /dev/null
+    _s="${_s##*) }"
+    _ppid="${_s#* }"
+    _ppid="${_ppid%% *}"
+    [[ "${_ppid}" =~ ^[0-9]+$ ]] || continue
     [[ "${_all}" == *" ${_ppid} "* ]] && continue
-    echo "${_pid}"
+    _FPM_MPIDS+=("${_pid}")
   done
 }
 
@@ -506,7 +525,7 @@ _fpm_timeout_detection() {
   local _pend="/var/log/boa/fpm_timeout.pend"
   local _dir="/var/backups/ltd/fpmcut"
   local _tmp _cut _f _x _y _off _sz _ino _old _osz _new _first=YES
-  declare -A _POS _INO _SEEN
+  declare -A _POS _INO _SEEN _ST
   if [ -f "${_posfile}" ]; then
     while IFS='|' read -r _f _x _y; do
       if [ -n "${_f}" ] && [[ "${_x}" =~ ^[0-9]+$ ]]; then
@@ -520,11 +539,20 @@ _fpm_timeout_detection() {
   _cut="${_posfile}.cut.$$"
   : > "${_cut}" 2> /dev/null || return 0
   _new=""
+  # every log's size and inode from one stat; a name it cannot give back on
+  # one line of its own is asked alone
+  while read -r _sz _ino _f; do
+    [ -n "${_f}" ] && _ST["${_f}"]="${_sz} ${_ino}"
+  done < <(stat -c '%s %i %n' -- /var/log/php/php*-fpm-error.log 2> /dev/null)
   for _f in /var/log/php/php*-fpm-error.log; do
     [ -f "${_f}" ] || continue
     _sz=""
     _ino=""
-    read -r _sz _ino < <(stat -c '%s %i' -- "${_f}" 2> /dev/null)
+    if [ -n "${_ST["${_f}"]:-}" ]; then
+      read -r _sz _ino <<< "${_ST["${_f}"]}"
+    else
+      read -r _sz _ino < <(stat -c '%s %i' -- "${_f}" 2> /dev/null)
+    fi
     [[ "${_sz}" =~ ^[0-9]+$ ]] || continue
     _SEEN["${_f}"]=1
     if [ "${_first}" = "YES" ]; then
@@ -794,6 +822,18 @@ _acct_req_take() {
     rm -f "${_ACCT_REQ_DIR}/${_svc}.${_a}.noted"
   done
 }
+# Status 0 when the static/control of any account holds an entry under any
+# of the names $@, of any kind: what counts is for _acct_req_scan to judge.
+# Tested before the plan greps, so a pass no account asked starts none.
+_acct_req_any() {
+  local _p _n
+  for _p in /data/disk/*/static/control; do
+    for _n in "$@"; do
+      { [ -e "${_p}/${_n}" ] || [ -L "${_p}/${_n}" ]; } && return 0
+    done
+  done
+  return 1
+}
 
 _fpm_apcu_reload_sentinel() {
   # A passive mirror (replication standby): the sentinel is the ACTIVE box's
@@ -829,6 +869,9 @@ _fpm_apcu_reload_sentinel() {
   # Cooldown: respects _FPM_COOLDOWN_SECS (default 30s) to prevent reload
   # storms if the sentinel is created repeatedly, and each account is
   # honoured at most once in _ACCT_REQ_SECS (_acct_req_scan).
+
+  # Nothing to do unless an account asked: the plan's greps wait for that.
+  _acct_req_any run-php-fpm-reload.pid || return 0
 
   # Plan-level gate — same logic as _if_valkey_restart in valkey.sh
   local _PrTestPower _PrTestPhantom _PrTestCluster _PrTestUltra _PrTestMonster
@@ -985,17 +1028,25 @@ _sql_mutation_began() {
 }
 
 _fpm_duplicate_instances_detection() {
+  local _masters="" _read=NO
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
   for e in ${_PHP_V}; do
-    # Count masters for this exact conf path
+    # Count masters for this exact conf path, every version from one list of
+    # the masters, read again only after a version's grace below
+    if [ "${_read}" = "NO" ]; then
+      _masters="$(pgrep -u root -U root -af '^php-fpm: master process' 2> /dev/null)"
+      _read=YES
+    fi
     _pat="^php-fpm: master process.*/opt/php${e}/etc/php${e}-fpm.conf"
-    _cnt=$(_fpm_master_pids "${_pat}" | grep -c .)
-    (( _cnt > 1 )) || continue
+    _fpm_master_pids "${_pat}" "${_masters}"
+    (( ${#_FPM_MPIDS[@]} > 1 )) || continue
     # Asked again after a grace and gated like the health check: this
     # restarts the whole version, cutting every request of every pool on it,
     # and one sample under a stall is not evidence of a second master.
     sleep 3
-    _cnt=$(_fpm_master_pids "${_pat}" | grep -c .)
+    _read=NO
+    _fpm_master_pids "${_pat}"
+    _cnt=${#_FPM_MPIDS[@]}
     (( _cnt > 1 )) || continue
     _sql_mutation_began && return 0
     _cd="/run/php${e}-fpm.cooldown"
@@ -1011,7 +1062,8 @@ _fpm_duplicate_instances_detection() {
     echo "${_thisErrLog}" >> "${_pthOml}"
     # pid, ppid, seconds run (from start ticks, never ps's age) and title
     local _mp="" _mList=""
-    for _mp in $(_fpm_master_pids "${_pat}"); do
+    _fpm_master_pids "${_pat}"
+    for _mp in "${_FPM_MPIDS[@]}"; do
       _mList="${_mList} $(ps -o pid=,ppid= -p "${_mp}" 2> /dev/null | tr -s ' ' | sed 's/^ //') $(_proc_age "${_mp}") $(ps -o args= -p "${_mp}" 2> /dev/null);"
     done
     echo "$(date) INFO: php${e}-fpm masters counted:${_mList}" >> "${_pthOml}"
@@ -1227,24 +1279,47 @@ _ocd_lines() {
 # account's own making that costs it milliseconds to walk.
 # A path already read costs nothing more. At most 500 codebases of one account
 # are resolved, the same ones each pass: while an account names more, or more
-# lines than are kept, the rest of its codebases are not watched.
+# lines than are kept, the rest of its codebases are not watched. The folders
+# are named a few hundred at a time (_ocd_open_names), not one process each.
+# The kernel's name for each folder $@, as "D fd folder" and "L fd name"
+# records each ended by a NUL: each folder opened once, a cycle refused,
+# "/." refusing anything but a folder (a FIFO swapped in is never waited
+# on), and all of them named by one find of /proc/self/fd, which they are
+# open in. Never a walk of the path in user space: GNU realpath reads each
+# link again on the whole path, and cd checks each part of it, which a path
+# of the account's own holds for seconds, or for ever on a link cycle
+# swapped in after the probe. Run in a subshell, which the folders stay
+# open in until it ends.
+_ocd_open_names() {
+  local _d _fd
+  for _d in "$@"; do
+    { exec {_fd}< "${_d}/."; } 2> /dev/null || continue
+    printf 'D %s %s\0' "${_fd}" "${_d}"
+  done
+  find /proc/self/fd/ -mindepth 1 -maxdepth 1 -type l -printf 'L %f %l\0' 2> /dev/null
+}
+
 _ocd_roots() {
-  local _dr _o _r _d _rp _n _l _t
-  declare -A _seen=() _raw=()
+  local _dr _o _r _d _rp _n _l _t _i _k _x _y
+  local -a _ea=() _e1=() _e2=() _cd=()
+  declare -A _seen=() _raw=() _try=() _nm=() _fdd=()
   for _dr in /data/disk/*/.drush; do
     [ -d "${_dr}" ] || continue
     _o="${_dr#/data/disk/}"
     _o="${_o%/.drush}"
     [[ "${_o}" =~ ^[a-z0-9_-]+$ ]] || continue
-    _n=0
+    _k=0
     _t="$(ulimit -v 262144 2> /dev/null; LC_ALL=C timeout 5 find -H "${_dr}" \
       -mindepth 1 -maxdepth 1 -type f -size -1024k -name 'platform_*.alias.drushrc.php' \
       -exec grep -D skip -h -o -s "'root' => '/data/disk/[^']*'" {} + 2> /dev/null \
       | head -c 4194304 | head -n 1000)"
     _ocd_lines "${_t}"
     _t=""
+    # each codebase's docroot and the folder above it, below that static/
+    # and holding installed.json, in the order tried below; each codebase
+    # counts at least one of the 500 tries, so the 500 first are enough
     for _r in "${_l[@]}"; do
-      [ "${_n}" -lt 500 ] || break
+      [ "${_k}" -lt 500 ] || break
       # a line the read cut short has no closing quote and names no codebase
       [[ "${_r}" == *\' ]] || continue
       _r="${_r#\'root\' => \'}"
@@ -1254,27 +1329,66 @@ _ocd_roots() {
       [ -z "${_raw[${_r}]:-}" ] || continue
       _raw[${_r}]=1
       [[ "/${_r}/" == */../* || "/${_r}/" == */./* ]] && continue
+      _x=""
+      _y=""
       for _d in "${_r}" "${_r%/*}"; do
         [[ "${_d}" == "/data/disk/${_o}/static/"?* ]] || continue
         [ -f "${_d}/vendor/composer/installed.json" ] || continue
-        # the codebase as OPcache names its files, still below that static/
-        _n=$(( _n + 1 ))
-        # its name as the kernel reached it: the folder opened once, a cycle
-        # refused, "/." refusing anything but a folder (a FIFO swapped in is
-        # never waited on), and named by /proc. Never a walk of the path in
-        # user space: GNU realpath reads each link again on the whole path,
-        # and cd checks each part of it, which a path of the account's own
-        # holds for seconds, or for ever on a link cycle swapped in after
-        # the probe
-        _rp="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_d}/.")"
-        [[ "${_rp}" =~ ^(/[A-Za-z0-9._+@-]+){3,}$ ]] || continue
-        [[ "${_rp}" == "/data/disk/${_o}/static/"?* ]] || continue
-        if [ -z "${_seen[${_rp}]:-}" ]; then
-          _seen[${_rp}]=1
-          echo "${_rp}"
+        if [ -z "${_x}" ]; then
+          _x="${_d}"
+        else
+          _y="${_d}"
         fi
-        break
+        if [ -z "${_try[${_d}]:-}" ]; then
+          _try[${_d}]=1
+          _cd+=("${_d}")
+        fi
       done
+      [ -n "${_x}" ] || continue
+      _ea+=("${_o}")
+      _e1+=("${_x}")
+      _e2+=("${_y}")
+      _k=$(( _k + 1 ))
+    done
+  done
+  # its name as the kernel reached it (_ocd_open_names), 200 folders a time;
+  # a name holding a line break is no name below
+  for (( _i = 0; _i < ${#_cd[@]}; _i += 200 )); do
+    _t="$(_ocd_open_names "${_cd[@]:_i:200}" | tr '\n\0' '?\n')"
+    _ocd_lines "${_t}"
+    _t=""
+    _fdd=()
+    for _x in "${_l[@]}"; do
+      [[ "${_x}" == "D "* ]] || continue
+      _x="${_x#D }"
+      _fdd[${_x%% *}]="${_x#* }"
+    done
+    for _x in "${_l[@]}"; do
+      [[ "${_x}" == "L "* ]] || continue
+      _x="${_x#L }"
+      _y="${_fdd[${_x%% *}]:-}"
+      [ -n "${_y}" ] && _nm[${_y}]="${_x#* }"
+    done
+  done
+  _o=""
+  for (( _i = 0; _i < ${#_ea[@]}; _i++ )); do
+    if [ "${_ea[_i]}" != "${_o}" ]; then
+      _o="${_ea[_i]}"
+      _n=0
+    fi
+    [ "${_n}" -lt 500 ] || continue
+    for _d in "${_e1[_i]}" "${_e2[_i]}"; do
+      [ -n "${_d}" ] || continue
+      # the codebase as OPcache names its files, still below that static/
+      _n=$(( _n + 1 ))
+      _rp="${_nm[${_d}]:-}"
+      [[ "${_rp}" =~ ^(/[A-Za-z0-9._+@-]+){3,}$ ]] || continue
+      [[ "${_rp}" == "/data/disk/${_o}/static/"?* ]] || continue
+      if [ -z "${_seen[${_rp}]:-}" ]; then
+        _seen[${_rp}]=1
+        echo "${_rp}"
+      fi
+      break
     done
   done
 }
@@ -1361,8 +1475,8 @@ _ocd_drop_step() {
 # A line of the earlier form, without the last number, reads as 0.
 _ocd_pass() {
   local _fcgi="${1}" _now _t0 _r _o _ij _st _c _z _b _m _g _oc _ob _om
-  local _s _k _a _f _as _ak _aa _af _hit _rc _end _l _rl
-  declare -A _oldC=() _oldB=() _oldM=() _oldG=() _arm=() _live=() _reads=()
+  local _s _k _a _f _as _ak _aa _af _hit _rc _end _l _rl _ijl _sb
+  declare -A _oldC=() _oldB=() _oldM=() _oldG=() _arm=() _live=() _reads=() _ijs=()
   declare -A _kept=() _gone=() _OCD_MUTE=()
   _now=$(date +%s)
   if [ -f "${_OCD_RUN}/roots" ]; then
@@ -1403,10 +1517,29 @@ _ocd_pass() {
       END { for (i = 1; i <= NR; i++) print n[i], (a[w[i]] + m) % k, r[i] }' \
     | sort -s -k1,1n -k2,2n | cut -d' ' -f3-)
   _t0=$(date +%s)
+  # every installed.json's time and size from one stat a few hundred files,
+  # each taken while at most two seconds old, else by a stat of its own
+  _ijl=()
+  for _r in "${_rl[@]}"; do
+    _ij="${_r}/vendor/composer/installed.json"
+    if [ -f "${_ij}" ] && [ ! -L "${_ij}" ]; then
+      _ijl+=("${_ij}")
+    fi
+  done
+  _sb="${SECONDS}"
+  for (( _c = 0; _c < ${#_ijl[@]}; _c += 500 )); do
+    while read -r _st _z _ij; do
+      _ijs[${_ij}]="${_st} ${_z}"
+    done < <(stat -c '%Z %s %n' -- "${_ijl[@]:_c:500}" 2> /dev/null)
+  done
   for _r in "${_rl[@]}"; do
     _ij="${_r}/vendor/composer/installed.json"
     [ -f "${_ij}" ] && [ ! -L "${_ij}" ] || continue
-    _st="$(stat -c '%Z %s' -- "${_ij}" 2> /dev/null)"
+    if [ -n "${_ijs[${_ij}]:-}" ] && (( SECONDS - _sb < 2 )); then
+      _st="${_ijs[${_ij}]}"
+    else
+      _st="$(stat -c '%Z %s' -- "${_ij}" 2> /dev/null)"
+    fi
     _c="${_st% *}"
     _z="${_st#* }"
     [[ "${_c}" =~ ^[0-9]+$ && "${_z}" =~ ^[0-9]+$ ]] || continue

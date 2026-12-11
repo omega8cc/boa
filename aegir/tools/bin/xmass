@@ -202,6 +202,129 @@ _die() {
   exit 1
 }
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
+# Where $1 would lead, printed as realpath -m prints it: a path that is
+# there resolved by _path_real; otherwise one walk from the left in this
+# shell, a name that is there resolved by _path_real, a missing one added by
+# name ('..' taking off the last name, '.' none) and a dangling link followed
+# one hop at a time, 40 hops at most for the whole call. A link cycle is
+# refused even where GNU keeps the looping name. Status 1, nothing printed,
+# on a loop, a path past 4096 bytes or a name holding a line end. With f as
+# the second word it answers as readlink -f: a missing name may be followed
+# by nothing but slashes, and a name that is not a folder by nothing at all.
+_path_real_m() {
+  local _p="${1}" _f="${2:-}" _q _d _b _r _s _n=0
+  case "${_p}" in
+    ""|*$'\n'*) return 1 ;;
+  esac
+  [ "${#_p}" -le 4096 ] || return 1
+  if [ -e "${_p}" ]; then
+    _path_real "${_p}"
+    return
+  fi
+  case "${_p}" in
+    /*) _d=""; _q="${_p#/}" ;;
+    *) _d="$(_path_real .)" || return 1; _d="${_d%/}"; _q="${_p}" ;;
+  esac
+  while [ -n "${_q}" ]; do
+    _b="${_q%%/*}"
+    _s=""
+    if [ "${_b}" = "${_q}" ]; then
+      _q=""
+    else
+      _q="${_q#*/}"
+      _s=/
+    fi
+    case "${_b}" in
+      ""|.) continue ;;
+      ..) _d="${_d%/*}"; continue ;;
+    esac
+    if [ -e "${_d}/${_b}" ]; then
+      _d="$(_path_real "${_d}/${_b}")" || return 1
+      _d="${_d%/}"
+      [ -z "${_f}" ] || [ -z "${_s}" ] || [ -d "${_d:-/}" ] || return 1
+      continue
+    fi
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        ""|*$'\n'*) return 1 ;;
+        /*) _d=""; _r="${_r#/}" ;;
+      esac
+      _q="${_r}${_q:+/${_q}}"
+      continue
+    fi
+    if [ -n "${_f}" ]; then
+      case "${_q}" in
+        *[!/]*) return 1 ;;
+      esac
+    fi
+    _d="${_d}/${_b}"
+  done
+  printf '%s\n' "${_d:-/}"
+}
+
 ### A connection sshd drops before login (MaxStartups, or a per-source
 ### penalty while a scanner holds its slots) ran nothing on the far box, so
 ### it is opened again: up to 20 more times, 10 s apart at first and 25 s at
@@ -861,6 +984,23 @@ _web_group_phase_b() {
     | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_PHASE_B=(YES|\"YES\"|'YES')([[:space:]]+#.*)?[[:space:]]*\$/\\2/p" \
     | tr -d "\"'")
   [ "${_l}" = "YES" ] && printf '%s\n' YES
+  return 0
+}
+
+_web_group_master() {
+  # The master's own web group setting as bash reads /root/.barracuda.cnf:
+  # the last _WEB_GROUP_MASTER assignment, with export, quotes or a trailing
+  # comment. YES (the barracuda pass converts the master) or NO (it leaves
+  # the master alone; webrevert aegir writes it) is printed; any other
+  # value, or none, prints nothing: only an operator's webconvert aegir
+  # converts the master then. Read as text, verbatim in instgrp and xmass.
+  local _l
+  _l=$(grep -aE "^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=" /root/.barracuda.cnf 2> /dev/null | tail -n 1 \
+    | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?_WEB_GROUP_MASTER=(YES|\"YES\"|'YES'|NO|\"NO\"|'NO')([[:space:]]+#.*)?[[:space:]]*\$/\\2/p" \
+    | tr -d "\"'")
+  case "${_l}" in
+    YES|NO) printf '%s\n' "${_l}" ;;
+  esac
   return 0
 }
 
@@ -5974,7 +6114,7 @@ _xmass_check_le_health() {
     # block on one).
     _a="${_c#/data/disk/}"
     _a="${_a%%/*}"
-    _r="$(readlink -f -- "${_c}" 2>/dev/null)"
+    _r="$(_path_real_m "${_c}" f 2> /dev/null)" || _r=""
     if [ -z "${_r}" ] || ! _xmass_own_path "${_a}" "${_r%/*}"; then
       _alrt "  certificate resolves outside ${_a}'s own tree: ${_c} -> ${_r:-nothing} -- not read"
       _bad=$(( _bad + 1 ))
@@ -11180,11 +11320,15 @@ _xmass_solr_check() {   # 1 src  2 target-dest-dir  3 label  4 the copy's own de
 #                                    link written with the mount's own path,
 #                                    or a link onto a folder that holds it,
 #                                    the account's own on the mount or deeper)
-#   UNSURE <K> <copy> <store>        the link scan did not finish in ten minutes
+#   UNSURE <K> <copy> <store>        the link scan did not finish in ten minutes,
+#                                    or met a link to a file the kernel follows
+#                                    that the bounded reader refuses
 # A store whose path reaches the copy itself (/data/disk/<oN>/static, or the
 # account, a link onto the mount) is the live store: no line. The size waits
 # at most two minutes ('?' after that). No DONE when the mount cannot be read.
+# The bounded path reader goes with it: an account's link loop never stalls it.
 _xmass_left_store_copies_sh() {
+  declare -f _path_real
   cat <<'LEFT'
 _m="$1"
 case "${_m}" in /mnt/?*) ;; *) echo DONE; exit 0 ;; esac
@@ -11198,7 +11342,12 @@ trap 'rm -f "${_L}"' EXIT
 # path is written as '?', so each link stays one line and names its reader)
 timeout 600 find -H /data/disk -type l \( -lname '/mnt/*' -o -lname '*/mnt/*' \) -print0 2> /dev/null \
   | while LC_ALL=C IFS= read -r -d '' _l; do
-      _r="$(readlink -e -- "${_l}")" || continue
+      # a name holding a line end the reader refuses: a folder is named by the
+      # kernel itself; any other link the kernel follows is a reader not seen,
+      # marked, so no copy is called unused
+      _r="$(_path_real "${_l}")" \
+        || { [ -d "${_l}" ] && _r="$(cd -P -- "${_l}" 2> /dev/null && /bin/pwd -P)" && [ -n "${_r}" ]; } \
+        || { [ -e "${_l}" ] && printf '?\t?\n'; continue; }
       _r="${_r//[$'\t\n']/?}"
       _l="${_l//[$'\t\n']/?}"
       printf '%s\t%s\n' "${_r}" "${_l:-?}"
@@ -11206,6 +11355,7 @@ timeout 600 find -H /data/disk -type l \( -lname '/mnt/*' -o -lname '*/mnt/*' \)
 _fr="${PIPESTATUS[0]}"
 _scan=DONE
 [ "${_fr}" = "124" ] && _scan=UNSURE
+grep -q $'^?\t' "${_L}" && _scan=UNSURE
 for _d in "${_m}"/files/*/static/files "${_m}"/files/system/arch; do
   [ -d "${_d}" ] && [ ! -L "${_d}" ] || continue
   case "${_d}" in
@@ -11452,7 +11602,11 @@ _xmass_handle_store() {
     _act=DENY; _reason="${_dstRoot} is not a path inside an account on the target"
   elif [ -L "${_src}" ]; then
     _link="$(readlink "${_src}" 2>/dev/null)"
-    _real="$(readlink -f "${_src}" 2>/dev/null)"
+    # a folder the bounded reader refuses (a line end in a name) is named
+    # by the kernel itself, as the link sweep names it
+    _real="$(_path_real_m "${_src}" f 2> /dev/null)" \
+      || { [ -d "${_src}" ] && _real="$(cd -P -- "${_src}" 2> /dev/null && /bin/pwd -P)"; } \
+      || _real=""
     if [ -z "${_real}" ] || [ ! -d "${_real}" ]; then
       _act=DENY; _reason="${_src} is a dangling symlink (attached disk not mounted?)"
     elif [ -n "${_acct}" ] && ! _xmass_store_is_own "${_acct}" "${_real}" "${_rule}"; then
@@ -11623,12 +11777,19 @@ _xmass_handle_store() {
 #   dangling - final target missing: report only, never a DENY by itself (a
 #              mass of these under one /mnt prefix usually means the volume is
 #              not mounted -- the summary says so)
+#   unread   - the kernel follows it to a file, but the bounded reader
+#              refuses a name on its way (a line end): nothing is copied
+#              through it, and an account's pass fails on it, as on a link
+#              to content not its own, unless the account's own legs carry
+#              it (its first hop stays in the account's tree, or it sits in
+#              a delta-synced subtree); in a store copied through a link
+#              nothing does
 # Report-only classes never block a run. Materialised legs are space-gated per
 # store/batch and any transfer failure rides the normal DENY plumbing.
 _XMASS_LINK_DEPTH_MAX=3
 
 # Classify ONE symlink. Sets _LNK_CLASS (fabric|intree|out|chain|indirect|
-# dangling|loop|unsafe), _LNK_REAL (canonical final target, or the unresolved
+# dangling|unread|loop|unsafe), _LNK_REAL (canonical final target, or the unresolved
 # hop for dangling) and _LNK_KIND (dir|file|other, out class only). $2 is the
 # scan root: a RELATIVE link resolving inside it is class intree -- it
 # survives the store copy as a working link and must not be duplicated.
@@ -11642,7 +11803,17 @@ _xmass_link_class() {
     /*) _hop="${_raw}" ;;
     *)  _hop="$(realpath -sm "$(dirname "${_l}")/${_raw}" 2>/dev/null)" ;;
   esac
-  _fin="$(readlink -f "${_l}" 2>/dev/null)"
+  # a name holding a line end the bounded reader refuses: a folder is named
+  # by the kernel itself; a link to anything else the kernel follows is
+  # never read as dangling: it is unread
+  _fin="$(_path_real_m "${_l}" f 2> /dev/null)" \
+    || { [ -d "${_l}" ] && _fin="$(cd -P -- "${_l}" 2> /dev/null && /bin/pwd -P)"; } \
+    || _fin=""
+  if [ -z "${_fin}" ] && [ -e "${_l}" ]; then
+    _LNK_CLASS=unread
+    _LNK_REAL="${_hop}"
+    return 0
+  fi
   if [ -z "${_fin}" ] || [ ! -e "${_fin}" ]; then
     _LNK_CLASS=dangling
     _LNK_REAL="${_hop}"
@@ -11714,6 +11885,11 @@ _xmass_link_class() {
 # $4 (optional) - the account whose tree this is: an out-link that does not
 #                 resolve to its own (_xmass_store_is_own, uid rule) is
 #                 reported as skipped and never measured or materialised
+# $5 (optional) - legs: the tree's own legs ran before this sweep (an
+#                 account's pass), so its excludes are dead and a link those
+#                 legs carry needs nothing more; a store copied through a
+#                 link is swept before its copy, with live excludes, and
+#                 passes nothing here
 # The traversal behind the sweep. On an AUTO pass it PRUNES the covered
 # subtrees ($2, the caller's list of top-level names whose own delta legs
 # re-send their links every pass) instead of descending them.
@@ -11746,7 +11922,7 @@ _xmass_link_find() {
 }
 
 _xmass_scan_out_links() {
-  local _root="$1" _skip="$2" _cov="$3" _acct="$4"
+  local _root="$1" _skip="$2" _cov="$3" _acct="$4" _legs="$5"
   local _l _rel _top _sz _covered _uNm
   local _nfab=0 _nin=0 _nout=0 _nchain=0 _nind=0 _ndang=0 _nskip=0 _mntdang=0
   _XMASS_OUT_DIRS=""; _XMASS_OUT_FILES=""; _XMASS_OUT_EXCL=""
@@ -11797,6 +11973,34 @@ _xmass_scan_out_links() {
       loop|unsafe)
         _nskip=$(( _nskip + 1 ))
         _alrt "  refusing to materialise ${_l} -> ${_LNK_REAL} (${_LNK_CLASS})"
+        ;;
+      unread)
+        # Where the tree's own legs ran before this sweep, a first hop inside
+        # the tree is left to them, as an intree or fabric link is, and under
+        # a delta-synced subtree its own leg carries the link, as an out link
+        # there. Anywhere else nothing carries it (a store's copy runs with
+        # this sweep's excludes, its own among them), so the pass fails, as
+        # the materialise pass fails on a link it cannot read: never a
+        # cutover without it.
+        _nskip=$(( _nskip + 1 ))
+        _alrt "  link cannot be read safely (a line end in a name on its way): ${_l} -> ${_LNK_REAL} -- nothing is copied through it"
+        _covered=""
+        if [ "${_legs}" = "legs" ]; then
+          case "${_LNK_REAL}/" in
+            "${_root}"/*) _covered=YES ;;
+          esac
+          case "${_rel}" in
+            */*)
+              case " ${_cov} " in
+                *" ${_rel%%/*} "*) _covered=YES ;;
+              esac
+              ;;
+          esac
+        fi
+        if [ -n "${_acct}" ] && [ -z "${_covered}" ]; then
+          _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
+          _alrt "    nothing carries it: rename that name on the source; the pass fails until then"
+        fi
         ;;
       out)
         # Covered-subtree guard applies only STRICTLY BELOW a covered dir: a
@@ -11896,7 +12100,7 @@ _xmass_materialise_own_files() {
   _XMASS_SSH_SHARE="${_cm}"
   while IFS= read -r _rel <&3; do
     [ -n "${_rel}" ] || continue
-    _real="$(readlink -f "${_root}/${_rel}" 2>/dev/null)"
+    _real="$(_path_real_m "${_root}/${_rel}" f 2> /dev/null)" || _real=""
     if [ -z "${_real}" ] || [ ! -f "${_real}" ] \
       || ! _xmass_store_is_own "${_acct}" "${_real}" uid; then
       _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
@@ -11986,7 +12190,18 @@ _xmass_materialise_out_links() {
   # ssh whose stdin would otherwise drain the list after the first entry.
   while IFS= read -r _rel <&3; do
     [ -n "${_rel}" ] || continue
-    _real="$(readlink -f "${_root}/${_rel}" 2>/dev/null)"
+    # A name holding a line end the bounded reader refuses: a folder is named
+    # by the kernel itself; nothing read where the kernel follows the link to
+    # anything else is never handled as a dangling link, whose leg copies the
+    # tree.
+    _real="$(_path_real_m "${_root}/${_rel}" f 2> /dev/null)" \
+      || { [ -d "${_root}/${_rel}" ] && _real="$(cd -P -- "${_root}/${_rel}" 2> /dev/null && /bin/pwd -P)"; } \
+      || _real=""
+    if [ -z "${_real}" ] && [ -e "${_root}/${_rel}" ]; then
+      [ -n "${_acct}" ] && _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
+      _alrt "  out-of-root link ${_root}/${_rel} cannot be read safely (a line end in a name on its way) -- skipped, its content does NOT travel"
+      continue
+    fi
     if [ -n "${_acct}" ] && [ -n "${_real}" ] \
       && ! _xmass_store_is_own "${_acct}" "${_real}" uid; then
       _XMASS_OUT_NOT_OWN=$(( ${_XMASS_OUT_NOT_OWN:-0} + 1 ))
@@ -12148,7 +12363,7 @@ _xmass_report_out_links() {
         continue ;;
     esac
     _xmass_scan_out_links "${_d}" "${_d}/static/files" \
-      "distro static log .drush config clients backups undo tools" "${_d##*/}"
+      "distro static log .drush config clients backups undo tools" "${_d##*/}" legs
     case "${_XMASS_LNK_RPT}" in
       *"materialise=0 chain=0 indirect=0 dangling=0 skipped=0") : ;;
       *) _info "  ${_d}: ${_XMASS_LNK_RPT}" ;;
@@ -13051,45 +13266,50 @@ _xmass_wg_notes() {
   printf '%s\n' "${_out}" | sed 's/^/  /'
   return 0
 }
-### The box's web-group facts, one line: "XMWB:<armed>:<phase B>:<master>":
-### YES when the box carries the arm stamp a barracuda pass writes while
-### _WEB_GROUP_ARM=YES, YES when /root/.barracuda.cnf sets
-### _WEB_GROUP_PHASE_B=YES, and the master's own web group as
-### _master_web_group reads it. Run here, or sent to the other box.
+### The box's web-group facts, one line:
+### "XMWB:<armed>:<phase B>:<master>:<master setting>": YES when the box
+### carries the arm stamp a barracuda pass writes while _WEB_GROUP_ARM=YES,
+### YES when /root/.barracuda.cnf sets _WEB_GROUP_PHASE_B=YES, the master's
+### own web group as _master_web_group reads it, and _WEB_GROUP_MASTER as
+### _web_group_master reads it (YES, NO, or unset). Run here, or sent to
+### the other box.
 # shellcheck disable=SC2329
 _web_group_box_facts_here() {
-  local _r=NO _b=NO _m
+  local _r=NO _b=NO _m _s
   [ -s /etc/boa/control/instgrp-web-arm.ready.txt ] && _r=YES
   [ "$(_web_group_phase_b)" = "YES" ] && _b=YES
   _m=$(_master_web_group 2> /dev/null)
-  echo "XMWB:${_r}:${_b}:${_m%% *}"
+  _s=$(_web_group_master)
+  echo "XMWB:${_r}:${_b}:${_m%% *}:${_s:-unset}"
 }
-### The facts above asked of the box $1: "<armed>:<phase B>:<master>";
-### nothing and 1 when it cannot be asked.
+### The facts above asked of the box $1:
+### "<armed>:<phase B>:<master>:<master setting>"; nothing and 1 when it
+### cannot be asked.
 _xmass_wg_box_facts_on() {
   local _o
-  _o=$( { declare -f _master_web_group _web_group_phase_b _web_group_box_facts_here
+  _o=$( { declare -f _master_web_group _web_group_phase_b _web_group_master _web_group_box_facts_here
     printf '%s\n' "_web_group_box_facts_here"; } \
     | ssh -o BatchMode=yes -o ConnectTimeout=15 root@"${1}" "bash -s" 2> /dev/null \
-    | grep -m1 -x -E 'XMWB:(YES|NO):(YES|NO):(none|foreign|held|converted|phaseb)')
+    | grep -m1 -x -E 'XMWB:(YES|NO):(YES|NO):(none|foreign|held|converted|phaseb):(YES|NO|unset)')
   [ -n "${_o}" ] || return 1
   echo "${_o#XMWB:}"
 }
-### A pair whose boxes differ in what converts: the arm, phase B, or the
-### master's own web group (which no arm converts). A NOTE each, never a
-### refusal; $1 the other box. A switch onto a box that is not armed leaves
-### every account at no web group for good, and one with phase B off stops
-### them at A.
+### A pair whose boxes differ in what converts: the arm, phase B, the
+### master's own web group (an operator's webconvert aegir converts it, or a
+### barracuda pass with _WEB_GROUP_MASTER=YES) or that setting. A NOTE
+### each, never a refusal; $1 the other box. A switch onto a box that is not
+### armed leaves every account at no web group for good, and one with phase
+### B off stops them at A; NO keeps the master out also after a promotion.
 _xmass_wg_box_notes() {
-  local _h="${1}" _here _there _ra _ba _ma _rb _bb _mb
+  local _h="${1}" _here _there _ra _ba _ma _sa _rb _bb _mb _sb
   _here=$(_web_group_box_facts_here)
   _here="${_here#XMWB:}"
   if ! _there=$(_xmass_wg_box_facts_on "${_h}"); then
     echo "NOTE: the web-group settings of ${_h} could not be read; run 'instgrp webcheck' there"
     return 0
   fi
-  IFS=: read -r _ra _ba _ma <<< "${_here}"
-  IFS=: read -r _rb _bb _mb <<< "${_there}"
+  IFS=: read -r _ra _ba _ma _sa <<< "${_here}"
+  IFS=: read -r _rb _bb _mb _sb <<< "${_there}"
   if [ "${_ra}" = "YES" ] && [ "${_rb}" != "YES" ]; then
     echo "NOTE: this box is armed for the web group and ${_h} is not: after a switch no account converts there, ever (set _WEB_GROUP_ARM=YES in its /root/.barracuda.cnf; its next barracuda pass stamps it)"
   elif [ "${_rb}" = "YES" ] && [ "${_ra}" != "YES" ]; then
@@ -13097,6 +13317,9 @@ _xmass_wg_box_notes() {
   fi
   if [ "${_ba}" != "${_bb}" ]; then
     echo "NOTE: _WEB_GROUP_PHASE_B is ${_ba} here and ${_bb} on ${_h}: each box takes its accounts to a different phase (set it alike on both boxes of a standing mirror)"
+  fi
+  if [ "${_sa}" != "${_sb}" ]; then
+    echo "NOTE: _WEB_GROUP_MASTER is ${_sa} here and ${_sb} on ${_h}: the two boxes treat the master's web group differently (set it alike on both boxes of a standing mirror)"
   fi
   case "${_ma}:${_mb}" in
     converted:none|converted:held)
@@ -13129,9 +13352,13 @@ _xmass_wg_box_tell() {
 ### 'instgrp webconvert all', with --phase-b where _WEB_GROUP_PHASE_B=YES,
 ### each account gated as any first conversion (its opt-out, its pin; an
 ### outbound share, or a site or store outside the account, holds its
-### phase B only); only on an armed box. Then the master, which no arm
-### converts, when the box it was promoted from ran it at A or B ($1; -
-### when that is not known: told only). $2 loud names a box that is not
+### phase B only); only on an armed box. Then the master (whose own arm is
+### a barracuda pass, only with _WEB_GROUP_MASTER=YES), when the box it was
+### promoted from ran it at A or B ($1; - when that is not known: told
+### only), unless _WEB_GROUP_MASTER=NO here keeps it out (told only: a
+### webconvert aegir would lift that NO). A wg-aegir an identity outside the
+### master holds here is freed by that webconvert aegir as by an operator's.
+### $2 loud names a box that is not
 ### armed (the box it was promoted from uses the web group); quiet says
 ### nothing there. One line per outcome, XMWP prefixed; instgrp's own lines
 ### XMWO prefixed.
@@ -13156,14 +13383,21 @@ _xmass_wg_promoted_here() {
   _ms=$(_master_web_group 2> /dev/null)
   _ms="${_ms%% *}"
   case "${_m}:${_ms}" in
-    A:none|A:held|B:none|B:held|B:converted)
-      _b=""
-      [ "${_m}" = "B" ] && _b=--phase-b
-      bash /opt/local/bin/instgrp webconvert aegir ${_b} 2>&1 | sed 's/^/XMWO: /'
-      echo "XMWP:RC:aegir:${PIPESTATUS[0]}:${_b}"
+    A:none|A:held|A:foreign|B:none|B:held|B:converted|B:foreign)
+      if [ "$(_web_group_master)" = "NO" ]; then
+        echo "XMWP:NOTE:_WEB_GROUP_MASTER=NO here keeps the master out (the box this one was promoted from ran it at ${_m}): 'instgrp webconvert aegir' converts it and lifts that NO"
+      else
+        _b=""
+        [ "${_m}" = "B" ] && _b=--phase-b
+        bash /opt/local/bin/instgrp webconvert aegir ${_b} 2>&1 | sed 's/^/XMWO: /'
+        echo "XMWP:RC:aegir:${PIPESTATUS[0]}:${_b}"
+      fi
       ;;
     -:none|-:held)
       echo "XMWP:NOTE:the master has no web group here: if the box this one was promoted from had converted it, run 'instgrp webconvert aegir' here (with --phase-b for phase B)"
+      ;;
+    -:foreign)
+      echo "XMWP:NOTE:an identity outside the master holds its web group name wg-aegir here: 'instgrp webconvert aegir' frees the name and converts the master (with --phase-b for phase B)"
       ;;
   esac
   return 0
@@ -13171,14 +13405,15 @@ _xmass_wg_promoted_here() {
 ### The promotion's web groups: $1 the promoted box (here: post-mig on it),
 ### $2 the master's level on the box it was promoted from (A, B, none, or -
 ### when not known), $3 loud or quiet (see above). Never fatal: the arm's
-### next Octopus pass runs each account again (no arm runs the master),
+### next Octopus pass runs each account again (the master's only with
+### _WEB_GROUP_MASTER=YES, at its next barracuda pass),
 ### and instgrp's lines say what this leaves and why.
 _xmass_wg_promoted() {
   local _h="${1}" _m="${2:--}" _how="${3:-quiet}" _out _l _k _rc _b _left=NO
   if [ "${_h}" = "here" ]; then
     _out=$(_xmass_wg_promoted_here "${_m}" "${_how}")
   else
-    _out=$( { declare -f _master_web_group _web_group_phase_b _xmass_wg_promoted_here
+    _out=$( { declare -f _master_web_group _web_group_phase_b _web_group_master _xmass_wg_promoted_here
       printf '%s\n' "_xmass_wg_promoted_here '${_m}' '${_how}'"; } \
       | ssh -o BatchMode=yes -o ConnectTimeout=15 root@"${_h}" "bash -s" 2> /dev/null \
       || echo "XMWP:NONE")
@@ -13671,7 +13906,7 @@ _xmass_sync_account() {
   # content until the link is moved or its store relinked.
   _XMASS_OUT_NOT_OWN=0
   _xmass_scan_out_links "${_udir}" "${_udir}/static/files" \
-    "distro static log .drush config clients backups undo tools" "${_oct}"
+    "distro static log .drush config clients backups undo tools" "${_oct}" legs
   _info "  link sweep ${_oct}: ${_XMASS_LNK_RPT}"
   _xmass_materialise_out_links "${_udir}" "${_dst}" 1 "${_oct}"
   if [ "${_XMASS_OUT_NOT_OWN}" -gt 0 ]; then
@@ -21236,7 +21471,7 @@ _xmass_cmd_verify() {
             ;;
           UNSURE)
             _ln=$(( _ln + 1 ))
-            _alrt "a store copy on the target mount: ${_ld} (${_lk}K): ${_lu} is a real directory on the root now, but the scan for links into the copy did not finish -- re-run verify before removing it"
+            _alrt "a store copy on the target mount: ${_ld} (${_lk}K): ${_lu} is a real directory on the root now, but the scan for links into the copy did not finish, or met a link it could not read -- re-run verify, and read the links into it, before removing it"
             ;;
         esac
       done <<< "${_lc}"
@@ -21268,7 +21503,7 @@ _xmass_cmd_verify() {
   _info "Control panels on the target, by their new names ..."
   _xmass_probe_target_panels "${_tgt}" warn
   # what converts on each box of the pair: the arm, phase B and the master's
-  # own web group, which no arm converts (read only; told when they differ)
+  # own web group (read only; told when they differ)
   _xmass_wg_box_notes "${_tgt}" | sed 's/^/  /'
   _info "verify sweep complete (read-only)"
 }

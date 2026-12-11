@@ -777,13 +777,48 @@ _master_web_group() {
     echo "held ${_gid} wg-aegir"
   fi
 }
+
+_master_web_group_conv() {
+  # The master's web group and its phase, "wg-aegir A" or "wg-aegir B", once
+  # the master is converted onto it; nothing otherwise: converted and phaseb
+  # as _master_web_group reads them, and a wg-aegir an identity outside the
+  # master has come to hold too (foreign) while root's record names its
+  # current gid at phase A or B, read as root (_web_group_conv's rule for an
+  # account). Every root writer of the master's group follows it, so a
+  # converted master's paths keep wg-aegir until its free gives the name
+  # back. $1, when given, the line _master_web_group printed (no second read).
+  local _s="${1:-}" _r="/root/.aegir.web-group.txt" _rg="" _rgid="" _rph="" IFS=$' \t\n'
+  [ -n "${_s}" ] || _s=$(_master_web_group)
+  case "${_s%% *}" in
+    converted) echo "wg-aegir A" ;;
+    phaseb) echo "wg-aegir B" ;;
+    foreign)
+      if [ "$(id -u)" = "0" ] && [ -f "${_r}" ] && [ ! -L "${_r}" ] \
+        && [ "$(stat -c %u -- "${_r}" 2> /dev/null)" = "0" ]; then
+        read -r _rg _rgid _rph _ < "${_r}" || :
+      fi
+      if [ "${_rg}" = "wg-aegir" ] && [ "${_rgid}" = "gid=$(printf '%s' "${_s}" | cut -d' ' -f2)" ]; then
+        case "${_rph}" in
+          phase=A) echo "wg-aegir A" ;;
+          phase=B) echo "wg-aegir B" ;;
+        esac
+      fi
+      ;;
+  esac
+  return 0
+}
 _master_web_group_rb() {
-  # "rb" when the master's record says phase B and carries the fourth field
-  # rb=1 (a rollback of its phase B cut short), empty otherwise: the master
-  # pool line group = wwwNN is then left out, whatever W says.
+  # "rb" when the master's record says phase B (_master_web_group phaseb,
+  # or foreign while the record names wg-aegir's current gid: the
+  # _master_web_group_conv rule) and carries the fourth field rb=1 (a
+  # rollback of its phase B cut short), empty otherwise: the master pool
+  # line group = wwwNN is then left out, whatever W says.
   local _s _rg="" _rgid="" _rph="" _rtk="" IFS=$' \t\n'
   _s=$(_master_web_group)
-  [ "${_s%% *}" = "phaseb" ] || return 0
+  case "${_s%% *}" in
+    phaseb|foreign) ;;
+    *) return 0 ;;
+  esac
   if [ -f /root/.aegir.web-group.txt ] && [ ! -L /root/.aegir.web-group.txt ] \
     && [ "$(stat -c %u -- /root/.aegir.web-group.txt 2> /dev/null)" = "0" ]; then
     read -r _rg _rgid _rph _rtk _ < /root/.aegir.web-group.txt || :
@@ -837,34 +872,35 @@ _php_conf_update() {
   if [ -x "/opt/php86/bin/php" ]; then
     _PHP_V="86 ${_PHP_V}"
   fi
-  # The master's own web group (wg-aegir): once its record says phase B the
-  # master pools run in their per-version group (the listing gives them
-  # wg-aegir) and have left www-data. A record of B left by a phase-B
-  # rollback that was cut short (rb=1) writes no line, whatever the
-  # listings say: the reload below then gives the pools www-data back until
-  # the next webconvert aegir has re-checked the master's shares.
+  # The master's own web group (wg-aegir): once the master is at phase B
+  # (_master_web_group_conv, also while an identity outside it holds the
+  # name and root's record names it at B) the master pools run in their
+  # per-version group (the listing gives them wg-aegir) and have left
+  # www-data. A record of B left by a phase-B rollback that was cut short
+  # (rb=1) writes no line, whatever the listings say: the reload below then
+  # gives the pools www-data back until the next webconvert aegir has
+  # re-checked the master's shares.
   _T_MWGS=$(_master_web_group)
+  _T_MWGC=$(_master_web_group_conv "${_T_MWGS}")
   _T_MWRB=$(_master_web_group_rb)
   for e in ${_PHP_V}; do
     if [ ! -e "/var/www/www${e}" ]; then
       # never under a number a removed account identity freed
       _sys_user_add low adduser --system --group --home /var/www/www${e} www${e} &> /dev/null
       # a master whose pools have left www-data keeps a new one out of it
-      [ "${_T_MWGS%% *}" = "phaseb" ] || usermod -aG www-data www${e}
+      [ "${_T_MWGC}" = "wg-aegir B" ] || usermod -aG www-data www${e}
     fi
-    case "${_T_MWGS%% *}" in
-      held|converted|phaseb)
-        getent group wg-aegir | cut -d: -f4 | tr ',' '\n' | grep -qxF "www${e}" \
-          || usermod -aG wg-aegir "www${e}" &> /dev/null
-        ;;
-    esac
+    if [ "${_T_MWGS%% *}" = "held" ] || [ -n "${_T_MWGC}" ]; then
+      getent group wg-aegir | cut -d: -f4 | tr ',' '\n' | grep -qxF "www${e}" \
+        || usermod -aG wg-aegir "www${e}" &> /dev/null
+    fi
     if [ ! -e "/opt/php${e}/etc/php${e}.ini" ] \
       || [ ! -e "/opt/php${e}/etc/pool.d/www${e}.conf" ]; then
       mkdir -p /opt/php${e}/etc/pool.d
       cp -af ${_locCnf}/php/php${e}.ini /opt/php${e}/etc/php${e}.ini
     fi
     cp -af ${_locCnf}/php/fpm${e}-pool-www.conf /opt/php${e}/etc/pool.d/www${e}.conf
-    if [ "${_T_MWGS%% *}" = "phaseb" ] && [ "${_T_MWRB}" != "rb" ] \
+    if [ "${_T_MWGC}" = "wg-aegir B" ] && [ "${_T_MWRB}" != "rb" ] \
       && getent group "www${e}" > /dev/null 2>&1; then
       echo "group = www${e}" >> "/opt/php${e}/etc/pool.d/www${e}.conf"
     fi

@@ -1,5 +1,63 @@
 #!/bin/bash
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
 # Help menu
 print_help() {
 cat <<-HELP
@@ -61,7 +119,7 @@ _validate_path_prefix() {
   # tenant. A direct root run (no SUDO_USER) is trusted and keeps the historical
   # BOA-tree allowlist.
   local _resolved _caller _home
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || {
+  _resolved=$(_path_real "$1" 2>/dev/null) || {
     printf "Error: path does not resolve: %s\n" "${1//[[:cntrl:]]/?}" >&2
     exit 1
   }
@@ -130,7 +188,7 @@ _store_dir() {
       return 1
       ;;
   esac
-  _res=$(realpath -e -- "${_p}" 2>/dev/null) || return 1
+  _res=$(_path_real "${_p}" 2>/dev/null) || return 1
   case "${_res}" in
     *[!A-Za-z0-9._/-]*) return 1 ;;
     "${_own}"?*)
@@ -344,15 +402,45 @@ _master_web_group() {
     echo "held ${_gid} wg-aegir"
   fi
 }
+
+_master_web_group_conv() {
+  # The master's web group and its phase, "wg-aegir A" or "wg-aegir B", once
+  # the master is converted onto it; nothing otherwise: converted and phaseb
+  # as _master_web_group reads them, and a wg-aegir an identity outside the
+  # master has come to hold too (foreign) while root's record names its
+  # current gid at phase A or B, read as root (_web_group_conv's rule for an
+  # account). Every root writer of the master's group follows it, so a
+  # converted master's paths keep wg-aegir until its free gives the name
+  # back. $1, when given, the line _master_web_group printed (no second read).
+  local _s="${1:-}" _r="/root/.aegir.web-group.txt" _rg="" _rgid="" _rph="" IFS=$' \t\n'
+  [ -n "${_s}" ] || _s=$(_master_web_group)
+  case "${_s%% *}" in
+    converted) echo "wg-aegir A" ;;
+    phaseb) echo "wg-aegir B" ;;
+    foreign)
+      if [ "$(id -u)" = "0" ] && [ -f "${_r}" ] && [ ! -L "${_r}" ] \
+        && [ "$(stat -c %u -- "${_r}" 2> /dev/null)" = "0" ]; then
+        read -r _rg _rgid _rph _ < "${_r}" || :
+      fi
+      if [ "${_rg}" = "wg-aegir" ] && [ "${_rgid}" = "gid=$(printf '%s' "${_s}" | cut -d' ' -f2)" ]; then
+        case "${_rph}" in
+          phase=A) echo "wg-aegir A" ;;
+          phase=B) echo "wg-aegir B" ;;
+        esac
+      fi
+      ;;
+  esac
+  return 0
+}
 _site_web_group() {
   # The web group a root writer gives the site at $1 (resolved): the
   # account's own, as _web_group derives it, or, for a site of the master
-  # (/var/aegir), the master's own web group, wg-aegir, once the master's
-  # record says it is converted to it; www-data otherwise, as always.
+  # (/var/aegir), the master's own web group, wg-aegir, once the master is
+  # converted to it (_master_web_group_conv); www-data otherwise, as always.
   case "${1}/" in
     /var/aegir/*)
-      case "$(_master_web_group)" in
-        converted\ *|phaseb\ *) echo "wg-aegir" ;;
+      case "$(_master_web_group_conv)" in
+        wg-aegir\ *) echo "wg-aegir" ;;
         *) echo "www-data" ;;
       esac
       ;;
@@ -921,7 +1009,7 @@ done
 ### tenant codebases, so the tenant owns the name it was handed and could
 ### re-point it between _validate_path_prefix and the chowns.
 if [ -n "${site_path}" ] && [ -e "${site_path}" ]; then
-  site_path=$(realpath -e -- "${site_path}" 2>/dev/null) || site_path=""
+  site_path=$(_path_real "${site_path}" 2>/dev/null) || site_path=""
 fi
 
 # --- Grav 2 site capsule -----------------------------------------------------

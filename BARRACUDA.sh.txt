@@ -361,6 +361,9 @@ fi
 # The database broker's step on a box armed for it: a lib tree without it
 # has nothing to ask this pass, and the next pass asks.
 declare -F _master_db_broker_settle > /dev/null 2>&1 || _master_db_broker_settle() { return 0; }
+# The master's web group arm: a lib tree without it converts nothing this
+# pass, and the next pass does.
+declare -F _instgrp_web_master_arm > /dev/null 2>&1 || _instgrp_web_master_arm() { return 0; }
 
 
 ###
@@ -808,6 +811,7 @@ _apticron_update
 _barracuda_log_update
 _instgrp_arm_stamp
 _instgrp_web_arm_stamp
+_instgrp_web_master_arm
 _nginx_link_guard_sync
 _find_server_city
 

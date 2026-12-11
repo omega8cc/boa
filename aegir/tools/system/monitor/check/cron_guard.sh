@@ -137,10 +137,12 @@ _manage_single_lock
 mkdir -p "${_pthDat}"
 chmod 0700 "${_pthDat}"
 
-# Hourly (minute.sh relaunches us every minute), unless --force: the panel's
-# shortest cron interval worth judging is an hour, and the access logs grow.
+# Hourly, unless --force: the panel's shortest cron interval worth judging is
+# an hour, and the access logs grow. minute.sh starts us on the first pass of
+# each minute, and the half minute keeps a start a second early or late from
+# moving the run by a minute.
 if [ "${_FORCE}" != "YES" ] && [ -e "${_STAMP}" ] \
-  && [ -z "$(find "${_STAMP}" -mmin +59 2>/dev/null)" ]; then
+  && [ -z "$(find "${_STAMP}" -mmin +59.5 2>/dev/null)" ]; then
   exit 0
 fi
 touch "${_STAMP}"
