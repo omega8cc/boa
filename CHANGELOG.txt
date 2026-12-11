@@ -115,10 +115,11 @@
       allow and deny lists, which cost seconds of CPU on a small server
       every five minutes.
 
-    * The five-minute self-update check no longer asks the licence key
-      server about a server it allows by its host name alone, whose
-      answer never refused it. The key file is then written from the
-      local value; a fetch that failed left it unwritten.
+    * The five-minute self-update check, and the remote backup setup it
+      runs where remote backups are set up, no longer ask the licence key
+      server about a server allowed by its host name alone, whose answer
+      never refused it. The key file is then written from the local
+      value; a fetch that failed left it unwritten.
 
     * Each account's task runner clears the account Drush's command file
       cache only when a folder of the account's Drush trees changed since
