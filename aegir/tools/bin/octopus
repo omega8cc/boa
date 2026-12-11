@@ -100,7 +100,7 @@ _oct_up_mark_here() {
 # a name removes a link itself, never what it points at. The fresh sys/ is
 # entered again and handed to the instance user, so root never writes into a
 # directory the account can change under it. Nothing is fetched here: the
-# pass that follows upgrades the panel (_up_proceed makes a platforms pass
+# pass that follows upgrades the panel (_up_one makes a platforms pass
 # one), and its AegirSetupB installs the signed backend.tar.gz.
 _oct_drush_reset_here() {
   local _want _own
