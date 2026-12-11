@@ -162,17 +162,45 @@ _master_web_group() {
     echo "held ${_gid} wg-aegir"
   fi
 }
+
+_master_web_group_conv() {
+  # The master's web group and its phase, "wg-aegir A" or "wg-aegir B", once
+  # the master is converted onto it; nothing otherwise: converted and phaseb
+  # as _master_web_group reads them, and a wg-aegir an identity outside the
+  # master has come to hold too (foreign) while root's record names its
+  # current gid at phase A or B, read as root (_web_group_conv's rule for an
+  # account). Every root writer of the master's group follows it, so a
+  # converted master's paths keep wg-aegir until its free gives the name
+  # back. $1, when given, the line _master_web_group printed (no second read).
+  local _s="${1:-}" _r="/root/.aegir.web-group.txt" _rg="" _rgid="" _rph="" IFS=$' \t\n'
+  [ -n "${_s}" ] || _s=$(_master_web_group)
+  case "${_s%% *}" in
+    converted) echo "wg-aegir A" ;;
+    phaseb) echo "wg-aegir B" ;;
+    foreign)
+      if [ "$(id -u)" = "0" ] && [ -f "${_r}" ] && [ ! -L "${_r}" ] \
+        && [ "$(stat -c %u -- "${_r}" 2> /dev/null)" = "0" ]; then
+        read -r _rg _rgid _rph _ < "${_r}" || :
+      fi
+      if [ "${_rg}" = "wg-aegir" ] && [ "${_rgid}" = "gid=$(printf '%s' "${_s}" | cut -d' ' -f2)" ]; then
+        case "${_rph}" in
+          phase=A) echo "wg-aegir A" ;;
+          phase=B) echo "wg-aegir B" ;;
+        esac
+      fi
+      ;;
+  esac
+  return 0
+}
 # The group of the web tools under /var/www (Adminer, Chive, SQL Buddy,
 # Collectd Graph Panel): www-data, as always, until the master is converted
-# to its own web group (wg-aegir). Then the per-version group of the master
-# pool that owns and serves them (_PHP_CN), or, when that is not known,
-# wg-aegir, which every master pool holds: a master pool that has left
-# www-data still reads Adminer's index.php (0440) through its group.
+# to its own web group (wg-aegir, _master_web_group_conv). Then the
+# per-version group of the master pool that owns and serves them (_PHP_CN),
+# or, when that is not known, wg-aegir, which every master pool holds: a
+# master pool that has left www-data still reads Adminer's index.php (0440)
+# through its group.
 _xtra_tool_group() {
-  case "$(_master_web_group)" in
-    converted\ *|phaseb\ *) ;;
-    *) echo "www-data"; return 0 ;;
-  esac
+  [ -n "$(_master_web_group_conv)" ] || { echo "www-data"; return 0; }
   if [ -n "${_PHP_CN}" ] && getent group "${_PHP_CN}" > /dev/null 2>&1; then
     echo "${_PHP_CN}"
   else

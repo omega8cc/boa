@@ -1,5 +1,63 @@
 #!/bin/bash
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
 # Help menu
 print_help() {
 cat <<-HELP
@@ -70,7 +128,7 @@ _validate_path_prefix() {
   # BOA-tree allowlist; its vendor legs are held to the tree of the account
   # the root lies in (/var/aegir, /data/disk/<oN> or /home/<user>).
   local _resolved _caller _home
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || {
+  _resolved=$(_path_real "$1" 2>/dev/null) || {
     printf "Error: path does not resolve: %s\n" "$(_nm "$1")" >&2
     exit 1
   }
@@ -131,7 +189,7 @@ _in_pinned_dir() {
 # the scope _validate_path_prefix set, entered for real (_in_pinned_dir).
 _in_scoped_dir() {
   local _r
-  _r=$(realpath -e -- "${1}" 2> /dev/null) || return 1
+  _r=$(_path_real "${1}" 2> /dev/null) || return 1
   [ -n "${_SCOPE_ROOT}" ] || return 1
   case "${_r}/" in
     "${_SCOPE_ROOT}"/*) ;;
@@ -649,7 +707,7 @@ done
 ### re-point it between _validate_path_prefix and the chmod legs. An
 ### empty result falls through to the "valid Drupal root" refusal below.
 if [ -n "${drupal_root}" ] && [ -e "${drupal_root}" ]; then
-  drupal_root=$(realpath -e -- "${drupal_root}" 2>/dev/null) || drupal_root=""
+  drupal_root=$(_path_real "${drupal_root}" 2>/dev/null) || drupal_root=""
 fi
 
 # A Grav or a Textpattern root, by the probes the two branches below use (no
