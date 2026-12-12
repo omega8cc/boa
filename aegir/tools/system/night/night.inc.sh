@@ -38,6 +38,129 @@ _vSet="variable-set --always-set"
 
 ###-------------HELPERS-----------------###
 
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
+# Where $1 would lead, printed as realpath -m prints it: a path that is
+# there resolved by _path_real; otherwise one walk from the left in this
+# shell, a name that is there resolved by _path_real, a missing one added by
+# name ('..' taking off the last name, '.' none) and a dangling link followed
+# one hop at a time, 40 hops at most for the whole call. A link cycle is
+# refused even where GNU keeps the looping name. Status 1, nothing printed,
+# on a loop, a path past 4096 bytes or a name holding a line end. With f as
+# the second word it answers as readlink -f: a missing name may be followed
+# by nothing but slashes, and a name that is not a folder by nothing at all.
+_path_real_m() {
+  local _p="${1}" _f="${2:-}" _q _d _b _r _s _n=0
+  case "${_p}" in
+    ""|*$'\n'*) return 1 ;;
+  esac
+  [ "${#_p}" -le 4096 ] || return 1
+  if [ -e "${_p}" ]; then
+    _path_real "${_p}"
+    return
+  fi
+  case "${_p}" in
+    /*) _d=""; _q="${_p#/}" ;;
+    *) _d="$(_path_real .)" || return 1; _d="${_d%/}"; _q="${_p}" ;;
+  esac
+  while [ -n "${_q}" ]; do
+    _b="${_q%%/*}"
+    _s=""
+    if [ "${_b}" = "${_q}" ]; then
+      _q=""
+    else
+      _q="${_q#*/}"
+      _s=/
+    fi
+    case "${_b}" in
+      ""|.) continue ;;
+      ..) _d="${_d%/*}"; continue ;;
+    esac
+    if [ -e "${_d}/${_b}" ]; then
+      _d="$(_path_real "${_d}/${_b}")" || return 1
+      _d="${_d%/}"
+      [ -z "${_f}" ] || [ -z "${_s}" ] || [ -d "${_d:-/}" ] || return 1
+      continue
+    fi
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        ""|*$'\n'*) return 1 ;;
+        /*) _d=""; _r="${_r#/}" ;;
+      esac
+      _q="${_r}${_q:+/${_q}}"
+      continue
+    fi
+    if [ -n "${_f}" ]; then
+      case "${_q}" in
+        *[!/]*) return 1 ;;
+      esac
+    fi
+    _d="${_d}/${_b}"
+  done
+  printf '%s\n' "${_d:-/}"
+}
+
 # The real uids of BOA's own work: root, aegir and each account's backend
 # user (home /data/disk/<name>), as whom root runs the account's tasks and
 # queued restores; never a web, FTP or shell login, which can give its own
@@ -297,7 +420,7 @@ _acct_put_here() {
 # daily runner chown system paths. Returns 0 on safe path, 1 otherwise.
 _validate_safe_dir() {
   local _resolved
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || return 1
+  _resolved=$(_path_real "$1" 2>/dev/null) || return 1
   case "${_resolved}/" in
     /data/disk/*|/var/aegir/*|/home/*)
       return 0
@@ -322,8 +445,8 @@ _validate_ctrl_dir() {
   [ -L "$1" ] && return 1
   [ -e "$1" ] || return 0
   [ -d "$1" ] || return 1
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || return 1
-  _anchor=$(realpath -e -- "${_usEr}" 2>/dev/null) || return 1
+  _resolved=$(_path_real "$1" 2>/dev/null) || return 1
+  _anchor=$(_path_real "${_usEr}" 2>/dev/null) || return 1
   case "${_resolved}/" in
     "${_anchor}"/*)
       return 0
@@ -436,14 +559,14 @@ _reseed_ctrl_ini() {
     /?*/?*) : ;;
     *) return 1 ;;
   esac
-  _rpn=$(realpath -e -- "${_pnt%/*}" 2>/dev/null) || return 1
+  _rpn=$(_path_real "${_pnt%/*}" 2>/dev/null) || return 1
   _rpn="${_rpn%/}/${_pnt##*/}"
-  _rus=$(realpath -e -- "${_usEr}" 2>/dev/null) || return 1
+  _rus=$(_path_real "${_usEr}" 2>/dev/null) || return 1
   case "${_rpn}/" in
     "${_rus}"/*) : ;;
     *) return 1 ;;
   esac
-  _rsd=$(realpath -e -- "${_src%/*}" 2>/dev/null) || return 1
+  _rsd=$(_path_real "${_src%/*}" 2>/dev/null) || return 1
   (
     cd -P -- "${_rpn}" 2>/dev/null && [ "$(/bin/pwd -P)" = "${_rpn}" ] || exit 1
     exec 9< . || exit 1
@@ -503,8 +626,8 @@ _heal_foreign_cms_ctrl_ini() {
   [ -n "${_md}" ] || return 0
   [ -L "${_md}" ] && return 0
   [ -d "${_md}" ] || return 0
-  _rmd=$(realpath -e -- "${_md}" 2>/dev/null) || return 0
-  _rus=$(realpath -e -- "${_usEr}" 2>/dev/null) || return 0
+  _rmd=$(_path_real "${_md}" 2>/dev/null) || return 0
+  _rus=$(_path_real "${_usEr}" 2>/dev/null) || return 0
   case "${_rmd}/" in
     "${_rus}"/*) : ;;
     *) return 0 ;;
@@ -935,7 +1058,7 @@ _disable_chattr() {
 # and nothing, for any other binary.
 _night_php_nn() {
   local _p
-  _p=$(readlink -f -- "${1}" 2> /dev/null)
+  _p=$(_path_real_m "${1}" f 2> /dev/null) || _p=""
   [[ "${_p}" =~ ^/opt/php([0-9][0-9])/bin/php$ ]] || return 1
   printf '%s' "${BASH_REMATCH[1]}"
 }

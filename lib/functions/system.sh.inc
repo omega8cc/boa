@@ -4421,17 +4421,19 @@ _instgrp_web_seed_line() {
 }
 
 # The web group's defaults. A pass writes _WEB_GROUP_ARM=YES into a cnf that
-# carries no _WEB_GROUP_ARM line, and _WEB_GROUP_PHASE_B=YES likewise on a
-# box that is armed. Only a missing line is written and only as YES, so an
+# carries no _WEB_GROUP_ARM line, and _WEB_GROUP_PHASE_B=YES and
+# _WEB_GROUP_MASTER=YES likewise on a box that is armed, each at its own
+# stage. Only a missing line is written and only as YES, so an
 # operator's own line, NO included, always stays, and a box no stage has
 # reached yet gets no line at all. Staged by release: NO writes nothing,
 # HOSTED writes on the omega8.cc-hosted fleet, ALL on every box. Nothing is
 # written in this release. Kept local so no cnf line can set them; the arm's
 # stage stays NO wherever _instgrp_web_arm_stamp's _tiReleased is NO, and
-# phase B's never runs ahead of the arm's.
+# phase B's and the master's never run ahead of the arm's.
 _instgrp_web_arm_seed() {
   local _tiSeedArm=NO
   local _tiSeedPhaseB=NO
+  local _tiSeedMaster=NO
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _instgrp_web_arm_seed"
   fi
@@ -4443,6 +4445,11 @@ _instgrp_web_arm_seed() {
     && _instgrp_web_seed_line _WEB_GROUP_PHASE_B "${_tiSeedPhaseB}"; then
     _WEB_GROUP_PHASE_B=YES
     _msg "INFO: The account web group goes on to phase B by default: _WEB_GROUP_PHASE_B=YES written to ${_barCnf} (NO there stops at phase A)"
+  fi
+  if [ "${_WEB_GROUP_ARM}" = "YES" ] \
+    && _instgrp_web_seed_line _WEB_GROUP_MASTER "${_tiSeedMaster}"; then
+    _WEB_GROUP_MASTER=YES
+    _msg "INFO: The master's web group is converted by default: _WEB_GROUP_MASTER=YES written to ${_barCnf} (NO there keeps the master out)"
   fi
 }
 
@@ -9670,9 +9677,9 @@ _finale() {
     fi
   fi
   if [[ "${_hName}" =~ ".aegir.cc"($) ]]; then
-    _MTD_VR="BOA-5.88.900-omm"
+    _MTD_VR="BOA-5.88.911-omm"
   elif [ -e "/root/.host8.cnf" ]; then
-    _MTD_VR="BOA-5.88.900-aln"
+    _MTD_VR="BOA-5.88.911-aln"
   else
     _MTD_VR="${_X_VERSION}"
   fi
@@ -15393,6 +15400,47 @@ _instgrp_web_arm_stamp() {
       _msg "NOTE: _WEB_GROUP_ARM=YES arms nothing in this release: tenant isolation is switched on by a later release"
     fi
   fi
+}
+
+# The master's arm: with _WEB_GROUP_MASTER=YES on a box this pass has just
+# stamped armed, the master is converted to its own web group (wg-aegir) as
+# the Octopus arm converts an account (phase A, then B with
+# _WEB_GROUP_PHASE_B=YES; a pin, a NO and every refusal of the decision
+# table kept). Runs after the master's task queue is released (instgrp
+# holds and drains it itself) and before the pass drops its run lock,
+# which instgrp takes as its own (--from-barracuda). A tool too old for the
+# flag is only named. An ALRT here is what fails the pass in its report, so
+# a busy box or a refusal instgrp explains is a NOTE.
+_instgrp_web_master_arm() {
+  local _wGrc _wGwhy
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _instgrp_web_master_arm"
+    _debug_proc
+  fi
+  [ "${_WEB_GROUP_MASTER}" = "YES" ] || return 0
+  [ -s /etc/boa/control/instgrp-web-arm.ready.txt ] || return 0
+  if [ ! -e "/opt/local/bin/instgrp" ] \
+    || ! grep -q -e "--from-barracuda)" /opt/local/bin/instgrp 2> /dev/null; then
+    _msg "NOTE: _WEB_GROUP_MASTER=YES: this box's instgrp cannot convert the master from a barracuda pass yet; a pass after its update does"
+    return 0
+  fi
+  bash /opt/local/bin/instgrp webconvert aegir --from-barracuda
+  _wGrc=$?
+  case "${_wGrc}" in
+    0) ;;
+    2) _msg "NOTE: instgrp webconvert aegir left web paths in www-data (see /var/log/boa/instgrp.log)" ;;
+    4) _msg "NOTE: instgrp webconvert aegir skipped: another run or the limited-shell worker was busy, or the free journal cannot be read (see /var/log/boa/instgrp.log); the next pass tries again" ;;
+    5) _msg "NOTE: instgrp webconvert aegir deferred (see /var/log/boa/instgrp.log)" ;;
+    6) _msg "NOTE: instgrp webconvert aegir refused or deferred (a standby, a revert in progress, or the task queue busy), see /var/log/boa/instgrp.log" ;;
+    *)
+      case "${_wGrc}" in
+        1) _wGwhy="failed" ;;
+        3) _wGwhy="inconsistent" ;;
+        *) _wGwhy="unexpected exit code" ;;
+      esac
+      _msg "ALRT: instgrp webconvert aegir returned ${_wGrc} (${_wGwhy}), see /var/log/boa/instgrp.log" ;;
+  esac
+  return 0
 }
 
 _lshell_install_upgrade() {

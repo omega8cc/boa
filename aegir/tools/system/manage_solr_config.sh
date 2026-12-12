@@ -4,7 +4,7 @@ export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 export _tRee=lts
-export _xSrl=588900ltsT01
+export _xSrl=588911ltsT01
 
 [ -e "/root/.proxy.cnf" ] && exit 0
 
@@ -25,6 +25,64 @@ _aptYesUnth="-y ${_aptAllow}"
 _vSet="variable-set --always-set"
 
 ###-------------SYSTEM-----------------###
+
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
 
 _acct_group() {
   # Group that owns an account's tree. Derived, never a literal: an account
@@ -61,7 +119,7 @@ _sanitize_number() {
 _usEr_real() {
   if [ "${_USER_REAL_KEY:-}" != "${_usEr}" ] || [ -z "${_USER_REAL:-}" ]; then
     _USER_REAL_KEY=""
-    _USER_REAL=$(realpath -e -- "${_usEr}" 2>/dev/null) || { _USER_REAL=""; return 1; }
+    _USER_REAL=$(_path_real "${_usEr}" 2>/dev/null) || { _USER_REAL=""; return 1; }
     [ -n "${_USER_REAL}" ] || return 1
     _USER_REAL_KEY="${_usEr}"
   fi
@@ -70,7 +128,7 @@ _usEr_real() {
 
 _validate_safe_dir() {
   local _resolved
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || return 1
+  _resolved=$(_path_real "$1" 2>/dev/null) || return 1
   case "${_resolved}/" in
     /data/disk/*|/var/aegir/*|/home/*)
       return 0
@@ -95,7 +153,7 @@ _validate_ctrl_dir() {
   [ -L "$1" ] && return 1
   [ -e "$1" ] || return 0
   [ -d "$1" ] || return 1
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || return 1
+  _resolved=$(_path_real "$1" 2>/dev/null) || return 1
   _usEr_real || return 1
   _anchor="${_USER_REAL}"
   case "${_resolved}/" in
@@ -202,7 +260,7 @@ _in_resolved_dir() {
   local _k="${1}" _d="${2%/}" _rd _rus
   shift 2
   [ -n "${_d}" ] && [ ! -L "${_d}" ] && [ -d "${_d}" ] || return 1
-  _rd=$(realpath -e -- "${_d}" 2> /dev/null) || return 1
+  _rd=$(_path_real "${_d}" 2> /dev/null) || return 1
   _usEr_real || return 1
   _rus="${_USER_REAL}"
   case "${_rd}/" in
@@ -371,14 +429,14 @@ _reseed_ctrl_ini() {
   _pnt="${_dst%/*}"
   [ -L "${_pnt}" ] && return 1
   [ -d "${_pnt}" ] || return 1
-  _rpn=$(realpath -e -- "${_pnt}" 2>/dev/null) || return 1
+  _rpn=$(_path_real "${_pnt}" 2>/dev/null) || return 1
   _usEr_real || return 1
   _rus="${_USER_REAL}"
   case "${_rpn}/" in
     "${_rus}"/*) : ;;
     *) return 1 ;;
   esac
-  _rsd=$(realpath -e -- "${_src%/*}" 2>/dev/null) || return 1
+  _rsd=$(_path_real "${_src%/*}" 2>/dev/null) || return 1
   (
     cd -P -- "${_rpn}" 2>/dev/null && [ "$(/bin/pwd -P)" = "${_rpn}" ] || exit 1
     exec 9< . || exit 1
@@ -505,7 +563,7 @@ _solr_in_files_here() {
     _acct_down_real_here files/solr "$@"
     return
   fi
-  _r=$(realpath -e -- ./files 2> /dev/null) || return 1
+  _r=$(_path_real ./files 2> /dev/null) || return 1
   _usEr_real || return 1
   _rus="${_USER_REAL}"
   _a="${_usEr##*/}"
@@ -2093,7 +2151,7 @@ _check_sites_list() {
       # one for them. A core an earlier pass made for such a site is left to
       # the orphan sweep, which no longer counts its INI either.
       if [ -n "${_Plr}" ] \
-        && _is_foreign_cms_root "$(realpath -e -- "${_Plr}" 2>/dev/null)"; then
+        && _is_foreign_cms_root "$(_path_real "${_Plr}" 2>/dev/null)"; then
         _acct_in_real_dir "${_usEr}/.boa-ctrl" \
           rm -f -- "./solr-reseeded.oct.${_HM_U}.${_Dan}" &> /dev/null
         echo "SKIP: ${_Dom} is a Grav or Textpattern site (no control INI)"

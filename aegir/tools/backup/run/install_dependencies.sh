@@ -714,12 +714,13 @@ _if_python_install_src() {
   fi
 }
 
-# Nightly fast path: dcysetup update invokes this to apply the venv
+# Fast path: dcysetup update, which clear.sh runs on every five-minute
+# pass of a server with a backup schedule, invokes this to apply the venv
 # patch without touching apt, python or pipx -- the fleet must converge
 # on the patch without an operator ever running the install verb. The
 # patch function guards itself (pin gate, marker, compile check, atomic
 # swap) and this path always exits 0: a deferred patch must never break
-# the nightly config regeneration that calls it.
+# the config regeneration that calls it.
 if [ "${1:-}" = "--patch-only" ]; then
   if [ "$(id -u)" -ne 0 ]; then
     echo "ERROR: This script should be run as a root user"

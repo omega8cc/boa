@@ -144,6 +144,16 @@ _check_root() {
 }
 _check_root
 
+# The /etc/crontab line autoupboa writes (minutes 3, 22 and 41) backs up the
+# root crontab's */5 line, the one that keeps the tools current. While that
+# line runs, a pass ended less than ten minutes ago and the fallback run has
+# nothing to add; a box that lost it gets the whole pass on every fallback
+# run. Every run that reaches the end touches clear.done.pid, held or not.
+if [ "$1" = "fallback" ] \
+  && [ -n "$(find /var/log/boa/clear.done.pid -maxdepth 0 -mmin -10 2> /dev/null)" ]; then
+  exit 0
+fi
+
 _os_detection_minimal() {
   _APT_UPDATE="apt-get update"
   _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
