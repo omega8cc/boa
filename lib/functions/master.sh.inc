@@ -1,5 +1,5 @@
 
-export _tRee=dev
+export _tRee=pro
 export _rLsn="BOA-5.88.911"
 export _rlsE="${_rLsn}-${_tRee}"
 export _bRnh="5.x-${_tRee}"
@@ -1737,7 +1737,7 @@ _aegir_master_upgrade() {
       _php_cli_drush_update "${_df}"
     done
 
-    export _xSrl=588911devT01
+    export _xSrl=588911proT01
     export _X_VERSION="${_X_VERSION}"
 
     # Refuse to hand off provably broken values: an empty front domain or
@@ -2216,7 +2216,7 @@ ALTER USER '${_AEGIR_DB_USER}'@'%' IDENTIFIED BY '${_ESC_PASS}';
 EOFMYSQL
     fi
 
-    export _xSrl=588911devT01
+    export _xSrl=588911proT01
     export _X_VERSION="${_X_VERSION}"
 
     # Never serialize an empty PHP version: these appends shadow the
