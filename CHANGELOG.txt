@@ -352,7 +352,7 @@
       command went to a port the JVM does not listen on. A barracuda pass
       also dropped the 10-second stop timeout whenever it rewrote the Solr
       settings, once with every new release, so the Solr 9.11.0 upgrade
-      waited three minutes on its stop. The hourly self-update puts both
+      waited three minutes on its stop. The five-minute self-update puts both
       right on every server without restarting Solr.
 
     * A Composer script finds a tool its project installed by the bare name,
