@@ -3,8 +3,8 @@
 export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
-export _tRee=dev
-export _xSrl=588911devT01
+export _tRee=lts
+export _xSrl=588911ltsT01
 
 # $1 a root folder, empty for /. A finalized proxy, told as minute.sh tells
 # it: /root/.proxy.cnf naming the PHP xtrim finalize kept, and no standby
