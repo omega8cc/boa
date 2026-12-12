@@ -5001,7 +5001,8 @@ _solr_svc_denied() {
 ### one-shot fact, so it lives under /etc/boa/control (0755, the stamp
 ### 0644, never the umask); a box carrying the earlier line rewrites it
 ### once and restarts Solr for it. The restart follows only a rewrite that
-### changed the file and landed the flag: a stamp that cannot be written or
+### changed the SOLR_OPTS lines, the only ones the running JVM was started
+### with, and landed the flag: a stamp that cannot be written or
 ### a line that cannot be appended is logged, never a restart every tick.
 ### A replication standby and a box under the xmass Solr hold keep Solr
 ### down (manage_solr_config.sh and java.sh stand down on the same two
@@ -5015,27 +5016,38 @@ _solr_svc_denied() {
 ### decoder, and can meet a JVM that would refuse the option, so it gets
 ### none. A line without the option is stale, so each box rewrites it once
 ### and restarts Solr 9 for it.
+### bin/solr stop reads the stop port and key as STOP_PORT and STOP_KEY and
+### its wait as SOLR_STOP_WAIT, all at stop time: without the first two it
+### sends its stop where the JVM does not listen and waits out the third,
+### 180 seconds by default, before kill -9. A line missing among them is
+### written again without a restart.
 _fix_solr_defaults_line() {
   # ${1} = solr7 or solr9  ${2} = its stop port  ${3} = its stop key
   # ${4} = an extra JVM option the line must carry (optional)
-  local _svc="${1}" _port="${2}" _key="${3}" _xopt="${4}" _file _stamp _sum
+  local _svc="${1}" _port="${2}" _key="${3}" _xopt="${4}" _file _stamp _opts
   _file="/etc/default/${_svc}.in.sh"
   _stamp="/etc/boa/control/${_svc}.in.005.fixed.pid"
   [ -x "/etc/init.d/${_svc}" ] && [ -e "${_file}" ] || return 0
   _solr_svc_denied "${_svc}" && return 0
   if [ -e "${_stamp}" ] \
     && grep -q "STOP\.PORT=${_port}" "${_file}" \
+    && grep -qx "STOP_PORT=${_port}" "${_file}" \
+    && grep -qx "STOP_KEY=${_key}" "${_file}" \
     && grep -q "SOLR_START_WAIT=\"10\"" "${_file}" \
+    && grep -q "^SOLR_STOP_WAIT=\"10\"" "${_file}" \
     && grep -q "update\.autoCreateFields=false" "${_file}" \
     && { [ -z "${_xopt}" ] || grep -q -e "^SOLR_OPTS=.*${_key}.* ${_xopt}\"$" "${_file}"; }; then
     return 0
   fi
-  _sum=$(md5sum "${_file}" 2> /dev/null | cut -d' ' -f1)
+  _opts=$(grep "^SOLR_OPTS=" "${_file}" 2> /dev/null | md5sum | cut -d' ' -f1)
   sed -i "s/^SOLR_STOP_PORT.*//g" "${_file}"
   sed -i "s/^SOLR_STOP_KEY.*//g" "${_file}"
+  sed -i "s/^STOP_PORT=.*//g" "${_file}"
   sed -i "s/.*${_key}.*//g" "${_file}"
   sed -i "s/.*_WAIT.*//g" "${_file}"
   echo "SOLR_OPTS=\"\$SOLR_OPTS -DSTOP.PORT=${_port} -DSTOP.KEY=${_key} -Dupdate.autoCreateFields=false${_xopt:+ ${_xopt}}\"" >> "${_file}"
+  echo "STOP_PORT=${_port}" >> "${_file}"
+  echo "STOP_KEY=${_key}" >> "${_file}"
   echo "SOLR_START_WAIT=\"10\"" >> "${_file}"
   echo "SOLR_STOP_WAIT=\"10\"" >> "${_file}"
   echo "SOLR_WAIT_FOR_ZK=\"10\"" >> "${_file}"
@@ -5050,7 +5062,7 @@ _fix_solr_defaults_line() {
   chmod 0644 "${_stamp}" &> /dev/null
   [ -e "${_stamp}" ] \
     || echo "SOLR-OPTS-ERROR: the stamp ${_stamp} could not be written at $(date)" >> ${_pthLog}/_fix_start_stop_ports_solr.log
-  if [ "$(md5sum "${_file}" 2> /dev/null | cut -d' ' -f1)" != "${_sum}" ]; then
+  if [ "$(grep "^SOLR_OPTS=" "${_file}" 2> /dev/null | md5sum | cut -d' ' -f1)" != "${_opts}" ]; then
     echo "_restart${_svc^} at $(date)" >> ${_pthLog}/_fix_start_stop_ports_solr.log
     service "${_svc}" restart
   fi
