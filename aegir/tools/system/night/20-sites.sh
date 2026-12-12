@@ -14,6 +14,69 @@
 # shellcheck disable=SC1091
 [ -r "/var/xdrago/night/night.inc.sh" ] && . /var/xdrago/night/night.inc.sh
 
+### Same fNN skew: a night.inc.sh older than this file has no _path_real;
+### an undefined function returns 127, read below as a path that is not
+### there, so every site would be skipped. Carry the library body.
+if ! declare -F _path_real > /dev/null 2>&1; then
+  # Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+  # GNU realpath walks links in user space, never ends on a link cycle an
+  # account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+  # its memory growing all the while) and takes seconds on a deep path of
+  # links. A directory is opened once and named through /proc (40 links at
+  # most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+  # in is never opened; a user other than root that may enter a folder it may
+  # not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+  # name is followed one hop at a time, 40 hops at most, so a chain of more
+  # than 40 links is refused as a loop, as the kernel refuses it. A name that
+  # holds a line end is refused, never shortened by the capture. Status 1,
+  # nothing printed, when the path or a link on it is missing or loops.
+  _path_real() {
+    local _p="${1}" _d _b _r _n=0
+    while :; do
+      case "${_p}" in
+        ""|*$'\n'*) return 1 ;;
+      esac
+      if [ -d "${_p}" ]; then
+        _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+          || { [ "${EUID}" -ne 0 ] \
+            && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+          || return 1
+        _r="${_r%.}"
+        _r="${_r%$'\n'}"
+        case "${_r}" in
+          *$'\n'*) return 1 ;;
+          /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+          /*) ;;
+          *) return 1 ;;
+        esac
+        printf '%s\n' "${_r}"
+        return 0
+      fi
+      [ -e "${_p}" ] || return 1
+      case "${_p}" in
+        */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+        *) _d="."; _b="${_p}" ;;
+      esac
+      _d="$(_path_real "${_d}")" || return 1
+      _d="${_d%/}"
+      if [ -L "${_d}/${_b}" ]; then
+        _n=$(( _n + 1 ))
+        [ "${_n}" -le 40 ] || return 1
+        _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+        _r="${_r%.}"
+        _r="${_r%$'\n'}"
+        case "${_r}" in
+          /*) _p="${_r}" ;;
+          *) _p="${_d}/${_r}" ;;
+        esac
+        continue
+      fi
+      printf '%s\n' "${_d}/${_b}"
+      return 0
+    done
+  }
+fi
+
 ### Same fNN skew as the fallbacks below: this file can land ahead of a
 ### night.inc.sh that has no _acct_group; an undefined function returns 127
 ### with empty output, and `chown user:` then resets the group to the user's
@@ -209,7 +272,7 @@ fi
 ### inside the account while the text names another one. Printed as given
 ### when it does not resolve (the checks refuse it anyway).
 _night_phys() {
-  realpath -e -- "${1}" 2> /dev/null || printf '%s\n' "${1}"
+  _path_real "${1}" 2> /dev/null || printf '%s\n' "${1}"
 }
 
 ### Gate for the alias-derived per-site paths (_Dir, _Plr and their ghost-loop
@@ -223,8 +286,8 @@ _validate_loop_dir() {
   [ -L "$1" ] && return 1
   [ -e "$1" ] || return 0
   [ -d "$1" ] || return 1
-  _resolved=$(realpath -e -- "$1" 2>/dev/null) || return 1
-  _anchor=$(realpath -e -- "${_usEr}" 2>/dev/null) || return 1
+  _resolved=$(_path_real "$1" 2>/dev/null) || return 1
+  _anchor=$(_path_real "${_usEr}" 2>/dev/null) || return 1
   case "${_resolved}/" in
     "${_anchor}"/*|/data/all/*|/data/disk/all/*) return 0 ;;
   esac
@@ -274,15 +337,15 @@ _acct_walk_uids() {
 ### function -- 127, i.e. false -- would skip EVERY site on a box whose
 ### library is briefly behind this file. Fail-open is not an option either
 ### (that reopens the vector), so carry the real body as the fallback; it
-### needs nothing but realpath and _usEr. Mirrors night.inc.sh deliberately.
+### needs nothing but _path_real and _usEr. Mirrors night.inc.sh deliberately.
 if ! declare -F _validate_ctrl_dir > /dev/null 2>&1; then
   _validate_ctrl_dir() {
     local _resolved _anchor
     [ -L "$1" ] && return 1
     [ -e "$1" ] || return 0
     [ -d "$1" ] || return 1
-    _resolved=$(realpath -e -- "$1" 2>/dev/null) || return 1
-    _anchor=$(realpath -e -- "${_usEr}" 2>/dev/null) || return 1
+    _resolved=$(_path_real "$1" 2>/dev/null) || return 1
+    _anchor=$(_path_real "${_usEr}" 2>/dev/null) || return 1
     case "${_resolved}/" in
       "${_anchor}"/*)
         return 0
@@ -325,8 +388,8 @@ if ! declare -F _heal_foreign_cms_ctrl_ini > /dev/null 2>&1; then
     [ -n "${_md}" ] || return 0
     [ -L "${_md}" ] && return 0
     [ -d "${_md}" ] || return 0
-    _rmd=$(realpath -e -- "${_md}" 2>/dev/null) || return 0
-    _rus=$(realpath -e -- "${_usEr}" 2>/dev/null) || return 0
+    _rmd=$(_path_real "${_md}" 2>/dev/null) || return 0
+    _rus=$(_path_real "${_usEr}" 2>/dev/null) || return 0
     case "${_rmd}/" in
       "${_rus}"/*) : ;;
       *) return 0 ;;
@@ -1114,9 +1177,9 @@ _in_resolved_dir() {
     /?*/?*) ;;
     *) return 1 ;;
   esac
-  _rd=$(realpath -e -- "${_d%/*}" 2> /dev/null) || return 1
+  _rd=$(_path_real "${_d%/*}" 2> /dev/null) || return 1
   _rd="${_rd%/}/${_d##*/}"
-  _rus=$(realpath -e -- "${_usEr}" 2> /dev/null) || return 1
+  _rus=$(_path_real "${_usEr}" 2> /dev/null) || return 1
   case "${_rd}/" in
     "${_rus}"/?*) ;;
     /data/all/?*|/data/disk/all/?*) [ "${_k}" = "site" ] || return 1 ;;
@@ -1676,8 +1739,8 @@ _night_store_place() {
 _site_files_store() {
   local _rD _rF
   _R_FLS=
-  _rD=$(realpath -e -- "${_Dir}" 2> /dev/null) || return 1
-  _rF=$(realpath -e -- "${_Dir}/files" 2> /dev/null) || return 1
+  _rD=$(_path_real "${_Dir}" 2> /dev/null) || return 1
+  _rF=$(_path_real "${_Dir}/files" 2> /dev/null) || return 1
   [ -d "${_rF}" ] || return 1
   _night_store_place "${_rF}" "${_rD}" || return 1
   _R_FLS="${_rF}"
@@ -1918,7 +1981,7 @@ _llms_txt_legs() {
     return 0
   fi
   _fls="${_R_FLS}"
-  _wg=$(_store_web_group "${_fls}" "$(realpath -e -- "${_Dir}" 2> /dev/null)")
+  _wg=$(_store_web_group "${_fls}" "$(_path_real "${_Dir}" 2> /dev/null)")
   # another account's store that one of the two has converted: nothing is
   # written there (the store legs name it in a NOTE); a copy fetched in would
   # be the reading account's file in the other account's served files
@@ -2036,7 +2099,7 @@ _robots_txt_legs() {
       && echo "SKIP: ${_Dir}/files resolves outside any static store, or into BOA's own folders there (robots.txt)"
     return 0
   fi
-  _wg=$(_store_web_group "${_R_FLS}" "$(realpath -e -- "${_Dir}" 2> /dev/null)")
+  _wg=$(_store_web_group "${_R_FLS}" "$(_path_real "${_Dir}" 2> /dev/null)")
   # as in _llms_txt_legs: nothing is written into a converted share
   [ "${_wg}" = "SKIP" ] && return 0
   _fls="${_R_FLS}"
@@ -3125,8 +3188,8 @@ _fix_static_permissions() {
   ### account, so anchor the resolved root once, here, and act only inside
   ### it, entered for real (_in_pinned_dir): no name above it is on the path
   ### of any leg below.
-  _rPlr=$(realpath -e -- "${_Plr}" 2>/dev/null)
-  _rUsr=$(realpath -e -- "${_usEr}" 2>/dev/null)
+  _rPlr=$(_path_real "${_Plr}" 2>/dev/null)
+  _rUsr=$(_path_real "${_usEr}" 2>/dev/null)
   case "${_rPlr}/" in
     "${_rUsr}"/static/*)
       :
@@ -3653,8 +3716,8 @@ _fix_permissions() {
     ### or private: only the resolved store is walked. Resolve once, act only
     ### while it is still a store or a real child of the site dir, and only
     ### inside that resolved directory, entered for real (_in_pinned_dir).
-    _rDir=$(realpath -e -- "${_Dir}" 2>/dev/null)
-    _rFls=$(realpath -e -- "${_Dir}/files" 2>/dev/null)
+    _rDir=$(_path_real "${_Dir}" 2>/dev/null)
+    _rFls=$(_path_real "${_Dir}/files" 2>/dev/null)
     if [ -n "${_rDir}" ] && [ -n "${_rFls}" ]; then
       if _night_store_place "${_rFls}" "${_rDir}"; then
         _wgF=$(_store_web_group "${_rFls}" "${_rDir}")
@@ -3667,7 +3730,7 @@ _fix_permissions() {
         echo "SKIP: ${_Dir}/files resolves outside any static store, or into BOA's own folders there: ${_rFls}"
       fi
     fi
-    _rPrv=$(realpath -e -- "${_Dir}/private" 2>/dev/null)
+    _rPrv=$(_path_real "${_Dir}/private" 2>/dev/null)
     if [ -n "${_rDir}" ] && [ -n "${_rPrv}" ]; then
       if _night_store_place "${_rPrv}" "${_rDir}"; then
         _wgF=$(_store_web_group "${_rPrv}" "${_rDir}")
@@ -4165,8 +4228,8 @@ _ghost_vhost_serves() {
   _vr=$(sed -n 's/^[[:space:]]*root[[:space:]]\{1,\}\([^;[:space:]]*\);.*/\1/p' \
     <<< "${_vh}" | sort -u)
   [ -n "${_vr}" ] && [ "${_vr}" = "${_vr%%$'\n'*}" ] || return 1
-  _vr=$(realpath -e -- "${_vr}" 2> /dev/null) || return 1
-  [ "${_vr}" = "$(realpath -e -- "${2%/sites/*}" 2> /dev/null)" ]
+  _vr=$(_path_real "${_vr}" 2> /dev/null) || return 1
+  [ "${_vr}" = "$(_path_real "${2%/sites/*}" 2> /dev/null)" ]
 }
 
 ### A Drupal site whose dir still holds settings.php but lost drushrc.php,

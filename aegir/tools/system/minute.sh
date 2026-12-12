@@ -116,13 +116,14 @@ _launch_checker() {
 # The marker alone is not enough: a promoted ha-switch box can keep it while
 # it serves sites, and a move onto a finalized proxy sets the PHP lines
 # aside until the move is undone. Its relay watchdogs
-# (nginx.sh, nginx_guard.sh), the system one and the panels' PHP one start on
-# every pass, as elsewhere. Those of the panels' other services and the
-# samplers start on a run's first pass only: a service still heals within the
-# minute, and each sampler keeps its own five-minute or hourly stamp. The
-# guards of local sites, tasks and Java do not start there at all: the box
-# runs no site, no task and no Solr (finalize disarms it), and three of them
-# only started to read the marker and exit.
+# (nginx.sh, nginx_guard.sh) and the system one start on every pass, as
+# elsewhere. Those of the panels' services, their PHP among them, start on a
+# run's first pass only, as the samplers do on every box: a service still
+# heals within the minute, and a panel held in maintenance can wait that
+# minute. On one CPU the PHP check every pass cost about 3% of it. The
+# guards of local sites, tasks and Java do not
+# start there at all: the box runs no site, no task and no Solr (finalize
+# disarms it), and three of them only started to read the marker and exit.
 _FIN_PROXY=NO
 if [ -f "/root/.proxy.cnf" ] && [ ! -e "/root/.standby.cnf" ] \
   && [ ! -e "/root/.standby.prep.cnf" ] \
@@ -130,10 +131,17 @@ if [ -f "/root/.proxy.cnf" ] && [ ! -e "/root/.standby.cnf" ] \
   _FIN_PROXY=YES
 fi
 
+# The samplers and the guards of batches, tasks, cron and containers do their
+# work at most every five minutes, ten or sixty, by a stamp of their own, and
+# start on a run's first pass only, on every box: a start on a later pass only
+# read its stamp and exited, and on one CPU each such start cost a fifth of a
+# second or more. Each stamp test sits half a minute between two starts, so a
+# start a second early or late cannot move a run by a minute.
 # ${1} = the pass of this run, from 1.
 _launch_auto_healing() {
-  local _all=YES
-  [ "${_FIN_PROXY}" = "YES" ] && (( ${1:-1} > 1 )) && _all=NO
+  local _all=YES _first=NO
+  (( ${1:-1} > 1 )) || _first=YES
+  [ "${_FIN_PROXY}" = "YES" ] && [ "${_first}" = "NO" ] && _all=NO
   _LAUNCH_STEP=0
   _launch_checker /var/xdrago/monitor/check/system.sh
   if [ "${_all}" = "YES" ]; then
@@ -142,9 +150,9 @@ _launch_auto_healing() {
       _launch_checker /var/xdrago/monitor/check/valkey.sh
     fi
     _launch_checker /var/xdrago/monitor/check/mysql.sh
+    _launch_checker /var/xdrago/monitor/check/php.sh
   fi
-  _launch_checker /var/xdrago/monitor/check/php.sh
-  if [ "${_all}" = "YES" ]; then
+  if [ "${_first}" = "YES" ]; then
     if [ -e "/var/xdrago/monitor/check/fpm_tune.sh" ]; then
       _launch_checker /var/xdrago/monitor/check/fpm_tune.sh
     fi
@@ -155,7 +163,7 @@ _launch_auto_healing() {
       _launch_checker /var/xdrago/monitor/check/xdr9000.sh
     fi
   fi
-  if [ "${_FIN_PROXY}" != "YES" ]; then
+  if [ "${_FIN_PROXY}" != "YES" ] && [ "${_first}" = "YES" ]; then
     if [ -e "/var/xdrago/monitor/check/batch_guard.sh" ]; then
       _launch_checker /var/xdrago/monitor/check/batch_guard.sh
     fi

@@ -2288,7 +2288,7 @@ _in_backups() {
     _acct_in_real_dir "${_d}" "$@"
     return
   fi
-  _r="$(readlink -f -- "${_d}" 2> /dev/null)"
+  _r="$(CDPATH= cd -P -- "${_d}" 2> /dev/null && /bin/pwd -P)"
   _s="$(cd -P -- "${_DISK}" 2> /dev/null && /bin/pwd -P)/${_ACCT}/static/files/"
   case "${_r}" in
     ""|*[!A-Za-z0-9._/-]*) return 1 ;;

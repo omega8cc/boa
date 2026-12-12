@@ -1,6 +1,6 @@
 
 export _tRee=dev
-export _rLsn="BOA-5.88.900"
+export _rLsn="BOA-5.88.911"
 export _rlsE="${_rLsn}-${_tRee}"
 export _bRnh="5.x-${_tRee}"
 # A test, not ||: tr exits 0 on an empty /etc/hostname
@@ -167,12 +167,43 @@ _master_web_group() {
     echo "held ${_gid} wg-aegir"
   fi
 }
+
+_master_web_group_conv() {
+  # The master's web group and its phase, "wg-aegir A" or "wg-aegir B", once
+  # the master is converted onto it; nothing otherwise: converted and phaseb
+  # as _master_web_group reads them, and a wg-aegir an identity outside the
+  # master has come to hold too (foreign) while root's record names its
+  # current gid at phase A or B, read as root (_web_group_conv's rule for an
+  # account). Every root writer of the master's group follows it, so a
+  # converted master's paths keep wg-aegir until its free gives the name
+  # back. $1, when given, the line _master_web_group printed (no second read).
+  local _s="${1:-}" _r="/root/.aegir.web-group.txt" _rg="" _rgid="" _rph="" IFS=$' \t\n'
+  [ -n "${_s}" ] || _s=$(_master_web_group)
+  case "${_s%% *}" in
+    converted) echo "wg-aegir A" ;;
+    phaseb) echo "wg-aegir B" ;;
+    foreign)
+      if [ "$(id -u)" = "0" ] && [ -f "${_r}" ] && [ ! -L "${_r}" ] \
+        && [ "$(stat -c %u -- "${_r}" 2> /dev/null)" = "0" ]; then
+        read -r _rg _rgid _rph _ < "${_r}" || :
+      fi
+      if [ "${_rg}" = "wg-aegir" ] && [ "${_rgid}" = "gid=$(printf '%s' "${_s}" | cut -d' ' -f2)" ]; then
+        case "${_rph}" in
+          phase=A) echo "wg-aegir A" ;;
+          phase=B) echo "wg-aegir B" ;;
+        esac
+      fi
+      ;;
+  esac
+  return 0
+}
 # The group the hostmaster site's files/ take: the master's own web group,
-# wg-aegir, once its record says the master is converted to it; www-data
-# otherwise, as always.
+# wg-aegir, once the master is converted to it (_master_web_group_conv, also
+# while an identity outside it holds the name and root's record names it);
+# www-data otherwise, as always.
 _master_files_group() {
-  case "$(_master_web_group)" in
-    converted\ *|phaseb\ *) echo "wg-aegir" ;;
+  case "$(_master_web_group_conv)" in
+    wg-aegir\ *) echo "wg-aegir" ;;
     *) echo "www-data" ;;
   esac
 }
@@ -1639,7 +1670,6 @@ _aegir_master_upgrade() {
       rm -rf /var/aegir/.drush/{sys,xts,usr}
       rm -rf /var/aegir/.drush/{provision,drush_make}
       mkdir -p /var/aegir/.drush/{sys,xts,usr}
-      ${_gCb} ${_BRANCH_PRN} ${_gitHub}/provision.git /var/aegir/.drush/sys/provision &> /dev/null
     fi
     ### Before the first read of the panel's root: one that is gone would be
     ### made anew below as an empty skeleton.
@@ -1707,7 +1737,7 @@ _aegir_master_upgrade() {
       _php_cli_drush_update "${_df}"
     done
 
-    export _xSrl=588900devT01
+    export _xSrl=588911devT01
     export _X_VERSION="${_X_VERSION}"
 
     # Refuse to hand off provably broken values: an empty front domain or
@@ -1859,7 +1889,7 @@ _aegir_master_upgrade() {
 #
 # Update php-cli in the cron entry.
 _php_cli_cron_update() {
-  local _mCron
+  local _mCron _dispLog _dispLine
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _php_cli_cron_update"
   fi
@@ -1881,9 +1911,17 @@ _php_cli_cron_update() {
   if [ ! -e "${_mCron}" ]; then
     #_DRUSH_HOSTING_TASKS_CMD="/usr/bin/drush @hostmaster hosting-tasks --force;"
     _DRUSH_HOSTING_DISPATCH_CMD="/usr/bin/env php /var/aegir/drush/drush.php @hostmaster hosting-dispatch"
+    # What the dispatch and the task runners it forks print (the load
+    # guard's refusal on a busy server above all) went to cron mail, read
+    # by no one. It is appended to a log of the aegir user's, which
+    # logrotate.d/boa rotates. The log is opened first by a builtin: a
+    # redirection that fails skips its command, so a log that cannot be
+    # written runs the dispatch as before, never not at all.
+    _dispLog="/var/aegir/hosting-dispatch.log"
+    _dispLine="if true 2>/dev/null >> ${_dispLog}; then ${_DRUSH_HOSTING_DISPATCH_CMD} >> ${_dispLog} 2>&1; else ${_DRUSH_HOSTING_DISPATCH_CMD}; fi"
     echo -e \
     "\nSHELL=/bin/sh\nPATH=/opt/php84/bin:/usr/bin\n\n*/1 * * * * \
-    ${_DRUSH_HOSTING_DISPATCH_CMD}" \
+    ${_dispLine}" \
     | fmt -su -w 2500 \
     | tee -a "${_mCron}" >/dev/null 2>&1
   fi
@@ -2178,7 +2216,7 @@ ALTER USER '${_AEGIR_DB_USER}'@'%' IDENTIFIED BY '${_ESC_PASS}';
 EOFMYSQL
     fi
 
-    export _xSrl=588900devT01
+    export _xSrl=588911devT01
     export _X_VERSION="${_X_VERSION}"
 
     # Never serialize an empty PHP version: these appends shadow the

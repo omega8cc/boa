@@ -4,7 +4,26 @@ export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 export _tRee=dev
-export _xSrl=588900devT01
+export _xSrl=588911devT01
+
+# $1 a root folder, empty for /. A finalized proxy, told as minute.sh tells
+# it: /root/.proxy.cnf naming the PHP xtrim finalize kept, and no standby
+# marker or standby preparation.
+_fin_proxy_box() {
+  [ -f "${1}/root/.proxy.cnf" ] && [ ! -e "${1}/root/.standby.cnf" ] \
+    && [ ! -e "${1}/root/.standby.prep.cnf" ] \
+    && grep -q '^_XTRIM_FPM_KEEP=' "${1}/root/.proxy.cnf" 2> /dev/null
+}
+
+# cron's pass on a finalized proxy, every fifteenth minute on the clock: its
+# panels are held in maintenance and its accounts' sites are served on their
+# new server, so the shell users and pools this worker keeps hardly change,
+# and a pass every three minutes took about 3% of a one-CPU proxy. A pass a
+# move or a system pass asks for (_ACCT_RELOAD_HOLD set) runs now.
+if [ -z "${_ACCT_RELOAD_HOLD+x}" ] && _fin_proxy_box "" \
+  && [ "$(( 10#$(date +%M) % 15 ))" -ge 3 ]; then
+  exit 0
+fi
 
 _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
 # The || binds to tr (rc 0 on empty input), so the fallback never fired.
@@ -20,6 +39,129 @@ _usrGroup=users
 # account below with _usrGroup: root for an account with no group of its own
 _ctlGroup=root
 _WEBG=www-data
+
+# Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+# GNU realpath walks links in user space, never ends on a link cycle an
+# account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+# its memory growing all the while) and takes seconds on a deep path of
+# links. A directory is opened once and named through /proc (40 links at
+# most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+# in is never opened; a user other than root that may enter a folder it may
+# not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+# name is followed one hop at a time, 40 hops at most, so a chain of more
+# than 40 links is refused as a loop, as the kernel refuses it. A name that
+# holds a line end is refused, never shortened by the capture. Status 1,
+# nothing printed, when the path or a link on it is missing or loops.
+_path_real() {
+  local _p="${1}" _d _b _r _n=0
+  while :; do
+    case "${_p}" in
+      ""|*$'\n'*) return 1 ;;
+    esac
+    if [ -d "${_p}" ]; then
+      _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+        || { [ "${EUID}" -ne 0 ] \
+          && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+        || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        *$'\n'*) return 1 ;;
+        /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+        /*) ;;
+        *) return 1 ;;
+      esac
+      printf '%s\n' "${_r}"
+      return 0
+    fi
+    [ -e "${_p}" ] || return 1
+    case "${_p}" in
+      */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+      *) _d="."; _b="${_p}" ;;
+    esac
+    _d="$(_path_real "${_d}")" || return 1
+    _d="${_d%/}"
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        /*) _p="${_r}" ;;
+        *) _p="${_d}/${_r}" ;;
+      esac
+      continue
+    fi
+    printf '%s\n' "${_d}/${_b}"
+    return 0
+  done
+}
+
+# Where $1 would lead, printed as realpath -m prints it: a path that is
+# there resolved by _path_real; otherwise one walk from the left in this
+# shell, a name that is there resolved by _path_real, a missing one added by
+# name ('..' taking off the last name, '.' none) and a dangling link followed
+# one hop at a time, 40 hops at most for the whole call. A link cycle is
+# refused even where GNU keeps the looping name. Status 1, nothing printed,
+# on a loop, a path past 4096 bytes or a name holding a line end. With f as
+# the second word it answers as readlink -f: a missing name may be followed
+# by nothing but slashes, and a name that is not a folder by nothing at all.
+_path_real_m() {
+  local _p="${1}" _f="${2:-}" _q _d _b _r _s _n=0
+  case "${_p}" in
+    ""|*$'\n'*) return 1 ;;
+  esac
+  [ "${#_p}" -le 4096 ] || return 1
+  if [ -e "${_p}" ]; then
+    _path_real "${_p}"
+    return
+  fi
+  case "${_p}" in
+    /*) _d=""; _q="${_p#/}" ;;
+    *) _d="$(_path_real .)" || return 1; _d="${_d%/}"; _q="${_p}" ;;
+  esac
+  while [ -n "${_q}" ]; do
+    _b="${_q%%/*}"
+    _s=""
+    if [ "${_b}" = "${_q}" ]; then
+      _q=""
+    else
+      _q="${_q#*/}"
+      _s=/
+    fi
+    case "${_b}" in
+      ""|.) continue ;;
+      ..) _d="${_d%/*}"; continue ;;
+    esac
+    if [ -e "${_d}/${_b}" ]; then
+      _d="$(_path_real "${_d}/${_b}")" || return 1
+      _d="${_d%/}"
+      [ -z "${_f}" ] || [ -z "${_s}" ] || [ -d "${_d:-/}" ] || return 1
+      continue
+    fi
+    if [ -L "${_d}/${_b}" ]; then
+      _n=$(( _n + 1 ))
+      [ "${_n}" -le 40 ] || return 1
+      _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_r}" in
+        ""|*$'\n'*) return 1 ;;
+        /*) _d=""; _r="${_r#/}" ;;
+      esac
+      _q="${_r}${_q:+/${_q}}"
+      continue
+    fi
+    if [ -n "${_f}" ]; then
+      case "${_q}" in
+        *[!/]*) return 1 ;;
+      esac
+    fi
+    _d="${_d}/${_b}"
+  done
+  printf '%s\n' "${_d:-/}"
+}
 
 _acct_group() {
   # Group that owns an account's tree. Derived, never a literal: an account
@@ -257,7 +399,7 @@ _ltd_d9_public() {
   fi
   for _p in ${_l}; do
     [ -d "${_s}/${_p}" ] && [ ! -L "${_s}/${_p}" ] || continue
-    _r=$(realpath -e -- "${_s}/${_p}" 2> /dev/null) || continue
+    _r=$(_path_real "${_s}/${_p}" 2> /dev/null) || continue
     case "${_r}/" in
       *[[:cntrl:]]*) ;;
       "${_s}"/?*) printf '%s\n' "${_r}" ;;
@@ -268,7 +410,7 @@ _ltd_d9_public() {
     *) return 0 ;;
   esac
   [ -d "${_p}" ] && [ ! -L "${_p}" ] || return 0
-  _r=$(realpath -e -- "${_p}" 2> /dev/null) || return 0
+  _r=$(_path_real "${_p}" 2> /dev/null) || return 0
   case "${_r}/" in
     *[[:cntrl:]]*) ;;
     /data/disk/"${_a}"/?*) printf '%s\n' "${_r}" ;;
@@ -645,15 +787,15 @@ _ltd_d9_files_here() {
     _t=$(_ltd_read_in "/data/disk/${_a}/.drush" "${_f##*/}")
     _sp=$(printf '%s\n' "${_t}" | sed -n "s/^[[:space:]]*'site_path' => '\([^']*\)',.*/\1/p" | head -n 1)
     [ -n "${_sp}" ] || continue
-    _rs=$(realpath -e -- "${_sp}" 2> /dev/null) || continue
+    _rs=$(_path_real "${_sp}" 2> /dev/null) || continue
     case "${_rs}/" in
       *[[:cntrl:]]*) continue ;;
       /data/disk/"${_a}"/*) ;;
       *) continue ;;
     esac
     [ -e "${_rs}/drushrc.php" ] || continue
-    _rf=$(realpath -e -- "${_rs}/files" 2> /dev/null)
-    _rp=$(realpath -e -- "${_rs}/private" 2> /dev/null)
+    _rf=$(_path_real "${_rs}/files" 2> /dev/null)
+    _rp=$(_path_real "${_rs}/private" 2> /dev/null)
     if [ -n "${_rf}" ] && [ -d "${_rf}" ] && [ "${_rf##*/}" = "files" ] \
       && [ "${_rf}" != "${_rp}" ] && _ltd_d9_own_store "${_a}" "${_rs}" "${_rf}" "${_s%% *}"; then
       ( cd -P -- "${_rf}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_rf}" ] \
@@ -1284,7 +1426,9 @@ _ltd_drush_alias_modes() {
     -exec perl -e "${_LTD_FCHMOD_PL}" f 0440 {} + 2> /dev/null
   _ltd_chmod_nofollow 0400 ./drushrc.php ./hm.alias.drushrc.php \
     ./hostmaster*.php ./platform_*.php ./server_*.php
-  chmod 0710 .
+  # only when it differs: a chmod moves the folder's change time even to
+  # the same mode, and the account's runner clears its Drush cache on that
+  [[ "$(stat -c %a . 2> /dev/null)" == "710" ]] || chmod 0710 .
 }
 # The same identity's Drush 9+ store inside its real ~/.drush/sites: the yml
 # twins of those files, a server alias's with its database DSN and the
@@ -1296,7 +1440,7 @@ _ltd_drush_alias_modes() {
 _ltd_drush_yml_modes() {
   find . -maxdepth 1 -name '*.yml' -type f \
     -exec perl -e "${_LTD_FCHMOD_PL}" f 0600 {} + 2> /dev/null
-  chmod 0700 .
+  [[ "$(stat -c %a . 2> /dev/null)" == "700" ]] || chmod 0700 .
 }
 # A file root keeps in a directory an account owns (static/control, oN's
 # log/ and nginx post.d/): put as a fresh file inside the real directory,
@@ -2672,7 +2816,9 @@ fi
 
 _os_detection_minimal() {
   _APT_UPDATE="apt-get update"
-  _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
+  # read at the top of the script already; again only when that read failed
+  [ -n "${_OS_CODE}" ] \
+    || _OS_CODE=$(lsb_release -ar 2>/dev/null | grep -i codename | cut -s -f2)
   _OS_LIST="excalibur daedalus chimaera beowulf buster bullseye bookworm trixie"
   for e in ${_OS_LIST}; do
     if [ "${e}" = "${_OS_CODE}" ]; then
@@ -2719,7 +2865,7 @@ _count_cpu() {
   fi
 }
 
-_find_fast_mirror_early() {
+_netcat_check() {
   _isNetc="$(which netcat)"
   if [ ! -x "${_isNetc}" ] || [ -z "${_isNetc}" ]; then
     if [ ! -e "/etc/apt/apt.conf.d/00sandboxoff" ] \
@@ -2730,6 +2876,12 @@ _find_fast_mirror_early() {
     apt-get install netcat-traditional ${_aptYesUnth} 2> /dev/null
     wait
   fi
+}
+
+# The mirror the websh fetch takes its file from, picked there and nowhere
+# else: ffmirror asks every mirror name twice, seconds of a pass that is
+# otherwise local work, and no other step of a pass reads the pick.
+_find_fast_mirror_early() {
   _ffMirr=/opt/local/bin/ffmirror
   if [ -x "${_ffMirr}" ]; then
     _ffList="/var/backups/boa-mirrors-2026-07.txt"
@@ -2742,8 +2894,9 @@ _find_fast_mirror_early() {
       echo "files.aoboshi.com" >> ${_ffList}
     fi
     if [ -e "${_ffList}" ]; then
-      _BROKEN_FFMIRR_TEST=$(grep "stuff" ${_ffMirr} 2>&1)
-      if [[ "${_BROKEN_FFMIRR_TEST}" =~ "stuff" ]]; then
+      _BROKEN_FFMIRR_TEST=$(grep -E "ffmirror-ready|stuff" ${_ffMirr} 2>&1)
+      if [[ "${_BROKEN_FFMIRR_TEST}" =~ "ffmirror-ready" ]] \
+        || [[ "${_BROKEN_FFMIRR_TEST}" =~ "stuff" ]]; then
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _CHECK_MIRROR=$(bash ${_ffMirr} < ${_ffList} 2>&1)
         _USE_MIR="${_CHECK_MIRROR}"
@@ -3294,11 +3447,11 @@ _ltd_platform_refuser() {
     case "$(basename "${_site}")" in
       all|default) continue ;;
     esac
-    _real=$(readlink -f "${_site}")
+    _real=$(_path_real "${_site}" 2> /dev/null) || { printf '%s\n' "${_site}"; return 1; }
     _hit=""
     for _lnk in "${_client}"/*; do
       [ -L "${_lnk}" ] || continue
-      if [ "$(readlink -f "${_lnk}")" = "${_real}" ]; then
+      if [ "$(_path_real "${_lnk}" 2> /dev/null)" = "${_real}" ]; then
         _hit="yes"
         break
       fi
@@ -3337,7 +3490,7 @@ _ltd_platform_roots() {
   local _why=""
   for _lnk in "${_client}"/*; do
     [ -L "${_lnk}" ] || continue
-    _tgt=$(readlink -f "${_lnk}")
+    _tgt=$(_path_real "${_lnk}" 2> /dev/null)
     [ -n "${_tgt}" ] && [ -d "${_tgt}" ] || continue
     _root=$(_ltd_platform_approot "${_tgt}")
     # lands inside single quotes in the root-written config: same class as
@@ -3711,7 +3864,7 @@ _ltd_account_trees() {
   for _d in "/data/disk/${1}/static" "/data/disk/${1}/distro"; do
     [ -d "${_d}" ] && [ ! -L "${_d}" ] && echo "${_d}"
   done
-  _s=$(realpath -e -- "/data/disk/${1}/static/files" 2> /dev/null) || return 0
+  _s=$(_path_real "/data/disk/${1}/static/files" 2> /dev/null) || return 0
   case "${_s}" in
     /mnt/?*/files/"${1}"/static/files)
       _m="${_s%/files/"${1}"/static/files}"
@@ -3864,9 +4017,11 @@ _ltd_platform_sites() {
   local _cdir="${2}"
   local _lnk=""
   local _out=""
+  local _t=""
   for _lnk in "${_cdir}"/*; do
     [ -L "${_lnk}" ] || continue
-    [ "$(_ltd_platform_approot "$(readlink -f "${_lnk}")")" = "${_root}" ] || continue
+    _t=$(_path_real_m "${_lnk}" f 2> /dev/null) || _t=""
+    [ "$(_ltd_platform_approot "${_t}")" = "${_root}" ] || continue
     _out="${_out} $(basename "${_lnk}")"
   done
   printf '%s' "${_out# }"
@@ -3887,12 +4042,13 @@ _ltd_refused_site_why() {
   local _al=""
   local _sp=""
   local _live=""
+  local _rsp=""
   local _mine=NO
-  _real=$(readlink -f "${_site}")
+  _real=$(_path_real "${_site}" 2> /dev/null)
   _name=$(basename "${_site}")
   for _lnk in "${_pthParentUsr}"/clients/*/*; do
     [ -L "${_lnk}" ] || continue
-    if [ "$(readlink -f "${_lnk}")" = "${_real}" ]; then
+    if [ -n "${_real}" ] && [ "$(_path_real "${_lnk}" 2> /dev/null)" = "${_real}" ]; then
       _own=$(basename "$(dirname "${_lnk}")")
       break
     fi
@@ -3903,8 +4059,9 @@ _ltd_refused_site_why() {
     # oN's alias, read as _ltd_read_in reads it
     _sp=$(_ltd_read_in "${_pthParentUsr}/.drush" "${_al##*/}" \
       | grep -m1 -oE "'site_path' => '[^']+'" 2>/dev/null | cut -d"'" -f4)
-    if [ -n "${_sp}" ] && [ "$(readlink -f "${_sp}")" != "${_real}" ]; then
-      _live=$(basename "$(_ltd_platform_approot "$(readlink -f "${_sp}")")")
+    _rsp=$(_path_real_m "${_sp}" f 2> /dev/null) || _rsp=""
+    if [ -n "${_sp}" ] && [ "${_rsp}" != "${_real}" ]; then
+      _live=$(basename "$(_ltd_platform_approot "${_rsp}")")
     fi
   fi
   _name=$(_ltd_status_safe "${_name}")
@@ -10948,6 +11105,7 @@ _ltd_freeze_route() {
   done
   return 0
 }
+
 # Only instgrp writes its pid into /run/boa_run.pid; the barracuda, octopus
 # and boa wrappers create it empty and refuse to start while it exists. A
 # pid-carrying lock whose process is gone (or is not root's) is therefore a
@@ -11016,7 +11174,7 @@ else
   touch /var/log/boa/manage-ltd-pass.txt
   _prune_psr_log_stash "/var/aegir"
   _count_cpu
-  _find_fast_mirror_early
+  _netcat_check
   find /etc/[a-z]*\.lock -maxdepth 1 -type f -exec rm -f {} \; &> /dev/null
   # Unconditional, not once per release serial: this pass rebuilds
   # /etc/lshell.conf from the template, and the template is replaced with the
@@ -11139,6 +11297,7 @@ else
       fi
       # Only websh itself (a mirror without the file answers with a page),
       # and only the signed copy, replaces the one in place.
+      _find_fast_mirror_early
       rm -f /opt/local/bin/websh.new
       curl -s -A iCab "${_urlHmr}/tools/bin/websh" -o /opt/local/bin/websh.new
       if grep -qi '_forward_to_dash' /opt/local/bin/websh.new 2> /dev/null \

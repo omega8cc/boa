@@ -612,10 +612,23 @@ _proc_control() {
   # a single-shot, self-guarded monitor in monitor/check/; absent ones (e.g. not
   # yet fetched, or deliberately removed) are simply skipped.
   # A finalized proxy runs no site and no task, the only starters of convert.
+  # A service watchdog acts only where its service's init script is, as the
+  # Perl monitor tested before anything else: started on a server without the
+  # service, each read the settings and took its lock to do nothing, eight
+  # processes on every heavy pass of most servers.
+  local _svc
   for _w in sendmail_guard convert_guard hostname_sync \
             bind9 proxysql droplet newrelic_daemon newrelic_sysmond \
             collectd xinetd lsyncd; do
     [ "${_w}" = "convert_guard" ] && [ "${_FIN_PROXY}" = "YES" ] && continue
+    case "${_w}" in
+      sendmail_guard|convert_guard|hostname_sync) _svc="" ;;
+      droplet) _svc="droplet-agent" ;;
+      newrelic_daemon) _svc="newrelic-daemon" ;;
+      newrelic_sysmond) _svc="newrelic-sysmond" ;;
+      *) _svc="${_w}" ;;
+    esac
+    [ -z "${_svc}" ] || [ -f "/etc/init.d/${_svc}" ] || continue
     [ -e "${_monPath}/${_w}.sh" ] && _spawn_detached "bash ${_monPath}/${_w}.sh"
   done
   touch /var/log/boa/proc_num_ctrl.done.pid

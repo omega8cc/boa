@@ -165,10 +165,12 @@ _manage_single_lock
 mkdir -p "${_pthDat}"
 chmod 0700 "${_pthDat}"
 
-# About every ten minutes (minute.sh relaunches us every minute), unless
-# --force: the reads must be minutes apart, and each one scans the whole cache.
+# Every ten minutes, unless --force: the reads must be minutes apart, and
+# each one scans the whole cache. minute.sh starts us on the first pass of
+# each minute, and the half minute keeps a start a second early or late from
+# moving the run by a minute.
 if [[ "${_FORCE}" != "YES" ]] && [[ -e "${_STAMP}" ]] \
-  && [[ -z "$(find "${_STAMP}" -mmin +9 2> /dev/null)" ]]; then
+  && [[ -z "$(find "${_STAMP}" -mmin +9.5 2> /dev/null)" ]]; then
   exit 0
 fi
 touch "${_STAMP}"
