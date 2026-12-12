@@ -25,11 +25,73 @@ export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 export _tRee=pro
-export _xSrl=588900proT01
+export _xSrl=588911proT01
 # shellcheck disable=SC1091
 [ -r "/var/xdrago/night/night.inc.sh" ] && . /var/xdrago/night/night.inc.sh
 # shellcheck disable=SC1091
 [ -r "/var/xdrago/night/20-sites.sh" ] && . /var/xdrago/night/20-sites.sh
+# Either library can be older than this worker (each has its own fNN fetch)
+# and lack _path_real; an undefined function returns 127, read below as a
+# path that is not there. Carry the library body.
+if ! declare -F _path_real > /dev/null 2>&1; then
+  # Where $1 leads now, printed as realpath -e prints it, walked by the kernel:
+  # GNU realpath walks links in user space, never ends on a link cycle an
+  # account can make in its own tree (coreutils before gnulib's 2026-09 fix,
+  # its memory growing all the while) and takes seconds on a deep path of
+  # links. A directory is opened once and named through /proc (40 links at
+  # most, a cycle refused; /. opens nothing but a directory, so a FIFO swapped
+  # in is never opened; a user other than root that may enter a folder it may
+  # not read has the kernel name it by cd -P and /bin/pwd -P); for any other name its directory is, and a link at the
+  # name is followed one hop at a time, 40 hops at most, so a chain of more
+  # than 40 links is refused as a loop, as the kernel refuses it. A name that
+  # holds a line end is refused, never shortened by the capture. Status 1,
+  # nothing printed, when the path or a link on it is missing or loops.
+  _path_real() {
+    local _p="${1}" _d _b _r _n=0
+    while :; do
+      case "${_p}" in
+        ""|*$'\n'*) return 1 ;;
+      esac
+      if [ -d "${_p}" ]; then
+        _r="$(readlink /proc/self/fd/3 2> /dev/null 3< "${_p}/." && echo .)" \
+          || { [ "${EUID}" -ne 0 ] \
+            && _r="$(CDPATH= cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && echo .)"; } \
+          || return 1
+        _r="${_r%.}"
+        _r="${_r%$'\n'}"
+        case "${_r}" in
+          *$'\n'*) return 1 ;;
+          /*" (deleted)") [ -d "${_r}" ] && [ "${_r}" -ef "${_p}" ] || return 1 ;;
+          /*) ;;
+          *) return 1 ;;
+        esac
+        printf '%s\n' "${_r}"
+        return 0
+      fi
+      [ -e "${_p}" ] || return 1
+      case "${_p}" in
+        */*) _d="${_p%/*}"; _b="${_p##*/}"; [ -n "${_d}" ] || _d="/" ;;
+        *) _d="."; _b="${_p}" ;;
+      esac
+      _d="$(_path_real "${_d}")" || return 1
+      _d="${_d%/}"
+      if [ -L "${_d}/${_b}" ]; then
+        _n=$(( _n + 1 ))
+        [ "${_n}" -le 40 ] || return 1
+        _r="$(readlink -- "${_d}/${_b}" 2> /dev/null && echo .)" || return 1
+        _r="${_r%.}"
+        _r="${_r%$'\n'}"
+        case "${_r}" in
+          /*) _p="${_r}" ;;
+          *) _p="${_d}/${_r}" ;;
+        esac
+        continue
+      fi
+      printf '%s\n' "${_d}/${_b}"
+      return 0
+    done
+  }
+fi
 ### Defined after the two libraries above are read, on purpose: 20-sites.sh
 ### carries a copy of this helper, the definition read last is the one that
 ### runs, and this worker's own copy is the one written for its code (the
@@ -511,8 +573,8 @@ _night_sub() {
 ### tree on the mount. Reads _usEr.
 _night_acct_store() {
   local _a _r _m
-  _a=$(realpath -e -- "${_usEr}" 2> /dev/null) || return 1
-  _r=$(realpath -e -- "${_usEr}/static/files" 2> /dev/null) || return 1
+  _a=$(_path_real "${_usEr}" 2> /dev/null) || return 1
+  _r=$(_path_real "${_usEr}/static/files" 2> /dev/null) || return 1
   case "${_r}" in
     *[!A-Za-z0-9._/-]*) return 1 ;;
     "${_a}/static/files") ;;
@@ -554,7 +616,7 @@ _night_in_bak_dir() {
     return
   fi
   _s=$(_night_acct_store) || return 1
-  _r=$(realpath -e -- "${_usEr}/${_n}" 2> /dev/null) || return 1
+  _r=$(_path_real "${_usEr}/${_n}" 2> /dev/null) || return 1
   case "${_r}" in
     "${_s}"/?*) ;;
     *) return 1 ;;
@@ -1353,9 +1415,9 @@ _relocate_backups_to_static_fs() {
   # the chown and the copy at the far end: only the account's own store
   # counts (_night_acct_store), resolved once here and used by that path.
   local _st _acctR _statR
-  _acctR=$(realpath -e -- "${_acct}" 2>/dev/null) || return 0
+  _acctR=$(_path_real "${_acct}" 2>/dev/null) || return 0
   if ! _st=$(_night_acct_store); then
-    _statR=$(realpath -e -- "${_static}" 2>/dev/null) || return 0
+    _statR=$(_path_real "${_static}" 2>/dev/null) || return 0
     case "${_statR}/" in
       "${_acctR}"/*) ;;
       *) echo "backups-on-static: ${_static} is not the account's store (static/files or /mnt/.../files/${_acct##*/}/static/files); skipping" ;;
@@ -2190,7 +2252,7 @@ _night_platform_root_lines_here() {
     [ -n "${_r}" ] || continue
     _d=$(_detect_real_docroot "${_r}")
     printf '%s\t%s\t%s\t%s\n' "${_f#./}" "${_r}" "${_d:-${_r}}" \
-      "$(realpath -e -- "${_d:-${_r}}" 2> /dev/null)"
+      "$(_path_real "${_d:-${_r}}" 2> /dev/null)"
   done
   return 0
 }
@@ -2320,7 +2382,7 @@ _check_old_empty_platforms() {
             _night_platform_root_lines_here "$(( _snapT - 1 ))")
           _twin=$(awk -F '\t' -v f="${_pf}" -v r="${_T_PFM_ROOT}" \
             -v d="${_T_PFM_DOC:-${_T_PFM_ROOT}}" \
-            -v x="$(realpath -e -- "${_T_PFM_DOC:-${_T_PFM_ROOT}}" 2> /dev/null)" \
+            -v x="$(_path_real "${_T_PFM_DOC:-${_T_PFM_ROOT}}" 2> /dev/null)" \
             '$1 != f && ($2 == r || $3 == d || (x != "" && $4 == x)) { print $1; exit }' \
             <<< "${_rootLines}"$'\n'"${_rootNew}")
           if [ -n "${_twin}" ]; then
@@ -2360,7 +2422,7 @@ _purge_hits_under_account() {
   # may sit on attached storage under /mnt; nothing else is a supported
   # placement. Reads _usEr.
   local _f _r _acct _store _o _n
-  _acct=$(realpath -e -- "${_usEr}" 2>/dev/null) || return 0
+  _acct=$(_path_real "${_usEr}" 2>/dev/null) || return 0
   _o=$(_acct_walk_uids "${_usEr##*/}") || return 0
   # static/ is group-writable, so static/files itself can be a planted link:
   # only the account's own directory, or its store in migratefs' layout on
@@ -2374,7 +2436,7 @@ _purge_hits_under_account() {
   # another account left group-writable into these trees, a whole directory
   # with files nested in it included
   while LC_ALL=C IFS= read -r -d '' _f; do
-    _r=$(realpath -e -- "${_f}" 2>/dev/null) || continue
+    _r=$(_path_real "${_f}" 2>/dev/null) || continue
     case "${_r}/" in
       "${_acct}"/*) ;;
       *)

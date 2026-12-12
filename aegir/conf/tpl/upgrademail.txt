@@ -2,57 +2,53 @@ Hello,
 
 We are pleased to inform you that your Ægir instance has been successfully upgraded to [boa.version]
 
-This is the Sphinx release, and it is the quietest one we have made. The Sphinx guarded the gate of Thebes without a word, and most of this upgrade works the same way: it guards the connections to your sites, and the system under them, with nothing for you to switch on. A few things you will see, in your control panel and in the platforms you can build, and they are below too. It was made on Ægir's nineteenth birthday: the project's first commit is dated 7 December 2007, and the birthday has a site of its own at https://cheers.aegir.us
+This is the Pegasus release. The winged horse carried a rider and no baggage, and this upgrade travels the same way: the system under your sites now spends less of every minute on its own housekeeping, the platform list in your control panel is shorter and more current, and a handful of things that got in your way are gone. Here is what you will notice.
 
 ----------------------------------------
-YOUR VISITORS' CONNECTIONS
+DRUPAL 10 HAS REACHED ITS END OF LIFE
 ----------------------------------------
 
-In December 2026 the technology news was full of "post-quantum" encryption, the kind built to hold against quantum computers, and of calls to move to it. Your sites have offered it to browsers since early 2026, in the careful form called a hybrid: browser and server settle the keys of a connection by two methods together, a classical and a post-quantum one, so that breaking either of them alone opens nothing. From this upgrade on, a browser or system that asks for any of the three standard hybrids gets it, the strongest of them too, over HTTPS and over HTTP/3. Current browsers choose one silently. You can see it in Chrome or Edge, where the Security panel of the developer tools names the key exchange of your site's connection: X25519MLKEM768.
+Drupal 10 stopped receiving security fixes on 9 December 2026. Your Drupal 10 sites and their platforms stay exactly where they are, and nothing is switched off. What changes is what can be built from now on: no new plain Drupal 10.6 or 11.3 platform is made (farmOS alone stays on Drupal 11.3 until farmOS itself moves on), and neither are the five distributions that stayed on Drupal 10 (Commerce v.2, EzContent, OpenFed, Opigno LMS and Social). If your platforms.info still names one of them, the upgrade simply leaves a note in its log.
+
+The way forward is already in your control panel. The Upgrade task moves a Drupal 10 site onto a Drupal 11 platform of your own, keeps a full copy to go back to, and returns the site to its old platform by itself if the move does not work. Building that platform is the first step, and the guide shows it. Drupal 11 needs Percona 8.4, so the move is open only to an account whose server already runs Percona 8.4. The guide is at https://docs.boa.io/using/deploying-code/upgrading-a-site
 
 ----------------------------------------
-THE ONE PART STILL TO COME
+DRUPAL 11.5 IS HERE, AND DRUPAL 12 IS READY TO TRY
 ----------------------------------------
 
-One part is still classical, and it is better said plainly: the certificate that tells a browser your site is yours. As of December 2026 no public authority issues post-quantum certificates, to anybody. It is the smaller worry, because a certificate matters only while a visitor is connecting, and nobody can use it later to read traffic recorded today. Each service of your server, with what protects it, is listed at https://docs.boa.io/operating/security/encryption
+Drupal 11.5.0 is now the current Drupal 11 platform, and Drupal CMS, Commerce v.3, LocalGov and the CiviCRM platform for Drupal 11 are built on it. Drupal 12.0.0 arrives as a platform for testing your modules, themes and upgrade paths: add DT0 to your platforms.info, with PHP 8.5 or 8.6 set for both the command line and the web. It stays a test platform until Drush 15, which Drupal 12 needs, has a release of its own. Drupal 11 and Drupal 12 both require Percona 8.4: these platforms, and the distributions built on them, are available only in an account whose server was already upgraded to Percona 8.4 or runs it from the start. More at https://docs.boa.io/self-hosting/drupal-12-readiness
 
 ----------------------------------------
-A FEW VERY OLD PROGRAMS ARE LEFT BEHIND
+FRESH BUILDS WITH SECURITY FIXES
 ----------------------------------------
 
-Your sites now accept HTTPS only with modern ciphers, all of them with forward secrecy, and that shuts out some browsers more than ten years old: Safari on iOS 5 to 8 and on OS X 10.9 and 10.10, Chrome 30 and Opera 17. Internet Explorer 11 on Windows 7 and 8.1 still opens every site on a Let's Encrypt certificate, but not a site on an RSA certificate you brought yourself. Where your host runs the hardened SSH profile, the same goes for very old SSH and SFTP programs, PuTTY before 0.68 and OpenSSH before 6.5 among them. Anything reasonably current is unaffected.
+The platforms you can add from the catalogue were built again on 11 December. Drupal CMS 2.3.0 leaves behind a Webform release with 23 security advisories, OpenCulturas 3.1.11 an old PHPMailer, and LocalGov 4.0.6 and Commerce v.3 5.1.0 an old Guzzle. A site on an older catalogue platform gets the fixes with a Migrate to the new one. New Grav platforms are built on Grav 2.2.44, and the Upgrade Grav task brings an existing site to it.
 
 ----------------------------------------
-LIGHT, SYSTEM AND DARK
+COMPOSER IN YOUR SHELL
 ----------------------------------------
 
-There is a new switch in the header of your control panel. System, the default, follows your device's light or dark setting; pick Light or Dark and the panel remembers it in your browser. The light mode's text is a little darker than before, so it stays readable on a screen turned down low.
+Drupal CMS 2.3 runs a small tool of its own during every install and update, and until now your shell did not let a Composer script find the tools its own project had installed, so the install stopped. It works now, for Drupal CMS and for any project whose Composer scripts call a tool from its vendor/bin folder. Composer itself is 2.11.4.
+
+One more thing for those who deploy with Composer: when an update in place replaced files without changing their times, PHP could keep running the old compiled code, and a site answered "Cannot redeclare" errors until somebody restarted PHP. The system now notices such an update and drops exactly the compiled files it replaced, with no restart.
 
 ----------------------------------------
-BUILD A PLATFORM AGAIN FROM ITS OWN LOCK
+A CACHE FLUSH THAT NO LONGER HOLDS EVERYBODY UP
 ----------------------------------------
 
-Build newer version, and the build an Upgrade can make first, now offer one more way: the platform's own composer.lock as the starting point of the new build. You choose how far it may go, only the core, only the modules and themes, or both, by patch or minor releases and never across a major one, and you can ask for nothing but what fixes a security advisory. It is there for the account's main login, on a platform the panel built from a published package and kept a record of, as long as its composer.json and composer.lock are the ones that build left. A platform built before the previous release has no such record: build its package once more, and the new platform has it. The guide is at https://docs.boa.io/using/deploying-code/building-from-its-own-lock
+On Drupal 7, Drupal 6 and Backdrop sites, clearing a cache used to search the whole cache store for the entries to delete, and the store answered nobody else while it searched. On a large site that clears caches often, visitors felt it. A flush now only notes the time, and anything older is ignored and expires by itself. You do nothing for it, and "Clear all caches" feels the same, only quicker.
 
 ----------------------------------------
-THE WAY IN TO A NEW GRAV SITE
+THREE SMALL THINGS TO KNOW
 ----------------------------------------
 
-When you install a Grav site, or reset its login, the panel makes a new admin password. Until now it showed you the address of the admin and nothing else. The log-in link on the site's page now shows the password once, for 24 hours after the task. It never goes into the task log or into any mail.
+A database dump left inside a site is no longer downloadable when it is compressed, as .sql.gz or .sql.zip and the like, just as a plain .sql never was. If a module of yours exports such files into the site's files folder, fetch them over SFTP.
 
-----------------------------------------
-SECURITY RELEASES IN THE PLATFORMS YOU CAN BUILD
-----------------------------------------
+If your own tooling starts a headless Chrome of its own, as Puppeteer does, it must now be started with its --no-sandbox option. The Chromium your server offers for printing pages to PDF already is: https://docs.boa.io/using/extra-services/print-pdf-tools
 
-CiviCRM 6.21.1 is what new CiviCRM platforms are built on, on Drupal 11 as well as on Backdrop, and it holds the fixes for all eighteen security advisories CiviCRM published on 2 December. A CiviCRM site on an older catalogue platform should move soon: a Migrate to the new platform does it, database upgrade included. New OpenFed platforms are built on OpenFed 13.6.12. New Grav platforms are built on Grav 2.2.40 and new Textpattern platforms on Textpattern 4.9.3, both with security fixes, and the Upgrade Grav and Upgrade Textpattern tasks bring an existing site to them.
+And if a site of yours used Solr 9 to read the text inside attached PDFs and office files, pick another extractor in its search module, because Solr 9.11 no longer does that by itself: https://docs.boa.io/using/extra-services/search
 
-----------------------------------------
-SMALL THINGS THAT ADD UP
-----------------------------------------
-
-Every new site gets a database password of 32 random characters, and its first admin password is random too. Your account recognises the SSH keys of GitHub, GitLab, Bitbucket and git.drupal.org, each checked against the fingerprint the service publishes, so a build from a repository there works at the first try and a wrong key is refused. And the system under your sites now verifies the updates it fetches for itself against a published list that carries two signatures, a classical and a post-quantum one.
-
-Everything else this release changed, with the versions and the reasons, is at https://docs.boa.io/releases/boa-5-88-900
+Everything else this release changed, with the versions and the reasons, is at https://docs.boa.io/releases/boa-5-88-911
 
 ----------------------------------------
 YOU CAN ACCESS YOUR UPGRADED ÆGIR INSTANCE AT THE FOLLOWING URL
