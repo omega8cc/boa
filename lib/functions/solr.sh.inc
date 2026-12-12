@@ -101,13 +101,19 @@ _if_solr_nine() {
     fi
     _SOLR9_JAVA_TEST=$(grep "BOA ${_xSrl} Path to Java ${_useJava} on ${_OS_CODE}" /etc/default/${_N_SOLR}.in.sh 2>&1)
     _SOLR9_MODULES_TEST=$(grep "analysis-extras,clustering,extraction,langid,ltr" /etc/default/${_N_SOLR}.in.sh 2>&1)
-    _SOLR9_STOP_TEST=$(grep "SOLR_STOP_PORT=19099" /etc/default/${_N_SOLR}.in.sh 2>&1)
+    # bin/solr stop reads STOP_PORT and STOP_KEY, never SOLR_STOP_PORT or
+    # SOLR_STOP_KEY: without them it sends its stop to SOLR_PORT-1000 with
+    # the stock key, which the JVM (listening on 19099 by SOLR_OPTS) never
+    # hears, so every stop waits out SOLR_STOP_WAIT and ends in kill -9.
+    # SOLR_STOP_WAIT stays: removed, bin/solr's default is 180 seconds.
+    _SOLR9_STOP_TEST=$(grep -x "STOP_PORT=19099" /etc/default/${_N_SOLR}.in.sh 2>&1)
     if [[ "${_SOLR9_JAVA_TEST}" =~ "BOA ${_xSrl} Path to Java ${_useJava} on ${_OS_CODE}" ]] \
       && [[ "${_SOLR9_MODULES_TEST}" =~ "analysis-extras,clustering,extraction,langid,ltr" ]] \
-      && [[ "${_SOLR9_STOP_TEST}" =~ "SOLR_STOP_PORT=19099" ]]; then
+      && [[ "${_SOLR9_STOP_TEST}" = "STOP_PORT=19099" ]] \
+      && grep -q "^SOLR_STOP_WAIT=" /etc/default/${_N_SOLR}.in.sh; then
       _DO_NOTHING=YES
     else
-      sed -i "s/^SOLR_STOP_.*//g" /etc/default/${_N_SOLR}.in.sh
+      sed -i "s/^SOLR_STOP_PORT=.*//g; s/^SOLR_STOP_KEY=.*//g; s/^STOP_PORT=.*//g; s/^STOP_KEY=.*//g" /etc/default/${_N_SOLR}.in.sh
       wait
       sed -i "s/^SOLR_JAVA_HOME=.*//g" /etc/default/${_N_SOLR}.in.sh
       wait
@@ -118,8 +124,10 @@ _if_solr_nine() {
       sed -i "/^$/d" /etc/default/${_N_SOLR}.in.sh
       wait
       echo "LOG4J_FORMAT_MSG_NO_LOOKUPS=true" >> /etc/default/${_N_SOLR}.in.sh
-      echo "SOLR_STOP_PORT=19099" >> /etc/default/${_N_SOLR}.in.sh
-      echo "SOLR_STOP_KEY=mycustomkey9" >> /etc/default/${_N_SOLR}.in.sh
+      echo "STOP_PORT=19099" >> /etc/default/${_N_SOLR}.in.sh
+      echo "STOP_KEY=mycustomkey9" >> /etc/default/${_N_SOLR}.in.sh
+      grep -q "^SOLR_STOP_WAIT=" /etc/default/${_N_SOLR}.in.sh \
+        || echo "SOLR_STOP_WAIT=\"10\"" >> /etc/default/${_N_SOLR}.in.sh
       if [ "${_OS_CODE}" = "excalibur" ] \
         || [ "${_OS_CODE}" = "daedalus" ] \
         || [ "${_OS_CODE}" = "chimaera" ]; then
@@ -202,12 +210,15 @@ _if_solr_seven() {
 
   if [ -e "/etc/default/${_N_SOLR}.in.sh" ]; then
     _SOLR7_JAVA_TEST=$(grep "BOA ${_xSrl} Path to Java 11 on ${_OS_CODE}" /etc/default/${_N_SOLR}.in.sh 2>&1)
-    _SOLR7_STOP_TEST=$(grep "SOLR_STOP_PORT=19077" /etc/default/${_N_SOLR}.in.sh 2>&1)
+    # As for Solr 9: the stop port and key under the names bin/solr reads,
+    # and SOLR_STOP_WAIT kept.
+    _SOLR7_STOP_TEST=$(grep -x "STOP_PORT=19077" /etc/default/${_N_SOLR}.in.sh 2>&1)
     if [[ "${_SOLR7_JAVA_TEST}" =~ "BOA ${_xSrl} Path to Java 11 on ${_OS_CODE}" ]] \
-      && [[ "${_SOLR7_STOP_TEST}" =~ "SOLR_STOP_PORT=19077" ]]; then
+      && [[ "${_SOLR7_STOP_TEST}" = "STOP_PORT=19077" ]] \
+      && grep -q "^SOLR_STOP_WAIT=" /etc/default/${_N_SOLR}.in.sh; then
       _DO_NOTHING=YES
     else
-      sed -i "s/^SOLR_STOP_.*//g" /etc/default/${_N_SOLR}.in.sh
+      sed -i "s/^SOLR_STOP_PORT=.*//g; s/^SOLR_STOP_KEY=.*//g; s/^STOP_PORT=.*//g; s/^STOP_KEY=.*//g" /etc/default/${_N_SOLR}.in.sh
       wait
       sed -i "s/^SOLR_JAVA_HOME=.*//g" /etc/default/${_N_SOLR}.in.sh
       wait
@@ -216,8 +227,10 @@ _if_solr_seven() {
       sed -i "/^$/d" /etc/default/${_N_SOLR}.in.sh
       wait
       echo "LOG4J_FORMAT_MSG_NO_LOOKUPS=true" >> /etc/default/${_N_SOLR}.in.sh
-      echo "SOLR_STOP_PORT=19077" >> /etc/default/${_N_SOLR}.in.sh
-      echo "SOLR_STOP_KEY=mycustomkey7" >> /etc/default/${_N_SOLR}.in.sh
+      echo "STOP_PORT=19077" >> /etc/default/${_N_SOLR}.in.sh
+      echo "STOP_KEY=mycustomkey7" >> /etc/default/${_N_SOLR}.in.sh
+      grep -q "^SOLR_STOP_WAIT=" /etc/default/${_N_SOLR}.in.sh \
+        || echo "SOLR_STOP_WAIT=\"10\"" >> /etc/default/${_N_SOLR}.in.sh
       echo "SOLR_JAVA_HOME=\"/usr/lib/jvm/java-11-openjdk\" # BOA ${_xSrl} Path to Java 11 on ${_OS_CODE}" >> /etc/default/${_N_SOLR}.in.sh
     fi
     if [ ! -e "${_SOLR_CTRL}" ]; then
