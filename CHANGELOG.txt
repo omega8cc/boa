@@ -2,7 +2,7 @@
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
 ### Enjoy travelling light
-### 135 commits since BOA-5.88.900
+### 146 commits since BOA-5.88.900
 ###
 
 @=> Pegasus Edition
@@ -346,6 +346,15 @@
 
 @=> Important Fixes
 
+    * Solr 9 and Solr 7 stop in seconds again, where every stop waited out
+      its whole stop timeout and ended in a forced kill: BOA gave Solr's own
+      script the stop port and key under names it never reads, so its stop
+      command went to a port the JVM does not listen on. A barracuda pass
+      also dropped the 10-second stop timeout whenever it rewrote the Solr
+      settings, once with every new release, so the Solr 9.11.0 upgrade
+      waited three minutes on its stop. The five-minute self-update puts both
+      right on every server without restarting Solr.
+
     * A Composer script finds a tool its project installed by the bare name,
       as Composer means it to: Drupal CMS 2.3 runs "dload get" in every
       install and update, and websh's PATH left the project's vendor/bin
@@ -604,6 +613,20 @@
       drushrc.php at 0400 also where the panel lives in
       /var/aegir/hostmaster-<tree>, as it already did in host_master/<n>.
       BOA.sh.txt's one-time repair of that file covers it there too.
+
+    * The control panel no longer removes the record of a platform, or of a
+      site that still exists on the server, through the page's own node
+      delete link (node/NNN/delete) or the content list's bulk delete: the
+      form says why and points to the Delete task. Removing the record
+      alone left the site, its database and its web server configuration
+      on the server with nothing managing them, and a platform's record
+      took the records of all its sites with it. A record with no site
+      behind it on the server can still be removed that way.
+
+    * A platform Delete stopped by sites still on it names those sites,
+      where before it only said that existing sites were found; a copy the
+      control panel no longer lists, left behind on the platform, was hard
+      to find from that message.
 
 
 ###

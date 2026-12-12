@@ -2396,6 +2396,10 @@ _tune_memory_limits() {
     echo "SOLR_START_WAIT=\"10\"" >> /etc/default/solr9.in.sh
     echo "SOLR_STOP_WAIT=\"10\"" >> /etc/default/solr9.in.sh
     echo "SOLR_WAIT_FOR_ZK=\"10\"" >> /etc/default/solr9.in.sh
+    ### bin/solr stop reads the stop port and key under these names only.
+    sed -i "s/^STOP_PORT=.*//g; s/^STOP_KEY=.*//g" /etc/default/solr9.in.sh
+    echo "STOP_PORT=19099" >> /etc/default/solr9.in.sh
+    echo "STOP_KEY=mycustomkey9" >> /etc/default/solr9.in.sh
     sed -i "/^$/d" /etc/default/solr9.in.sh
   fi
 
@@ -2419,6 +2423,10 @@ _tune_memory_limits() {
     echo "SOLR_START_WAIT=\"10\"" >> /etc/default/solr7.in.sh
     echo "SOLR_STOP_WAIT=\"10\"" >> /etc/default/solr7.in.sh
     echo "SOLR_WAIT_FOR_ZK=\"10\"" >> /etc/default/solr7.in.sh
+    ### bin/solr stop reads the stop port and key under these names only.
+    sed -i "s/^STOP_PORT=.*//g; s/^STOP_KEY=.*//g" /etc/default/solr7.in.sh
+    echo "STOP_PORT=19077" >> /etc/default/solr7.in.sh
+    echo "STOP_KEY=mycustomkey7" >> /etc/default/solr7.in.sh
     sed -i "/^$/d" /etc/default/solr7.in.sh
   fi
 
