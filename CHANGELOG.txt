@@ -346,6 +346,15 @@
 
 @=> Important Fixes
 
+    * Solr 9 and Solr 7 stop in seconds again, where every stop waited out
+      its whole stop timeout and ended in a forced kill: BOA gave Solr's own
+      script the stop port and key under names it never reads, so its stop
+      command went to a port the JVM does not listen on. A barracuda pass
+      also dropped the 10-second stop timeout whenever it rewrote the Solr
+      settings, once with every new release, so the Solr 9.11.0 upgrade
+      waited three minutes on its stop. The five-minute self-update puts both
+      right on every server without restarting Solr.
+
     * A Composer script finds a tool its project installed by the bare name,
       as Composer means it to: Drupal CMS 2.3 runs "dload get" in every
       install and update, and websh's PATH left the project's vendor/bin
