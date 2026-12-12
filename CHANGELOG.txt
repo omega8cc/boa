@@ -381,6 +381,13 @@
       until none of its PHP files was written for five minutes; a kept copy
       moved back into place has its whole codebase dropped.
 
+    * The Upgrade Grav task keeps the site's "Site Upgrading" page up
+      through the plugin and theme refresh and until PHP-FPM has had a
+      minute to see the new files, since it re-checks compiled code once a
+      minute and Grav's installer takes the page down as its file moves
+      end. An upgrade to Grav 2.2.44, whose Twig changed, answered 500 for
+      half a minute after the page came down.
+
     * A relay named with port 465 and no login now gets TLS from the first
       byte, checked as a relay with a login is (secure, or encrypt with
       _SMTP_RELAY_VERIFY=NO), where before Postfix spoke plain SMTP to it
