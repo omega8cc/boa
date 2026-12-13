@@ -346,6 +346,14 @@
 
 @=> Important Fixes
 
+    * A finalized proxy no longer mails a nightly "AutoSymlink ... NOT
+      CLEAN (manual review required)" report: updatesymlinks now stands
+      down on /root/.proxy.cnf, as it does on a replication standby. Its
+      accounts' sites are served on their new server and their site
+      directories were removed when the box was shrunk, so every pass
+      found sites with no directory, and it also paused a task queue that
+      does not run on a proxy.
+
     * Solr 9 and Solr 7 stop in seconds again, where every stop waited out
       its whole stop timeout and ended in a forced kill: BOA gave Solr's own
       script the stop port and key under names it never reads, so its stop
