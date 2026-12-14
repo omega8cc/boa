@@ -290,6 +290,12 @@
 
 @=> Changes and Upgrades
 
+    * New Grav platforms are built on Grav 2.2.45: a plugin or theme whose
+      YAML fails the strict check but loads with the lenient parser shows
+      in the admin again, where since 2.2.43 it dropped out; form fields
+      accept short colours and empty JSON values, and the absolute_url
+      filter leaves mailto, tel and anchor links as they are.
+
     * Drupal 11.3 and 10.6 leave the platform catalogue (DE3, DX6), and with
       them the Drupal 10 distributions Commerce v.2, EzContent, OpenFed,
       Opigno LMS and Social (CK2, EZC, OFD, OPG, SOC): Drupal 10 reached its
