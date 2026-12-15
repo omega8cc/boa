@@ -4485,7 +4485,7 @@ _wg_left() {
   [ -n "${_cand}" ] || return 0
   _parts=$(_wg_parts | grep -v -e '^outside ' -e '^share ')
   _own=$( { _wg_sites; printf '%s\n' "${_parts}"; } | sed 's/^[^ ]* //')
-  _dirs=$(printf '%s\n' "${_parts}" | sed -n -e 's/^store //p' -e 's/^private //p' -e 's/^public //p')
+  _dirs=$(printf '%s\n' "${_parts}" | sed -n -e 's/^store //p' -e 's/^private //p' -e 's/^cred //p' -e 's/^public //p')
   while IFS= read -r _p; do
     [ -n "${_p}" ] || continue
     _in=NO
@@ -4969,6 +4969,9 @@ _wg_private_modes() {
       _x=$(_path_real "${_x}" 2> /dev/null) || continue
       _wg_store_own "${_x}" .archived || continue
       _wg_is_left "${_x}" && continue
+      # an archived Textpattern private/ keeps the site's config.php: never
+      # opened on the way back
+      [ "${_how}" = "widen" ] && [ -f "${_x}/config.php" ] && continue
       _wg_in "${_x}" _wg_private_here "${1}" "${2}" "${_uids}" "${_how}"
     done
   fi
