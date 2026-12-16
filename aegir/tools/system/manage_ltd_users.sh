@@ -6160,12 +6160,14 @@ _ltd_fpm_reload() {
       return 0
     fi
     if ! service "php${1}-fpm" reload &> /dev/null 9>&-; then
-      # the init script refuses a reload on a config that fails its test (one
-      # changed since the test above); it fails too with no master running
+      # the init script refuses a reload on a config that fails its own test,
+      # which also resolves the users and groups the pools name (PHP-FPM's
+      # test above does that only from PHP 8.3 on), or on one changed since
+      # the test above; it fails too with no master running. Its configtest
+      # runs the same test, for the line to report.
       _p=$( { tr -dc '0-9' < "/run/php${1}-fpm.pid"; } 2> /dev/null )
       if [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null; then
-        _out=$("/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
-          -c "/opt/php${1}/etc/php${1}.ini" 2>&1 9>&-)
+        _out=$(service "php${1}-fpm" configtest 2>&1 9>&-)
         _ltd_fpm_refused "${1}" "${_out}"
         return 0
       fi
