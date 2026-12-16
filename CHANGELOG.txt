@@ -12,6 +12,28 @@
       SA-CORE-2026-020, and its API module requires JSON:API. No new farmOS
       platform is built, and platforms already on a server keep their sites.
 
+    * New Drupal platforms are built on Drupal 11.4.15, 11.5.1 and 12.0.1,
+      with the JSON:API fix of SA-CORE-2026-020, and so are Drupal CMS 2.3.1,
+      LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas 3.1.13 on
+      11.4.15. A site gets the fix with a Migrate to the new platform. Thunder
+      stays on core 11.4.14 until its build takes the fixed core; its profile
+      does not turn JSON:API on.
+
+    * Commerce v.3 stays on its Drupal 11.5.0 platform, without the JSON:API
+      fix, and installs no new site there: Commerce Kickstart 5.1.0 cannot
+      install on Drupal 11.5, whose installer reads the profile's recipes
+      list in a form the profile does not use. staticbuild now builds
+      Commerce Kickstart on core 11.4.15, and Commerce v.3 moves there once
+      that build is published.
+
+    * The new distribution platforms carry composer/installers 2.4.0, which
+      fixes a path traversal through a package's install name.
+
+    * New Grav platforms are built on Grav 2.2.46: Twig in page content no
+      longer prints an unpublished page, or one with access rules, through
+      yaml_encode, json_encode and the other serializing filters, and
+      theme_var(), header_var() and body_class() skip such a page.
+
 @=> Important Fixes
 
     * edgetest checks hosted sites again: it looked for a site's bare name
@@ -60,6 +82,12 @@
       waits for a task dispatch already under way too: its queue hold saw
       only running tasks, so a dispatch started just before the pause could
       start a task while the switch changed the account's database grants.
+
+@=> Changes and Upgrades
+
+    * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
+      update hook updates number components safely, where 4.26.7's could
+      corrupt their configuration, and warns of a component already corrupted.
 
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
