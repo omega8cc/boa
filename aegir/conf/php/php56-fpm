@@ -46,6 +46,14 @@ wait_for_pid() {
 
 }
 
+# The master's own config test, with the options start uses; its output is
+# left in test_out. A reload makes the master read every file again, and a
+# config that fails ends it, so a reload, and a restart of a running master,
+# are refused when this fails: the master keeps serving on what it read.
+config_test() {
+	test_out=`$php_fpm_BIN -t $php_opts 2>&1`
+}
+
 case "$1" in
 	start)
 		echo -n "Starting php56-fpm..."
@@ -123,6 +131,13 @@ case "$1" in
 	;;
 
 	restart)
+		if [ -r $php_fpm_PID ] && kill -0 `cat $php_fpm_PID` 2>/dev/null; then
+			if ! config_test; then
+				echo "Restart of php56-fpm refused: its config test fails, the running master is kept"
+				echo "$test_out"
+				exit 1
+			fi
+		fi
 		$0 stop
 		$0 start
 	;;
@@ -136,13 +151,25 @@ case "$1" in
 			exit 1
 		fi
 
+		if ! config_test; then
+			echo " refused: its config test fails, the running master keeps its config"
+			echo "$test_out"
+			exit 1
+		fi
+
 		kill -USR2 `cat $php_fpm_PID`
 
 		echo " done"
 	;;
 
+	configtest)
+		# Same options as start: a bare -t reads the default php-fpm.conf, which BOA never installs.
+		$php_fpm_BIN -t $php_opts
+		exit $?
+	;;
+
 	*)
-		echo "Usage: $0 {start|stop|force-quit|restart|reload|status}"
+		echo "Usage: $0 {start|stop|force-quit|restart|reload|status|configtest}"
 		exit 1
 	;;
 

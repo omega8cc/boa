@@ -223,6 +223,21 @@ _incident_email_report() {
   fi
 }
 
+# PHP version $1's FPM config fails its test, run with the options its init
+# script starts the master with. A reload makes the master read every file
+# again and a config that fails ends it, so none is sent: the master keeps
+# serving on what it read, and the refusal is logged by the test's first error
+# line. Status 1 when the config passes.
+_fpm_reload_refused() {
+  local _o
+  [ -x "/opt/php${1}/sbin/php-fpm" ] || return 1
+  _o=$("/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
+    -c "/opt/php${1}/etc/php${1}.ini" 2>&1) && return 1
+  _o=$(printf '%s\n' "${_o}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//')
+  echo "$(date) php${1}-fpm reload refused: its config test fails (${_o:-the test printed nothing}); the running master keeps the config it read" >> ${_pthOml}
+  return 0
+}
+
 _fpm_reload() {
   : > /run/fmp_wait.pid
   : > /run/restarting_fmp_wait.pid
@@ -231,6 +246,7 @@ _fpm_reload() {
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
   for e in ${_PHP_V}; do
     if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
+      _fpm_reload_refused "${e}" && continue
       service "php${e}-fpm" reload
     fi
   done
@@ -701,7 +717,7 @@ _fpm_logs_empty() {
         fi
       fi
       echo "$(date) php${_e}-fpm error log missing; reloading that version" >> ${_pthOml}
-      service "php${_e}-fpm" reload &> /dev/null
+      _fpm_reload_refused "${_e}" || service "php${_e}-fpm" reload &> /dev/null
       date +%s > "${_cdE}"
     fi
   done
