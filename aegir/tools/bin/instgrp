@@ -3226,6 +3226,7 @@ _wg_qhold() {
   [ "${_WP_M}" = "YES" ] && _wg_mcron_park
   _w=0
   while _acct_busy "${_who}"; do
+    [ "${_w}" -eq 0 ] && _log "${_who}: queue hold: a task or its dispatcher is live, waiting up to ${_WG_QUEUE_WAIT}s"
     if [ "${_w}" -ge "${_WG_QUEUE_WAIT}" ]; then
       _msg "${_who}: the task queue did not drain in ${_WG_QUEUE_WAIT}s, deferred to the next run"
       _wg_qhold_release
