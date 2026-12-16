@@ -6139,7 +6139,7 @@ _ltd_fpm_refused() {
   _l=$(printf '%s\n' "${2}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//')
   [ -n "${_l}" ] || _l=$(printf '%s\n' "${2}" | grep -m1 '[^[:space:]]')
   _ltd_notice "fpm-reload-refused-${1}" \
-    "PHP ${1} FPM was not reloaded: its config test fails" \
+    "PHP ${1:0:1}.${1:1:1} FPM was not reloaded: its config test fails" \
     "${_l:-the test printed nothing}; its running master keeps the config it read, the reload is owed to the next pass"
 }
 # PHP version $1 reloaded for the account's pool files: the init script sends
