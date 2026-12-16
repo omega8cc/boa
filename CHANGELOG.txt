@@ -7,6 +7,11 @@
     * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
       SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
 
+    * farmOS (FOS) is held out of the catalogue until it releases on Drupal
+      11.4: its release pins Drupal 11.3, which gets no fix for
+      SA-CORE-2026-020, and its API module requires JSON:API. No new farmOS
+      platform is built, and platforms already on a server keep their sites.
+
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
