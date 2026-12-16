@@ -1,4 +1,13 @@
 ###
+### In development - changes since BOA-5.88.911
+###
+
+@=> Security
+
+    * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
+      SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
+
+###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
 ### Enjoy travelling light
