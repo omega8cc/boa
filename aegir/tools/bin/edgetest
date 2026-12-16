@@ -409,7 +409,7 @@ _phase_ai_matrix() {
   fi
   _pass "baseline browser request reachable (HTTP $1$(_whose "$1" "$3"))"
   _site403 "$1" "$3" \
-    && _note "a new Drupal 11.5 or 12 site answers 403 at / until it has a public front page; this is the site's answer, not an ip_access deny"
+    && _note "the site itself answers 403 at / (a control panel does for a visitor who is not logged in, a new Drupal 11.5 or 12 site until it has a public front page); this is not an ip_access deny"
   _check_blocked "training  GPTBot"          "GPTBot/1.1"       "/"
   _check_blocked "forged    Google-Extended" "Google-Extended" "/"
   _check_blocked "evasive   Perplexity-User" "Perplexity-User/1.0" "/"
