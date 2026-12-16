@@ -8,7 +8,7 @@ This is the Pegasus release. The winged horse carried a rider and no baggage, an
 DRUPAL 10 HAS REACHED ITS END OF LIFE
 ----------------------------------------
 
-Drupal 10 stopped receiving security fixes on 9 December 2026. Your Drupal 10 sites and their platforms stay exactly where they are, and nothing is switched off. What changes is what can be built from now on: no new plain Drupal 10.6 or 11.3 platform is made (farmOS alone stays on Drupal 11.3 until farmOS itself moves on), and neither are the five distributions that stayed on Drupal 10 (Commerce v.2, EzContent, OpenFed, Opigno LMS and Social). If your platforms.info still names one of them, the upgrade simply leaves a note in its log.
+Drupal 10 stopped receiving security fixes on 9 December 2026. Your Drupal 10 sites and their platforms stay exactly where they are, and nothing is switched off. What changes is what can be built from now on: no new plain Drupal 10.6 or 11.3 platform is made (farmOS is held out of new builds until it releases on Drupal 11.4), and neither are the five distributions that stayed on Drupal 10 (Commerce v.2, EzContent, OpenFed, Opigno LMS and Social). If your platforms.info still names one of them, the upgrade simply leaves a note in its log.
 
 The way forward is already in your control panel. The Upgrade task moves a Drupal 10 site onto a Drupal 11 platform of your own, keeps a full copy to go back to, and returns the site to its old platform by itself if the move does not work. Building that platform is the first step, and the guide shows it. Drupal 11 needs Percona 8.4, so the move is open only to an account whose server already runs Percona 8.4. The guide is at https://docs.boa.io/using/deploying-code/upgrading-a-site
 
