@@ -1142,12 +1142,17 @@ _lock_gate() {
 
 # A backend task already running as the account bootstraps with the old group
 # set; wait for the account's own provision executions to drain, bounded.
+# The account's task dispatcher counts too (the master's crontab line, an
+# account's aegir.sh, a synchronous hosting-tasks sweep): one started before
+# the queue pause can still start a task after the drain reads idle, and a
+# forked task exists before the dispatcher that forked it exits.
 _acct_busy() {
   local _a="$1"
   pgrep -u "${_a}" -f '(^| )provision-[a-z0-9-]+( |$)' > /dev/null 2>&1 && return 0
   pgrep -u "${_a}" -f "hosting-task( |$)" > /dev/null 2>&1 && return 0
   # the backend by its executor too, so a live task never rests on the token form alone
   pgrep -u "${_a}" -f "^([^ ]*/)?(php[0-9.]*|su|env|drush[0-9]*)( |$).*provision" > /dev/null 2>&1 && return 0
+  pgrep -u "${_a}" -f "^([^ ]*/)?(php[0-9.]*|su|env|drush[0-9]*) (.* )?@hostmaster hosting-(dispatch|tasks)( |$)" > /dev/null 2>&1 && return 0
   return 1
 }
 
@@ -1166,7 +1171,8 @@ _wait_idle() {
 
 # usermod refuses -d -- the staging form _set_primary moves a primary group
 # with -- for a user it finds in use ("currently used by process", exit 8,
-# passwd untouched), and _acct_busy sees only the account's provision tasks.
+# passwd untouched), and _acct_busy sees only the account's tasks and their
+# dispatcher.
 # shadow's user_busy counts a process whose real, effective or saved uid is
 # the user's, and only one in usermod's own root: a logged-in shell or SFTP
 # session counts, a chrooted pure-ftpd session does not. This asks the same
