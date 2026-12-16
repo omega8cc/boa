@@ -2878,6 +2878,15 @@ _d_dist_loop() {
         fi
         continue
         ;;
+      # farmOS is held out until it releases on Drupal 11.4: its release pins
+      # Drupal 11.3, which gets no fix for SA-CORE-2026-020, and its API
+      # module requires JSON:API. Platforms already on the box keep their sites.
+      FOS)
+        if [[ "${_PLATFORMS_LIST}" =~ ${_dist} ]]; then
+          _msg "NOTE! ${_dist} (${_d_name} ${_d_vers}) is held out of the catalogue until farmOS releases on Drupal 11.4: not built; platforms already here keep their sites"
+        fi
+        continue
+        ;;
     esac
     # A core pinned at a pre-release (a version with a '-', such as an rc1) is
     # built only where the list names it, never through ALL: it is for testing,

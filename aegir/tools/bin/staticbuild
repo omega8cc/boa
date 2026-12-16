@@ -478,7 +478,10 @@ _ADV_BLOCK_OFF="COMPOSER_POLICY_ADVISORIES_BLOCK=0"
 # the catalogue with Drupal 10 on 9 December 2026: a build of everything leaves them
 # out, and a build that names one still makes it, so a published tarball can take an
 # advisory fix.
-_ALL_DISTROS="farm cms culturas commerce localgov thunder varbase civicrm_drupal"
+# farmOS left a build of everything on 16 December 2026, until it releases on Drupal
+# 11.4: its release pins Drupal 11.3, which gets no fix for SA-CORE-2026-020, and its
+# API module requires JSON:API. A build that names farm still makes it.
+_ALL_DISTROS="cms culturas commerce localgov thunder varbase civicrm_drupal"
 
 _LOCK="/run/staticbuild.lock"
 _UA="staticbuild version-check"
