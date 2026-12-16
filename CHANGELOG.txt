@@ -12,6 +12,19 @@
       SA-CORE-2026-020, and its API module requires JSON:API. No new farmOS
       platform is built, and platforms already on a server keep their sites.
 
+@=> Important Fixes
+
+    * edgetest checks hosted sites again: it looked for a site's bare name
+      in the running nginx configuration, where a hosted account's names
+      are printed in double quotes, so it skipped the AI bot checks of every
+      hosted site as one this server does not serve.
+
+    * edgetest tells nginx's own 403 from a site's own: a 403 that is
+      nginx's error page (an ip_access or other deny) is still inconclusive,
+      while a site's own 403, which a new Drupal 11.5 or 12 site gives at
+      its front page until it has a public one, counts as a served answer,
+      so the AI bot and rate-limit checks run for such a site too.
+
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw

@@ -19,8 +19,11 @@
 #     Local-config and --full phases are skipped (they concern the local box).
 #
 # A 444 (guard/throttle) shows up to curl as code 000; in the AI and rate-limit
-# probes a 5xx (backend/upstream error) and a 403 (ip_access deny) are reported as
-# inconclusive, not as policy results. The front phase is the exception: it expects
+# probes a 5xx (backend/upstream error) and a 403 nginx made itself (its stock
+# error page: an ip_access or other deny) are reported as inconclusive, not as
+# policy results. Any other 403 is the site's own answer (a new Drupal 11.5 or 12
+# site gives one at / until it has a public front page): it was served, and it is
+# judged as any other served code. The front phase is the exception: it expects
 # a 403 when another loopback address (127.0.0.2) asks the wildcard SSL front or
 # any other HTTPS proxy in pre.d (a control panel's, a per-site one) for a path
 # kept for the box itself (FPM status and ping, cron, the stub status), and a 200
@@ -65,6 +68,7 @@ _head() { echo; echo "${_CB}== $* ==${_C0}"; }
 
 # --- args -------------------------------------------------------------------
 _SITE=""; _OCT=""; _TEST_IP="203.0.113.7"; _FREE_IP="198.51.100.250"; _FULL=0; _REMOTE=0
+_EDGE_BODY=""
 _SCHEME=http; _PORT=80; _FORCE_SCHEME=""; _SCHEME_NOTE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -200,6 +204,7 @@ _edge_ctrl_edit() {
 
 # --- cleanup of --full test artifacts (idempotent; runs on any exit) --------
 _emergency_cleanup() {
+  [[ -n "${_EDGE_BODY}" ]] && rm -f -- "${_EDGE_BODY}"
   # Read-only / remote runs create no artifacts — never touch csf or control files
   # (even a no-match `sed -i` rewrites the file and would bump its change-gate).
   [[ "${_FULL}" -eq 1 ]] || return 0
@@ -217,36 +222,69 @@ _emergency_cleanup() {
   service nginx reload >/dev/null 2>&1
 }
 trap _emergency_cleanup EXIT
+# The last probe's body, kept only to read whose 403 it was: the running
+# user's own file in /tmp, outside every account's folder, removed by the trap
+# above.
+_EDGE_BODY=$(mktemp -p /tmp edgetest.XXXXXXXXXX 2> /dev/null) || _EDGE_BODY=""
 
 # --- HTTP helpers -----------------------------------------------------------
-# Echo "<http_code> <curl_exit>". Local mode forces the request to 127.0.0.1 (the
-# LOCAL nginx) via --resolve; --remote uses real DNS to reach the live site. An
-# nginx `return 444` closes the connection with no reply -> curl reports code 000
-# + exit 52/56 (16/92 over h2). The classifiers below interpret all that.
+# The file a probe writes its body to, emptied first so a probe with no body
+# never reads the one before it.
+_edge_body_out() {
+  if [[ -n "${_EDGE_BODY}" ]] && : > "${_EDGE_BODY}" 2> /dev/null; then
+    echo "${_EDGE_BODY}"
+  else
+    echo /dev/null
+  fi
+}
+# Whose 403 the last probe got: nginx's own deny (ip_access, the IP lists, any
+# deny or return 403) is nginx's stock error page; any other 403 passed those
+# rules and the guard, and is the site's own answer. "-" for any other code;
+# with no body to read a 403 counts as nginx's.
+_who403() {
+  if [[ "$1" != "403" ]]; then
+    echo "-"
+  elif [[ -n "${_EDGE_BODY}" && -f "${_EDGE_BODY}" ]] \
+    && ! grep -qF '<center><h1>403 Forbidden</h1></center>' "${_EDGE_BODY}" 2> /dev/null; then
+    echo site
+  else
+    echo nginx
+  fi
+}
+# Echo "<http_code> <curl_exit> <whose 403>". Local mode forces the request to
+# 127.0.0.1 (the LOCAL nginx) via --resolve; --remote uses real DNS to reach the
+# live site. An nginx `return 444` closes the connection with no reply -> curl
+# reports code 000 + exit 52/56 (16/92 over h2). The classifiers below interpret
+# all that. One request per probe: the burst counts them.
 _http() {
-  local _code _ex _url="${_SCHEME}://${_SITE}${2:-/}"
+  local _code _ex _out _url="${_SCHEME}://${_SITE}${2:-/}"
+  _out=$(_edge_body_out)
   if [[ "${_REMOTE}" -eq 1 ]]; then
-    _code=$(curl -sk --http1.1 -o /dev/null -w '%{http_code}' --max-time 10 \
+    _code=$(curl -sk --http1.1 -o "${_out}" -w '%{http_code}' --max-time 10 \
       -A "$1" "${_url}" 2>/dev/null)
   else
-    _code=$(curl -sk --http1.1 -o /dev/null -w '%{http_code}' --max-time 10 \
+    _code=$(curl -sk --http1.1 -o "${_out}" -w '%{http_code}' --max-time 10 \
       --resolve "${_SITE}:${_PORT}:127.0.0.1" -A "$1" "${_url}" 2>/dev/null)
   fi
   _ex=$?
-  echo "${_code} ${_ex}"
+  echo "${_code} ${_ex} $(_who403 "${_code}")"
 }
 _http_cfip() {  # local-only (used by the realip+ban proof)
-  local _code _ex
-  _code=$(curl -sk --http1.1 -o /dev/null -w '%{http_code}' --max-time 10 \
+  local _code _ex _out
+  _out=$(_edge_body_out)
+  _code=$(curl -sk --http1.1 -o "${_out}" -w '%{http_code}' --max-time 10 \
     --resolve "${_SITE}:${_PORT}:127.0.0.1" -H "CF-Connecting-IP: $1" -A "${2:-Mozilla/5.0}" \
     "${_SCHEME}://${_SITE}/" 2>/dev/null)
   _ex=$?
-  echo "${_code} ${_ex}"
+  echo "${_code} ${_ex} $(_who403 "${_code}")"
 }
 _blocked()      { [[ "$1" == "444" ]] || { [[ "$1" == "000" ]] && [[ "$2" == "52" || "$2" == "56" || "$2" == "16" || "$2" == "92" ]]; }; }
 _unreachable()  { [[ "$1" == "000" ]] && [[ "$2" == "7" || "$2" == "28" || "$2" == "6" || "$2" == "35" ]]; }
 _server_error() { [[ "$1" =~ ^5[0-9][0-9]$ ]]; }   # 5xx: backend/upstream error (incl. a proxied 502)
-_denied()       { [[ "$1" == "403" ]]; }           # ip_access (or other) deny — not the AI policy
+# $1 = code, $2 = whose 403 (from _http)
+_denied()       { [[ "$1" == "403" && "${2:-nginx}" == "nginx" ]]; }  # nginx's deny (ip_access or other) — not the AI policy
+_site403()      { [[ "$1" == "403" && "${2:-}" == "site" ]]; }        # the site's own 403: served
+_whose()        { _site403 "$1" "$2" && echo ", the site's own answer"; }
 
 # Probe scheme: prefer https, fall back to http when https is not cleanly served
 # (TLS failure, unreachable, or a 5xx — e.g. a self-signed proxy with no real SSL).
@@ -287,16 +325,16 @@ _check_blocked() { # <label> <ua> <path> — expect a 444 block
   if   _blocked "$2" "$3";     then _pass "$1 -> blocked (444), as designed"
   elif _unreachable "$2" "$3"; then _warn "$1 -> unreachable (code $2 exit $3) — inconclusive"
   elif _server_error "$2";     then _warn "$1 -> HTTP $2 (backend/upstream 5xx) — inconclusive, not a policy result"
-  elif _denied "$2";           then _warn "$1 -> HTTP 403 (denied by ip_access before the guard) — inconclusive"
-  else _fail "$1 -> got HTTP $2 (expected a 444 block)"; fi
+  elif _denied "$2" "$4";      then _warn "$1 -> HTTP 403 (denied by ip_access before the guard) — inconclusive"
+  else _fail "$1 -> got HTTP $2$(_whose "$2" "$4") (expected a 444 block)"; fi
 }
 _check_allowed() { # <label> <ua> — expect NOT blocked
   local _o; _o=$(_http "$2" "/"); set -- "$1" $_o
   if   _unreachable "$2" "$3"; then _warn "$1 -> unreachable (code $2 exit $3) — inconclusive"
   elif _server_error "$2";     then _warn "$1 -> HTTP $2 (backend/upstream 5xx) — inconclusive"
-  elif _denied "$2";           then _warn "$1 -> HTTP 403 (denied by ip_access, not the AI policy) — inconclusive"
+  elif _denied "$2" "$4";      then _warn "$1 -> HTTP 403 (denied by ip_access, not the AI policy) — inconclusive"
   elif _blocked "$2" "$3";     then _fail "$1 -> blocked (444) but should be ALLOWED"
-  else _pass "$1 -> allowed (HTTP $2), as designed"; fi
+  else _pass "$1 -> allowed (HTTP $2$(_whose "$2" "$4")), as designed"; fi
 }
 
 # --- read-only phases -------------------------------------------------------
@@ -340,9 +378,11 @@ _phase_ai_matrix() {
   # Local mode: confirm THIS nginx actually serves --site, else --resolve 127.0.0.1
   # just hits the default server and the matrix is meaningless. (Skip the check when
   # `nginx -T` is unreadable — e.g. a non-root run — to avoid a false "not served".)
+  # A hosted account's names are printed in double quotes (its judged copy of
+  # the vhost), the master's own bare: the name matches either way.
   if [[ "${_REMOTE}" -eq 0 ]]; then
     local _ngt _esc; _ngt=$(nginx -T 2>/dev/null); _esc="${_SITE//./\\.}"
-    if [[ -n "${_ngt}" ]] && ! echo "${_ngt}" | grep -E '^[[:space:]]*server_name' | grep -qE "(^|[[:space:]])${_esc}([[:space:]]|;)"; then
+    if [[ -n "${_ngt}" ]] && ! echo "${_ngt}" | grep -E '^[[:space:]]*server_name' | grep -qE "(^|[[:space:]])\"?${_esc}\"?([[:space:]]|;)"; then
       _warn "local nginx has no server_name for ${_SITE} — this box does not serve it"
       _note "edgetest (without --remote) tests the LOCAL nginx; run it on the host serving ${_SITE}, or use --remote. Skipping the AI matrix."
       return
@@ -357,7 +397,7 @@ _phase_ai_matrix() {
     _warn "baseline returned HTTP $1 (backend/upstream 5xx) — the site/upstream is unhealthy"
     _note "skipping the AI matrix (a 5xx baseline makes every result inconclusive)"; return
   fi
-  if _denied "$1"; then
+  if _denied "$1" "$3"; then
     if [[ "${_REMOTE}" -eq 1 ]]; then
       _pass "${_SITE} returned 403 — this box's IP is denied by ip_access (the restriction is enforcing)"
       _note "if this box SHOULD be allowed, add its IP to the site's ip_access list. AI matrix skipped (denied vantage)."
@@ -367,7 +407,9 @@ _phase_ai_matrix() {
     fi
     return
   fi
-  _pass "baseline browser request reachable (HTTP $1)"
+  _pass "baseline browser request reachable (HTTP $1$(_whose "$1" "$3"))"
+  _site403 "$1" "$3" \
+    && _note "a new Drupal 11.5 or 12 site answers 403 at / until it has a public front page; this is the site's answer, not an ip_access deny"
   _check_blocked "training  GPTBot"          "GPTBot/1.1"       "/"
   _check_blocked "forged    Google-Extended" "Google-Extended" "/"
   _check_blocked "evasive   Perplexity-User" "Perplexity-User/1.0" "/"
@@ -384,11 +426,12 @@ _phase_ratelimit() {
   _head "AI rate limiting (throttle returns 444; a burst shows some pass, some blocked)"
   [[ -z "${_SITE}" ]] && { _skip "need --site"; return; }
   local _o; _o=$(_http "Mozilla/5.0"); set -- $_o
-  if _unreachable "$1" "$2" || _server_error "$1" || _denied "$1"; then
+  if _unreachable "$1" "$2" || _server_error "$1" || _denied "$1" "$3"; then
     _skip "baseline not cleanly served (code $1) — rate-limit needs a reachable, allowed, healthy baseline"; return
   fi
   # search is allowed-but-rate-limited: a fast burst should let a few through and
-  # throttle the rest with 444 (limit_req_status is 444, not 503).
+  # throttle the rest with 444 (limit_req_status is 444, not 503). The site's own
+  # 403 was served and counts as passed.
   local _i _ok=0 _throttled=0 _err=0
   for _i in $(seq 1 25); do
     _o=$(_http "OAI-SearchBot/1.0"); set -- $_o
@@ -637,14 +680,14 @@ _phase_realip_ban_proof() {
   # 3. request AS the banned IP (via the realip header) -> must be blocked
   _o=$(_http_cfip "${_TEST_IP}"); set -- $_o
   if   _blocked "$1" "$2";   then _pass "CF-Connecting-IP=${_TEST_IP} (banned) -> blocked: realip rewrite AND geo ban both bite"
-  elif _denied "$1";         then _warn "banned IP -> HTTP 403 (ip_access denied before the ban guard) — realip works but the site is restricted; inconclusive"
+  elif _denied "$1" "$3";    then _warn "banned IP -> HTTP 403 (ip_access denied before the ban guard) — realip works but the site is restricted; inconclusive"
   elif _server_error "$1";   then _warn "banned IP -> HTTP $1 (5xx) — inconclusive"
-  else _fail "banned IP via realip header -> HTTP $1 (expected block) — realip or ban not biting"; fi
+  else _fail "banned IP via realip header -> HTTP $1$(_whose "$1" "$3") (expected block) — realip or ban not biting"; fi
   # 4. a non-banned IP must NOT be blocked
   _o=$(_http_cfip "${_FREE_IP}"); set -- $_o
   if   _blocked "$1" "$2"; then _fail "non-banned IP via realip header -> blocked — ban is too broad"
-  elif _denied "$1";       then _warn "non-banned IP -> HTTP 403 (ip_access) — inconclusive (site restricted)"
-  else _pass "CF-Connecting-IP=${_FREE_IP} (not banned) -> allowed (HTTP $1) — ban is selective"; fi
+  elif _denied "$1" "$3";  then _warn "non-banned IP -> HTTP 403 (ip_access) — inconclusive (site restricted)"
+  else _pass "CF-Connecting-IP=${_FREE_IP} (not banned) -> allowed (HTTP $1$(_whose "$1" "$3")) — ban is selective"; fi
   # 5. cleanup
   rm -f "${_trust}"
   csf -tr "${_TEST_IP}" >/dev/null 2>&1
