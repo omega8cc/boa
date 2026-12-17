@@ -46,6 +46,83 @@ wait_for_pid() {
 
 }
 
+# The users and groups (user, group, listen.owner, listen.group) the pools
+# name in file $1 and the files it includes ($2: the section the file is read
+# in, $3: how deep the include is), one ERROR line for each that does not
+# resolve. $pool stands for the pool's name, as PHP-FPM reads it; a numeric
+# id, or a value naming a variable, is left to the master. Ids found are kept
+# in ids_ok, so one shared by every pool is looked up once.
+pool_ids() {
+	local line key val db inc sec="$2"
+	[ -f "$1" ] && [ "$3" -lt 8 ] || return 0
+	while IFS= read -r line || [ -n "$line" ]; do
+		line="${line#"${line%%[![:space:]]*}"}"
+		case "$line" in
+			\;*|\#*|'') continue ;;
+			\[*) sec="${line#[}"; sec="${sec%%]*}"; continue ;;
+			*=*) ;;
+			*) continue ;;
+		esac
+		key="${line%%=*}"
+		key="${key%"${key##*[![:space:]]}"}"
+		val="${line#*=}"
+		val="${val%%;*}"
+		val="${val#"${val%%[![:space:]]*}"}"
+		val="${val%"${val##*[![:space:]]}"}"
+		val="${val#\"}"
+		val="${val%\"}"
+		case "$key" in
+			include)
+				case "$val" in
+					/*) ;;
+					*) val="$prefix/$val" ;;
+				esac
+				for inc in $val; do
+					pool_ids "$inc" "$sec" $(( $3 + 1 ))
+				done
+				continue
+			;;
+			user|listen.owner) db=passwd ;;
+			group|listen.group) db=group ;;
+			*) continue ;;
+		esac
+		[ -n "$sec" ] && [ "$sec" != "global" ] || continue
+		val="${val//\$pool/$sec}"
+		case "$val" in
+			''|*'$'*) continue ;;
+			*[!0-9]*) ;;
+			*) continue ;;
+		esac
+		case "$ids_ok" in
+			*" $db:$val "*) continue ;;
+		esac
+		if getent "$db" "$val" > /dev/null 2>&1; then
+			ids_ok="$ids_ok$db:$val "
+		else
+			echo "ERROR: [pool $sec] $key '$val' does not exist ($1)"
+		fi
+	done < "$1"
+}
+
+# The test start would pass, with the options start uses, then the users and
+# groups the pools name: PHP-FPM's own test resolves those only from PHP 8.3
+# on, and an older master that reads a pool naming one that does not exist
+# ends all the same. The output is left in test_out. A reload makes the master
+# read every file again, and a config that fails ends it, so a reload, and a
+# restart of a running master, are refused when this fails: the master keeps
+# serving on what it read.
+config_test() {
+	local ids_out
+	test_out=`$php_fpm_BIN -t $php_opts 2>&1` || return
+	command -v getent > /dev/null 2>&1 || return 0
+	ids_ok=" "
+	ids_out=`pool_ids $php_fpm_CONF "" 0`
+	[ -z "$ids_out" ] && return 0
+	test_out="$test_out
+$ids_out"
+	return 78
+}
+
 case "$1" in
 	start)
 		echo -n "Starting php82-fpm..."
@@ -123,6 +200,13 @@ case "$1" in
 	;;
 
 	restart)
+		if [ -r $php_fpm_PID ] && kill -0 `cat $php_fpm_PID` 2>/dev/null; then
+			if ! config_test; then
+				echo "Restart of php82-fpm refused: its config test fails, the running master is kept"
+				echo "$test_out"
+				exit 1
+			fi
+		fi
 		$0 stop
 		$0 start
 	;;
@@ -136,15 +220,24 @@ case "$1" in
 			exit 1
 		fi
 
+		if ! config_test; then
+			echo " refused: its config test fails, the running master keeps its config"
+			echo "$test_out"
+			exit 1
+		fi
+
 		kill -USR2 `cat $php_fpm_PID`
 
 		echo " done"
 	;;
 
 	configtest)
-		# Same options as start: a bare -t reads the default php-fpm.conf, which BOA never installs.
-		$php_fpm_BIN -t $php_opts
-		exit $?
+		# The test a reload and a restart run: start's options (a bare -t reads the
+		# default php-fpm.conf, which BOA never installs), then the pools' ids.
+		config_test
+		rc=$?
+		echo "$test_out"
+		exit $rc
 	;;
 
 	*)
