@@ -25,6 +25,42 @@
       its front page until it has a public one, counts as a served answer,
       so the AI bot and rate-limit checks run for such a site too.
 
+    * A PHP-FPM reload no longer takes a PHP version down on a broken
+      config: a reload makes the master read every config file again, and
+      a config that failed its test ended it, so every site on that version
+      answered 502 until the file was repaired; a pool naming a group that
+      no longer exists was enough. The init scripts now run the config test
+      before a reload, and before a restart of a running master, and refuse
+      with status 1 and the test's output when it fails, also when a pool's
+      user, group, or socket owner or group does not exist (PHP-FPM's own
+      test checks those only from PHP 8.3 on); the running master keeps the
+      config it read, and configtest runs the same test. The ltd worker and
+      the php monitor test the config before they reload: the worker keeps
+      the reload due to its next pass, logs the version once a pass with
+      the test's first error line and mails that notice at most once a day,
+      and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
+      script gains the configtest action.
+
+    * Adminer answers again on a server whose control panel was converted
+      to its own web group (the web group conversion, off by default): the
+      tools under /var/www took the master pool's own group, so nginx could
+      no longer read Adminer's index.php, and both the Adminer vhost and
+      the /sqladmin alias answered 404. A tool the master pool owns now
+      keeps www-data as its group, and Chive, SQL Buddy and Collectd Graph
+      Panel follow the same rule.
+
+    * The web group conversion (instgrp, off by default) waits for a task
+      dispatch already under way before it changes an account's groups:
+      its queue hold saw only running tasks, so a dispatch started just
+      before the pause (the master's cron line, an account's own dispatch
+      and the queue runner it starts) could start a task inside the hold.
+      The hold now waits for the dispatch too, and logs once when it waits.
+
+    * The database broker's account switch (boa-dbctl scope on and off)
+      waits for a task dispatch already under way too: its queue hold saw
+      only running tasks, so a dispatch started just before the pause could
+      start a task while the switch changed the account's database grants.
+
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
