@@ -313,6 +313,13 @@ _CULTURAS_DISTPKG="openculturas/openculturas-distribution"
 _CULTURAS_PROJECT="openculturas"                 # drupal.org project (for the release-number pin)
 _COMMERCE_SPEC="centarro/commerce-kickstart-project"
 _COMMERCE_DISTPKG="centarro/commerce_kickstart"  # not on drupal.org; profile version is authoritative
+# Commerce Kickstart 5.1.0 installs no site on Drupal 11.5: core 11.5's installer reads
+# the profile's info "recipes" key as a list of recipe folders, and the profile fills it
+# with recipe_installer_kit's required and optional lists. Build it on this core until a
+# release installs on 11.5. The platform name carries the core: move this once a test
+# install AND clone pass, and _distros_drupal_cores["CK3"] in AegirSetupC only after the
+# new tarball is on the mirror. Empty builds on the newest core with the older-core retry.
+_COMMERCE_CORE="11.4.15"
 _LOCALGOV_SPEC="drupal/localgov_project:^4"
 _LOCALGOV_DISTPKG="drupal/localgov"
 _THUNDER_SPEC="thunder/thunder-project"
@@ -336,7 +343,7 @@ _VARBASE_SPEC="Vardot/varbase-project:11.0.10"
 # the core: move these once a test install AND clone pass, and _distros_drupal_cores["VBX"]
 # in AegirSetupC only after the new tarball is on the mirror. Drop both when a newer
 # template carries its own lock.
-_VARBASE_CORE="11.4.14"
+_VARBASE_CORE="11.4.15"
 _VARBASE_CORE_PATCHES="11.4.0.8"
 # The 11 line's committed lock pins drupal/ai_provider_amazeeio 1.4.2 (via
 # drupal/drupal_cms_ai), which declares ext-pdo_pgsql; BOA's PHP builds carry no
@@ -478,7 +485,10 @@ _ADV_BLOCK_OFF="COMPOSER_POLICY_ADVISORIES_BLOCK=0"
 # the catalogue with Drupal 10 on 9 December 2026: a build of everything leaves them
 # out, and a build that names one still makes it, so a published tarball can take an
 # advisory fix.
-_ALL_DISTROS="farm cms culturas commerce localgov thunder varbase civicrm_drupal"
+# farmOS left a build of everything on 16 December 2026, until it releases on Drupal
+# 11.4: its release pins Drupal 11.3, which gets no fix for SA-CORE-2026-020, and its
+# API module requires JSON:API. A build that names farm still makes it.
+_ALL_DISTROS="cms culturas commerce localgov thunder varbase civicrm_drupal"
 
 _LOCK="/run/staticbuild.lock"
 _UA="staticbuild version-check"
@@ -921,6 +931,16 @@ _commerce_build() {
   _run_as_o8 "cd '${_dir}' && composer require centarro/certified-projects" || return 1
   _run_as_o8 "cd '${_dir}' && composer update --no-install --no-scripts" || return 1
   _run_as_o8 "cd '${_dir}' && composer install --no-dev" || return 1
+}
+
+_commerce_take_core() {
+  # Hold a fresh template tree to _COMMERCE_CORE: core and the core packages the
+  # template requires, each at that release, so no resolve moves them. $1 workdir.
+  local _wd="$1" _p _req=""
+  for _p in core core-recommended core-composer-scaffold core-project-message core-recipe-unpack; do
+    _req+=" 'drupal/${_p}:${_COMMERCE_CORE}'"
+  done
+  _run_as_o8 "cd '${_wd}' && rm -f composer.lock && composer require --no-update --no-scripts ${_req}"
 }
 
 _pin_core() {
@@ -2946,8 +2966,18 @@ build_commerce() {
   # (centarro/commerce_kickstart, e.g. 5.1.0) - the template alias (5.x-dev) is irrelevant.
   _dver="$(_create_project "${_wd}" "${_COMMERCE_SPEC}" "centarro/commerce-kickstart-project" "-s dev")" \
     || { _record_fail "commerce"; return 1; }
-  if ! { _composer_prepare "${_wd}" \
-         && _with_core_fallback "${_wd}" "commerce" _commerce_build; }; then
+  if [[ -n "${_COMMERCE_CORE}" ]]; then
+    # The held core or no platform: an older-core retry would build on a core the
+    # hold exists to avoid, or on one past its security support.
+    if ! { _composer_prepare "${_wd}" \
+           && _commerce_take_core "${_wd}" \
+           && _commerce_build "${_wd}" \
+           && [[ "$(_lock_version "${_wd}" drupal/core)" == "${_COMMERCE_CORE}" ]]; }; then
+      _record_fail "commerce"
+      return 1
+    fi
+  elif ! { _composer_prepare "${_wd}" \
+           && _with_core_fallback "${_wd}" "commerce" _commerce_build; }; then
     _record_fail "commerce"
     return 1
   fi

@@ -371,7 +371,7 @@ _fix_php_ini_opcache() {
             fi
             ;;
         esac
-        echo "opcache.jit=off"
+        echo "opcache.jit=disable"
         echo "opcache.lockfile_path=/var/tmp/fpm"
         echo "opcache.max_accelerated_files=200000"
         echo "opcache.restrict_api=/var/www"

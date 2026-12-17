@@ -170,8 +170,9 @@ Platform symbols:
     THR — Thunder
     VBX — Varbase 11
 
-  Drupal 11.3
-    FOS — farmOS
+  Held out until farmOS releases on Drupal 11.4 (not built; platforms
+  already on a server keep their sites)
+    FOS — farmOS (Drupal 11.3)
 
   Retired, no longer built (platforms already on a server keep their sites):
     DE3 DE2 DE1 — Drupal 11.3 to 11.1

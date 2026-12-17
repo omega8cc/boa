@@ -1142,12 +1142,20 @@ _lock_gate() {
 
 # A backend task already running as the account bootstraps with the old group
 # set; wait for the account's own provision executions to drain, bounded.
+# The account's task dispatch counts too: one started before the queue pause
+# can still start a task after the drain reads idle. The dispatcher (the
+# master's crontab line, an account's aegir.sh) forks the queue runner
+# (hosting-tasks), which forks the task, each detached and before it exits,
+# so a name match follows the chain. runner.sh runs an account's
+# run-<account> as root until its su, which starts the dispatcher.
 _acct_busy() {
   local _a="$1"
   pgrep -u "${_a}" -f '(^| )provision-[a-z0-9-]+( |$)' > /dev/null 2>&1 && return 0
   pgrep -u "${_a}" -f "hosting-task( |$)" > /dev/null 2>&1 && return 0
   # the backend by its executor too, so a live task never rests on the token form alone
   pgrep -u "${_a}" -f "^([^ ]*/)?(php[0-9.]*|su|env|drush[0-9]*)( |$).*provision" > /dev/null 2>&1 && return 0
+  pgrep -u "${_a}" -f "hosting-(dispatch|tasks)( |$)" > /dev/null 2>&1 && return 0
+  pgrep -u root -f "^bash /var/xdrago/run-${_a}( |$)" > /dev/null 2>&1 && return 0
   return 1
 }
 
@@ -1166,7 +1174,8 @@ _wait_idle() {
 
 # usermod refuses -d -- the staging form _set_primary moves a primary group
 # with -- for a user it finds in use ("currently used by process", exit 8,
-# passwd untouched), and _acct_busy sees only the account's provision tasks.
+# passwd untouched), and _acct_busy sees only the account's tasks and their
+# dispatcher.
 # shadow's user_busy counts a process whose real, effective or saved uid is
 # the user's, and only one in usermod's own root: a logged-in shell or SFTP
 # session counts, a chrooted pure-ftpd session does not. This asks the same
@@ -3220,6 +3229,7 @@ _wg_qhold() {
   [ "${_WP_M}" = "YES" ] && _wg_mcron_park
   _w=0
   while _acct_busy "${_who}"; do
+    [ "${_w}" -eq 0 ] && _log "${_who}: queue hold: a task or its dispatcher is live, waiting up to ${_WG_QUEUE_WAIT}s"
     if [ "${_w}" -ge "${_WG_QUEUE_WAIT}" ]; then
       _msg "${_who}: the task queue did not drain in ${_WG_QUEUE_WAIT}s, deferred to the next run"
       _wg_qhold_release
@@ -4290,6 +4300,13 @@ _wg_child() {
   esac
 }
 
+# 0 when the site dir $1 is a Textpattern site, told as the site ownership
+# scripts tell it.
+_wg_is_txp() {
+  [ -f "${1}/public/index.php" ] && [ -f "${1}/public/css.php" ] \
+    && [ -d "${1}/admin" ] && [ ! -f "${1}/settings.php" ]
+}
+
 # The public set beyond the files stores, "public <resolved path>" per
 # directory: a Textpattern site's public/{files,images,themes}, a Grav
 # capsule's images, assets and user/pages (each a real child of the site
@@ -4298,8 +4315,7 @@ _wg_child() {
 # the site ownership scripts tell them.
 _wg_public_parts() {
   local _s="${1}" _p _r _rh _l=""
-  if [ -f "${_s}/public/index.php" ] && [ -f "${_s}/public/css.php" ] \
-    && [ -d "${_s}/admin" ] && [ ! -f "${_s}/settings.php" ]; then
+  if _wg_is_txp "${_s}"; then
     _l="public/files public/images public/themes"
   elif [ -f "${_s}/bin/grav" ] && [ -f "${_s}/system/defines.php" ] \
     && [ ! -f "${_s}/settings.php" ]; then
@@ -4326,8 +4342,11 @@ _wg_public_parts() {
 # The stores and tops of one resolved site dir $1 of the profile, as
 # "<kind> <resolved path>": trio (settings files), store (the files store:
 # it must end in /files and be the profile's own, never the site's private
-# store), private (the private store, and a Drupal 7 files/private), public
-# (the rest of the public set, _wg_public_parts), share (a store in another
+# store), private (the private store, and a Drupal 7 files/private), cred (a
+# Textpattern site's private/: no store, it holds config.php, which PHP only
+# reads, so its group follows the web group and its modes stay as the hosting
+# backend sets them, 0750 and 0440), public (the rest of the public set,
+# _wg_public_parts), share (a store in another
 # account's tree), outside (any other place). A store is the profile's own
 # only as a real child of the site dir or a link _wg_store_own takes: the
 # account can own a site dir and plant a link there, so a link anywhere
@@ -4337,11 +4356,12 @@ _wg_public_parts() {
 # drushrc.php, as the worker's D9 reads them. A store resolving to a path
 # with a control character is left out. Read-only.
 _wg_site_parts() {
-  local _s="${1}" _f _n _rf _rp _o
+  local _s="${1}" _f _n _rf _rp _o _kp=private
   for _f in settings.php local.settings.php civicrm.settings.php; do
     [ -f "${_s}/${_f}" ] && [ ! -L "${_s}/${_f}" ] && printf 'trio %s\n' "${_s}/${_f}"
   done
   [ -e "${_s}/drushrc.php" ] || return 0
+  _wg_is_txp "${_s}" && _kp=cred
   _rp=$(_path_real "${_s}/private" 2> /dev/null)
   _rf=$(_path_real "${_s}/files" 2> /dev/null)
   _wg_clean "${_rp}" || _rp=""
@@ -4370,7 +4390,7 @@ _wg_site_parts() {
       [ "${_rf}" != "${_rp}" ] && [ "${_rf##*/}" = "files" ] && printf 'store %s\n' "${_rf}"
       [ -d "${_rf}/private" ] && [ ! -L "${_rf}/private" ] && printf 'private %s\n' "${_rf}/private"
     else
-      printf 'private %s\n' "${_rp}"
+      printf '%s %s\n' "${_kp}" "${_rp}"
     fi
   done
   _wg_public_parts "${_s}"
@@ -4390,9 +4410,10 @@ _wg_parts() {
   done < <(_wg_sites) | awk '!_seen[$0]++'
 }
 
-# The tops T reads: the trio, each store top, each private top.
+# The tops T reads: the trio, each store top, each private top, each
+# Textpattern private/.
 _wg_tops() {
-  _wg_parts | awk '$1 == "trio" || $1 == "store" || $1 == "private"'
+  _wg_parts | awk '$1 == "trio" || $1 == "store" || $1 == "private" || $1 == "cred"'
 }
 
 # The walk's roots: an account's roots (instgrp's own list) and its PHP
@@ -4401,7 +4422,7 @@ _wg_roots() {
   local _k _p
   if [ "${_WP_M}" = "YES" ]; then
     { _wg_sites | awk '{ print $2 }'
-      _wg_parts | awk '$1 == "store" || $1 == "private" { print $2 }'
+      _wg_parts | awk '$1 == "store" || $1 == "private" || $1 == "cred" { print $2 }'
     } | sort -u
     return 0
   fi
@@ -4427,7 +4448,7 @@ _wg_under() {
 # What the way down walks and checks below none of the walk's roots, one
 # resolved path per line: the account's store on attached storage when
 # root owns it (the roots take a store the account owns only), and the
-# store and private parts of the profile's sites (_wg_parts) the roots
+# store, private and cred parts of the profile's sites (_wg_parts) the roots
 # leave out (no single mountpoint under /mnt). Those took the web group
 # from the nightly, the site fixers, provision or the conversion's claim.
 # $1 = store: that store alone, what the walk up and its residue test
@@ -4449,7 +4470,7 @@ _wg_parts_beyond() {
   [ "${1:-}" = "store" ] && return 0
   while read -r _k _p; do
     case "${_k}" in
-      store|private) ;;
+      store|private|cred) ;;
       *) continue ;;
     esac
     _wg_under "${_p}" "${_rr}" || printf '%s\n' "${_p}"
@@ -4474,7 +4495,7 @@ _wg_left() {
   [ -n "${_cand}" ] || return 0
   _parts=$(_wg_parts | grep -v -e '^outside ' -e '^share ')
   _own=$( { _wg_sites; printf '%s\n' "${_parts}"; } | sed 's/^[^ ]* //')
-  _dirs=$(printf '%s\n' "${_parts}" | sed -n -e 's/^store //p' -e 's/^private //p' -e 's/^public //p')
+  _dirs=$(printf '%s\n' "${_parts}" | sed -n -e 's/^store //p' -e 's/^private //p' -e 's/^cred //p' -e 's/^public //p')
   while IFS= read -r _p; do
     [ -n "${_p}" ] || continue
     _in=NO
@@ -4726,7 +4747,7 @@ _wg_plants() {
   _wg_not_owned "${_uids}"
   while read -r _k _p; do
     case "${_k}" in
-      store|private) ;;
+      store|private|cred) ;;
       *) continue ;;
     esac
     while read -r _l; do
@@ -4752,7 +4773,7 @@ _wg_claim() {
       trio)
         _wg_in "${_p%/*}" perl -e "${_GRP_REOWN_PL}" -- "${1}" "${2}" "" "${3}" "${4}" "./${_p##*/}" 2> /dev/null
         ;;
-      store|private)
+      store|private|cred)
         _wg_in "${_p}" env PATH=/usr/local/bin:/usr/bin:/bin find -P . ! -gid "${1}" "${_x[@]}" ! -gid 0 \
           -execdir perl -e "${_GRP_REOWN_PL}" -- "${1}" "${2}" "" "${3}" "${4}" {} + 2> /dev/null
         ;;
@@ -4783,7 +4804,7 @@ _wg_web_residue() {
   return 1
 }
 
-# The parts, one resolved path per line: every store or private part of
+# The parts, one resolved path per line: every store, private or cred part of
 # the profile's sites that the way down walks beyond the roots and that
 # the account's own store on attached storage (root's or its own, whether
 # a root covers it or not: _acct_store root; never the master's) does not
@@ -4888,7 +4909,7 @@ _wg_residue_full() {
           -iregex "(${_WG_DENIED_RE})(/.*)?" -gid "${_WG_WWWGID}" \
           \( -type d -o -type f -links 1 \) \( "${_o[@]}" \) -print -quit 2> /dev/null)" ] && return 0
         ;;
-      private)
+      private|cred)
         [ -n "$(find -P "${_p}" -gid "${_WG_WWWGID}" \( -type d -o -type f -links 1 \) \
           \( "${_o[@]}" \) -print -quit 2> /dev/null)" ] && return 0
         ;;
@@ -4958,6 +4979,9 @@ _wg_private_modes() {
       _x=$(_path_real "${_x}" 2> /dev/null) || continue
       _wg_store_own "${_x}" .archived || continue
       _wg_is_left "${_x}" && continue
+      # an archived Textpattern private/ keeps the site's config.php: never
+      # opened on the way back
+      [ "${_how}" = "widen" ] && [ -f "${_x}/config.php" ] && continue
       _wg_in "${_x}" _wg_private_here "${1}" "${2}" "${_uids}" "${_how}"
     done
   fi
@@ -4973,15 +4997,20 @@ _wg_private_modes() {
 }
 
 # The secret set of every site: the settings trio, the Grav secrets, a .env
-# and the TXP private/ narrowed to their owner and group bits, through the
-# handle, when an account identity owns them; counted in the notes.
+# and the Textpattern private/ narrowed to their owner and group bits, through
+# the handle, when an account identity owns them; counted in the notes. A
+# single file only once it is in the web group: in any other group (a Drupal
+# site's .env, which the site ownership scripts leave in the account's) the
+# site's pool reads it through the bits this would take.
 _wg_secret_narrow() {
-  local _al _s _f _r _uids _n=0
+  local _al _s _f _k _r _uids _g _n=0
   _uids=$(_wg_own_uids)
+  _g=$(_gid_of "${_WP_G}")
   while read -r _al _s; do
     [ -n "${_s}" ] || continue
     for _f in settings.php local.settings.php civicrm.settings.php .env security-private.php; do
       [ -f "${_s}/${_f}" ] && [ ! -L "${_s}/${_f}" ] || continue
+      [ "$(stat -c %g -- "${_s}/${_f}" 2> /dev/null)" = "${_g}" ] || continue
       _wg_in "${_s}" perl -e "${_WG_FMODE_PL}" narrow 07770 "${_uids}" "./${_f}" > /dev/null 2>&1 \
         && _n=$((_n + 1))
     done
@@ -4992,12 +5021,13 @@ _wg_secret_narrow() {
         find -P . \( -type d -o -type f \) -execdir perl -e "${_WG_FMODE_PL}" narrow 07770 "${_uids}" {} + > /dev/null 2>&1 \
         && _n=$((_n + 1))
     done
-    if [ -f "${_s}/config.php" ] && _r=$(_wg_child "${_s}" private); then
-      _wg_in "${_r}" env PATH=/usr/local/bin:/usr/bin:/bin \
-        find -P . \( -type d -o -type f \) -execdir perl -e "${_WG_FMODE_PL}" narrow 07770 "${_uids}" {} + > /dev/null 2>&1 \
-        && _n=$((_n + 1))
-    fi
   done < <(_wg_sites)
+  while read -r _k _r; do
+    [ "${_k}" = "cred" ] || continue
+    _wg_in "${_r}" env PATH=/usr/local/bin:/usr/bin:/bin \
+      find -P . \( -type d -o -type f \) -execdir perl -e "${_WG_FMODE_PL}" narrow 07770 "${_uids}" {} + > /dev/null 2>&1 \
+      && _n=$((_n + 1))
+  done < <(_wg_parts)
   [ "${_n}" -gt 0 ] && _wg_note "secret files narrowed to their owner and group: ${_n}"
   return 0
 }

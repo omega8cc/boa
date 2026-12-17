@@ -1,4 +1,132 @@
 ###
+### In development - changes since BOA-5.88.911
+###
+
+@=> Security
+
+    * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, upstream's security
+      releases of 17 December 2026, replace 8.2.36, 8.3.37, 8.4.28, 8.5.13
+      and 8.6.0 wherever those versions are installed. A box takes them
+      with its next barracuda upgrade.
+
+    * PHP 8.1.34 builds with backports of four fixes from those releases:
+      mysqlnd no longer reads past the end of a packet sent by the server
+      (CVE-2026-151083); OPcache publishes a new entry in its shared cache
+      only once it is complete, so a concurrent request never reads a
+      half-written one (CVE-2026-150690); a request that ends abnormally, on
+      running out of memory while its body is read, a client abort or the
+      hard timeout, no longer leaves its uploaded files and buffered body in
+      the temporary directory (CVE-2024-8928); and the files session handler
+      no longer looks up or deletes a file outside save_path for a session
+      ID that carries a path (CVE-2026-150728). A box rebuilds 8.1.34 with
+      them at its next barracuda upgrade.
+
+    * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, and 8.1.34 with the four
+      backports above, are brought to every box through the PHP security
+      floor: a box running an older build of an installed version starts
+      the barracuda system pass that installs them, also with
+      _SKYNET_MODE=OFF, under the floor's usual rules.
+
+    * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
+      SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
+
+    * farmOS (FOS) is held out of the catalogue until it releases on Drupal
+      11.4: its release pins Drupal 11.3, which gets no fix for
+      SA-CORE-2026-020, and its API module requires JSON:API. No new farmOS
+      platform is built, and platforms already on a server keep their sites.
+
+    * New Drupal platforms are built on Drupal 11.4.15, 11.5.1 and 12.0.1,
+      with the JSON:API fix of SA-CORE-2026-020, and so are Drupal CMS 2.3.1,
+      LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas 3.1.13 on
+      11.4.15. A site gets the fix with a Migrate to the new platform. Thunder
+      stays on core 11.4.14 until its build takes the fixed core; its profile
+      does not turn JSON:API on.
+
+    * Commerce v.3 stays on its Drupal 11.5.0 platform, without the JSON:API
+      fix, and installs no new site there: Commerce Kickstart 5.1.0 cannot
+      install on Drupal 11.5, whose installer reads the profile's recipes
+      list in a form the profile does not use. staticbuild now builds
+      Commerce Kickstart on core 11.4.15, and Commerce v.3 moves there once
+      that build is published.
+
+    * The new distribution platforms carry composer/installers 2.4.0, which
+      fixes a path traversal through a package's install name.
+
+    * New Grav platforms are built on Grav 2.2.46: Twig in page content no
+      longer prints an unpublished page, or one with access rules, through
+      yaml_encode, json_encode and the other serializing filters, and
+      theme_var(), header_var() and body_class() skip such a page.
+
+    * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
+      PHP version. From PHP 8.4 the setting off still sets up the JIT's
+      64 MB buffer and lets a request switch the JIT on, and with the
+      ionCube loader the master printed a JIT warning at every start;
+      disable sets up nothing and refuses the switch. The system agent
+      changes an existing ini on its next run and reloads the master after
+      its config test.
+
+@=> Important Fixes
+
+    * edgetest checks hosted sites again: it looked for a site's bare name
+      in the running nginx configuration, where a hosted account's names
+      are printed in double quotes, so it skipped the AI bot checks of every
+      hosted site as one this server does not serve.
+
+    * edgetest tells nginx's own 403 from a site's own: a 403 that is
+      nginx's error page (an ip_access or other deny) is still inconclusive,
+      while a site's own 403, which a new Drupal 11.5 or 12 site gives at
+      its front page until it has a public one, counts as a served answer,
+      so the AI bot and rate-limit checks run for such a site too.
+
+    * A PHP-FPM reload no longer takes a PHP version down on a broken
+      config: a reload makes the master read every config file again, and
+      a config that failed its test ended it, so every site on that version
+      answered 502 until the file was repaired; a pool naming a group that
+      no longer exists was enough. The init scripts now run the config test
+      before a reload, and before a restart of a running master, and refuse
+      with status 1 and the test's output when it fails, also when a pool's
+      user, group, or socket owner or group does not exist (PHP-FPM's own
+      test checks those only from PHP 8.3 on); the running master keeps the
+      config it read, and configtest runs the same test. The ltd worker and
+      the php monitor test the config before they reload: the worker keeps
+      the reload due to its next pass, logs the version once a pass with
+      the test's first error line and mails that notice at most once a day,
+      and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
+      script gains the configtest action.
+
+    * Adminer answers again on a server whose control panel was converted
+      to its own web group (the web group conversion, off by default): the
+      tools under /var/www took the master pool's own group, so nginx could
+      no longer read Adminer's index.php, and both the Adminer vhost and
+      the /sqladmin alias answered 404. A tool the master pool owns now
+      keeps www-data as its group, and Chive, SQL Buddy and Collectd Graph
+      Panel follow the same rule.
+
+    * The web group conversion (instgrp, off by default) waits for a task
+      dispatch already under way before it changes an account's groups:
+      its queue hold saw only running tasks, so a dispatch started just
+      before the pause (the master's cron line, an account's own dispatch
+      and the queue runner it starts) could start a task inside the hold.
+      The hold now waits for the dispatch too, and logs once when it waits.
+
+    * The database broker's account switch (boa-dbctl scope on and off)
+      waits for a task dispatch already under way too: its queue hold saw
+      only running tasks, so a dispatch started just before the pause could
+      start a task while the switch changed the account's database grants.
+
+@=> Changes and Upgrades
+
+    * The usage report and its notices follow the published Ultra and
+      Monster plans: Ultra allows 50 GB of live databases, 100 GB of
+      development databases and 400 GB of files, Monster 100 GB, 200 GB and
+      400 GB, per engine. An account is no longer told it is over its limits
+      at half of what its plan includes.
+
+    * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
+      update hook updates number components safely, where 4.26.7's could
+      corrupt their configuration, and warns of a component already corrupted.
+
+###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
 ### Enjoy travelling light
