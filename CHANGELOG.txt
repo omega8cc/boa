@@ -4,6 +4,11 @@
 
 @=> Security
 
+    * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, upstream's security
+      releases of 17 December 2026, replace 8.2.36, 8.3.37, 8.4.28, 8.5.13
+      and 8.6.0 wherever those versions are installed. A box takes them
+      with its next barracuda upgrade.
+
     * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
       SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
 
