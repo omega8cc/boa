@@ -6125,12 +6125,54 @@ _ltd_fpm_owe() {
   mkdir -p /var/backups/ltd/fpmcore && chmod 700 /var/backups/ltd/fpmcore
   : > "/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${1}"
 }
+# A reload of PHP version $1 not made: its FPM config fails the test ($2 = what
+# the test printed). The reload stays owed, so the next
+# pass tries it again, and each version is reported once a pass, by its first
+# error line.
+_ltd_fpm_refused() {
+  local _l
+  _ltd_fpm_owe "${1}"
+  case " ${_ltdFpmRefused:-} " in
+    *" ${1} "*) return 0 ;;
+  esac
+  _ltdFpmRefused="${_ltdFpmRefused:-}${1} "
+  _l=$(printf '%s\n' "${2}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//')
+  [ -n "${_l}" ] || _l=$(printf '%s\n' "${2}" | grep -m1 '[^[:space:]]')
+  _ltd_notice "fpm-reload-refused-${1}" \
+    "PHP ${1:0:1}.${1:1:1} FPM was not reloaded: its config test fails" \
+    "${_l:-the test printed nothing}; its running master keeps the config it read, the reload is owed to the next pass"
+}
 # PHP version $1 reloaded for the account's pool files: the init script sends
 # the reload whenever the master's pid file is there, and a master that is not
 # running reads every pool file when it starts, so the owed record goes. A
-# lock the caller holds on fd 9 is never handed to the master.
+# reload makes the master read every pool file again, and a config that fails
+# its test ends it: such a reload is never sent, or is refused by the init
+# script, and the running master keeps serving on what it read
+# (_ltd_fpm_refused). A lock the caller holds on fd 9 is never handed to the
+# master.
 _ltd_fpm_reload() {
-  [ -e "/etc/init.d/php${1}-fpm" ] && service "php${1}-fpm" reload &> /dev/null 9>&-
+  local _out _p
+  if [ -e "/etc/init.d/php${1}-fpm" ]; then
+    if [ -x "/opt/php${1}/sbin/php-fpm" ] \
+      && ! _out=$("/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
+        -c "/opt/php${1}/etc/php${1}.ini" 2>&1 9>&-); then
+      _ltd_fpm_refused "${1}" "${_out}"
+      return 0
+    fi
+    if ! service "php${1}-fpm" reload &> /dev/null 9>&-; then
+      # the init script refuses a reload on a config that fails its own test,
+      # which also resolves the users and groups the pools name (PHP-FPM's
+      # test above does that only from PHP 8.3 on), or on one changed since
+      # the test above; it fails too with no master running. Its configtest
+      # runs the same test, for the line to report.
+      _p=$( { tr -dc '0-9' < "/run/php${1}-fpm.pid"; } 2> /dev/null )
+      if [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null; then
+        _out=$(service "php${1}-fpm" configtest 2>&1 9>&-)
+        _ltd_fpm_refused "${1}" "${_out}"
+        return 0
+      fi
+    fi
+  fi
   rm -f -- "/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${1}"
 }
 #
