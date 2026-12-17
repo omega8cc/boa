@@ -9,6 +9,18 @@
       and 8.6.0 wherever those versions are installed. A box takes them
       with its next barracuda upgrade.
 
+    * PHP 8.1.34 builds with backports of four fixes from those releases:
+      mysqlnd no longer reads past the end of a packet sent by the server
+      (CVE-2026-151083); OPcache publishes a new entry in its shared cache
+      only once it is complete, so a concurrent request never reads a
+      half-written one (CVE-2026-150690); a request that ends abnormally, on
+      running out of memory while its body is read, a client abort or the
+      hard timeout, no longer leaves its uploaded files and buffered body in
+      the temporary directory (CVE-2024-8928); and the files session handler
+      no longer looks up or deletes a file outside save_path for a session
+      ID that carries a path (CVE-2026-150728). A box rebuilds 8.1.34 with
+      them at its next barracuda upgrade.
+
     * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
       SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
 
