@@ -42,12 +42,11 @@
       stays on core 11.4.14 until its build takes the fixed core; its profile
       does not turn JSON:API on.
 
-    * Commerce v.3 stays on its Drupal 11.5.0 platform, without the JSON:API
-      fix, and installs no new site there: Commerce Kickstart 5.1.0 cannot
-      install on Drupal 11.5, whose installer reads the profile's recipes
-      list in a form the profile does not use. staticbuild now builds
-      Commerce Kickstart on core 11.4.15, and Commerce v.3 moves there once
-      that build is published.
+    * Commerce v.3 is built on Drupal core 11.4.15, with the JSON:API fix
+      of SA-CORE-2026-020. It stays on the 11.4 line: Commerce Kickstart
+      5.1.0 cannot install on Drupal 11.5, whose installer reads the
+      profile's recipes list in a form the profile does not use. A site
+      gets the fix with a Migrate to the new platform.
 
     * The new distribution platforms carry composer/installers 2.4.0, which
       fixes a path traversal through a package's install name.
