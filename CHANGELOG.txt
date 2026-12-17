@@ -51,6 +51,14 @@
       yaml_encode, json_encode and the other serializing filters, and
       theme_var(), header_var() and body_class() skip such a page.
 
+    * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
+      PHP version. From PHP 8.4 the setting off still sets up the JIT's
+      64 MB buffer and lets a request switch the JIT on, and with the
+      ionCube loader the master printed a JIT warning at every start;
+      disable sets up nothing and refuses the switch. The system agent
+      changes an existing ini on its next run and reloads the master after
+      its config test.
+
 @=> Important Fixes
 
     * edgetest checks hosted sites again: it looked for a site's bare name

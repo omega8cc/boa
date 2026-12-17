@@ -7807,6 +7807,80 @@ _php_fpm_worker_output_off() {
   done
 }
 
+# OPcache's JIT disabled in the FPM ini of every PHP version on the box. From
+# PHP 8.4, opcache.jit=off still sets up the JIT's 64 MB buffer, a request
+# may switch the JIT on at run time, and with the ionCube loader present the
+# master prints a JIT warning at every start; disable sets up nothing and
+# refuses the switch. Versions before 8.0 ignore the line. The block
+# _fix_php_ini_opcache writes says disable; an ini written before it says
+# off and is not written again until the next barracuda pass, so every run
+# puts disable in place of any other active opcache.jit line. A changed file
+# is applied by a reload of the running master after its own config test,
+# retried on every run until it passes, as in _php_upload_progress_off.
+_php_opcache_jit_disable() {
+  local _e=""
+  local _fIle=""
+  local _pId=""
+  local _pNd=""
+  local _rO=""
+  local _cHg=NO
+  local _aCt="^[[:space:]]*opcache\.jit[[:space:]]*="
+  local _lIne="opcache.jit=disable"
+  for _e in 86 85 84 83 82 81 80 74 73 72 71 70 56; do
+    _cHg=NO
+    _fIle="/opt/php${_e}/etc/php${_e}.ini"
+    ### Nothing to do in a file without an active line (no BOA block yet) or
+    ### with every active line already at disable.
+    if [ -f "${_fIle}" ] && [ ! -L "${_fIle}" ] \
+      && grep -E "${_aCt}" "${_fIle}" 2> /dev/null | grep -qvxF "${_lIne}"; then
+      ### Once per file while it stays so, not every five minutes (an
+      ### immutable file): a marker in /run per file.
+      _rO="/run/php-opcache-jit.$(echo "${_fIle}" | cksum | cut -d' ' -f1).ro"
+      if sed -i -E "s/${_aCt}.*/${_lIne}/" "${_fIle}" 2> /dev/null; then
+        rm -f "${_rO}"
+        [ -d "${_pthLog}" ] && echo "$(date 2> /dev/null) php${_e}: ${_lIne} in ${_fIle}" \
+          >> "${_pthLog}/php-opcache-jit.log"
+        if [ "${_DEBUG_MODE}" = "YES" ]; then
+          echo "INFO: php${_e}: ${_lIne} in ${_fIle}"
+        fi
+        _cHg=YES
+      elif [ ! -e "${_rO}" ]; then
+        [ -d "${_pthLog}" ] && echo "$(date 2> /dev/null) ERROR: php${_e}: ${_fIle} not writable" \
+          >> "${_pthLog}/php-opcache-jit.log"
+        touch "${_rO}"
+      fi
+    fi
+    _pNd="/run/php${_e}-fpm.jit-reload"
+    [ "${_cHg}" = "YES" ] && touch "${_pNd}"
+    [ -e "${_pNd}" ] || continue
+    _pId=$(cat "/run/php${_e}-fpm.pid" 2> /dev/null)
+    case "${_pId}" in
+      ''|*[!0-9]*) _pId="" ;;
+    esac
+    ### No init script or no live master: the next start reads the file.
+    if [ ! -e "/etc/init.d/php${_e}-fpm" ] || [ -z "${_pId}" ] \
+      || ! kill -0 "${_pId}" 2> /dev/null; then
+      rm -f "${_pNd}"
+      continue
+    fi
+    if [ -x "/opt/php${_e}/sbin/php-fpm" ] \
+      && "/opt/php${_e}/sbin/php-fpm" -t --fpm-config "/opt/php${_e}/etc/php${_e}-fpm.conf" \
+        -c "/opt/php${_e}/etc/php${_e}.ini" &> /dev/null; then
+      if service "php${_e}-fpm" reload &> /dev/null; then
+        rm -f "${_pNd}"
+        [ -d "${_pthLog}" ] && echo "$(date 2> /dev/null) php${_e}-fpm reloaded" \
+          >> "${_pthLog}/php-opcache-jit.log"
+      elif [ "${_cHg}" = "YES" ]; then
+        [ -d "${_pthLog}" ] && echo "$(date 2> /dev/null) ERROR: php${_e}-fpm reload failed, retried every run" \
+          >> "${_pthLog}/php-opcache-jit.log"
+      fi
+    elif [ "${_cHg}" = "YES" ]; then
+      [ -d "${_pthLog}" ] && echo "$(date 2> /dev/null) ERROR: php${_e}-fpm config test failed, reload retried every run" \
+        >> "${_pthLog}/php-opcache-jit.log"
+    fi
+  done
+}
+
 # PHP security floor: the first point release of each minor version that
 # carries a security fix no box may wait for, e.g. "8.2.35 8.3.36"; empty
 # means off. A release PHP no longer fixes takes BOA's own security patch
@@ -8300,6 +8374,9 @@ if [ "$(id -u)" -eq 0 ]; then
 
   # No capture of the workers' output in any PHP-FPM pool, the same way
   _php_fpm_worker_output_off
+
+  # OPcache's JIT disabled in every FPM ini, the same way
+  _php_opcache_jit_disable
 
   # BOA's mails go out in any locale, re-asserted every run
   _mail_charset_utf8
