@@ -553,6 +553,60 @@ if (empty($valkey_up) && (!empty($use_valkey) || !empty($valkey_noredis)) && emp
 }
 
 /**
+ * Drupal 8+: a container with no modules is never saved, whichever bin keeps
+ * it (global-container-d8.php): Valkey, the database inside an outage window,
+ * or core's own database bin where the site has no Valkey (the kernel's
+ * default definition, read from the kernel). A kernel that read its module
+ * list while the database did not answer compiles one, and the database can
+ * answer again before the compile ends. Where the site keeps its caches in
+ * Valkey, or runs in a window, the request that compiled one opens the site's
+ * window as it ends, so the next request clears what it cached. A site with a
+ * cache of its own (custom_cache) keeps its own definition.
+ */
+if ($drupal_core >= 8 && empty($custom_cache) && isset($class_loader)
+    && is_readable('/data/conf/global/global-container-d8.php')) {
+  $vc_def = NULL;
+  $vc_scope = '';
+  if (!empty($settings['bootstrap_container_definition'])) {
+    $vc_def = $settings['bootstrap_container_definition'];
+    if (!empty($valkey_window_scopes[1])) {
+      $vc_scope = $valkey_window_scopes[1];
+    }
+  }
+  elseif (class_exists('Drupal\Core\DrupalKernel', FALSE)) {
+    $vc_props = (new ReflectionClass('Drupal\Core\DrupalKernel'))->getDefaultProperties();
+    if (!empty($vc_props['defaultBootstrapContainerDefinition'])) {
+      $vc_def = $vc_props['defaultBootstrapContainerDefinition'];
+    }
+  }
+  if (is_array($vc_def) && !empty($vc_def['services']['cache.container'])
+      && !isset($vc_def['services']['cache.container.boa_guard_inner'])) {
+    $class_loader->addClassMap(array(
+      'Drupal\boa_container\ContainerGuard' => '/data/conf/global/global-container-d8.php',
+      'Drupal\boa_container\WindowMarker' => '/data/conf/global/global-container-d8.php',
+      'Drupal\boa_container\ReadyMarker' => '/data/conf/global/global-container-d8.php',
+    ));
+    $vc_def['services']['cache.container.boa_guard_inner'] = $vc_def['services']['cache.container'];
+    $vc_def['services']['cache.container'] = array(
+      'class' => 'Drupal\boa_container\ContainerGuard',
+      'arguments' => array('@cache.container.boa_guard_inner', $vc_scope,
+        !empty($_SERVER['SERVER_NAME']) ? (string) $_SERVER['SERVER_NAME'] : ''),
+    );
+    $settings['bootstrap_container_definition'] = $vc_def;
+    // A request that runs on Valkey and ran across a database start opens its
+    // site's window as it ends (ReadyMarker): what it wrote may come from the
+    // entries cached while the database did not answer, and the window code
+    // records only requests that run on the database.
+    if ($vc_scope !== '' && !empty($valkey_up) && !empty($flag_path)
+        && !empty($_SERVER['REQUEST_TIME_FLOAT']) && empty($GLOBALS['boa_ready_marker'])) {
+      $GLOBALS['boa_ready_marker'] = new Drupal\boa_container\ReadyMarker($vc_scope, $flag_path,
+        $_SERVER['REQUEST_TIME_FLOAT'], !empty($_SERVER['SERVER_NAME']) ? (string) $_SERVER['SERVER_NAME'] : '');
+      register_shutdown_function(array($GLOBALS['boa_ready_marker'], 'check'));
+    }
+  }
+}
+
+/**
  * Drupal 8+ in a process without APCu, which is the command line on a BOA
  * server. Core's chained backend factory then hands back the consistent
  * backend alone, so a write never moves the bin's last-write stamp and the
