@@ -227,12 +227,15 @@
       each window's note once. A site's PHP can write its folder, so only a
       note of the exact shape a request writes, naming a site by the name
       nginx gives its requests (a redirected site's redirect target), the
-      name its file is for, written by root or the site's own account, is
-      relayed; any other is said once in the incident log and relayed
-      nowhere. A note is looked up at its site's own name, so nothing else
-      in a folder can hide it, and while a check runs it relays every 20 s.
-      The accounts' vhosts are read without following a link or waiting on
-      a pipe they put there, here and in the access log scanner.
+      name its file is for, written by root or a user of an account that
+      serves the site, is relayed; any other is said once in the incident
+      log and relayed nowhere.
+
+      A note is looked up at its site's own name, so nothing else in a
+      folder can hide it. While a check runs it relays every 20 s, at most
+      fifty notes of one account each time, the oldest first. The accounts'
+      vhosts are read without following a link or waiting on a pipe they
+      put there, files of up to 1 MB, here and in the access log scanner.
 
     * The access log scanner (scan_nginx.sh) clears the cache of a site
       that answered only 500 within half a second, at least five times over
