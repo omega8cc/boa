@@ -224,10 +224,12 @@
       request that ran across a database start) to the system log, at
       user.warning under the ident boa-container, and to its incident log:
       within a minute after a database start, within ten minutes otherwise,
-      each window's note once. Any site's PHP can write those folders, so
-      only a note of the exact shape a request writes, naming a site of the
-      server whose name its file is for, is relayed; any other is said once
-      in the incident log and relayed nowhere.
+      each window's note once. A site's PHP can write its folder, so only a
+      note of the exact shape a request writes, naming a site by the name
+      nginx gives its requests (a redirected site's redirect target), the
+      name its file is for, is relayed; any other is said once in the
+      incident log and relayed nowhere. A run reads each note once, at most
+      300 new notes of a folder, and only the folders the requests write.
 
     * The access log scanner (scan_nginx.sh) clears the cache of a site
       that answered only 500 within half a second, at least five times over
