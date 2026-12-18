@@ -3283,21 +3283,68 @@ _s500_services_up() {
 
 # The site a host belongs to, as "<server name> <account>": the first name of
 # the vhost's server_name line that lists the host, which is what nginx hands
-# PHP as SERVER_NAME and what the site's window scope is made of.
-_s500_site() {
-  LC_ALL=C awk -v h="$1" '
-    FNR == 1 {
-      ac = FILENAME
-      if (ac ~ /^\/var\/aegir\//) ac = "aegir"
-      else { sub(/^\/data\/disk\//, "", ac); sub(/\/.*/, "", ac) }
+# PHP as SERVER_NAME and what the site's window scope is made of. The account
+# writes its vhosts, so they are read the way root reads its flag folders:
+# each folder on the path a folder and not a link, each file opened first
+# (O_NOFOLLOW, O_NONBLOCK) and read only when it turned out a regular file
+# of at most 64 KB, at most 20000 files a folder and 32 MB in all.
+_S500_SITE_PL='
+use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG S_ISDIR);
+my ($h) = @ARGV;
+exit 1 unless defined $h && length($h) && length($h) <= 253 && $h !~ /\s/;
+sub rd {
+  my ($p, $max) = @_;
+  my $f;
+  sysopen($f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+  my @s = stat($f);
+  unless (@s && S_ISREG($s[2]) && $s[7] <= $max) { close($f); return; }
+  my $b = "";
+  sysread($f, $b, $max);
+  close($f);
+  return $b;
+}
+my @v;
+if (opendir(my $dd, "/data/disk")) {
+  push @v, map { ["/data/disk/$_", $_] } sort grep { /\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z/ } readdir($dd);
+  closedir($dd);
+}
+push @v, ["/var/aegir", "aegir"];
+for my $x (@v) {
+  my ($p, $a) = @$x;
+  my $ok = 1;
+  for my $c ("", "/config", "/server_master", "/nginx", "/vhost.d") {
+    $p .= $c;
+    my @l = lstat($p);
+    unless (@l && S_ISDIR($l[2])) { $ok = 0; last; }
+  }
+  my $vh;
+  next unless $ok && opendir($vh, $p);
+  my @n;
+  while (defined(my $n = readdir($vh))) {
+    next if $n =~ /\A\./;
+    last if @n >= 20000;
+    push @n, $n;
+  }
+  closedir($vh);
+  my $sz = 0;
+  for my $n (sort @n) {
+    last if $sz > 33554432;
+    my $b = rd("$p/$n", 65536);
+    next unless defined $b;
+    $sz += length($b);
+    while ($b =~ /^[ \t]*server_name[ \t]+([^\n]*)/mg) {
+      my @t = split(" ", $1);
+      s/;\z// for @t;
+      next unless @t && grep { $_ eq $h } @t;
+      print "$t[0] $a\n";
+      exit 0;
     }
-    $1 == "server_name" {
-      for (i = 2; i <= NF; i++) {
-        s = $i; sub(/;$/, "", s)
-        if (s == h) { m = $2; sub(/;$/, "", m); print m, ac; exit }
-      }
-    }' /data/disk/*/config/server_master/nginx/vhost.d/* \
-    /var/aegir/config/server_master/nginx/vhost.d/* 2> /dev/null
+  }
+}
+'
+_s500_site() {
+  perl -e "${_S500_SITE_PL}" "$1" 2> /dev/null
 }
 
 # Root's read of a flag folder the way the sites' requests read it
