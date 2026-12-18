@@ -133,6 +133,15 @@
       bit kept. A value set in a site's local.settings.php still wins. A
       server takes it with its next barracuda upgrade.
 
+    * The Verify that ends a Migrate, Clone or Restore sets the
+      ownership and permissions of the site's files again, also when the
+      site was verified earlier that day: the two fixers walk a site's
+      files only on the day's first Verify, so folders the task made
+      there as the account's backend user stayed closed to the web
+      server until the next day. The task now removes both day markers
+      from the site's files before its Verify. An account takes it with
+      its next Octopus upgrade.
+
     * The nightly hands to the web group what an account's own users made
       in a site's files under the account's own group or the users group:
       its walk of the files set their modes only, so such a folder stayed
