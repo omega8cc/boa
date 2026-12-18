@@ -179,6 +179,33 @@
       link into the store on a platform BOA builds; a tree many platforms
       share is searched once and named by its path in the store.
 
+    * A Drupal 8 or newer site never saves a service container with no
+      modules: a request whose kernel read its module list while the
+      database did not answer compiles one, and when the database answered
+      again before the compile ended, the container was saved and every
+      later request of the site failed. Such a container is now not saved,
+      in Valkey or in the database, the PHP error log names the site, and
+      where the site keeps its caches in Valkey its next request clears
+      them, so nothing that request cached under the empty container stays.
+
+    * The container check (container_guard.sh) heals a site whose saved
+      service container has no modules: it reads each newly written
+      container once, opens the site's own cache window so its next request
+      clears its keys in Valkey, writes an incident line and mails at the
+      MINI and ALL levels. After each database start it also clears, once,
+      every Drupal 8+ site whose container or entity types were written in
+      the ten seconds after the database was ready, and runs within the
+      minute after the start. A site found empty again within the hour of
+      its heal is reported, not healed again.
+
+    * The access log scanner (scan_nginx.sh) clears the cache of a site
+      that answered only 500 within half a second, at least five times over
+      five minutes, while the database and Valkey answered: once, through
+      the site's own cache window, with an incident line and a mail at the
+      MINI and ALL levels. A site still answering only 500 ten minutes
+      later is reported at the ALERT level and not cleared again within the
+      hour. No service is restarted and no other site's cache is touched.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and

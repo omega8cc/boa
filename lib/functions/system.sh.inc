@@ -1188,6 +1188,10 @@ _global_inc_conf_update() {
     "${_locCnf}/global/global-window-d7.inc" global-window-d7.inc
   _acct_in_real_dir "${_GL_D}" _sys_conf_cp_here \
     "${_locCnf}/global/global-window-bd.inc" global-window-bd.inc
+  ### The container cache guard lands before the Valkey include that names
+  ### it (which checks the file is readable first).
+  _acct_in_real_dir "${_GL_D}" _sys_conf_cp_here \
+    "${_locCnf}/global/global-container-d8.php" global-container-d8.php
   ### PHP 5.6's client for an account's own Valkey login, which the Valkey
   ### includes load only when they find it readable.
   _acct_in_real_dir "${_GL_D}" _sys_conf_cp_here \

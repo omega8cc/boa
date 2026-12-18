@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# BOA service container watchdog — container_guard v1.4.
+# BOA service container watchdog — container_guard v1.5.
 #
 # Drupal 8+ compiles its service container once and keeps it in a cache; on
 # BOA that cache is Valkey (db 8, or the account's own database where each
@@ -40,8 +40,30 @@
 # rewritten since (a site nobody visited after such an action) counts
 # nothing. Code that rebuilds the container without throwing it away first
 # (rebuildContainer() alone, a module install in every request) writes no
-# stamp and is not seen. Read-only: it changes nothing on any site, cache or
+# stamp and is not seen. This report changes nothing on any site, cache or
 # panel.
+#
+# It also heals one fault. A request whose kernel read its module list while
+# the database did not answer (a database restart, the first seconds after a
+# boot) compiles a container with no modules, and when the database answers
+# again before the compile ends the container is saved: every later request
+# of the site loads it and fails, and what those requests cache under it
+# (entity types, routes) keeps the site failing after a full container
+# replaces it. BOA's settings no longer save such a container
+# (global-container-d8.php); one saved anyway is healed here. Each container
+# is read once, by its key and its time, and one with no modules gets its
+# site's own outage window opened in the site's flag folder, as a request
+# opens one (global-if-valkey.inc): the site's next request clears the site's
+# keys and compiles a full container. After a database start (its pid file
+# newer than at the last check) the check runs within the minute, once the
+# server answers and ten seconds have passed since it was ready, and also
+# heals, once, every site whose container or entity types were written in
+# those ten seconds, whatever its module count (a healthy site only rebuilds
+# its caches). A site found with an empty container again within an hour of
+# its heal is reported, not healed again. Each heal gets an incident line,
+# and the alert mail goes out at the MINI and ALL levels, held back as the
+# other alerts are. Nothing is restarted, and no other site's keys are
+# touched.
 #
 # A site is named, with its account, by its own sites/<name>/services.yml or
 # the sites/<name> deployment identifier its container's cache key carries,
@@ -75,6 +97,11 @@ _SEEN="${_pthDat}/reported"
 _FOUND="${_pthDat}/found"
 _MAILED="${_pthDat}/.mailed"
 _UNREAD="${_pthDat}/.unread"
+_CONT_STATE="${_pthDat}/containers"
+_HEALED="${_pthDat}/healed"
+_HEAL_PEND="${_pthDat}/heal.pending"
+_MY_SEEN="${_pthDat}/.mysql_start"
+_MY_PID="/run/mysqld/mysqld.pid"
 _pthOml="/var/log/boa/container_guard.incident.log"
 _VK_CLI="/usr/bin/valkey-cli"
 _VK_SOCK="/run/valkey/valkey.sock"
@@ -165,11 +192,60 @@ _manage_single_lock
 mkdir -p "${_pthDat}"
 chmod 0700 "${_pthDat}"
 
-# Every ten minutes, unless --force: the reads must be minutes apart, and
-# each one scans the whole cache. minute.sh starts us on the first pass of
-# each minute, and the half minute keeps a start a second early or late from
-# moving the run by a minute.
-if [[ "${_FORCE}" != "YES" ]] && [[ -e "${_STAMP}" ]] \
+# The database answers: any reply counts, a refusal included, as BOA's
+# database watchdog reads it.
+_mysql_answers() {
+  case "$(timeout 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
+    *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) return 0 ;;
+  esac
+  return 1
+}
+
+# The time (epoch, milliseconds) the server started at pid file time $1 was
+# ready: its "ready for connections" line in the error log, written then or
+# later, or else the pid file's own time, which comes tens of ms before it.
+_mysql_ready() {
+  local _pid="$1" _log _ts _t=""
+  _log="$(timeout 5 mysql -NBe 'SELECT @@GLOBAL.log_error' 2> /dev/null)"
+  [[ "${_log}" = /* ]] || _log="/var/log/mysql/error.log"
+  if [[ -r "${_log}" ]] && [[ ! -L "${_log}" ]]; then
+    while read -r _ts _; do
+      _ts="$(date -d "${_ts}" +%s.%3N 2> /dev/null)"
+      [[ "${_ts}" =~ ^[0-9]+\.[0-9]+$ ]] || continue
+      if awk -v a="${_ts}" -v b="${_pid}" 'BEGIN { exit !(a + 0 >= b - 1) }'; then
+        _t="${_ts}"
+      fi
+    done < <(tail -n 20000 "${_log}" 2> /dev/null | grep -F 'ready for connections' | tail -n 3)
+  fi
+  echo "${_t:-${_pid}}"
+}
+
+# A database start the checks have not yet seen: its pid file's time, kept
+# once the check after it has run. The first check of all only records it.
+_myStart=""
+_myPid="$(stat -c %Y "${_MY_PID}" 2> /dev/null)"
+if [[ "${_myPid}" =~ ^[0-9]+$ ]]; then
+  if [[ ! -s "${_MY_SEEN}" ]]; then
+    echo "${_myPid}" > "${_MY_SEEN}"
+  elif [[ "$(cat "${_MY_SEEN}" 2> /dev/null)" != "${_myPid}" ]]; then
+    _myStart="${_myPid}"
+  fi
+fi
+# Its check waits until the server answers and ten seconds have passed since
+# it was ready, so every entry those seconds wrote is there to read.
+_myReady=""
+if [[ -n "${_myStart}" ]] && _mysql_answers; then
+  _myReady="$(_mysql_ready "${_myStart}")"
+  if ! awk -v r="${_myReady}" -v n="$(date +%s)" 'BEGIN { exit !(n >= r + 11) }'; then
+    _myReady=""
+  fi
+fi
+
+# Every ten minutes, unless --force or a database start is due: the reads
+# must be minutes apart, and each one scans the whole cache. minute.sh starts
+# us on the first pass of each minute, and the half minute keeps a start a
+# second early or late from moving the run by a minute.
+if [[ "${_FORCE}" != "YES" ]] && [[ -z "${_myReady}" ]] && [[ -e "${_STAMP}" ]] \
   && [[ -z "$(find "${_STAMP}" -mmin +9.5 2> /dev/null)" ]]; then
   exit 0
 fi
@@ -198,6 +274,7 @@ _normalize_incident_report() {
   esac
 }
 _normalize_incident_report
+_IR0="${_INCIDENT_REPORT}"
 
 # How the alert goes out now: "off" (no address, the level keeps it out, or
 # a box lock.inc never mails from), "held" (a fresh boot, a BOA pass or the
@@ -206,6 +283,7 @@ _normalize_incident_report
 # day, so a held try and the mail that follows it are the same alert: the
 # subject carries no count of held tries.
 _mail_way() {
+  local _rlKey="${1:-container-guard}"
   _MAIL_WAY=send
   if [[ -z "${_MY_EMAIL}" ]]; then
     _MAIL_WAY=off
@@ -229,7 +307,7 @@ _mail_way() {
     return
   fi
   if command -v _incident_email_ratelimit >/dev/null 2>&1; then
-    if ! _incident_email_ratelimit "container-guard"; then
+    if ! _incident_email_ratelimit "${_rlKey}"; then
       _MAIL_WAY=held
       return
     fi
@@ -258,9 +336,13 @@ _KEYS="${_pthDat}/.keys"
 _CMDS="${_pthDat}/.cmds"
 _REPL="${_pthDat}/.replies"
 _NAMES="${_pthDat}/.names"
+_CONT="${_pthDat}/.cont"
+_ENT="${_pthDat}/.ent"
+_READER="${_pthDat}/.read.php"
 _cleanup() {
   rm -f "${_KEYS}" "${_CMDS}" "${_REPL}" "${_NAMES}" "${_STATE}.new" "${_SEEN}.new" "${_FOUND}.new" \
-    "${_KEYS}.db" "${_REPL}.db"
+    "${_KEYS}.db" "${_REPL}.db" "${_CONT}" "${_CONT}.new" "${_CONT}.read" "${_ENT}" "${_ENT}.k" \
+    "${_ENT}.r" "${_READER}" "${_CONT_STATE}.new" "${_HEALED}.new" "${_pthDat}/.cand"
 }
 trap _cleanup EXIT
 
@@ -304,9 +386,11 @@ function kind(k,   i) {
 # errors from the server itself (no password, loading, no free client):
 # either way nothing is judged. A WRONGTYPE error belongs to one key and only
 # that key is left out. Each database's keys and replies are added to the
-# run's, in one order.
+# run's, in one order, and each container's database, key and time to the
+# list the heal below reads.
 : > "${_KEYS}"
 : > "${_REPL}"
+: > "${_CONT}"
 for _vkDb in ${_VK_DBS}; do
   if ! timeout 300 "${_VK[@]}" -n "${_vkDb}" --scan --pattern '*:container:*' --count 1000 > "${_KEYS}.db" 2> /dev/null; then
     _unread "the scan failed"
@@ -330,6 +414,12 @@ for _vkDb in ${_VK_DBS}; do
       _unread "the server answered $(grep '^ERROR,' "${_REPL}.db" | grep -v '^ERROR,"WRONGTYPE ' | head -n 1 | tr -cd '[:print:]' | cut -c1-60)"
     fi
     cat "${_REPL}.db" >> "${_REPL}"
+    LC_ALL=C awk -v db="${_vkDb}" -v rf="${_REPL}.db" "${_KEYS_AWK}"'
+      { t = kind($0) }
+      t == "" { next }
+      { if ((getline v < rf) <= 0) v = "" }
+      t == "C" && index($0, "\t") == 0 && v ~ /^"[0-9]+(\.[0-9]+)?"$/ { print db "\t" $0 "\t" substr(v, 2, length(v) - 2) }' \
+      "${_KEYS}.db" >> "${_CONT}"
   fi
   cat "${_KEYS}.db" >> "${_KEYS}"
 done
@@ -587,9 +677,315 @@ if [[ "${_nFound}" -gt 0 ]] && [[ "$(cat "${_MAILED}" 2> /dev/null)" != "${_toda
       ;;
   esac
 fi
-if [[ "${#_newLines[@]}" -gt 0 ]] || [[ "${_more}" -gt 0 ]]; then
+###
+### The heal: containers with no modules, and the sites a database start caught
+###
+
+# The flag folder of a cache database's sites, as their requests choose it
+# (global-if-valkey.inc): the account's own where each account has a login,
+# the shared one where none has. Database 8 on a box with logins, and an
+# account's database on one without, are read by no site's request. The
+# folder must be root's own directory inside root's sticky /var/tmp/fpm, or
+# requests use the fallback folder, and so does the heal.
+_flag_dir() {
+  local _db="$1" _sub="valkey" _a
+  if [[ -e "/data/conf/valkey/acct/armed" ]]; then
+    [[ "${_db}" != "8" ]] || return 1
+    _a="$(awk -v d="${_db}" '$2 == d && $1 ~ /^[A-Za-z0-9._-]+$/ { print $1; exit }' \
+      /root/.valkey.acct/logins 2> /dev/null)"
+    [[ -n "${_a}" ]] || return 1
+    _sub="valkey.${_a}"
+  elif [[ "${_db}" != "8" ]]; then
+    return 1
+  fi
+  if [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
+    && [[ "$(stat -c '%u %A' /var/tmp/fpm 2> /dev/null)" =~ ^0\ d........[tT]$ ]] \
+    && [[ -d "/var/tmp/fpm/${_sub}" ]] && [[ ! -L "/var/tmp/fpm/${_sub}" ]] \
+    && [[ "$(stat -c %u "/var/tmp/fpm/${_sub}" 2> /dev/null)" = "0" ]]; then
+    echo "/var/tmp/fpm/${_sub}"
+  else
+    echo "/data/conf/arch"
+  fi
+}
+
+# Opens a window of the site's scope in the folder, the way a request opens
+# one (global-if-valkey.inc): one new id in win.<scope>.open and in
+# .selective, each written to a new file of a random name (never one that
+# exists) and renamed over the old one.
+_open_window() {
+  local _scope="$1" _dir="$2" _id _k _t
+  [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [[ -d "${_dir}" ]] && [[ ! -L "${_dir}" ]] || return 1
+  _id="$(date +%s.%6N)-$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
+  [[ "${_id}" =~ ^[0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32}$ ]] || return 1
+  for _k in open selective; do
+    _t="${_dir}/win.${_scope}.${_k}.$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
+    if ! ( umask 022; set -o noclobber; printf '%s\n' "${_id}" > "${_t}" ) 2> /dev/null \
+      || ! mv -f "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
+      rm -f "${_t}" 2> /dev/null
+      return 1
+    fi
+  done
+  return 0
+}
+
+# A PHP with phpredis, for the reader.
+_reader_bin() {
+  local _p
+  for _p in /opt/php84/bin/php /opt/php83/bin/php /opt/php85/bin/php /opt/php86/bin/php \
+    /opt/php82/bin/php /opt/php81/bin/php /opt/php74/bin/php; do
+    if [[ -x "${_p}" ]] && "${_p}" -r 'exit(class_exists("Redis") ? 0 : 1);' > /dev/null 2>&1; then
+      echo "${_p}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The reader: one line in ("<db> TAB <key>"), one out ("<db> TAB <key> TAB
+# <created> TAB <verdict>"): E has no modules, F has some, U was not read.
+# It matches the module list's parameter in the stored definition (inflated
+# when stored compressed) and never unserializes it.
+_reader_php() {
+  cat > "${_READER}" <<'PHPEOF'
+<?php
+$pass = '';
+if (is_readable('/root/.valkey.pass.txt')) {
+  $pass = trim((string) strtok((string) file_get_contents('/root/.valkey.pass.txt'), "\n"));
+}
+$r = new Redis();
+try {
+  $ok = file_exists('/run/valkey/valkey.sock') ? $r->connect('/run/valkey/valkey.sock') : $r->connect('127.0.0.1', 6379, 2.0);
+  if (!$ok || ($pass !== '' && !$r->auth($pass))) {
+    exit(2);
+  }
+}
+catch (Exception $e) {
+  exit(2);
+}
+$cur = -1;
+while (($l = fgets(STDIN)) !== FALSE) {
+  $t = explode("\t", rtrim($l, "\n"), 2);
+  if (count($t) !== 2 || !ctype_digit($t[0])) {
+    continue;
+  }
+  $db = (int) $t[0];
+  $key = $t[1];
+  $v = 'U';
+  $c = '';
+  try {
+    if ($db !== $cur) {
+      if (!$r->select($db)) {
+        exit(2);
+      }
+      $cur = $db;
+    }
+    $len = (int) $r->hStrLen($key, 'data');
+    $h = ($len > 0 && $len <= 67108864) ? $r->hMGet($key, array('created', 'data', 'gz')) : $r->hMGet($key, array('created'));
+    if (is_array($h)) {
+      $c = preg_replace('/[^0-9.]/', '', (string) $h['created']);
+      if (isset($h['data']) && is_string($h['data'])) {
+        $d = !empty($h['gz']) ? @gzuncompress($h['data'], 268435456) : $h['data'];
+        if (is_string($d) && preg_match('/s:17:"container\.modules";a:([0-9]+):\{/', $d, $m)) {
+          $v = ($m[1] === '0') ? 'E' : 'F';
+        }
+      }
+    }
+  }
+  catch (Exception $e) {
+    exit(2);
+  }
+  echo $db, "\t", $key, "\t", $c, "\t", $v, "\n";
+}
+PHPEOF
+}
+
+_healLines=()
+_healItems=()
+_now="$(date +%s)"
+touch "${_CONT_STATE}" "${_HEALED}" "${_HEAL_PEND}"
+chmod 0600 "${_CONT_STATE}" "${_HEALED}" "${_HEAL_PEND}" 2> /dev/null
+
+# After a database start: every site's entity types, by database, key and
+# time.
+: > "${_ENT}"
+if [[ -n "${_myReady}" ]]; then
+  for _vkDb in ${_VK_DBS}; do
+    timeout 300 "${_VK[@]}" -n "${_vkDb}" --scan --pattern '*:discovery:entity_type' --count 1000 2> /dev/null \
+      | LC_ALL=C grep -E '^[A-Za-z0-9_]+:discovery:entity_type$' > "${_ENT}.k"
+    [[ -s "${_ENT}.k" ]] || continue
+    sed "s/.*/HGET '&' created/" "${_ENT}.k" \
+      | timeout 300 "${_VK[@]}" -n "${_vkDb}" --csv 2> /dev/null | cut -c1-80 > "${_ENT}.r"
+    [[ "$(wc -l < "${_ENT}.k")" -eq "$(wc -l < "${_ENT}.r")" ]] || continue
+    LC_ALL=C awk -v db="${_vkDb}" 'FNR == NR { k[FNR] = $0; next }
+      $0 ~ /^"[0-9]+(\.[0-9]+)?"$/ { print db "\t" k[FNR] "\t" substr($0, 2, length($0) - 2) }' \
+      "${_ENT}.k" "${_ENT}.r" >> "${_ENT}"
+  done
+fi
+
+# The containers not read at their present time (new keys, keys written
+# again), read now; one the reader did not reach is read at the next check.
+LC_ALL=C awk -F'\t' 'FNR == NR { seen[$1 "\t" $2] = $3; next }
+  !(($1 "\t" $2) in seen) || seen[$1 "\t" $2] != $3' "${_CONT_STATE}" "${_CONT}" > "${_CONT}.new"
+: > "${_CONT}.read"
+if [[ -s "${_CONT}.new" ]]; then
+  _rBin="$(_reader_bin)"
+  if [[ -n "${_rBin}" ]]; then
+    _reader_php
+    cut -f1,2 "${_CONT}.new" \
+      | timeout 600 "${_rBin}" -d memory_limit=1024M -d display_errors=0 "${_READER}" > "${_CONT}.read" 2> /dev/null
+    _rRc=$?
+    [[ "${_rRc}" -eq 0 ]] || _say "READER rc=${_rRc} read=$(wc -l < "${_CONT}.read")"
+  else
+    _say "READER none (no PHP with phpredis)"
+  fi
+fi
+# Each container of this check, with the time and verdict of its last read.
+LC_ALL=C awk -F'\t' -v rf="${_CONT}.read" '
+  BEGIN { while ((getline l < rf) > 0) { n = split(l, w, "\t"); if (n == 4) rd[w[1] "\t" w[2]] = w[3] "\t" w[4] } }
+  FNR == NR { old[$1 "\t" $2] = $3 "\t" $4; next }
+  { k = $1 "\t" $2; if (k in rd) print k "\t" rd[k]; else if (k in old) print k "\t" old[k] }' \
+  "${_CONT_STATE}" "${_CONT}" > "${_CONT_STATE}.new"
+mv -f "${_CONT_STATE}.new" "${_CONT_STATE}"
+chmod 0600 "${_CONT_STATE}" 2> /dev/null
+
+# The sites to heal: E, a container there now whose last read found no
+# modules (1 when read at this check, 0 when it was read before); R, a
+# container or entity types written from a second before the database was
+# ready (its log line trails the socket by milliseconds) to ten seconds
+# after. Each site once a check, E first.
+{
+  LC_ALL=C awk -F'\t' -v rf="${_CONT}.read" '
+    BEGIN { while ((getline l < rf) > 0) { n = split(l, w, "\t"); if (n == 4) nw[w[1] "\t" w[2]] = 1 } }
+    $4 == "E" { print "E\t" $1 "\t" $2 "\t" $3 "\t" ((($1 "\t" $2) in nw) ? 1 : 0) }' "${_CONT_STATE}"
+  if [[ -n "${_myReady}" ]]; then
+    cat "${_CONT}" "${_ENT}" | LC_ALL=C awk -F'\t' -v r="${_myReady}" \
+      '$3 + 0 >= r - 1 && $3 + 0 <= r + 10 { print "R\t" $1 "\t" $2 "\t" $3 "\t1" }'
+  fi
+} | LC_ALL=C sort -s -t$'\t' -k1,1 > "${_pthDat}/.cand"
+
+# An empty container found within an hour of its site's heal is reported
+# once, when it is first read, and not healed; one still there an hour after
+# the heal is healed again. So a site is healed once an hour at most.
+_done=" "
+while IFS=$'\t' read -r _kind _db _key _at _new; do
+  _p="${_key%%:*}"
+  [[ "${_p}" =~ ^([0-9a-f]{32})_ ]] || continue
+  _scope="${BASH_REMATCH[1]}"
+  [[ "${_done}" == *" ${_db}:${_scope} "* ]] && continue
+  _done="${_done}${_db}:${_scope} "
+  _dir="$(_flag_dir "${_db}")" || continue
+  _s="$(awk -v h="${_scope}" '$1 == h { print $2; exit }' "${_NAMES}" 2> /dev/null)"
+  _a="$(awk -v h="${_scope}" '$1 == h { print $3; exit }' "${_NAMES}" 2> /dev/null)"
+  if [[ -z "${_s}" ]] && [[ "${_key}" =~ sites/([A-Za-z0-9][A-Za-z0-9._-]*)[:/] ]]; then
+    _s="${BASH_REMATCH[1]}"
+  fi
+  if [[ -z "${_a}" ]] && [[ "${_key}" =~ /data/disk/([A-Za-z0-9._-]+)/ ]]; then
+    _a="${BASH_REMATCH[1]}"
+  fi
+  _s="${_s:-unknown}"
+  _a="${_a:-unknown}"
+  _when="$(date -d "@${_at%%.*}" '+%F %T' 2> /dev/null)"
+  _last="$(awk -v s="${_scope}" -v d="${_db}" '$1 == s && $2 == d { t = $3 } END { print t }' "${_HEALED}" 2> /dev/null)"
+  if [[ "${_kind}" = "E" ]] && [[ "${_last}" =~ ^[0-9]+$ ]] && (( _now - _last < 3600 )); then
+    [[ "${_new}" = "1" ]] || continue
+    _say "HEAL again prefix=${_p} site=${_s} account=${_a} written=${_when}"
+    _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) has a service container with no modules again, written ${_when}, within an hour of its heal at $(date -d "@${_last}" '+%F %T'): not healed again; its database or its own code may be at fault")
+    _healItems+=("  ${_s} (account ${_a}): a container with no modules again, written ${_when}, within an hour of its heal: not healed again")
+    continue
+  fi
+  if [[ "${_kind}" = "E" ]]; then
+    _why="had a service container with no modules, written ${_when}"
+    _item="  ${_s} (account ${_a}): a container with no modules, written ${_when}: healed"
+  else
+    _why="wrote its container or entity types at ${_when}, within ten seconds of the database start at $(date -d "@${_myReady%%.*}" '+%F %T' 2> /dev/null)"
+    _item="  ${_s} (account ${_a}): cached at ${_when}, within ten seconds of the database start: healed"
+  fi
+  if _open_window "${_scope}" "${_dir}"; then
+    printf '%s %s %s\n' "${_scope}" "${_db}" "${_now}" >> "${_HEALED}"
+    _say "HEAL ${_kind} prefix=${_p} site=${_s} account=${_a} written=${_when} folder=${_dir}"
+    _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}: its outage window was opened in ${_dir}, so its next request clears its cache and compiles its container again")
+    _healItems+=("${_item}")
+  else
+    _say "HEAL failed prefix=${_p} site=${_s} folder=${_dir}"
+    _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}, but its outage window could not be opened in ${_dir}")
+    _healItems+=("  ${_s} (account ${_a}): needed a heal, but its outage window could not be opened")
+  fi
+done < "${_pthDat}/.cand"
+
+for _l in "${_healLines[@]}"; do
+  echo "${_l}" >> "${_pthOml}"
+done
+if [[ "${#_healItems[@]}" -gt 0 ]]; then
+  printf '%s\n' "${_healItems[@]}" >> "${_HEAL_PEND}"
+  tail -n 200 "${_HEAL_PEND}" > "${_HEAL_PEND}.new" && mv -f "${_HEAL_PEND}.new" "${_HEAL_PEND}"
+fi
+awk -v k="$(( _now - 86400 ))" '$3 >= k' "${_HEALED}" > "${_HEALED}.new" \
+  && mv -f "${_HEALED}.new" "${_HEALED}"
+
+_heal_mail_body() {
+  echo "BOA cleared the Drupal cache of these sites of ${_hName} in Valkey, so"
+  echo "each one's next request compiles its service container again:"
+  echo
+  cat "${_HEAL_PEND}"
+  echo
+  echo "Why: a Drupal 8+ request whose kernel read its module list while the"
+  echo "database did not answer (a database restart, the first seconds after a"
+  echo "boot) compiles a service container with no modules, and when the"
+  echo "database answers again before that compile ends, the container is saved."
+  echo "Every later request of the site loads it and fails (500, or 404 on every"
+  echo "page), and what those requests cache under it keeps the site failing even"
+  echo "after a full container replaces it. BOA's settings no longer save such a"
+  echo "container; this check heals one saved anyway, and after each database"
+  echo "start it also clears the sites whose container or entity types were"
+  echo "written within ten seconds of the database being ready (a healthy site"
+  echo "only rebuilds its caches)."
+  echo
+  echo "Nothing else was changed: no service was restarted and no other site's"
+  echo "cache was touched. A site listed as found again within an hour of its"
+  echo "heal was not healed again: look at its database and its own code. Each"
+  echo "site's line is also in ${_pthOml}."
+}
+
+# The heal's mail: every heal not mailed yet, at the MINI and ALL levels,
+# held back by a fresh boot, a BOA pass or the cooldown, and tried again at
+# the next check. The level is the one this run started with: the grace
+# check turns it off for the rest of a run it holds.
+_healMailed="NO"
+if [[ -s "${_HEAL_PEND}" ]]; then
+  _INCIDENT_REPORT="${_IR0}"
+  _mail_way container-heal
+  case "${_MAIL_WAY}" in
+    held)
+      _healMailed="HELD"
+      ;;
+    off)
+      : > "${_HEAL_PEND}"
+      ;;
+    send)
+      _hName="$(tr -d '\n' 2> /dev/null < /etc/hostname)"
+      [[ -n "${_hName}" ]] || _hName="$(hostname -f 2> /dev/null)"
+      _nHeal="$(wc -l < "${_HEAL_PEND}")"
+      echo "Sending Incident Report Email on $(date)" >> "${_pthOml}"
+      if _heal_mail_body | s-nail -s "Incident Report: Drupal site cache healed on ${_nHeal} site(s) on ${_hName} at $(date)" ${_MY_EMAIL}; then
+        _healMailed="YES"
+        : > "${_HEAL_PEND}"
+      else
+        _healMailed="FAILED"
+        echo "$(date) INFO: the heal alert mail failed; the next check tries again" >> "${_pthOml}"
+      fi
+      ;;
+  esac
+fi
+
+# The start is seen once its check has run.
+if [[ -n "${_myReady}" ]]; then
+  echo "${_myStart}" > "${_MY_SEEN}"
+fi
+
+if [[ "${#_newLines[@]}" -gt 0 ]] || [[ "${_more}" -gt 0 ]] || [[ "${#_healLines[@]}" -gt 0 ]]; then
   echo >> "${_pthOml}"
 fi
-_say "DONE faulty=${_nNow} new=${#_newLines[@]} more=${_more} mail=${_mailed} listed=${_nFound}"
+_say "DONE faulty=${_nNow} new=${#_newLines[@]} more=${_more} mail=${_mailed} listed=${_nFound} healed=${#_healLines[@]} healmail=${_healMailed}"
 
 exit 0
