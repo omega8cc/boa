@@ -199,6 +199,9 @@
       it ends; a request that started later never clears anything. Such a
       request, like one that refused an empty container, leaves a one-line
       note beside its site's cache window for the container check to relay.
+      One that finds its site's cache still being cleared 30 s after it
+      ended leaves the site to the next clearing instead, which the one
+      under way starts as it finishes.
 
     * The container check (container_guard.sh) heals a site whose saved
       service container has no modules: it reads each newly written
