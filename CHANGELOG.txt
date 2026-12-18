@@ -133,6 +133,14 @@
       bit kept. A value set in a site's local.settings.php still wins. A
       server takes it with its next barracuda upgrade.
 
+    * The nightly hands to the web group what an account's own users made
+      in a site's files under the account's own group or the users group:
+      its walk of the files set their modes only, so such a folder stayed
+      closed to the web server until a Verify walked the files again. Only
+      what the account's users own is handed over, never root's or another
+      account's, nothing outside the files is followed, and on an account
+      with its own web group the private folders keep their modes.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and
