@@ -184,9 +184,11 @@
       database did not answer compiles one, and when the database answered
       again before the compile ended, the container was saved and every
       later request of the site failed. Such a container is now not saved,
-      in Valkey or in the database, the system log names the site, and
-      where the site keeps its caches in Valkey its next request clears
-      them, so nothing that request cached under the empty container stays.
+      in Valkey or in the database, and where the site keeps its caches in
+      Valkey its next request clears them, so nothing that request cached
+      under the empty container stays. The system log names the site
+      through the container check (below): a PHP-FPM pool can write neither
+      the system log nor a log file of its own on a BOA server.
 
     * A Drupal 8 or newer request that started before the database was
       ready and ended after it clears its site's cache in Valkey as it
@@ -194,7 +196,9 @@
       while the database did not answer (a page kept as 404 for an hour).
       The mysql init script stamps the moment the server was ready in
       /var/tmp/fpm/mysql.ready, and each request reads that stamp once as
-      it ends; a request that started later never clears anything.
+      it ends; a request that started later never clears anything. Such a
+      request, like one that refused an empty container, leaves a one-line
+      note beside its site's cache window for the container check to relay.
 
     * The container check (container_guard.sh) heals a site whose saved
       service container has no modules: it reads each newly written
@@ -208,7 +212,22 @@
       seconds), each site whose cache was cleared since the start is
       cleared once more, once. It stamps a start that the mysql init
       script did not make. A site found empty again within the hour of its
-      heal is reported, not healed again.
+      heal is reported, not healed again. A heal joins a cache window
+      already pending, and waits for one whose clearing is under way;
+      it opens none where the site's requests could not clear it, and it
+      writes no file through a link. Each check heals at most fifty empty
+      containers, fifty sites due again and five hundred sites written
+      after a start.
+
+    * The container check relays the notes the sites' requests leave
+      beside their cache windows (a container with no modules not saved, a
+      request that ran across a database start) to the system log, at
+      user.warning under the ident boa-container, and to its incident log:
+      within a minute after a database start, within ten minutes otherwise,
+      each window's note once. Any site's PHP can write those folders, so
+      only a note of the exact shape a request writes, naming a site of the
+      server whose name its file is for, is relayed; any other is said once
+      in the incident log and relayed nowhere.
 
     * The access log scanner (scan_nginx.sh) clears the cache of a site
       that answered only 500 within half a second, at least five times over
