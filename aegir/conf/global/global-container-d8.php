@@ -241,17 +241,18 @@ class WindowMarker {
 
   /**
    * Opens the site's window, or joins the one pending, after all the request
-   * wrote: the window's id and how ('opened' or 'joined'), or FALSE.
+   * wrote: the window's id and how ('opened', 'joined', or 'busy' when a
+   * pass of the pending window was still under way after 30 s), or FALSE.
    *
    * A site window's pass always clears the site's own prefix, so a pending
    * window is joined while its pass has not begun: deciding, failed (the
-   * next attempt reads afresh) or silent for over 7 s (the next request
-   * takes it over and starts again). One whose pass is under way may have
-   * passed what the request wrote: the request waits for it to end (a live
-   * one rewrites its marker at least every 5 s) and then opens the site's
-   * next window, or joins the one it left pending. Only the site's own keys,
-   * never the box's: a box window may empty the whole cache database. Up to
-   * 30 s, from the end of a request whose answer went out already.
+   * next attempt reads afresh) or silent for longer than its 15 s lease (the
+   * next request takes it over and scans again from the start). One whose
+   * pass is under way may have passed what the request wrote: the request
+   * waits for it to end and then opens the site's next window, or joins the
+   * one it left pending. Only the site's own keys, never the box's: a box
+   * window may empty the whole cache database. Up to 30 s, from the end of a
+   * request whose answer went out already.
    */
   public static function openSite($scope, $flag_path) {
     if (!preg_match('/^[0-9a-f]{32}$/', (string) $scope) || (string) $flag_path === ''
@@ -272,11 +273,11 @@ class WindowMarker {
       }
       $rec = _valkey_window_read_recovering(_valkey_window_file($flag_path, $scope, 'recovering'));
       if ($rec === FALSE || $rec[0] !== $pending || $rec[1] === 'deciding' || $rec[1] === 'failed'
-          || time() - $rec[2] > 7) {
+          || time() - $rec[2] > 16) {
         return array($pending, $how);
       }
       if (microtime(TRUE) >= $deadline) {
-        return FALSE;
+        return array($pending, 'busy');
       }
       usleep(100000);
     }
@@ -384,6 +385,10 @@ class ReadyMarker {
       . date('H:i:s', $ready) . ': ';
     if ($win === FALSE) {
       ContainerGuard::log($line . 'its window could not be opened in ' . dirname($this->flagPath));
+      return;
+    }
+    if ($win[1] === 'busy') {
+      ContainerGuard::log($line . 'a pass of its window ' . $win[0] . ' was still under way after 30 s, so none was opened');
       return;
     }
     $how = array(

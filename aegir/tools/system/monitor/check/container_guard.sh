@@ -552,7 +552,8 @@ _flag_dir() {
 # pending, the way a request does (global-if-valkey.inc, and
 # WindowMarker::openSite in global-container-d8.php). A site window's pass
 # always clears the site's own prefix, so a pending window whose pass has
-# not begun (deciding, failed, or its marker silent for over 7 s) is joined;
+# not begun (deciding, failed, or its marker silent longer than its 15 s
+# lease, when the next request scans again from the start) is joined;
 # one whose pass is under way is waited for, up to 30 s, and the site's next
 # window opened after it. A new window is a new id in win.<scope>.open and
 # in .selective, each written to a new file of a random name and renamed
@@ -574,7 +575,7 @@ _open_window() {
     [[ -n "${_o}" ]] || return 1
     [[ "${_o}" != "-" ]] && [[ "${_o}" != "${_c}" ]] || break
     if [[ "${_r}" != "${_o}" ]] || [[ "${_rs}" = "deciding" ]] || [[ "${_rs}" = "failed" ]] \
-      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 7 )); }; then
+      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 16 )); }; then
       _WIN_ID="${_o}"
       _WIN_HOW="joined"
       return 0
