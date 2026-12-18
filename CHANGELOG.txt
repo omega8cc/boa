@@ -167,9 +167,9 @@
       in the store BOA keeps (root's real /data/all, or /data/disk/all
       behind root's link at /data/all) when a link's absolute target leads
       there and the store and every directory down to the file are root's
-      and writable by no one else; a relative link, a link on the way that
-      is not root's, an account's own link inside a target and a link
-      leading anywhere else still read UNKNOWN.
+      and writable by no one else; a relative link, a link leading anywhere
+      else, a link on the way that is not root's and any further link past
+      the first one's target in the store still read UNKNOWN.
 
     * codebasecheck reads a Grav 2 platform's version, which Grav 2 writes
       in double quotes; it printed an empty one.

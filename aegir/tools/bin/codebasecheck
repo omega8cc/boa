@@ -128,20 +128,23 @@ _cbc_store_root() {
   printf '%s\n' "${_st}"
 }
 _CBC_STORE="$(_cbc_store_root)"
-# The current directory is in the store (_CBC_STORE), with the store and
-# every directory from it down to here root's and writable by no one else,
-# so no one but root can change what is in them (exit 0); exit 1 otherwise.
-# _ROOT_REAL_PATH_PL checks a name this way only when the name is itself a
-# link, and gives back a directory that is not one as it is, so the
-# directory entered is always checked here.
+# The current directory, entered by the name $1, is $1 itself (its real
+# name, taken whole, is exactly $1, so no link was followed on the way) and
+# is in the store (_CBC_STORE), with the store and every directory from it
+# down to here root's and writable by no one else, so no one but root can
+# change what is in them (exit 0); exit 1 otherwise. _ROOT_REAL_PATH_PL
+# checks a name this way only when the name is itself a link, and gives
+# back a directory that is not one as it is, so the directory entered is
+# always checked here.
 _cbc_store_here() {
   local _here _rel _p _n _st _u _m _f
   local -a _parts=() _dirs=()
   [ -n "${_CBC_STORE}" ] || return 1
-  # The dot keeps a name ending in a newline whole, so it fails below.
+  # The dot keeps a name ending in a newline whole.
   _here="$(/bin/pwd -P && printf .)" || return 1
   _here="${_here%.}"
   _here="${_here%$'\n'}"
+  [ "${_here}" = "${1}" ] || return 1
   case "${_here}/" in
     "${_CBC_STORE}/"*) ;;
     *) return 1 ;;
@@ -170,13 +173,15 @@ _cbc_store_here() {
 # the first link on its way below /data/disk or /home (the names
 # _cbc_in_real_dir takes as they are; a relative $1 is taken from the
 # current directory), read without following it, must lead by an absolute
-# name that _ROOT_REAL_PATH_PL answers, and that answer must name its
-# directory itself: entering it follows no link but root's /data/all and
-# those the answer's own walk checked. The rest of $1 is entered from there,
-# and the directory reached must be in the store (_cbc_store_here). Nothing
+# name that _ROOT_REAL_PATH_PL answers with the store root or a directory
+# below it (root's /data/all read as the store root). The rest of $1 is
+# entered from that answer, and the directory reached must be in the store
+# (_cbc_store_here) under exactly the name so built: no other link is
+# followed on the way but those the answer's own walk checked. Nothing
 # otherwise (exit 1): no link, a relative target, a link anywhere else, a
-# link on the way that is not root's, or a store part that is not root's or
-# is open to others. Names are taken whole, a trailing newline included.
+# link on the way that is not root's, any further link, or a store part
+# that is not root's or is open to others. Names are taken whole, a
+# trailing newline included.
 _cbc_in_store_dir() {
   local _d="${1}" _a="" _p="" _r _t _i
   local -a _w=()
@@ -207,17 +212,14 @@ _cbc_in_store_dir() {
       [ "${_t#/}" != "${_t}" ] || return 1
       _p="$(perl -e "${_ROOT_REAL_PATH_PL}" -- "${_t}" 2> /dev/null && printf .)" || return 1
       _p="${_p%.}"
-      _r="$(cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && printf .)" || return 1
-      _r="${_r%.}"
-      _r="${_r%$'\n'}"
       case "${_p}" in
         /data/all|/data/all/*) _p="${_CBC_STORE}${_p#/data/all}" ;;
       esac
-      [ "${_p}" = "${_r}" ] || return 1
+      case "${_p}/" in "${_CBC_STORE}/"*) ;; *) return 1 ;; esac
       for (( _i++; _i < ${#_w[@]}; _i++ )); do
         [ -n "${_w[_i]}" ] && _p="${_p}/${_w[_i]}"
       done
-      ( cd -P -- "${_p}" 2> /dev/null && _cbc_store_here && "$@" )
+      ( cd -P -- "${_p}" 2> /dev/null && _cbc_store_here "${_p}" && "$@" )
       return
     fi
     _p="${_p}/${_w[_i]}"
