@@ -825,8 +825,11 @@ fi
 
 # The containers not read at their present time (new keys, keys written
 # again), read now; one the reader did not reach is read at the next check.
-LC_ALL=C awk -F'\t' 'FNR == NR { seen[$1 "\t" $2] = $3; next }
-  !(($1 "\t" $2) in seen) || seen[$1 "\t" $2] != $3' "${_CONT_STATE}" "${_CONT}" > "${_CONT}.new"
+# The last check's list is loaded first, never read as the first of two input
+# files: an empty one would take this check's list for itself.
+LC_ALL=C awk -F'\t' -v sf="${_CONT_STATE}" '
+  BEGIN { while ((getline l < sf) > 0) { n = split(l, w, "\t"); if (n == 4) seen[w[1] "\t" w[2]] = w[3] } }
+  !(($1 "\t" $2) in seen) || seen[$1 "\t" $2] != $3' "${_CONT}" > "${_CONT}.new"
 : > "${_CONT}.read"
 if [[ -s "${_CONT}.new" ]]; then
   _rBin="$(_reader_bin)"
@@ -841,11 +844,13 @@ if [[ -s "${_CONT}.new" ]]; then
   fi
 fi
 # Each container of this check, with the time and verdict of its last read.
-LC_ALL=C awk -F'\t' -v rf="${_CONT}.read" '
-  BEGIN { while ((getline l < rf) > 0) { n = split(l, w, "\t"); if (n == 4) rd[w[1] "\t" w[2]] = w[3] "\t" w[4] } }
-  FNR == NR { old[$1 "\t" $2] = $3 "\t" $4; next }
+LC_ALL=C awk -F'\t' -v rf="${_CONT}.read" -v sf="${_CONT_STATE}" '
+  BEGIN {
+    while ((getline l < rf) > 0) { n = split(l, w, "\t"); if (n == 4) rd[w[1] "\t" w[2]] = w[3] "\t" w[4] }
+    while ((getline l < sf) > 0) { n = split(l, w, "\t"); if (n == 4) old[w[1] "\t" w[2]] = w[3] "\t" w[4] }
+  }
   { k = $1 "\t" $2; if (k in rd) print k "\t" rd[k]; else if (k in old) print k "\t" old[k] }' \
-  "${_CONT_STATE}" "${_CONT}" > "${_CONT_STATE}.new"
+  "${_CONT}" > "${_CONT_STATE}.new"
 mv -f "${_CONT_STATE}.new" "${_CONT_STATE}"
 chmod 0600 "${_CONT_STATE}" 2> /dev/null
 
