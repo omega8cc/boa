@@ -232,11 +232,48 @@ class WindowMarker {
   }
 
   public function open() {
-    if ($this->scope !== '' && $this->flagPath !== '' && function_exists('_valkey_window_open')) {
+    if ($this->scope !== '' && $this->flagPath !== '') {
       $scope = $this->scope;
       $this->scope = '';
-      _valkey_window_open($scope, $this->flagPath);
+      static::openSite($scope, $this->flagPath);
     }
+  }
+
+  /**
+   * Opens the site's window, or joins the one pending, after all the request
+   * wrote: the window's id and how ('opened', 'joined' or 'box'), or FALSE.
+   *
+   * A pending window whose recovery has begun may already have passed what
+   * the request wrote, so the site is then recorded in the box window, as
+   * the window code records a request that ran on the database meanwhile.
+   */
+  public static function openSite($scope, $flag_path) {
+    if (!preg_match('/^[0-9a-f]{32}$/', (string) $scope) || (string) $flag_path === ''
+        || !function_exists('_valkey_window_open') || !function_exists('_valkey_window_pending')
+        || !function_exists('_valkey_window_file') || !function_exists('_valkey_window_read_recovering')
+        || !function_exists('_valkey_window_record')) {
+      return FALSE;
+    }
+    $pending = _valkey_window_pending($flag_path, $scope);
+    if ($pending === FALSE) {
+      $id = _valkey_window_open($scope, $flag_path);
+      return ($id !== FALSE) ? array($id, 'opened') : FALSE;
+    }
+    $rec = _valkey_window_read_recovering(_valkey_window_file($flag_path, $scope, 'recovering'));
+    if ($rec === FALSE || $rec[0] !== $pending || $rec[1] === 'failed') {
+      return array($pending, 'joined');
+    }
+    for ($i = 0; $i < 3; $i++) {
+      $id = _valkey_window_open('box', $flag_path);
+      if ($id === FALSE) {
+        return FALSE;
+      }
+      _valkey_window_record($flag_path, 'box', $id, $scope . '_');
+      if (_valkey_window_pending($flag_path, 'box') === $id) {
+        return array($id, 'box');
+      }
+    }
+    return FALSE;
   }
 
   public function __destruct() {
@@ -254,14 +291,14 @@ class WindowMarker {
  * from them after the site's window was already recovered: a page cached as
  * a 404 for an hour, say. The window code records only the requests that run
  * on the database, so such a request opens its site's window as it ends,
- * after all it wrote, or joins one already pending, and the site's next
- * request clears its keys. The ready moment is the time of STAMP, root's own
+ * after all it wrote, or joins one already pending (WindowMarker::openSite),
+ * and the site's next request clears its keys. The ready moment is the time of STAMP, root's own
  * file, which BOA's mysql init script writes when the server answers and
  * container_guard.sh writes for a start the script did not make. Its time is
  * in whole seconds and can trail the moment by a second, so a request that
  * started up to a second after it counts too; one that started later never
- * does, so only the requests in flight at the start open a window. One
- * lstat() at the end of each request, nothing else.
+ * does, so only the requests in flight at the start open a window. Every
+ * other request does one lstat() at its end, nothing else.
  */
 class ReadyMarker {
 
@@ -329,16 +366,19 @@ class ReadyMarker {
       return;
     }
     $ready = (int) $st['mtime'];
-    if ($this->start >= $ready + 1 || $ready > time()
-        || !function_exists('_valkey_window_open') || !function_exists('_valkey_window_pending')) {
+    if ($this->start >= $ready + 1 || $ready > time()) {
       return;
     }
-    $pending = _valkey_window_pending($this->flagPath, $this->scope);
-    $id = _valkey_window_open($this->scope, $this->flagPath);
-    if ($id !== FALSE && $pending === FALSE) {
+    $win = WindowMarker::openSite($this->scope, $this->flagPath);
+    if ($win !== FALSE) {
+      $how = array(
+        'opened' => 'its window ' . $win[0] . ' opened',
+        'joined' => 'its pending window ' . $win[0] . ' joined',
+        'box' => 'its window being recovered, the site recorded in the box window ' . $win[0],
+      );
       ContainerGuard::log('a request of site ' . ($this->site !== '' ? $this->site : 'unknown')
-        . ' ran across the database start at ' . date('H:i:s', $ready) . ': window ' . $id
-        . ' opened, so its next request clears its cache');
+        . ' started at ' . date('H:i:s', (int) $this->start) . ' ran across the database start at '
+        . date('H:i:s', $ready) . ': ' . $how[$win[1]] . ', so the next request clears its cache');
     }
   }
 

@@ -516,60 +516,18 @@ _pool_limit() {
   echo "${_max}"
 }
 
-# The sweep. After a database start, once every request that was running
-# when it began has ended, each site whose window was opened since the start
-# is cleared once more: such a window was opened by a request that ran across
-# the start, as it ended (global-container-d8.php), by a request that
-# refused a container with no modules, or by a heal of this check, and
-# requests that read the site's bad entries before that window was recovered
-# may have written entries built from them after it. A site's time is the
-# start plus the longest request its account's pools allow (all pools' for a
-# site of no known account) plus ten seconds; each site is cleared once per
-# start, and a start is kept until the time of its slowest pools has passed.
-# With "wait", a site time due within the next 55 seconds is waited for.
-_sweep_run() {
-  local _r _rs _due _tmax _now2 _d _f _scope _id _ws _a _s _t _next _lim _uid _seen
-  local -A _lims=()
-  [[ -s "${_SWEEP}" ]] || return 0
-  touch "${_SWEPT}"
-  chmod 0600 "${_SWEPT}" 2> /dev/null
-  _tmax="$(_pool_limit "")"
-  (( _tmax > 0 )) || _tmax=180
+# One pass of the sweep (_sweep_run, below): clears each site due now, and
+# sets _next to the time the first site not yet due will be. The flag
+# folders are the ones requests and this check use (_flag_dir), root's own
+# directories only, and a window file counts as the requests count it.
+_sweep_pass() {
+  local _r _rs _d _f _scope _id _ws _a _s _t _due _uid
   _now2="$(date +%s)"
-  if [[ "$1" = "wait" ]]; then
-    _next=""
-    _seen=" "
-    for _f in /opt/php*/etc/pool.d/*.conf; do
-      [[ -f "${_f}" ]] || continue
-      _a="${_f##*/}"
-      _a="${_a%%.*}"
-      [[ "${_seen}" == *" ${_a} "* ]] && continue
-      _seen="${_seen}${_a} "
-      _lim="$(_pool_limit "${_a}")"
-      (( _lim > 0 && _lim <= _tmax )) || _lim="${_tmax}"
-      _lims[${_a}]="${_lim}"
-    done
-    while read -r _r; do
-      [[ "${_r}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
-      for _lim in "${_lims[@]}" "${_tmax}"; do
-        _due=$(( ${_r%%.*} + _lim + 10 ))
-        if (( _due > _now2 )) && { [[ -z "${_next}" ]] || (( _due < _next )); }; then
-          _next="${_due}"
-        fi
-      done
-    done < "${_SWEEP}"
-    if [[ -n "${_next}" ]] && (( _next - _now2 <= 55 )); then
-      _say "SWEEP waits $(( _next - _now2 ))s"
-      sleep "$(( _next - _now2 ))"
-      _now2="$(date +%s)"
-    fi
-  fi
-  [[ -s "${_NAMES}" ]] || _names_build
-  : > "${_SWEEP}.new"
+  _next=""
   while read -r _r; do
     [[ "${_r}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
     _rs="${_r%%.*}"
-    for _d in /var/tmp/fpm/valkey /var/tmp/fpm/valkey.*; do
+    for _d in /var/tmp/fpm/valkey /var/tmp/fpm/valkey.* /data/conf/arch; do
       [[ -d "${_d}" ]] && [[ ! -L "${_d}" ]] && [[ "$(stat -c %u "${_d}" 2> /dev/null)" = "0" ]] || continue
       for _f in "${_d}"/win.*.open; do
         _scope="${_f##*/win.}"
@@ -584,20 +542,26 @@ _sweep_run() {
         (( _ws >= _rs - 1 )) || continue
         LC_ALL=C awk -v r="${_r}" -v d="${_d}" -v s="${_scope}" \
           '$1 == r && $2 == d && $3 == s { f = 1 } END { exit !f }' "${_SWEPT}" && continue
+        [[ -s "${_NAMES}" ]] || _names_build
         _s="$(awk -v h="${_scope}" '$1 == h { print $2; exit }' "${_NAMES}" 2> /dev/null)"
         _a="$(awk -v h="${_scope}" '$1 == h { print $3; exit }' "${_NAMES}" 2> /dev/null)"
         [[ "${_d##*/}" == valkey.* ]] && _a="${_d##*/valkey.}"
         _s="${_s:-unknown}"
         _a="${_a:-unknown}"
-        if [[ -z "${_lims[${_a}]}" ]]; then
-          _lim="$(_pool_limit "${_a}")"
-          (( _lim > 0 && _lim <= _tmax )) || _lim="${_tmax}"
-          [[ "${_a}" != "unknown" ]] || _lim="${_tmax}"
-          _lims[${_a}]="${_lim}"
+        if [[ -z "${_lims["${_a}"]}" ]]; then
+          _t=0
+          [[ "${_a}" = "unknown" ]] || _t="$(_pool_limit "${_a}")"
+          (( _t > 0 && _t <= _tmax )) || _t="${_tmax}"
+          _lims["${_a}"]="${_t}"
         fi
-        _t="${_lims[${_a}]}"
+        _t="${_lims["${_a}"]}"
         _due=$(( _rs + _t + 10 ))
-        (( _now2 >= _due )) || continue
+        if (( _now2 < _due )); then
+          if [[ -z "${_next}" ]] || (( _due < _next )); then
+            _next="${_due}"
+          fi
+          continue
+        fi
         printf '%s %s %s %s\n' "${_r}" "${_d}" "${_scope}" "${_now2}" >> "${_SWEPT}"
         if _open_window "${_scope}" "${_d}"; then
           _say "SWEEP prefix=${_scope}_ site=${_s} account=${_a} window=${_id} folder=${_d}"
@@ -610,6 +574,38 @@ _sweep_run() {
         fi
       done
     done
+  done < "${_SWEEP}"
+}
+
+# The sweep. After a database start, once every request that was running
+# when it began has ended, each site whose window was opened since the start
+# is cleared once more: such a window was opened by a request that ran across
+# the start, as it ended (global-container-d8.php), by a request that
+# refused a container with no modules, or by a heal of this check, and
+# requests that read the site's bad entries before that window was recovered
+# may have written entries built from them after it. A site's time is the
+# start plus the longest request its account's pools allow (all pools' for a
+# site of no known account) plus ten seconds; each site is cleared once per
+# start, and a start is kept until the time of its slowest pools has passed.
+# With "wait", a site due within the next 55 seconds is waited for.
+_sweep_run() {
+  local _now2 _next _tmax _r _rs
+  local -A _lims=()
+  [[ -s "${_SWEEP}" ]] || return 0
+  touch "${_SWEPT}"
+  chmod 0600 "${_SWEPT}" 2> /dev/null
+  _tmax="$(_pool_limit "")"
+  (( _tmax > 0 )) || _tmax=180
+  _sweep_pass
+  if [[ "$1" = "wait" ]] && [[ -n "${_next}" ]] && (( _next - _now2 <= 55 )); then
+    _say "SWEEP waits $(( _next - _now2 ))s"
+    sleep "$(( _next - _now2 ))"
+    _sweep_pass
+  fi
+  : > "${_SWEEP}.new"
+  while read -r _r; do
+    [[ "${_r}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
+    _rs="${_r%%.*}"
     if (( _now2 < _rs + _tmax + 10 )) && (( _now2 - _rs < 86400 )); then
       echo "${_r}" >> "${_SWEEP}.new"
     fi
@@ -637,7 +633,7 @@ _heal_mail_body() {
   echo "start it also clears the sites whose container or entity types were"
   echo "written within ten seconds of the database being ready (a healthy site"
   echo "only rebuilds its caches). Once every request that was running at that"
-  echo "start has ended, each site whose cache window was opened since the start"
+  echo "start has ended, each site whose outage window was opened since the start"
   echo "is cleared once more: a request that read what was cached before that"
   echo "window was recovered may have written what it built from it after."
   echo
