@@ -123,6 +123,16 @@
       mysql and valkey-server and stop before them. A barracuda upgrade
       brings the new order to a running server.
 
+    * Folders Drupal makes in a site's files keep the files' web group:
+      Drupal sets each folder it makes to 0775, which clears the group bit
+      the files folder hands down, so the folders made below that one, by a
+      task, a Drush command or a shell login, took the maker's own group,
+      the web server could not write in them, and a module that writes
+      there failed. BOA's global settings now give Drupal 7 and later, and
+      Backdrop, 02775 as the folder mode: the same access, with the group
+      bit kept. A value set in a site's local.settings.php still wins. A
+      server takes it with its next barracuda upgrade.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and
