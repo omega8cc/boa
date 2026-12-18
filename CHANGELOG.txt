@@ -259,6 +259,20 @@
       later is reported at the ALERT level and not cleared again within the
       hour. No service is restarted and no other site's cache is touched.
 
+    * xoct and xcopy send the shared code store into the store the target
+      keeps: their shared run copied /data/all into the target's /data/,
+      so on a target that keeps its store behind root's link /data/all to
+      /data/disk/all the copy replaced that link with a directory, the
+      target's own Drupal 6 and 7 platforms lost the core they link to,
+      and the run still said complete. The run now reads where each box
+      keeps the store, by the rule the Octopus store check uses, as xmass
+      does, and adds the source's store to the target's where it is; the
+      target's link is never replaced or followed. A link at /data/all
+      that does not lead to /data/disk/all, or a real /data/disk/all that
+      is not the store, on either box, is refused before anything is
+      sent, in the dry run too, and a store copy that fails stops the run
+      with an error.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and
