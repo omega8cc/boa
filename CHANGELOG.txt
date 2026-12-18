@@ -150,6 +150,15 @@
       account's, nothing outside the files is followed, and on an account
       with its own web group the private folders keep their modes.
 
+    * AppArmor in enforce mode no longer stops the sites of a server whose
+      shared code store is kept at /data/disk/all, behind the /data/all
+      link: AppArmor judges the path a link leads to, and the PHP-FPM and
+      nginx profiles allowed only /data/all, so every site on a platform
+      that links its core into the store failed on the web, while Drush and
+      the panel's tasks still worked. Both now read the store at
+      /data/disk/all too, read-only. A server takes it with its next
+      barracuda upgrade.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and
