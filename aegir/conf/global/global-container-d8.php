@@ -13,8 +13,11 @@
  * not saved here, and when the site keeps its caches in Valkey a window of
  * its own is opened as the request ends (global-if-valkey.inc), so the next
  * request clears the site's keys, what this request wrote included, before
- * it reads them; the system log names the site. A request that ran across a
- * database start opens its site's window as it ends too (ReadyMarker below).
+ * it reads them. A request that ran across a database start opens its site's
+ * window as it ends too (ReadyMarker below). Either one leaves a note beside
+ * the window naming the site (WindowMarker::note()), which container_guard.sh
+ * relays, as root, to the system log: a pool can reach neither the system
+ * log nor a log file of PHP-FPM.
  * Loaded through the class map global-valkey.inc registers, by Drupal 8 and
  * later only (PHP 7.0+).
  */
@@ -47,7 +50,7 @@ class ContainerGuard implements CacheBackendInterface {
   protected $scope;
 
   /**
-   * The site's name for the log line.
+   * The site's name for the note.
    *
    * @var string
    */
@@ -57,19 +60,6 @@ class ContainerGuard implements CacheBackendInterface {
     $this->inner = $inner;
     $this->scope = preg_match('/^[0-9a-f]{32}$/', (string) $scope) ? (string) $scope : '';
     $this->site = preg_replace('/[^A-Za-z0-9._-]/', '', (string) $site);
-  }
-
-  /**
-   * One line in the system log, at user.warning under the ident
-   * boa-container (rsyslog keeps it in /var/log/syslog and user.log): a
-   * pool's error_log() is kept nowhere on a BOA box.
-   */
-  public static function log($line) {
-    if (function_exists('openlog') && function_exists('syslog') && function_exists('closelog')) {
-      openlog('boa-container', LOG_PID, LOG_USER);
-      syslog(LOG_WARNING, $line);
-      closelog();
-    }
   }
 
   /**
@@ -84,24 +74,20 @@ class ContainerGuard implements CacheBackendInterface {
   }
 
   /**
-   * Logs the refusal and plans the site's window, once per request.
+   * Plans the site's window and its note, once per request. A site that
+   * keeps no caches in Valkey has none to clear, and gets no note.
    */
   protected function refuse($data) {
     if (isset($GLOBALS['boa_container_refused'])) {
       return;
     }
-    $site = $this->site;
-    if ($site === '' && isset($data['parameters']['site.path']) && is_string($data['parameters']['site.path'])) {
-      $site = preg_replace('/[^A-Za-z0-9._\/-]/', '', $data['parameters']['site.path']);
-    }
     $window = ($this->scope !== '' && function_exists('_valkey_window_open') && function_exists('_valkey_window_flag_path'));
-    static::log('a container with no modules was not saved for site ' . ($site !== '' ? $site : 'unknown')
-      . ($window ? '; its cache is cleared on its next request' : ''));
     // The window opens when the request ends, after all it wrote: from a
     // shutdown function, which a fatal error still reaches, and from the
     // marker's destructor, which runs even when an earlier shutdown function
     // exits (Drush does).
-    $marker = new WindowMarker($window ? $this->scope : '', $window ? _valkey_window_flag_path() : '');
+    $marker = new WindowMarker($window ? $this->scope : '', $window ? _valkey_window_flag_path() : '',
+      'nomodules', $this->site, !empty($_SERVER['REQUEST_TIME_FLOAT']) ? $_SERVER['REQUEST_TIME_FLOAT'] : 0);
     $GLOBALS['boa_container_refused'] = $marker;
     if ($window) {
       register_shutdown_function(array($marker, 'open'));
@@ -226,17 +212,68 @@ class WindowMarker {
    */
   protected $flagPath;
 
-  public function __construct($scope, $flag_path) {
+  /**
+   * Why the window opens, for the note: a word static::note() knows.
+   *
+   * @var string
+   */
+  protected $reason;
+
+  /**
+   * The site's name, for the note.
+   *
+   * @var string
+   */
+  protected $site;
+
+  /**
+   * When the request started (epoch, with microseconds), for the note.
+   *
+   * @var float
+   */
+  protected $start;
+
+  public function __construct($scope, $flag_path, $reason = '', $site = '', $start = 0) {
     $this->scope = (string) $scope;
     $this->flagPath = (string) $flag_path;
+    $this->reason = (string) $reason;
+    $this->site = (string) $site;
+    $this->start = (float) $start;
   }
 
   public function open() {
     if ($this->scope !== '' && $this->flagPath !== '') {
       $scope = $this->scope;
       $this->scope = '';
-      static::openSite($scope, $this->flagPath);
+      $win = static::openSite($scope, $this->flagPath);
+      if ($win !== FALSE && $win[1] !== 'busy') {
+        static::note($this->reason, $scope, $this->flagPath, $this->site, $this->start, $win[0]);
+      }
     }
+  }
+
+  /**
+   * Leaves the note of a window this request opened or joined, beside it in
+   * the site's flag folder (win.<scope>.note), for container_guard.sh to
+   * relay to the system log at its next check: one line of the reason
+   * (nomodules: a container with no modules was not saved; dbstart: the
+   * request ran across a database start), the site's name without www.,
+   * whose md5 is the scope, the request's start and the window's id. Written
+   * like the window files, under a random name and renamed over the note
+   * before it: one note a site at a time is enough, the guard reads each
+   * window's once. Nothing when the name is not the scope's own, or holds
+   * other characters than letters, digits, dots, hyphens and underscores.
+   */
+  public static function note($reason, $scope, $flag_path, $site, $start, $id) {
+    $name = preg_replace('`^www\.`', '', (string) $site);
+    if (($reason !== 'nomodules' && $reason !== 'dbstart') || !preg_match('/^[0-9a-f]{32}$/', (string) $scope)
+        || !preg_match('/^[A-Za-z0-9._-]{1,253}$/', $name) || md5($name) !== $scope || (float) $start <= 0
+        || !preg_match('/^[0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32}$/', (string) $id) || (string) $flag_path === ''
+        || !function_exists('_valkey_window_write') || !function_exists('_valkey_window_file')) {
+      return FALSE;
+    }
+    return _valkey_window_write(_valkey_window_file($flag_path, $scope, 'note'),
+      $reason . ' ' . $name . ' ' . sprintf('%.6F', (float) $start) . ' ' . $id);
   }
 
   /**
@@ -299,7 +336,8 @@ class WindowMarker {
  * a 404 for an hour, say. The window code records only the requests that run
  * on the database, so such a request opens its site's window as it ends,
  * after all it wrote, or joins one already pending (WindowMarker::openSite),
- * and the site's next request clears its keys. The ready moment is the time of STAMP, root's own
+ * and leaves its note there (WindowMarker::note()); the site's next request
+ * clears its keys. The ready moment is the time of STAMP, root's own
  * file, which BOA's mysql init script writes when the server answers (within
  * a fifth of a second, plus the probe) and container_guard.sh writes for a
  * start the script did not make (at its next minute's check). Its time is in
@@ -336,7 +374,7 @@ class ReadyMarker {
   protected $start;
 
   /**
-   * The site's name for the log line.
+   * The site's name for the note.
    *
    * @var string
    */
@@ -380,22 +418,9 @@ class ReadyMarker {
       return;
     }
     $win = WindowMarker::openSite($this->scope, $this->flagPath);
-    $line = 'a request of site ' . ($this->site !== '' ? $this->site : 'unknown')
-      . ' started at ' . date('H:i:s', (int) $this->start) . ' ran across the database start at '
-      . date('H:i:s', $ready) . ': ';
-    if ($win === FALSE) {
-      ContainerGuard::log($line . 'its window could not be opened in ' . dirname($this->flagPath));
-      return;
+    if ($win !== FALSE && $win[1] !== 'busy') {
+      WindowMarker::note('dbstart', $this->scope, $this->flagPath, $this->site, $this->start, $win[0]);
     }
-    if ($win[1] === 'busy') {
-      ContainerGuard::log($line . 'a pass of its window ' . $win[0] . ' was still under way after 30 s, so none was opened');
-      return;
-    }
-    $how = array(
-      'opened' => 'its window ' . $win[0] . ' opened',
-      'joined' => 'its pending window ' . $win[0] . ' joined',
-    );
-    ContainerGuard::log($line . $how[$win[1]] . ', so the next request clears its cache');
   }
 
   public function __destruct() {
