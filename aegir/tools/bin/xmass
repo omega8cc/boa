@@ -13946,7 +13946,7 @@ _ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d
 ### with that name not followed, so a link put at it does not count; any
 ### other directory, or none, exit 1. One text wherever it is defined
 ### (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, xmass,
-### manage_solr_config.sh, night.inc.sh).
+### manage_solr_config.sh, night.inc.sh, codebasecheck).
 _SAT_STORE_TARGET_PL='my @t = lstat(defined $ARGV[0] ? $ARGV[0] : ""); my @a = lstat("/data/disk/all"); exit((@t && @a && -d _ && $t[0] == $a[0] && $t[1] == $a[1]) ? 0 : 1)'
 
 # Where a box keeps the shared store, by the rule the Octopus store check

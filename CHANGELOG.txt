@@ -150,6 +150,35 @@
       account's, nothing outside the files is followed, and on an account
       with its own web group the private folders keep their modes.
 
+    * AppArmor in enforce mode no longer stops the sites of a server whose
+      shared code store is kept at /data/disk/all, behind the /data/all
+      link: AppArmor judges the path a link leads to, and the PHP-FPM and
+      nginx profiles allowed only /data/all, so every site on a platform
+      that links its core into the store failed on the web, while Drush and
+      the panel's tasks still worked. Both now read the store at
+      /data/disk/all too, read-only. A server takes it with its next
+      barracuda upgrade.
+
+    * codebasecheck reads the core version of the Drupal 6 and 7 platforms
+      BOA builds in an account again: their core files and profiles are
+      links into the shared store, which the check would not read through,
+      so every such platform read UNKNOWN and the box BLOCKED. A version
+      file is now read in the account's own real directory, as before, or
+      in the store BOA keeps (root's real /data/all, or /data/disk/all
+      behind root's link at /data/all) when a link's absolute target leads
+      there and the store and every directory down to the file are root's
+      and writable by no one else; a relative link, a link leading anywhere
+      else, a link on the way that is not root's and any further link past
+      the first one's target in the store still read UNKNOWN.
+
+    * codebasecheck reads a Grav 2 platform's version, which Grav 2 writes
+      in double quotes; it printed an empty one.
+
+    * codebasecheck --deep also searches the modules of a platform's install
+      profiles, where a distribution keeps its contrib, behind the profiles
+      link into the store on a platform BOA builds; a tree many platforms
+      share is searched once and named by its path in the store.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and

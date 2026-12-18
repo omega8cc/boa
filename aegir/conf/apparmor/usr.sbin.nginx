@@ -84,6 +84,12 @@
 
   # Additional specific directories
   /data/all/** r,
+
+  # The shared core where /data/all is root's link to it: the kernel judges the file a link
+  # resolves to, so it is read at /data/disk/all
+  /data/disk/all/ r,
+  /data/disk/all/** r,
+
   /data/conf/ r,
   /data/conf/* r,
 
