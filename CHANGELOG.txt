@@ -184,9 +184,17 @@
       database did not answer compiles one, and when the database answered
       again before the compile ended, the container was saved and every
       later request of the site failed. Such a container is now not saved,
-      in Valkey or in the database, the PHP error log names the site, and
+      in Valkey or in the database, the system log names the site, and
       where the site keeps its caches in Valkey its next request clears
       them, so nothing that request cached under the empty container stays.
+
+    * A Drupal 8 or newer request that started before the database was
+      ready and ended after it clears its site's cache in Valkey as it
+      ends: it may have cached a page or a route built from what was cached
+      while the database did not answer (a page kept as 404 for an hour).
+      The mysql init script stamps the moment the server was ready in
+      /var/tmp/fpm/mysql.ready, and each request reads that stamp once as
+      it ends; a request that started later never clears anything.
 
     * The container check (container_guard.sh) heals a site whose saved
       service container has no modules: it reads each newly written
@@ -195,8 +203,12 @@
       MINI and ALL levels. After each database start it also clears, once,
       every Drupal 8+ site whose container or entity types were written in
       the ten seconds after the database was ready, and runs within the
-      minute after the start. A site found empty again within the hour of
-      its heal is reported, not healed again.
+      minute after the start. Once every request that was running at the
+      start has ended (the longest request the site's pools allow, plus ten
+      seconds), each site whose cache was cleared since the start is
+      cleared once more, once. It stamps a start that the mysql init
+      script did not make. A site found empty again within the hour of its
+      heal is reported, not healed again.
 
     * The access log scanner (scan_nginx.sh) clears the cache of a site
       that answered only 500 within half a second, at least five times over

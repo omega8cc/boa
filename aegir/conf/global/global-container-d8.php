@@ -13,8 +13,10 @@
  * not saved here, and when the site keeps its caches in Valkey a window of
  * its own is opened as the request ends (global-if-valkey.inc), so the next
  * request clears the site's keys, what this request wrote included, before
- * it reads them. Loaded through the class map global-valkey.inc registers,
- * by Drupal 8 and later only (PHP 7.0+).
+ * it reads them; the system log names the site. A request that ran across a
+ * database start opens its site's window as it ends too (ReadyMarker below).
+ * Loaded through the class map global-valkey.inc registers, by Drupal 8 and
+ * later only (PHP 7.0+).
  */
 
 namespace Drupal\boa_container;
@@ -58,6 +60,19 @@ class ContainerGuard implements CacheBackendInterface {
   }
 
   /**
+   * One line in the system log, at user.warning under the ident
+   * boa-container (rsyslog keeps it in /var/log/syslog and user.log): a
+   * pool's error_log() is kept nowhere on a BOA box.
+   */
+  public static function log($line) {
+    if (function_exists('openlog') && function_exists('syslog') && function_exists('closelog')) {
+      openlog('boa-container', LOG_PID, LOG_USER);
+      syslog(LOG_WARNING, $line);
+      closelog();
+    }
+  }
+
+  /**
    * Whether $data is a container definition with no modules.
    */
   public static function isEmptyContainer($data) {
@@ -80,7 +95,7 @@ class ContainerGuard implements CacheBackendInterface {
       $site = preg_replace('/[^A-Za-z0-9._\/-]/', '', $data['parameters']['site.path']);
     }
     $window = ($this->scope !== '' && function_exists('_valkey_window_open') && function_exists('_valkey_window_flag_path'));
-    error_log('BOA: a container with no modules was not saved for site ' . ($site !== '' ? $site : 'unknown')
+    static::log('a container with no modules was not saved for site ' . ($site !== '' ? $site : 'unknown')
       . ($window ? '; its cache is cleared on its next request' : ''));
     // The window opens when the request ends, after all it wrote: from a
     // shutdown function, which a fatal error still reaches, and from the
@@ -226,6 +241,109 @@ class WindowMarker {
 
   public function __destruct() {
     $this->open();
+  }
+
+}
+
+/**
+ * Opens the site's window as a request that ran across a database start ends.
+ *
+ * A request that began before the database was ready and runs on Valkey can
+ * read what other requests cached while the database did not answer (the
+ * entity types and routes of an empty container) and write what it builds
+ * from them after the site's window was already recovered: a page cached as
+ * a 404 for an hour, say. The window code records only the requests that run
+ * on the database, so such a request opens its site's window as it ends,
+ * after all it wrote, or joins one already pending, and the site's next
+ * request clears its keys. The ready moment is the time of STAMP, root's own
+ * file, which BOA's mysql init script writes when the server answers and
+ * container_guard.sh writes for a start the script did not make. Its time is
+ * in whole seconds and can trail the moment by a second, so a request that
+ * started up to a second after it counts too; one that started later never
+ * does, so only the requests in flight at the start open a window. One
+ * lstat() at the end of each request, nothing else.
+ */
+class ReadyMarker {
+
+  const STAMP = '/var/tmp/fpm/mysql.ready';
+
+  /**
+   * The site's window scope (md5 of its name), or '' to open none.
+   *
+   * @var string
+   */
+  protected $scope;
+
+  /**
+   * The flag path of the site's Valkey folder, as the request chose it.
+   *
+   * @var string
+   */
+  protected $flagPath;
+
+  /**
+   * When the request started (epoch, with microseconds).
+   *
+   * @var float
+   */
+  protected $start;
+
+  /**
+   * The site's name for the log line.
+   *
+   * @var string
+   */
+  protected $site;
+
+  /**
+   * Whether the end of the request was checked already.
+   *
+   * @var bool
+   */
+  protected $done = FALSE;
+
+  public function __construct($scope, $flag_path, $start, $site = '') {
+    $this->scope = preg_match('/^[0-9a-f]{32}$/', (string) $scope) ? (string) $scope : '';
+    $this->flagPath = (string) $flag_path;
+    $this->start = (float) $start;
+    $this->site = preg_replace('/[^A-Za-z0-9._-]/', '', (string) $site);
+  }
+
+  /**
+   * Opens the window when the request started before the latest ready moment.
+   *
+   * Called from a shutdown function, which a fatal error still reaches, and
+   * from the destructor, which runs even when an earlier shutdown function
+   * exits (Drush does); the first call decides.
+   */
+  public function check() {
+    if ($this->done) {
+      return;
+    }
+    $this->done = TRUE;
+    if ($this->scope === '' || $this->flagPath === '' || $this->start <= 0) {
+      return;
+    }
+    $st = @lstat(self::STAMP);
+    if (!is_array($st) || ($st['mode'] & 0170000) !== 0100000 || $st['uid'] !== 0) {
+      return;
+    }
+    $ready = (int) $st['mtime'];
+    if ($this->start >= $ready + 1 || $ready > time()
+        || !function_exists('_valkey_window_open') || !function_exists('_valkey_window_pending')) {
+      return;
+    }
+    $pending = _valkey_window_pending($this->flagPath, $this->scope);
+    $id = _valkey_window_open($this->scope, $this->flagPath);
+    if ($id !== FALSE && $pending === FALSE) {
+      ContainerGuard::log('a request of site ' . ($this->site !== '' ? $this->site : 'unknown')
+        . ' ran across the database start at ' . date('H:i:s', $ready) . ': window ' . $id
+        . ' opened, so its next request clears its cache');
+    }
+  }
+
+  public function __destruct() {
+    $this->check();
   }
 
 }

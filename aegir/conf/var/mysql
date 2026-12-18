@@ -80,6 +80,30 @@ log_malloc() {
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) BOA: mysqld $_PID runs on $_ALLOC, transparent huge pages ${_THP:-unknown}" >> "$ERRORLOG"
 }
 
+# The moment the server was ready, for the sites' PHP: a Drupal 8+ request
+# that started before it and ends after it opens its site's cache window as
+# it ends (global-container-d8.php), since it may have cached what the missing
+# database gave it. The moment is this start's "ready for connections" line,
+# else now. Root's own file in root's sticky /var/tmp/fpm, its time the
+# moment, made under a new name and renamed over the old one.
+stamp_ready() {
+    _FPM=/var/tmp/fpm
+    [ -d "$_FPM" ] && [ ! -L "$_FPM" ] && [ "$(stat -c %u "$_FPM" 2> /dev/null)" = "0" ] || return 0
+    _AT=$(tail -n 500 "$ERRORLOG" 2> /dev/null | grep -a 'ready for connections' | tail -n 1)
+    _AT=$(date -d "${_AT%% *}" +%s.%N 2> /dev/null)
+    case "$_AT" in
+        [0-9]*.[0-9]*) [ "${_AT%%.*}" -ge "$((_LAUNCH - 1))" ] || _AT="" ;;
+        *) _AT="" ;;
+    esac
+    [ -n "$_AT" ] || _AT=$(date +%s.%N)
+    _TMP=$(mktemp "$_FPM/.mysql.ready.XXXXXXXXXX" 2> /dev/null) || return 0
+    if echo "$_AT" > "$_TMP" && chmod 0644 "$_TMP" && touch -d "@$_AT" "$_TMP" \
+        && mv -f "$_TMP" "$_FPM/mysql.ready"; then
+        return 0
+    fi
+    rm -f "$_TMP"
+}
+
 # Start Percona MySQL Server
 start_mysql() {
     echo "Starting MySQL"
@@ -111,14 +135,13 @@ start_mysql() {
     # it reaches no other process: the mysql client, mysql_upgrade and every
     # script started after this one keep glibc.
     pick_malloc
+    _LAUNCH=$(date +%s)
     if [ -n "$_MALLOC_LIB" ]; then
         LD_PRELOAD="$_MALLOC_LIB" MALLOC_CONF="$JEMALLOC_CONF" $DAEMON --defaults-file=$MYCNF $MYSQL_OPTS > /dev/null 2>> "$ERRORLOG" &
     else
         $DAEMON --defaults-file=$MYCNF $MYSQL_OPTS > /dev/null 2>> "$ERRORLOG" &
     fi
     _t0=$SECONDS
-    sleep 5
-    log_malloc
 
     # Return once the server answers: at boot each PHP-FPM starts only after
     # this script, and a request it served before then could leave the
@@ -126,15 +149,27 @@ start_mysql() {
     # comes tens of ms before the server takes connections, so the probe
     # follows it; any reply, a refusal included, is an answer, as BOA's
     # database watchdog reads it. At most 120 seconds from the launch; a
-    # server that runs longer without one is reported below.
+    # server that runs longer without one is reported below. The probe runs
+    # from the launch, so the moment the server was ready is stamped for the
+    # sites' PHP within a second of it; the allocator line still comes 5
+    # seconds after the launch, and the script never returns before it.
+    _LOGGED=""
     while [ $((SECONDS - _t0)) -lt 120 ] && pgrep -x mysqld > /dev/null 2>&1; do
+        if [ -z "$_LOGGED" ] && [ $((SECONDS - _t0)) -ge 5 ]; then
+            log_malloc
+            _LOGGED=1
+        fi
         if [ -f $PIDFILE ]; then
             case "$(timeout 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
-                *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) break ;;
+                *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) stamp_ready; break ;;
             esac
         fi
         sleep 1
     done
+    if [ -z "$_LOGGED" ]; then
+        [ $((SECONDS - _t0)) -ge 5 ] || sleep $((5 - (SECONDS - _t0)))
+        log_malloc
+    fi
 
     if [ -f $PIDFILE ]; then
         echo "Percona MySQL started successfully."

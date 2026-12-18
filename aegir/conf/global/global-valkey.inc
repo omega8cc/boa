@@ -584,6 +584,7 @@ if ($drupal_core >= 8 && empty($custom_cache) && isset($class_loader)
     $class_loader->addClassMap(array(
       'Drupal\boa_container\ContainerGuard' => '/data/conf/global/global-container-d8.php',
       'Drupal\boa_container\WindowMarker' => '/data/conf/global/global-container-d8.php',
+      'Drupal\boa_container\ReadyMarker' => '/data/conf/global/global-container-d8.php',
     ));
     $vc_def['services']['cache.container.boa_guard_inner'] = $vc_def['services']['cache.container'];
     $vc_def['services']['cache.container'] = array(
@@ -592,6 +593,16 @@ if ($drupal_core >= 8 && empty($custom_cache) && isset($class_loader)
         !empty($_SERVER['SERVER_NAME']) ? (string) $_SERVER['SERVER_NAME'] : ''),
     );
     $settings['bootstrap_container_definition'] = $vc_def;
+    // A request that runs on Valkey and ran across a database start opens its
+    // site's window as it ends (ReadyMarker): what it wrote may come from the
+    // entries cached while the database did not answer, and the window code
+    // records only requests that run on the database.
+    if ($vc_scope !== '' && !empty($valkey_up) && !empty($flag_path)
+        && !empty($_SERVER['REQUEST_TIME_FLOAT']) && empty($GLOBALS['boa_ready_marker'])) {
+      $GLOBALS['boa_ready_marker'] = new Drupal\boa_container\ReadyMarker($vc_scope, $flag_path,
+        $_SERVER['REQUEST_TIME_FLOAT'], !empty($_SERVER['SERVER_NAME']) ? (string) $_SERVER['SERVER_NAME'] : '');
+      register_shutdown_function(array($GLOBALS['boa_ready_marker'], 'check'));
+    }
   }
 }
 

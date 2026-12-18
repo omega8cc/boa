@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# BOA service container watchdog — container_guard v1.5.
+# BOA service container watchdog — container_guard v1.6.
 #
 # Drupal 8+ compiles its service container once and keeps it in a cache; on
 # BOA that cache is Valkey (db 8, or the account's own database where each
@@ -60,7 +60,17 @@
 # heals, once, every site whose container or entity types were written in
 # those ten seconds, whatever its module count (a healthy site only rebuilds
 # its caches). A site found with an empty container again within an hour of
-# its heal is reported, not healed again. Each heal gets an incident line,
+# its heal is reported, not healed again. Once every request that was
+# running at that start has ended (the start plus the longest request the
+# site's pools allow plus ten seconds), each site whose window was opened
+# since the start is cleared once more, once: requests that read its bad
+# entries before that window was recovered may have written entries built
+# from them after it, and a request that ran across the start opens its
+# site's window as it ends (global-container-d8.php). The checks between the
+# ten-minute ones run that sweep alone while a start has one due. Such a
+# request knows the start from /var/tmp/fpm/mysql.ready, which BOA's mysql
+# init script writes when the server answers; a start the script did not
+# make is stamped here, at its first check. Each heal gets an incident line,
 # and the alert mail goes out at the MINI and ALL levels, held back as the
 # other alerts are. Nothing is restarted, and no other site's keys are
 # touched.
@@ -102,6 +112,9 @@ _HEALED="${_pthDat}/healed"
 _HEAL_PEND="${_pthDat}/heal.pending"
 _MY_SEEN="${_pthDat}/.mysql_start"
 _MY_PID="/run/mysqld/mysqld.pid"
+_SWEEP="${_pthDat}/sweep"
+_SWEPT="${_pthDat}/swept"
+_READY_STAMP="/var/tmp/fpm/mysql.ready"
 _pthOml="/var/log/boa/container_guard.incident.log"
 _VK_CLI="/usr/bin/valkey-cli"
 _VK_SOCK="/run/valkey/valkey.sock"
@@ -220,6 +233,34 @@ _mysql_ready() {
   echo "${_t:-${_pid}}"
 }
 
+# Stamps the ready moment $1 (epoch) for the sites' PHP
+# (global-container-d8.php), unless the stamp already says this start or a
+# later one: BOA's mysql init script writes it when the server answers, and a
+# start it did not make (a package's own script, a server started by hand)
+# is stamped here, later, with the time the server was ready, so a request
+# still running then that began before it opens its site's window as it
+# ends. Root's own file in root's sticky /var/tmp/fpm, its time the moment,
+# made under a new name and renamed over the old one.
+_stamp_ready() {
+  local _at="$1" _m _t
+  [[ "${_at}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
+    && [[ "$(stat -c %u /var/tmp/fpm 2> /dev/null)" = "0" ]] || return 1
+  _m="$(stat -c '%u %Y' "${_READY_STAMP}" 2> /dev/null)"
+  if [[ -f "${_READY_STAMP}" ]] && [[ ! -L "${_READY_STAMP}" ]] && [[ "${_m%% *}" = "0" ]] \
+    && [[ "${_m##* }" =~ ^[0-9]+$ ]] && (( ${_m##* } >= ${_at%%.*} )); then
+    return 0
+  fi
+  _t="$(mktemp /var/tmp/fpm/.mysql.ready.XXXXXXXXXX 2> /dev/null)" || return 1
+  if echo "${_at}" > "${_t}" && chmod 0644 "${_t}" && touch -d "@${_at}" "${_t}" \
+    && mv -f "${_t}" "${_READY_STAMP}"; then
+    _say "STAMP ready=${_at}"
+    return 0
+  fi
+  rm -f "${_t}"
+  return 1
+}
+
 # A database start the checks have not yet seen: its pid file's time, kept
 # once the check after it has run. The first check of all only records it.
 _myStart=""
@@ -246,15 +287,27 @@ if [[ -n "${_myStart}" ]] && _mysql_answers; then
   fi
 fi
 
+# A start is stamped for the sites' PHP when BOA's mysql init script did
+# not stamp it, and kept for its sweep (below).
+if [[ -n "${_myReady}" ]]; then
+  _stamp_ready "${_myReady}"
+  touch "${_SWEEP}"
+  chmod 0600 "${_SWEEP}" 2> /dev/null
+  grep -qxF "${_myReady}" "${_SWEEP}" || echo "${_myReady}" >> "${_SWEEP}"
+fi
+
 # Every ten minutes, unless --force or a database start is due: the reads
 # must be minutes apart, and each one scans the whole cache. minute.sh starts
 # us on the first pass of each minute, and the half minute keeps a start a
-# second early or late from moving the run by a minute.
+# second early or late from moving the run by a minute. While a start's
+# sweep is kept, the checks between run the sweep alone.
+_LIGHT=NO
 if [[ "${_FORCE}" != "YES" ]] && [[ -z "${_myReady}" ]] && [[ -e "${_STAMP}" ]] \
   && [[ -z "$(find "${_STAMP}" -mmin +9.5 2> /dev/null)" ]]; then
-  exit 0
+  [[ -s "${_SWEEP}" ]] || exit 0
+  _LIGHT=YES
 fi
-touch "${_STAMP}"
+[[ "${_LIGHT}" = "YES" ]] || touch "${_STAMP}"
 
 renice 19 -p $$ &> /dev/null
 command -v ionice > /dev/null 2>&1 && ionice -c3 -p $$ &> /dev/null
@@ -347,9 +400,308 @@ _READER="${_pthDat}/.read.php"
 _cleanup() {
   rm -f "${_KEYS}" "${_CMDS}" "${_REPL}" "${_NAMES}" "${_STATE}.new" "${_SEEN}.new" "${_FOUND}.new" \
     "${_KEYS}.db" "${_REPL}.db" "${_CONT}" "${_CONT}.new" "${_CONT}.read" "${_ENT}" "${_ENT}.k" \
-    "${_ENT}.r" "${_READER}" "${_CONT_STATE}.new" "${_HEALED}.new" "${_pthDat}/.cand"
+    "${_ENT}.r" "${_READER}" "${_CONT_STATE}.new" "${_HEALED}.new" "${_pthDat}/.cand" \
+    "${_SWEEP}.new" "${_SWEPT}.new"
 }
 trap _cleanup EXIT
+
+###
+### The heal: containers with no modules, and the sites a database start caught
+###
+
+# The flag folder of a cache database's sites, as their requests choose it
+# (global-if-valkey.inc): the account's own where each account has a login,
+# the shared one where none has. Database 8 on a box with logins, and an
+# account's database on one without, are read by no site's request. The
+# folder must be root's own directory inside root's sticky /var/tmp/fpm, or
+# requests use the fallback folder, and so does the heal.
+_flag_dir() {
+  local _db="$1" _sub="valkey" _a
+  if [[ -e "/data/conf/valkey/acct/armed" ]]; then
+    [[ "${_db}" != "8" ]] || return 1
+    _a="$(awk -v d="${_db}" '$2 == d && $1 ~ /^[A-Za-z0-9._-]+$/ { print $1; exit }' \
+      /root/.valkey.acct/logins 2> /dev/null)"
+    [[ -n "${_a}" ]] || return 1
+    _sub="valkey.${_a}"
+  elif [[ "${_db}" != "8" ]]; then
+    return 1
+  fi
+  if [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
+    && [[ "$(stat -c '%u %A' /var/tmp/fpm 2> /dev/null)" =~ ^0\ d........[tT]$ ]] \
+    && [[ -d "/var/tmp/fpm/${_sub}" ]] && [[ ! -L "/var/tmp/fpm/${_sub}" ]] \
+    && [[ "$(stat -c %u "/var/tmp/fpm/${_sub}" 2> /dev/null)" = "0" ]]; then
+    echo "/var/tmp/fpm/${_sub}"
+  else
+    echo "/data/conf/arch"
+  fi
+}
+
+# Opens a window of the site's scope in the folder, the way a request opens
+# one (global-if-valkey.inc): one new id in win.<scope>.open and in
+# .selective, each written to a new file of a random name (never one that
+# exists) and renamed over the old one.
+_open_window() {
+  local _scope="$1" _dir="$2" _id _k _t
+  [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [[ -d "${_dir}" ]] && [[ ! -L "${_dir}" ]] || return 1
+  _id="$(date +%s.%6N)-$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
+  [[ "${_id}" =~ ^[0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32}$ ]] || return 1
+  for _k in open selective; do
+    _t="${_dir}/win.${_scope}.${_k}.$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
+    if ! ( umask 022; set -o noclobber; printf '%s\n' "${_id}" > "${_t}" ) 2> /dev/null \
+      || ! mv -f "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
+      rm -f "${_t}" 2> /dev/null
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Whether a window file of uid $2 in flag folder $1 speaks for it, as the
+# sites' requests judge one (global-if-valkey.inc): in an account's own
+# folder (valkey.<account>) only root's, or one of the account's own users',
+# as root lists them in the folder's owners file (the account's name, then
+# the uids); in the shared folder any.
+_win_owner_ok() {
+  local _dir="$1" _uid="$2" _o
+  [[ "${_dir##*/}" == valkey.* ]] || return 0
+  [[ "${_uid}" = "0" ]] && return 0
+  _o="${_dir}/owners"
+  [[ -f "${_o}" ]] && [[ ! -L "${_o}" ]] && [[ "$(stat -c %u "${_o}" 2> /dev/null)" = "0" ]] || return 1
+  LC_ALL=C awk -v a="${_dir##*/valkey.}" -v u="${_uid}" '
+    NR == 1 && $1 != a { bad = 1; exit }
+    { for (i = (NR == 1 ? 2 : 1); i <= NF; i++) if ($i == u) f = 1 }
+    END { exit (bad || !f) }' "${_o}" 2> /dev/null
+}
+
+# The vhost names of every account, for a key that names no site: the
+# prefix starts with md5 of the name without www.
+_names_build() {
+  local _v _n _a
+  for _v in /data/disk/*/config/server_master/nginx/vhost.d/*; do
+    [[ -f "${_v}" ]] || continue
+    _n="${_v##*/}"
+    [[ "${_n}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || continue
+    _a="${_v#/data/disk/}"
+    printf '%s %s %s\n' "$(printf '%s' "${_n#www.}" | md5sum | cut -c1-32)" "${_n}" "${_a%%/*}"
+  done > "${_NAMES}" 2> /dev/null
+}
+
+# The longest request the pools of account $1 allow, in seconds, or of every
+# pool when $1 is empty: the largest request_terminate_timeout (else
+# max_execution_time) its pools of any PHP version set, at most an hour; 0
+# when none says one.
+_pool_limit() {
+  local _f _v _max=0
+  for _f in /opt/php*/etc/pool.d/*.conf; do
+    [[ -f "${_f}" ]] || continue
+    [[ -z "$1" ]] || [[ "${_f##*/}" == "$1".* ]] || continue
+    _v="$(LC_ALL=C awk '
+      function secs(v,   n, u) {
+        gsub(/[ \t";]/, "", v)
+        if (v !~ /^[0-9]+[smhd]?$/) return 0
+        n = v + 0
+        u = substr(v, length(v))
+        if (u == "m") n *= 60
+        else if (u == "h") n *= 3600
+        else if (u == "d") n *= 86400
+        return n
+      }
+      /^[ \t]*request_terminate_timeout[ \t]*=/ { sub(/^[^=]*=/, ""); r = secs($0) }
+      /^[ \t]*php_(admin_)?value\[max_execution_time\][ \t]*=/ { sub(/^[^=]*=/, ""); m = secs($0) }
+      END { if (r > 0) print r; else print m + 0 }' "${_f}" 2> /dev/null)"
+    [[ "${_v}" =~ ^[0-9]+$ ]] && (( _v > _max )) && _max="${_v}"
+  done
+  (( _max <= 3600 )) || _max=3600
+  echo "${_max}"
+}
+
+# The sweep. After a database start, once every request that was running
+# when it began has ended, each site whose window was opened since the start
+# is cleared once more: such a window was opened by a request that ran across
+# the start, as it ended (global-container-d8.php), by a request that
+# refused a container with no modules, or by a heal of this check, and
+# requests that read the site's bad entries before that window was recovered
+# may have written entries built from them after it. A site's time is the
+# start plus the longest request its account's pools allow (all pools' for a
+# site of no known account) plus ten seconds; each site is cleared once per
+# start, and a start is kept until the time of its slowest pools has passed.
+# With "wait", a site time due within the next 55 seconds is waited for.
+_sweep_run() {
+  local _r _rs _due _tmax _now2 _d _f _scope _id _ws _a _s _t _next _lim _uid _seen
+  local -A _lims=()
+  [[ -s "${_SWEEP}" ]] || return 0
+  touch "${_SWEPT}"
+  chmod 0600 "${_SWEPT}" 2> /dev/null
+  _tmax="$(_pool_limit "")"
+  (( _tmax > 0 )) || _tmax=180
+  _now2="$(date +%s)"
+  if [[ "$1" = "wait" ]]; then
+    _next=""
+    _seen=" "
+    for _f in /opt/php*/etc/pool.d/*.conf; do
+      [[ -f "${_f}" ]] || continue
+      _a="${_f##*/}"
+      _a="${_a%%.*}"
+      [[ "${_seen}" == *" ${_a} "* ]] && continue
+      _seen="${_seen}${_a} "
+      _lim="$(_pool_limit "${_a}")"
+      (( _lim > 0 && _lim <= _tmax )) || _lim="${_tmax}"
+      _lims[${_a}]="${_lim}"
+    done
+    while read -r _r; do
+      [[ "${_r}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
+      for _lim in "${_lims[@]}" "${_tmax}"; do
+        _due=$(( ${_r%%.*} + _lim + 10 ))
+        if (( _due > _now2 )) && { [[ -z "${_next}" ]] || (( _due < _next )); }; then
+          _next="${_due}"
+        fi
+      done
+    done < "${_SWEEP}"
+    if [[ -n "${_next}" ]] && (( _next - _now2 <= 55 )); then
+      _say "SWEEP waits $(( _next - _now2 ))s"
+      sleep "$(( _next - _now2 ))"
+      _now2="$(date +%s)"
+    fi
+  fi
+  [[ -s "${_NAMES}" ]] || _names_build
+  : > "${_SWEEP}.new"
+  while read -r _r; do
+    [[ "${_r}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
+    _rs="${_r%%.*}"
+    for _d in /var/tmp/fpm/valkey /var/tmp/fpm/valkey.*; do
+      [[ -d "${_d}" ]] && [[ ! -L "${_d}" ]] && [[ "$(stat -c %u "${_d}" 2> /dev/null)" = "0" ]] || continue
+      for _f in "${_d}"/win.*.open; do
+        _scope="${_f##*/win.}"
+        _scope="${_scope%.open}"
+        [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || continue
+        [[ -f "${_f}" ]] && [[ ! -L "${_f}" ]] || continue
+        _uid="$(stat -c %u "${_f}" 2> /dev/null)"
+        _win_owner_ok "${_d}" "${_uid}" || continue
+        _id="$(head -c 64 "${_f}" 2> /dev/null | head -n 1)"
+        [[ "${_id}" =~ ^([0-9]{9,11})\.[0-9]{6}-[0-9a-f]{32}$ ]] || continue
+        _ws="${BASH_REMATCH[1]}"
+        (( _ws >= _rs - 1 )) || continue
+        LC_ALL=C awk -v r="${_r}" -v d="${_d}" -v s="${_scope}" \
+          '$1 == r && $2 == d && $3 == s { f = 1 } END { exit !f }' "${_SWEPT}" && continue
+        _s="$(awk -v h="${_scope}" '$1 == h { print $2; exit }' "${_NAMES}" 2> /dev/null)"
+        _a="$(awk -v h="${_scope}" '$1 == h { print $3; exit }' "${_NAMES}" 2> /dev/null)"
+        [[ "${_d##*/}" == valkey.* ]] && _a="${_d##*/valkey.}"
+        _s="${_s:-unknown}"
+        _a="${_a:-unknown}"
+        if [[ -z "${_lims[${_a}]}" ]]; then
+          _lim="$(_pool_limit "${_a}")"
+          (( _lim > 0 && _lim <= _tmax )) || _lim="${_tmax}"
+          [[ "${_a}" != "unknown" ]] || _lim="${_tmax}"
+          _lims[${_a}]="${_lim}"
+        fi
+        _t="${_lims[${_a}]}"
+        _due=$(( _rs + _t + 10 ))
+        (( _now2 >= _due )) || continue
+        printf '%s %s %s %s\n' "${_r}" "${_d}" "${_scope}" "${_now2}" >> "${_SWEPT}"
+        if _open_window "${_scope}" "${_d}"; then
+          _say "SWEEP prefix=${_scope}_ site=${_s} account=${_a} window=${_id} folder=${_d}"
+          _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_scope}_) had its outage window opened at $(date -d "@${_ws}" '+%F %T' 2> /dev/null), after the database start at $(date -d "@${_rs}" '+%F %T' 2> /dev/null): cleared once more, now that every request running at that start has ended (its pools allow ${_t} s)")
+          _healItems+=("  ${_s} (account ${_a}): cleared once more after the database start at $(date -d "@${_rs}" '+%F %T' 2> /dev/null)")
+        else
+          _say "SWEEP failed prefix=${_scope}_ site=${_s} folder=${_d}"
+          _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_scope}_) was due to be cleared once more after the database start at $(date -d "@${_rs}" '+%F %T' 2> /dev/null), but its outage window could not be opened in ${_d}")
+          _healItems+=("  ${_s} (account ${_a}): due to be cleared once more after the database start, but its outage window could not be opened")
+        fi
+      done
+    done
+    if (( _now2 < _rs + _tmax + 10 )) && (( _now2 - _rs < 86400 )); then
+      echo "${_r}" >> "${_SWEEP}.new"
+    fi
+  done < "${_SWEEP}"
+  mv -f "${_SWEEP}.new" "${_SWEEP}"
+  chmod 0600 "${_SWEEP}" 2> /dev/null
+  awk -v k="$(( _now2 - 86400 ))" '$4 >= k' "${_SWEPT}" > "${_SWEPT}.new" \
+    && mv -f "${_SWEPT}.new" "${_SWEPT}"
+}
+
+_heal_mail_body() {
+  echo "BOA cleared the Drupal cache of these sites of ${_hName} in Valkey, so"
+  echo "each one's next request compiles its service container again:"
+  echo
+  cat "${_HEAL_PEND}"
+  echo
+  echo "Why: a Drupal 8+ request whose kernel read its module list while the"
+  echo "database did not answer (a database restart, the first seconds after a"
+  echo "boot) compiles a service container with no modules, and when the"
+  echo "database answers again before that compile ends, the container is saved."
+  echo "Every later request of the site loads it and fails (500, or 404 on every"
+  echo "page), and what those requests cache under it keeps the site failing even"
+  echo "after a full container replaces it. BOA's settings no longer save such a"
+  echo "container; this check heals one saved anyway, and after each database"
+  echo "start it also clears the sites whose container or entity types were"
+  echo "written within ten seconds of the database being ready (a healthy site"
+  echo "only rebuilds its caches). Once every request that was running at that"
+  echo "start has ended, each site whose cache window was opened since the start"
+  echo "is cleared once more: a request that read what was cached before that"
+  echo "window was recovered may have written what it built from it after."
+  echo
+  echo "Nothing else was changed: no service was restarted and no other site's"
+  echo "cache was touched. A site listed as found again within an hour of its"
+  echo "heal was not healed again: look at its database and its own code. Each"
+  echo "site's line is also in ${_pthOml}."
+}
+
+# The heal's lines and its mail: every heal not mailed yet, at the MINI and
+# ALL levels, held back by a fresh boot, a BOA pass or the cooldown, and
+# tried again at the next check. The level is the one this run started with:
+# the grace check turns it off for the rest of a run it holds.
+_heal_finish() {
+  local _l _nHeal
+  touch "${_HEALED}" "${_HEAL_PEND}"
+  chmod 0600 "${_HEALED}" "${_HEAL_PEND}" 2> /dev/null
+  for _l in "${_healLines[@]}"; do
+    echo "${_l}" >> "${_pthOml}"
+  done
+  if [[ "${#_healItems[@]}" -gt 0 ]]; then
+    printf '%s\n' "${_healItems[@]}" >> "${_HEAL_PEND}"
+    tail -n 200 "${_HEAL_PEND}" > "${_HEAL_PEND}.new" && mv -f "${_HEAL_PEND}.new" "${_HEAL_PEND}"
+  fi
+  awk -v k="$(( $(date +%s) - 86400 ))" '$3 >= k' "${_HEALED}" > "${_HEALED}.new" \
+    && mv -f "${_HEALED}.new" "${_HEALED}"
+  _healMailed="NO"
+  if [[ -s "${_HEAL_PEND}" ]]; then
+    _INCIDENT_REPORT="${_IR0}"
+    _mail_way container-heal
+    case "${_MAIL_WAY}" in
+      held)
+        _healMailed="HELD"
+        ;;
+      off)
+        : > "${_HEAL_PEND}"
+        ;;
+      send)
+        _hName="$(tr -d '\n' 2> /dev/null < /etc/hostname)"
+        [[ -n "${_hName}" ]] || _hName="$(hostname -f 2> /dev/null)"
+        _nHeal="$(wc -l < "${_HEAL_PEND}")"
+        echo "Sending Incident Report Email on $(date)" >> "${_pthOml}"
+        if _heal_mail_body | s-nail -s "Incident Report: Drupal site cache healed on ${_nHeal} site(s) on ${_hName} at $(date)" ${_MY_EMAIL}; then
+          _healMailed="YES"
+          : > "${_HEAL_PEND}"
+        else
+          _healMailed="FAILED"
+          echo "$(date) INFO: the heal alert mail failed; the next check tries again" >> "${_pthOml}"
+        fi
+        ;;
+    esac
+  fi
+}
+
+# Between the full checks a kept sweep runs alone.
+_healLines=()
+_healItems=()
+if [[ "${_LIGHT}" = "YES" ]]; then
+  _sweep_run wait
+  _heal_finish
+  [[ "${#_healLines[@]}" -eq 0 ]] || echo >> "${_pthOml}"
+  _say "DONE sweep healed=${#_healLines[@]} healmail=${_healMailed}"
+  exit 0
+fi
 
 # A scan or read Valkey did not answer leaves the state as it was: a missing
 # answer is no evidence. It is said once a day in the incident log, so a box
@@ -429,15 +781,7 @@ for _vkDb in ${_VK_DBS}; do
   cat "${_KEYS}.db" >> "${_KEYS}"
 done
 
-# The vhost names of every account, for a key that names no site: the
-# prefix starts with md5 of the name without www.
-for _v in /data/disk/*/config/server_master/nginx/vhost.d/*; do
-  [[ -f "${_v}" ]] || continue
-  _n="${_v##*/}"
-  [[ "${_n}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || continue
-  _a="${_v#/data/disk/}"
-  printf '%s %s %s\n' "$(printf '%s' "${_n#www.}" | md5sum | cut -c1-32)" "${_n}" "${_a%%/*}"
-done > "${_NAMES}" 2> /dev/null
+_names_build
 
 _NOW="$(date +%s)"
 touch "${_STATE}" "${_SEEN}" "${_FOUND}"
@@ -682,58 +1026,6 @@ if [[ "${_nFound}" -gt 0 ]] && [[ "$(cat "${_MAILED}" 2> /dev/null)" != "${_toda
       ;;
   esac
 fi
-###
-### The heal: containers with no modules, and the sites a database start caught
-###
-
-# The flag folder of a cache database's sites, as their requests choose it
-# (global-if-valkey.inc): the account's own where each account has a login,
-# the shared one where none has. Database 8 on a box with logins, and an
-# account's database on one without, are read by no site's request. The
-# folder must be root's own directory inside root's sticky /var/tmp/fpm, or
-# requests use the fallback folder, and so does the heal.
-_flag_dir() {
-  local _db="$1" _sub="valkey" _a
-  if [[ -e "/data/conf/valkey/acct/armed" ]]; then
-    [[ "${_db}" != "8" ]] || return 1
-    _a="$(awk -v d="${_db}" '$2 == d && $1 ~ /^[A-Za-z0-9._-]+$/ { print $1; exit }' \
-      /root/.valkey.acct/logins 2> /dev/null)"
-    [[ -n "${_a}" ]] || return 1
-    _sub="valkey.${_a}"
-  elif [[ "${_db}" != "8" ]]; then
-    return 1
-  fi
-  if [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
-    && [[ "$(stat -c '%u %A' /var/tmp/fpm 2> /dev/null)" =~ ^0\ d........[tT]$ ]] \
-    && [[ -d "/var/tmp/fpm/${_sub}" ]] && [[ ! -L "/var/tmp/fpm/${_sub}" ]] \
-    && [[ "$(stat -c %u "/var/tmp/fpm/${_sub}" 2> /dev/null)" = "0" ]]; then
-    echo "/var/tmp/fpm/${_sub}"
-  else
-    echo "/data/conf/arch"
-  fi
-}
-
-# Opens a window of the site's scope in the folder, the way a request opens
-# one (global-if-valkey.inc): one new id in win.<scope>.open and in
-# .selective, each written to a new file of a random name (never one that
-# exists) and renamed over the old one.
-_open_window() {
-  local _scope="$1" _dir="$2" _id _k _t
-  [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || return 1
-  [[ -d "${_dir}" ]] && [[ ! -L "${_dir}" ]] || return 1
-  _id="$(date +%s.%6N)-$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
-  [[ "${_id}" =~ ^[0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32}$ ]] || return 1
-  for _k in open selective; do
-    _t="${_dir}/win.${_scope}.${_k}.$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
-    if ! ( umask 022; set -o noclobber; printf '%s\n' "${_id}" > "${_t}" ) 2> /dev/null \
-      || ! mv -f "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
-      rm -f "${_t}" 2> /dev/null
-      return 1
-    fi
-  done
-  return 0
-}
-
 # A PHP with phpredis, for the reader.
 _reader_bin() {
   local _p
@@ -805,8 +1097,6 @@ while (($l = fgets(STDIN)) !== FALSE) {
 PHPEOF
 }
 
-_healLines=()
-_healItems=()
 _now="$(date +%s)"
 touch "${_CONT_STATE}" "${_HEALED}" "${_HEAL_PEND}"
 chmod 0600 "${_CONT_STATE}" "${_HEALED}" "${_HEAL_PEND}" 2> /dev/null
@@ -923,70 +1213,8 @@ while IFS=$'\t' read -r _kind _db _key _at _new; do
   fi
 done < "${_pthDat}/.cand"
 
-for _l in "${_healLines[@]}"; do
-  echo "${_l}" >> "${_pthOml}"
-done
-if [[ "${#_healItems[@]}" -gt 0 ]]; then
-  printf '%s\n' "${_healItems[@]}" >> "${_HEAL_PEND}"
-  tail -n 200 "${_HEAL_PEND}" > "${_HEAL_PEND}.new" && mv -f "${_HEAL_PEND}.new" "${_HEAL_PEND}"
-fi
-awk -v k="$(( _now - 86400 ))" '$3 >= k' "${_HEALED}" > "${_HEALED}.new" \
-  && mv -f "${_HEALED}.new" "${_HEALED}"
-
-_heal_mail_body() {
-  echo "BOA cleared the Drupal cache of these sites of ${_hName} in Valkey, so"
-  echo "each one's next request compiles its service container again:"
-  echo
-  cat "${_HEAL_PEND}"
-  echo
-  echo "Why: a Drupal 8+ request whose kernel read its module list while the"
-  echo "database did not answer (a database restart, the first seconds after a"
-  echo "boot) compiles a service container with no modules, and when the"
-  echo "database answers again before that compile ends, the container is saved."
-  echo "Every later request of the site loads it and fails (500, or 404 on every"
-  echo "page), and what those requests cache under it keeps the site failing even"
-  echo "after a full container replaces it. BOA's settings no longer save such a"
-  echo "container; this check heals one saved anyway, and after each database"
-  echo "start it also clears the sites whose container or entity types were"
-  echo "written within ten seconds of the database being ready (a healthy site"
-  echo "only rebuilds its caches)."
-  echo
-  echo "Nothing else was changed: no service was restarted and no other site's"
-  echo "cache was touched. A site listed as found again within an hour of its"
-  echo "heal was not healed again: look at its database and its own code. Each"
-  echo "site's line is also in ${_pthOml}."
-}
-
-# The heal's mail: every heal not mailed yet, at the MINI and ALL levels,
-# held back by a fresh boot, a BOA pass or the cooldown, and tried again at
-# the next check. The level is the one this run started with: the grace
-# check turns it off for the rest of a run it holds.
-_healMailed="NO"
-if [[ -s "${_HEAL_PEND}" ]]; then
-  _INCIDENT_REPORT="${_IR0}"
-  _mail_way container-heal
-  case "${_MAIL_WAY}" in
-    held)
-      _healMailed="HELD"
-      ;;
-    off)
-      : > "${_HEAL_PEND}"
-      ;;
-    send)
-      _hName="$(tr -d '\n' 2> /dev/null < /etc/hostname)"
-      [[ -n "${_hName}" ]] || _hName="$(hostname -f 2> /dev/null)"
-      _nHeal="$(wc -l < "${_HEAL_PEND}")"
-      echo "Sending Incident Report Email on $(date)" >> "${_pthOml}"
-      if _heal_mail_body | s-nail -s "Incident Report: Drupal site cache healed on ${_nHeal} site(s) on ${_hName} at $(date)" ${_MY_EMAIL}; then
-        _healMailed="YES"
-        : > "${_HEAL_PEND}"
-      else
-        _healMailed="FAILED"
-        echo "$(date) INFO: the heal alert mail failed; the next check tries again" >> "${_pthOml}"
-      fi
-      ;;
-  esac
-fi
+_sweep_run nowait
+_heal_finish
 
 # The start is seen once its check has run.
 if [[ -n "${_myReady}" ]]; then
