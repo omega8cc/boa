@@ -179,6 +179,75 @@
       link into the store on a platform BOA builds; a tree many platforms
       share is searched once and named by its path in the store.
 
+    * A Drupal 8 or newer site never saves a service container with no
+      modules: a request whose kernel read its module list while the
+      database did not answer compiles one, and when the database answered
+      again before the compile ended, the container was saved and every
+      later request of the site failed. Such a container is now not saved,
+      in Valkey or in the database, and where the site keeps its caches in
+      Valkey its next request clears them, so nothing that request cached
+      under the empty container stays. The system log names the site
+      through the container check (below): a PHP-FPM pool can write neither
+      the system log nor a log file of its own on a BOA server.
+
+    * A Drupal 8 or newer request that started before the database was
+      ready and ended after it clears its site's cache in Valkey as it
+      ends: it may have cached a page or a route built from what was cached
+      while the database did not answer (a page kept as 404 for an hour).
+      The mysql init script stamps the moment the server was ready in
+      /var/tmp/fpm/mysql.ready, and each request reads that stamp once as
+      it ends; a request that started later never clears anything. Such a
+      request, like one that refused an empty container, leaves a one-line
+      note beside its site's cache window for the container check to relay.
+      One that finds its site's cache still being cleared 30 s after it
+      ended leaves the site to the next clearing instead, which the one
+      under way starts as it finishes.
+
+    * The container check (container_guard.sh) heals a site whose saved
+      service container has no modules: it reads each newly written
+      container once, opens the site's own cache window so its next request
+      clears its keys in Valkey, writes an incident line and mails at the
+      MINI and ALL levels. After each database start it also clears, once,
+      every Drupal 8+ site whose container or entity types were written in
+      the ten seconds after the database was ready, and runs within the
+      minute after the start. Once every request that was running at the
+      start has ended (the longest request the site's pools allow, plus ten
+      seconds), each site whose cache was cleared since the start is
+      cleared once more, once. It stamps a start that the mysql init
+      script did not make. A site found empty again within the hour of its
+      heal is reported, not healed again. A heal joins a cache window
+      already pending, and waits for one whose clearing is under way;
+      it opens none where the site's requests could not clear it, and it
+      writes no file through a link. Each check heals at most fifty empty
+      containers, fifty sites due again and five hundred sites written
+      after a start.
+
+    * The container check relays the notes the sites' requests leave
+      beside their cache windows (a container with no modules not saved, a
+      request that ran across a database start) to the system log, at
+      user.warning under the ident boa-container, and to its incident log:
+      within a minute after a database start, within ten minutes otherwise,
+      each window's note once. A site's PHP can write its folder, so only a
+      note of the exact shape a request writes, naming a site by the name
+      nginx gives its requests (a redirected site's redirect target), the
+      name its file is for, written by root or a user of an account that
+      serves the site, is relayed; any other is said once in the incident
+      log and relayed nowhere.
+
+      A note is looked up at its site's own name, so nothing else in a
+      folder can hide it. While a check runs it relays every 20 s, at most
+      fifty notes of one account each time, the oldest first. The accounts'
+      vhosts are read without following a link or waiting on a pipe they
+      put there, files of up to 1 MB, here and in the access log scanner.
+
+    * The access log scanner (scan_nginx.sh) clears the cache of a site
+      that answered only 500 within half a second, at least five times over
+      five minutes, while the database and Valkey answered: once, through
+      the site's own cache window, with an incident line and a mail at the
+      MINI and ALL levels. A site still answering only 500 ten minutes
+      later is reported at the ALERT level and not cleared again within the
+      hour. No service is restarted and no other site's cache is touched.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and
