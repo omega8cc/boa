@@ -114,6 +114,42 @@
       only running tasks, so a dispatch started just before the pause could
       start a task while the switch changed the account's database grants.
 
+    * PHP-FPM starts after the database and Valkey at boot: it started
+      first, and a Drupal 10 or 11 request served before the database
+      answered could compile a service container with no modules and leave
+      it in Valkey, so the site answered 500 until its caches were cleared.
+      The mysql init script now returns once the server answers, at most
+      120 seconds after the start, and the PHP-FPM init scripts start after
+      mysql and valkey-server and stop before them. A barracuda upgrade
+      brings the new order to a running server.
+
+    * Folders Drupal makes in a site's files keep the files' web group:
+      Drupal sets each folder it makes to 0775, which clears the group bit
+      the files folder hands down, so the folders made below that one, by a
+      task, a Drush command or a shell login, took the maker's own group,
+      the web server could not write in them, and a module that writes
+      there failed. BOA's global settings now give Drupal 7 and later, and
+      Backdrop, 02775 as the folder mode: the same access, with the group
+      bit kept. A value set in a site's local.settings.php still wins. A
+      server takes it with its next barracuda upgrade.
+
+    * The Verify that ends a Migrate, Clone or Restore sets the
+      ownership and permissions of the site's files again, also when the
+      site was verified earlier that day: the two fixers walk a site's
+      files only on the day's first Verify, so folders the task made
+      there as the account's backend user stayed closed to the web
+      server until the next day. The task now removes both day markers
+      from the site's files before its Verify. An account takes it with
+      its next Octopus upgrade.
+
+    * The nightly hands to the web group what an account's own users made
+      in a site's files under the account's own group or the users group:
+      its walk of the files set their modes only, so such a folder stayed
+      closed to the web server until a Verify walked the files again. Only
+      what the account's users own is handed over, never root's or another
+      account's, nothing outside the files is followed, and on an account
+      with its own web group the private folders keep their modes.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and
