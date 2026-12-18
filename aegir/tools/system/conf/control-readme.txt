@@ -117,11 +117,10 @@ file is removed automatically. Without platforms.info the trigger is
 ignored. Note that platforms.info REPLACES the default list — pinned
 symbols mean you skip distributions added in future releases, while
 ALL skips only the platforms built when named: the CiviCRM ones (BDC
-DEC) and Drupal 12 (DT0), which stays out of ALL until its build carries
-a released Drush 15. ALL BDC gets everything and BDC.
+DEC) and Drupal 12 (DT0). ALL BDC gets everything and BDC.
 
 The Drupal 8+ platforms BOA provides (every distribution and the plain
-Drupal 9, 10 and 11 cores) and both CiviCRM platforms are for
+Drupal 9, 10, 11 and 12 cores) and both CiviCRM platforms are for
 demonstration and compatibility testing only, not production, and their
 security updates are best effort. Run production sites on a platform you
 build yourself in ~/static (docs.boa.io: Building a platform).
@@ -131,7 +130,7 @@ CiviCRM) come with CiviCRM installed on every new site. Each is one
 platform, built only when named, of about 240 MB (BDC) or 520 MB (DEC).
 DEC needs PHP 8.4 or newer.
 
-DT0 builds Drupal 12 (12.0) for testing, built only when named: it needs
+DT0 builds Drupal 12 (12.0), built only when named: it needs
 PHP 8.5 or 8.6 in both fpm.info and cli.info, and the upgrade skips it
 with a NOTE in its log while either is older than 8.5.
 
@@ -154,7 +153,7 @@ Platform symbols:
   Textpattern (opt-in; ask your host to switch it on for the server)
     TXP — Textpattern prod/stage/dev
 
-  Drupal 12 (for testing, built only when named, on the PHP it needs)
+  Drupal 12 (built only when named, on the PHP it needs)
     DT0 — Drupal 12 prod/stage/dev
 
   Drupal 11.5

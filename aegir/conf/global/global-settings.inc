@@ -79,6 +79,27 @@ else {
   // Enable when https://www.drupal.org/node/2487333 is fixed
 }
 
+/**
+ * Directories Drupal makes keep the group bit
+ *
+ * A files store is 02775 in its site's web group, so a directory made in it
+ * takes that group. Drupal chmods each directory it makes to
+ * file_chmod_directory, 0775 by default, which drops the group bit, and the
+ * directories made below it then take the maker's own group: a nested tree
+ * made by a task, a Drush run or a shell login ends closed to the web
+ * server. 02775 adds no access bit to 0775. A value set before this file is
+ * kept, and the site's local.settings.php, included after it, wins. Drupal 6
+ * has no such setting.
+ */
+if ($drupal_core >= 8 || !empty($backdropcms)) {
+  if (!isset($settings['file_chmod_directory'])) {
+    $settings['file_chmod_directory'] = 02775;
+  }
+}
+elseif ($drupal_core == 7 && !isset($conf['file_chmod_directory'])) {
+  $conf['file_chmod_directory'] = 02775;
+}
+
 
 /**
  * Logic for the front-end only
