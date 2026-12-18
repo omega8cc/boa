@@ -83,12 +83,13 @@
 # container with no modules not saved, a run across a database start) leaves
 # a note beside it, which no pool can log itself: every run relays each note
 # it has not relayed yet to the system log (user.warning, ident
-# boa-container) and the incident log, within the minute while a start's
-# sweep is kept and at the ten-minute checks otherwise. A pool can write
-# those folders, so only a note of the one shape the requests write, naming
-# a site of this box (of the folder's own account, in an account's folder)
-# whose name is the one its file is for, is relayed; any other note at such
-# a name is not, and the incident log says so, once.
+# boa-container) and the incident log, as a run starts and again as it ends,
+# so within the minute while a start's sweep is kept and at the ten-minute
+# checks otherwise. A pool can write those folders, so only a note of the one
+# shape the requests write, naming a site of this box (of the folder's own
+# account, in an account's folder) whose name is the one its file is for, is
+# relayed; any other note at such a name is not, and the incident log says
+# so, once.
 #
 # A site is named, with its account, by its own sites/<name>/services.yml or
 # the sites/<name> deployment identifier its container's cache key carries,
@@ -147,7 +148,10 @@ _MAX_SITES=50
 _MAX_HEAL_E=50
 _MAX_SWEEP=50
 _MAX_HEAL_R=500
+# Notes a run relays at most of each folder, and notes it reads at most of
+# each folder (those relayed or set aside before are not read again).
 _MAX_NOTES=100
+_MAX_NOTE_READS=300
 
 _FORCE=NO
 _STDOUT=NO
@@ -476,16 +480,23 @@ trap _cleanup EXIT
 # lists, the account's name first). "scan <folder>": "<scope> <id>" for each
 # window open there. "state <folder> <scope>": the window open, the one
 # closed, and the recovering marker's id, state and age in seconds, "-" for
-# each one missing. "notes <folder>": each note written there within the
-# last day, "ok <scope> <reason> <site> <start> <id>" when it has the one
-# shape a request writes (WindowMarker::note() in global-container-d8.php)
-# and names the site its file is for, else "bad <scope> <entry> <why>", the
-# entry being its inode, size and time.
+# each one missing. "notes <done file> <reads> <folder>...": each note
+# written in each folder within the last day that the done file does not
+# list by its entry (folder, scope, inode, size and time to the
+# microsecond), at most <reads> a folder: "ok <folder> <scope> <entry>
+# <reason> <site> <start> <id>" when it has the one shape a request writes
+# (WindowMarker::note() in global-container-d8.php) and names the site its
+# file is for, "seen ..." when the done file lists its window id, else "bad
+# <folder> <scope> <entry> <why>"; "more <folder> - <count>" for the notes
+# left unread.
 _WIN_PL='
 use strict;
 use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG);
 use Digest::MD5 qw(md5_hex);
+use Time::HiRes ();
 my ($mode, $d, $sc) = @ARGV;
+my $acct = "";
+my %ok = (0 => 1);
 sub rd {
   my ($p, $max) = @_;
   my $f;
@@ -497,17 +508,18 @@ sub rd {
   close($f);
   return ($s[4], $s[9], $b);
 }
-my $acct = ($d =~ m{/valkey\.([^/]+)\z}) ? $1 : "";
-my %ok = (0 => 1);
-if ($acct ne "") {
-  my ($u, $m, $b) = rd("$d/owners", 4096);
-  if (defined $u && $u == 0) {
-    my @t = split(" ", $b);
-    if (@t && shift(@t) eq $acct) {
-      for (@t) { $ok{$_ + 0} = 1 if /\A[0-9]{1,10}\z/; }
-    }
-  }
+sub owners {
+  my ($dir) = @_;
+  $acct = ($dir =~ m{/valkey\.([^/]+)\z}) ? $1 : "";
+  %ok = (0 => 1);
+  return if $acct eq "";
+  my ($u, $m, $b) = rd("$dir/owners", 4096);
+  return unless defined $u && $u == 0;
+  my @t = split(" ", $b);
+  return unless @t && shift(@t) eq $acct;
+  for (@t) { $ok{$_ + 0} = 1 if /\A[0-9]{1,10}\z/; }
 }
+owners($d) unless $mode eq "notes";
 sub win {
   my ($p, $max) = @_;
   my ($u, $m, $b) = rd($p, $max);
@@ -534,22 +546,45 @@ elsif ($mode eq "state" && defined $sc && $sc =~ /\A[0-9a-f]{32}\z/) {
   print join(" ", $o, $c, (defined $r && $rs ne "") ? ($r, $rs, $ra) : ("-", "-", "-")), "\n";
 }
 elsif ($mode eq "notes") {
-  opendir(my $dh, $d) or exit 1;
-  for my $n (sort readdir($dh)) {
-    next unless $n =~ /\Awin\.([0-9a-f]{32})\.note\z/;
-    my $s = $1;
-    my @l = lstat("$d/$n");
-    next unless @l && time() - $l[9] <= 86400;
-    my $e = "$l[1].$l[7].$l[9]";
-    my ($u, $m, $b) = rd("$d/$n", 512);
-    if (!defined $u) { print "bad $s $e type\n"; next; }
-    if ($acct ne "" && !$ok{$u}) { print "bad $s $e owner\n"; next; }
-    unless ($b =~ /\A(nomodules|dbstart) ([A-Za-z0-9._-]{1,253}) ([0-9]{9,11}\.[0-9]{6}) ([0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32})\n\z/) {
-      print "bad $s $e shape\n";
-      next;
+  my ($nf, $cap, @dirs) = @ARGV[1 .. $#ARGV];
+  exit 1 unless defined $cap && $cap =~ /\A[0-9]{1,6}\z/;
+  my %done;
+  if (open(my $nh, "<", $nf)) {
+    while (my $l = <$nh>) {
+      my ($k) = split(" ", $l);
+      $done{$k} = 1 if defined $k;
     }
-    if (md5_hex($2) ne $s) { print "bad $s $e site\n"; next; }
-    print "ok $s $1 $2 $3 $4\n";
+    close($nh);
+  }
+  my $now = Time::HiRes::time();
+  for my $dir (@dirs) {
+    next unless $dir =~ m{\A/var/tmp/fpm/valkey(?:\.[A-Za-z0-9._-]+)?\z};
+    opendir(my $dh, $dir) or next;
+    my @names = sort grep { /\Awin\.[0-9a-f]{32}\.note\z/ } readdir($dh);
+    closedir($dh);
+    owners($dir);
+    my ($n, $more) = (0, 0);
+    for my $f (@names) {
+      my ($s) = $f =~ /\Awin\.([0-9a-f]{32})\./;
+      my @l = Time::HiRes::lstat("$dir/$f");
+      next unless @l && $l[9] <= $now + 60 && $now - $l[9] <= 86400;
+      my $e = sprintf("note:%s:%s:%d.%d.%.6f", $dir, $s, $l[1], $l[7], $l[9]);
+      next if $done{$e};
+      if ($n >= $cap) { $more++; next; }
+      $n++;
+      my ($u, $m, $b) = rd("$dir/$f", 512);
+      if (!defined $u) { print "bad $dir $s $e type\n"; next; }
+      if ($acct ne "" && !$ok{$u}) { print "bad $dir $s $e owner\n"; next; }
+      unless ($b =~ /\A(nomodules|dbstart) ([A-Za-z0-9._-]{1,253}) ([0-9]{9,11}\.[0-9]{6}) ([0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32})\n\z/) {
+        print "bad $dir $s $e shape\n";
+        next;
+      }
+      my ($r, $site, $st, $id) = ($1, $2, $3, $4);
+      if (md5_hex($site) ne $s) { print "bad $dir $s $e site\n"; next; }
+      if ($done{$id}) { print "seen $dir $s $e\n"; next; }
+      print "ok $dir $s $e $r $site $st $id\n";
+    }
+    print "more $dir - $more\n" if $more;
   }
 }
 '
@@ -589,10 +624,11 @@ _flag_dir() {
 # pending, the way a request does (global-if-valkey.inc, and
 # WindowMarker::openSite in global-container-d8.php). A site window's pass
 # always clears the site's own prefix, so a pending window whose pass has
-# not begun (deciding, failed, or its marker silent longer than its 15 s
-# lease, when the next request scans again from the start) is joined;
-# one whose pass is under way is waited for, up to 30 s, and the site's next
-# window opened after it. A new window is a new id in win.<scope>.open and
+# not begun (deciding, failed, or its marker silent for 20 s, longer than
+# its 15 s lease and the seconds a renewal takes to rewrite it, when the next
+# request scans again from the start) is joined; one whose pass is under
+# way is waited for, up to 30 s, and the site's next window opened after
+# it. A new window is a new id in win.<scope>.open and
 # in .selective, each written to a new file of a random name and renamed
 # over the name (mv -T: a link there is replaced, never followed; a folder
 # there makes it fail). Only in a flag folder in /var/tmp/fpm: no request can
@@ -612,7 +648,7 @@ _open_window() {
     [[ -n "${_o}" ]] || return 1
     [[ "${_o}" != "-" ]] && [[ "${_o}" != "${_c}" ]] || break
     if [[ "${_r}" != "${_o}" ]] || [[ "${_rs}" = "deciding" ]] || [[ "${_rs}" = "failed" ]] \
-      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 16 )); }; then
+      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 20 )); }; then
       _WIN_ID="${_o}"
       _WIN_HOW="joined"
       return 0
@@ -637,82 +673,108 @@ _open_window() {
 
 # Relays the notes the sites' requests left beside their windows (the reader
 # above) to the system log and the incident log, each window's once: a note
-# names the site, why its request opened the window and when it started. The
-# site must have a vhost on this box, in the folder's own account where the
+# names the site, why its request opened the window and when it started.
+# Only the folders the requests write are read (_flag_dir): each account's
+# own where accounts have logins, else the shared one. The site must be one
+# nginx hands a request as its name (the first name of a server_name line of
+# a vhost on this box, without www.), in the folder's own account where the
 # folder is an account's. Every other note found at such a name is said once
-# in the incident log and relayed nowhere. At most _MAX_NOTES a run, the rest
-# at the next; at most twenty notes not relayed are named a run, the rest
-# counted. A note older than a day is not read, and what was relayed is kept
-# two days.
+# in the incident log and relayed nowhere. Of each folder at most
+# _MAX_NOTE_READS notes are read a run and at most _MAX_NOTES relayed, the
+# rest at the next; at most twenty notes not relayed are named a run, the
+# rest counted. A note is read once (the done file lists each one read, and
+# each window relayed), a note older than a day not at all, and the done
+# file keeps two days.
 _relay_notes() {
-  local _d _k _sc _f3 _f4 _f5 _f6 _acct _own _v _t _line _why _now _n=0 _nb=0 _nbMore=0 _more=NO
+  local _d _k _sc _e _f4 _f5 _f6 _f7 _acct _own _t _line _why _now _nb=0 _nbMore=0 _more=NO
+  local _vhRead=NO _dirs=()
+  local -A _vh=() _nIn=()
   [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
     && [[ "$(stat -c '%u %A' /var/tmp/fpm 2> /dev/null)" =~ ^0\ d........[tT]$ ]] || return 0
+  if [[ -e "/data/conf/valkey/acct/armed" ]]; then
+    while read -r _own; do
+      _d="/var/tmp/fpm/valkey.${_own}"
+      [[ -d "${_d}" ]] && [[ ! -L "${_d}" ]] && [[ -O "${_d}" ]] && _dirs+=("${_d}")
+    done < <(awk '$1 ~ /^[A-Za-z0-9._-]+$/ && !s[$1]++ { print $1 }' /root/.valkey.acct/logins 2> /dev/null)
+  else
+    _d="/var/tmp/fpm/valkey"
+    [[ -d "${_d}" ]] && [[ ! -L "${_d}" ]] && [[ -O "${_d}" ]] && _dirs+=("${_d}")
+  fi
+  [[ "${#_dirs[@]}" -gt 0 ]] || return 0
   touch "${_NOTED}"
   chmod 0600 "${_NOTED}" 2> /dev/null
   _now="$(date +%s)"
-  for _d in /var/tmp/fpm/valkey /var/tmp/fpm/valkey.*; do
+  while read -r _k _d _sc _e _f4 _f5 _f6 _f7; do
     [[ "${_d}" =~ ^/var/tmp/fpm/valkey(\.([A-Za-z0-9._-]+))?$ ]] || continue
     _own="${BASH_REMATCH[2]}"
-    [[ -d "${_d}" ]] && [[ ! -L "${_d}" ]] && [[ "$(stat -c %u "${_d}" 2> /dev/null)" = "0" ]] || continue
-    while read -r _k _sc _f3 _f4 _f5 _f6; do
-      [[ "${_sc}" =~ ^[0-9a-f]{32}$ ]] || continue
-      _why=""
-      if [[ "${_k}" = "ok" ]]; then
-        awk -v k="${_f6}" '$1 == k { f = 1 } END { exit !f }' "${_NOTED}" && continue
-        _acct=""
-        for _v in /data/disk/*/config/server_master/nginx/vhost.d/"${_f4}" \
-          /data/disk/*/config/server_master/nginx/vhost.d/www."${_f4}"; do
-          [[ -f "${_v}" ]] && [[ ! -L "${_v}" ]] || continue
-          _acct="${_v#/data/disk/}"
-          _acct="${_acct%%/*}"
-          [[ -z "${_own}" ]] || [[ "${_acct}" = "${_own}" ]] && break
-          _acct=""
-        done
-        if [[ -z "${_acct}" ]]; then
-          _f3="${_f6}"
-          _why="vhost"
-        elif (( _n >= _MAX_NOTES )); then
-          _more=YES
-          continue
-        else
-          _t="$(date -d "@${_f5%%.*}" '+%F %T' 2> /dev/null)"
-          case "${_f3}" in
-            nomodules) _line="a request started at ${_t} compiled a service container with no modules, which was not saved" ;;
-            *) _line="a request started at ${_t} ran across a database start" ;;
-          esac
-          _line="${_f4} (account ${_acct}): ${_line}; as it ended, its site's outage window ${_f6} was open in ${_d}, so the site's next request clears its cache"
-          logger -t boa-container -p user.warning -- "${_line}" 2> /dev/null
-          echo "$(date) NOTE: ${_line}" >> "${_pthOml}"
-          echo "${_f6} ${_now}" >> "${_NOTED}"
-          _say "NOTE ${_line}"
-          _n=$(( _n + 1 ))
-          continue
+    if [[ "${_k}" = "more" ]]; then
+      _more=YES
+      continue
+    fi
+    [[ "${_sc}" =~ ^[0-9a-f]{32}$ ]] && [[ "${_e}" = "note:${_d}:${_sc}:"* ]] || continue
+    _why=""
+    if [[ "${_k}" = "seen" ]]; then
+      echo "${_e} ${_now}" >> "${_NOTED}"
+      continue
+    elif [[ "${_k}" = "ok" ]]; then
+      if [[ "${_vhRead}" = "NO" ]]; then
+        _vhRead=YES
+        while read -r _t _acct; do
+          _vh["${_t}"]+=" ${_acct}"
+        done < <(LC_ALL=C awk '
+          FNR == 1 { ac = FILENAME; sub(/^\/data\/disk\//, "", ac); sub(/\/.*/, "", ac) }
+          $1 == "server_name" && NF >= 2 {
+            s = $2; sub(/;$/, "", s); sub(/^www\./, "", s)
+            if (s ~ /^[A-Za-z0-9._-]+$/ && ac ~ /^[A-Za-z0-9._-]+$/) print s, ac
+          }' /data/disk/*/config/server_master/nginx/vhost.d/* 2> /dev/null)
+      fi
+      _acct=""
+      for _t in ${_vh["${_f5}"]}; do
+        if [[ -z "${_own}" ]] || [[ "${_t}" = "${_own}" ]]; then
+          _acct="${_t}"
+          break
         fi
-      elif [[ "${_k}" = "bad" ]] && [[ "${_f3}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        _why="${_f4}"
+      done
+      if [[ -z "${_acct}" ]]; then
+        _why="vhost"
+      elif (( ${_nIn["${_d}"]:-0} >= _MAX_NOTES )); then
+        _more=YES
+        continue
       else
+        _t="$(date -d "@${_f6%%.*}" '+%F %T' 2> /dev/null)"
+        case "${_f4}" in
+          nomodules) _line="a request started at ${_t} compiled a service container with no modules, which was not saved" ;;
+          *) _line="a request started at ${_t} ran across a database start" ;;
+        esac
+        _line="${_f5} (account ${_acct}): ${_line}; as it ended, its site's outage window ${_f7} was open in ${_d}, so the site's next request clears its cache"
+        logger -t boa-container -p user.warning -- "${_line}" 2> /dev/null
+        echo "$(date) NOTE: ${_line}" >> "${_pthOml}"
+        printf '%s %s\n%s %s\n' "${_f7}" "${_now}" "${_e}" "${_now}" >> "${_NOTED}"
+        _say "NOTE ${_line}"
+        _nIn["${_d}"]=$(( ${_nIn["${_d}"]:-0} + 1 ))
         continue
       fi
-      _f3="drop:${_d}:${_sc}:${_f3}"
-      awk -v k="${_f3}" '$1 == k { f = 1 } END { exit !f }' "${_NOTED}" && continue
-      echo "${_f3} ${_now}" >> "${_NOTED}"
-      if (( _nb >= 20 )); then
-        _nbMore=$(( _nbMore + 1 ))
-        continue
-      fi
-      case "${_why}" in
-        type) _why="it is not a regular file of at most 512 bytes" ;;
-        owner) _why="its owner is not one of the account's users" ;;
-        shape) _why="it is not one line of a reason, a site, a start time and a window id" ;;
-        site) _why="the site it names is not the one its file is for" ;;
-        *) _why="the site it names has no vhost on this box${_own:+ in account ${_own}}" ;;
-      esac
-      echo "$(date) NOTE NOT RELAYED: the note in ${_d} for scope ${_sc}: ${_why}" >> "${_pthOml}"
-      _say "NOTE NOT RELAYED ${_d} ${_sc}: ${_why}"
-      _nb=$(( _nb + 1 ))
-    done < <(perl -e "${_WIN_PL}" notes "${_d}" 2> /dev/null)
-  done
+    elif [[ "${_k}" = "bad" ]]; then
+      _why="${_f4}"
+    else
+      continue
+    fi
+    echo "${_e} ${_now}" >> "${_NOTED}"
+    if (( _nb >= 20 )); then
+      _nbMore=$(( _nbMore + 1 ))
+      continue
+    fi
+    case "${_why}" in
+      type) _why="it is not a regular file of at most 512 bytes" ;;
+      owner) _why="its owner is not one of the account's users" ;;
+      shape) _why="it is not one line of a reason, a site, a start time and a window id" ;;
+      site) _why="the site it names is not the one its file is for" ;;
+      *) _why="the site it names is not a server name of a vhost on this box${_own:+ in account ${_own}}" ;;
+    esac
+    echo "$(date) NOTE NOT RELAYED: the note in ${_d} for scope ${_sc}: ${_why}" >> "${_pthOml}"
+    _say "NOTE NOT RELAYED ${_d} ${_sc}: ${_why}"
+    _nb=$(( _nb + 1 ))
+  done < <(perl -e "${_WIN_PL}" notes "${_NOTED}" "${_MAX_NOTE_READS}" "${_dirs[@]}" 2> /dev/null)
   (( _nbMore == 0 )) || echo "$(date) NOTE NOT RELAYED: ${_nbMore} more notes, not named" >> "${_pthOml}"
   [[ "${_more}" = "NO" ]] || _say "NOTE more notes: left for the next run"
   awk -v k="$(( _now - 172800 ))" '$2 >= k' "${_NOTED}" > "${_NOTED}.new" \
@@ -958,6 +1020,8 @@ _healItems=()
 if [[ "${_LIGHT}" = "YES" ]]; then
   _sweep_run wait
   _heal_finish
+  # and those written while it waited
+  _relay_notes
   [[ "${#_healLines[@]}" -eq 0 ]] || echo >> "${_pthOml}"
   _say "DONE sweep healed=${#_healLines[@]} healmail=${_healMailed}"
   exit 0
@@ -1541,6 +1605,8 @@ fi
 
 _sweep_run nowait
 _heal_finish
+# and the notes written while it ran
+_relay_notes
 
 # The start is seen once its check has run.
 if [[ -n "${_myReady}" ]]; then

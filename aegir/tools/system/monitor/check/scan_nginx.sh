@@ -3375,9 +3375,11 @@ _s500_flag_dir() {
 # Opens a window of the site's scope in its flag folder, or joins the one
 # pending, the way a request does (global-if-valkey.inc). A site window's
 # pass always clears the site's own prefix, so a pending window whose pass
-# has not begun (deciding, failed, or its marker silent longer than its 15 s
-# lease, when the next request scans again from the start) is joined; one whose pass is under way is waited for, up to 30 s, and the
-# site's next window opened after it. A new window is a new id in
+# has not begun (deciding, failed, or its marker silent for 20 s, longer
+# than its 15 s lease and the seconds a renewal takes to rewrite it, when the
+# next request scans again from the start) is joined; one whose pass is
+# under way is waited for, up to 30 s, and the site's next window opened
+# after it. A new window is a new id in
 # win.<scope>.open and in .selective, each written to a new file of a random
 # name and renamed over the name (mv -T: a link there is replaced, never
 # followed; a folder there makes it fail). Only in a flag folder in
@@ -3394,7 +3396,7 @@ _s500_open_window() {
     [[ -n "${_o}" ]] || return 1
     [[ "${_o}" != "-" ]] && [[ "${_o}" != "${_c}" ]] || break
     if [[ "${_r}" != "${_o}" ]] || [[ "${_rs}" = "deciding" ]] || [[ "${_rs}" = "failed" ]] \
-      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 16 )); }; then
+      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 20 )); }; then
       return 0
     fi
     (( SECONDS < _end )) || return 1

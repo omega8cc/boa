@@ -283,8 +283,9 @@ class WindowMarker {
    *
    * A site window's pass always clears the site's own prefix, so a pending
    * window is joined while its pass has not begun: deciding, failed (the
-   * next attempt reads afresh) or silent for longer than its 15 s lease (the
-   * next request takes it over and scans again from the start). One whose
+   * next attempt reads afresh) or silent for 20 s, longer than its 15 s
+   * lease and the seconds a renewal takes to rewrite the marker (the next
+   * request takes it over and scans again from the start). One whose
    * pass is under way may have passed what the request wrote: the request
    * waits for it to end and then opens the site's next window, or joins the
    * one it left pending. Only the site's own keys, never the box's: a box
@@ -310,7 +311,7 @@ class WindowMarker {
       }
       $rec = _valkey_window_read_recovering(_valkey_window_file($flag_path, $scope, 'recovering'));
       if ($rec === FALSE || $rec[0] !== $pending || $rec[1] === 'deciding' || $rec[1] === 'failed'
-          || time() - $rec[2] > 16) {
+          || time() - $rec[2] > 20) {
         return array($pending, $how);
       }
       if (microtime(TRUE) >= $deadline) {
