@@ -231,12 +231,17 @@ if [[ "${_myPid}" =~ ^[0-9]+$ ]]; then
     _myStart="${_myPid}"
   fi
 fi
-# Its check waits until the server answers and ten seconds have passed since
-# it was ready, so every entry those seconds wrote is there to read.
+# Its check runs once the server answers and ten seconds have passed since it
+# was ready, so every entry those seconds wrote is there to read: a check
+# started sooner waits for them, so the heal does not slip to the next minute.
 _myReady=""
 if [[ -n "${_myStart}" ]] && _mysql_answers; then
   _myReady="$(_mysql_ready "${_myStart}")"
-  if ! awk -v r="${_myReady}" -v n="$(date +%s)" 'BEGIN { exit !(n >= r + 11) }'; then
+  _myWait="$(awk -v r="${_myReady}" -v n="$(date +%s.%N)" 'BEGIN {
+    w = r + 11 - n; if (w <= 0) print 0; else if (w <= 12) printf "%d", w + 1; else print "x" }')"
+  if [[ "${_myWait}" =~ ^[0-9]+$ ]]; then
+    (( _myWait > 0 )) && sleep "${_myWait}"
+  else
     _myReady=""
   fi
 fi
