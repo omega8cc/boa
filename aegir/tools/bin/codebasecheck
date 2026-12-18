@@ -24,6 +24,9 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 # make a core-compatible box REVIEW rather than a clean READY.
 _DEEP=0
 _DEEP_REVIEW_COUNT=0
+# Contrib roots the deep pass has scanned, by real path: platforms in many
+# accounts link the same shared tree in the store, scanned once a run.
+declare -A _DEEP_SEEN=()
 
 # MySQL 8.0 reserved words (the set BOA's own D7 core quotes; see drupal7x reservedKeyWords).
 # Used by the deep DB scan to spot a contrib TABLE named with a reserved word. Reserved-word
@@ -66,7 +69,10 @@ year_month zerofill
 
 # An account owns /data/disk/<oN>, so any name in its codebases and its
 # .drush can be a link or a FIFO, and a directory on the way can be one.
-# Root reads those names only through these.
+# Root reads those names only through these. The Drupal 6 and 7 platforms
+# BOA builds in an account link their core files, includes, modules and
+# profiles into BOA's shared store, so their version files and contrib are
+# read there too, under the store's own rule (_cbc_in_store_dir).
 #
 # Run "$@" inside the real directory $1: below /data/disk and /home every name
 # on the path must be a real directory; once entered, ./name stays there
@@ -85,15 +91,160 @@ _cbc_in_real_dir() {
   fi
   ( cd -P -- "${_d}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] && "$@" )
 }
+# $1 as the directory root works in: itself when it is a real directory;
+# when it is a link, the real directory it leads to, only when every link
+# on the way is root's and every directory on the way, the last one
+# included, is root's and writable by no one else, so no one but root can
+# change where it leads or what is in it; nothing otherwise (exit 1). The
+# shared store /data/all may be such a link. With a second argument "last"
+# the last directory may be anyone's and open to others (the Octopus store
+# check takes /data/disk/all back); none is given here. One text wherever
+# it is defined (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, xmass,
+# manage_solr_config.sh, night.inc.sh, codebasecheck).
+_ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d _ ? 0 : 1); } my ($c, $n, @s) = ("", 0, stat("/")); exit 1 unless $p =~ m{^/} && @s && $s[4] == 0 && !($s[2] & 022); my @w = grep { length && $_ ne "." } split(m{/}, $p); while (@w) { my $e = shift(@w); if ($e eq "..") { $c =~ s{/[^/]*$}{}; next; } my @l = lstat("$c/$e") or exit 1; if (-l _) { exit 1 if $l[4] != 0 || ++$n > 40; my $t = readlink("$c/$e"); exit 1 unless defined $t; $c = "" if $t =~ m{^/}; unshift(@w, grep { length && $_ ne "." } split(m{/}, $t)); next; } exit 1 unless -d _ && (($l[4] == 0 && !($l[2] & 022)) || (defined $k && $k eq "last" && !@w)); $c .= "/$e"; } print($c eq "" ? "/" : $c); exit 0'
+# $1, the real directory a link of root's at /data/all leads to
+# (_ROOT_REAL_PATH_PL's answer), is the one the store may be kept in
+# behind that link (exit 0) only when it is /data/disk/all, the directory
+# named all directly in the real /data/disk, compared by device and inode
+# with that name not followed, so a link put at it does not count; any
+# other directory, or none, exit 1. Besides a real /data/all it is the
+# one layout of the store BOA knows, and the one other store directory
+# every PHP-FPM pool's open_basedir names. One text wherever it is defined
+# (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, xmass, manage_solr_config.sh,
+# night.inc.sh, codebasecheck).
+_SAT_STORE_TARGET_PL='my @t = lstat(defined $ARGV[0] ? $ARGV[0] : ""); my @a = lstat("/data/disk/all"); exit((@t && @a && -d _ && $t[0] == $a[0] && $t[1] == $a[1]) ? 0 : 1)'
+# BOA's shared store as root reads it: /data/all when it is a real
+# directory, or /data/disk/all when a link of root's at /data/all leads
+# there through root's own links and directories only (_ROOT_REAL_PATH_PL,
+# _SAT_STORE_TARGET_PL). Nothing for any other link: then there is no
+# store, and no link is read through. A /data/disk/all beside a real
+# /data/all is not the store.
+_cbc_store_root() {
+  local _st
+  _st="$(perl -e "${_ROOT_REAL_PATH_PL}" -- /data/all 2> /dev/null)" || return 1
+  [ "${_st}" = "/data/all" ] \
+    || perl -e "${_SAT_STORE_TARGET_PL}" -- "${_st}" &> /dev/null \
+    || return 1
+  printf '%s\n' "${_st}"
+}
+_CBC_STORE="$(_cbc_store_root)"
+# The current directory is in the store (_CBC_STORE), with the store and
+# every directory from it down to here root's and writable by no one else,
+# so no one but root can change what is in them (exit 0); exit 1 otherwise.
+# _ROOT_REAL_PATH_PL checks a name this way only when the name is itself a
+# link, and gives back a directory that is not one as it is, so the
+# directory entered is always checked here.
+_cbc_store_here() {
+  local _here _rel _p _n _st _u _m _f
+  local -a _parts=() _dirs=()
+  [ -n "${_CBC_STORE}" ] || return 1
+  # The dot keeps a name ending in a newline whole, so it fails below.
+  _here="$(/bin/pwd -P && printf .)" || return 1
+  _here="${_here%.}"
+  _here="${_here%$'\n'}"
+  case "${_here}/" in
+    "${_CBC_STORE}/"*) ;;
+    *) return 1 ;;
+  esac
+  _rel="${_here#"${_CBC_STORE}"}"
+  _p="${_CBC_STORE}"
+  _dirs=("${_CBC_STORE}")
+  if [ -n "${_rel}" ]; then
+    IFS=/ read -r -a _parts <<< "${_rel#/}"
+    for _n in "${_parts[@]}"; do
+      _p="${_p}/${_n}"
+      _dirs+=("${_p}")
+    done
+  fi
+  [ "${_p}" = "${_here}" ] || return 1
+  _st="$(LC_ALL=C stat -c '%u %a %F' -- "${_dirs[@]}" 2> /dev/null)" || return 1
+  [ "$(printf '%s\n' "${_st}" | wc -l)" -eq "${#_dirs[@]}" ] || return 1
+  while read -r _u _m _f; do
+    [ "${_u}" = "0" ] && [ "${_f}" = "directory" ] \
+      && [[ "${_m}" =~ ^[0-7]+$ ]] && [ "$(( 8#${_m} & 8#022 ))" = "0" ] \
+      || return 1
+  done <<< "${_st}"
+  return 0
+}
+# Run "$@" inside the directory $1 reached through a link into the store:
+# the first link on its way below /data/disk or /home (the names
+# _cbc_in_real_dir takes as they are; a relative $1 is taken from the
+# current directory), read without following it, must lead by an absolute
+# name that _ROOT_REAL_PATH_PL answers, and that answer must name its
+# directory itself: entering it follows no link but root's /data/all and
+# those the answer's own walk checked. The rest of $1 is entered from there,
+# and the directory reached must be in the store (_cbc_store_here). Nothing
+# otherwise (exit 1): no link, a relative target, a link anywhere else, a
+# link on the way that is not root's, or a store part that is not root's or
+# is open to others. Names are taken whole, a trailing newline included.
+_cbc_in_store_dir() {
+  local _d="${1}" _a="" _p="" _r _t _i
+  local -a _w=()
+  shift
+  [ -n "${_CBC_STORE}" ] || return 1
+  case "${_d}" in
+    /*) ;;
+    *)
+      _r="$(/bin/pwd -P && printf .)" || return 1
+      _r="${_r%.}"
+      _d="${_r%$'\n'}/${_d}"
+      ;;
+  esac
+  case "${_d}" in
+    /home/?*) _a=/home ;;
+    /data/disk/?*) _a=/data/disk ;;
+  esac
+  if [ -n "${_a}" ]; then
+    _p="$(cd -P -- "${_a}" 2> /dev/null && /bin/pwd -P)" || return 1
+  fi
+  LC_ALL=C IFS=/ read -r -d '' -a _w < <(printf '%s' "${_d#"${_a}"/}")
+  for (( _i = 0; _i < ${#_w[@]}; _i++ )); do
+    [ -n "${_w[_i]}" ] || continue
+    if [ -L "${_p}/${_w[_i]}" ]; then
+      _t="$(readlink -- "${_p}/${_w[_i]}" && printf .)" || return 1
+      _t="${_t%.}"
+      _t="${_t%$'\n'}"
+      [ "${_t#/}" != "${_t}" ] || return 1
+      _p="$(perl -e "${_ROOT_REAL_PATH_PL}" -- "${_t}" 2> /dev/null && printf .)" || return 1
+      _p="${_p%.}"
+      _r="$(cd -P -- "${_p}" 2> /dev/null && /bin/pwd -P && printf .)" || return 1
+      _r="${_r%.}"
+      _r="${_r%$'\n'}"
+      case "${_p}" in
+        /data/all|/data/all/*) _p="${_CBC_STORE}${_p#/data/all}" ;;
+      esac
+      [ "${_p}" = "${_r}" ] || return 1
+      for (( _i++; _i < ${#_w[@]}; _i++ )); do
+        [ -n "${_w[_i]}" ] && _p="${_p}/${_w[_i]}"
+      done
+      ( cd -P -- "${_p}" 2> /dev/null && _cbc_store_here && "$@" )
+      return
+    fi
+    _p="${_p}/${_w[_i]}"
+  done
+  return 1
+}
+# Run "$@" inside the directory $1 as _cbc_in_real_dir runs it, or, when a
+# link leads elsewhere, as _cbc_in_store_dir runs it.
+_cbc_in_read_dir() {
+  local _d="${1}"
+  shift
+  if _cbc_in_real_dir "${_d}" true; then
+    _cbc_in_real_dir "${_d}" "$@"
+  else
+    _cbc_in_store_dir "${_d}" "$@"
+  fi
+}
 # ./$1 in the current (pinned) directory: never through a link, never blocked
 # on a FIFO, at most 1 MiB. Empty for anything else.
 _cbc_read_here() {
   timeout 10 dd if="./${1}" iflag=nofollow,nonblock,fullblock \
     bs=1048576 count=1 status=none 2> /dev/null
 }
-# The file $1, read as _cbc_read_here reads it inside its real directory.
+# The file $1, read as _cbc_read_here reads it inside its directory, entered
+# as _cbc_in_read_dir enters it.
 _cbc_read_file() {
-  _cbc_in_real_dir "${1%/*}" _cbc_read_here "${1##*/}"
+  _cbc_in_read_dir "${1%/*}" _cbc_read_here "${1##*/}"
 }
 # The 'root' => lines of every ./*.alias.drushrc.php in the current (pinned)
 # directory, each alias read as _cbc_read_here reads it.
@@ -103,23 +254,39 @@ _cbc_alias_roots_here() {
     _cbc_read_here "${_f#./}" | grep -hE "'root'[[:space:]]*=>"
   done
 }
-# grep -r over the real directory $1 from inside it, the grep options and
-# pattern in "$@": links met on the way are not followed and FIFOs are
-# skipped. Prints each hit as a full path under $1.
-_cbc_grep_tree() {
-  local _d="$1" _h
+# grep -r over the current (pinned) directory, the grep options and pattern
+# after $1 in "$@": links met on the way are not followed and FIFOs are
+# skipped. Prints each hit as a full path under $1, or under the current
+# directory's real path when $1 is empty.
+_cbc_grep_here() {
+  local _show="${1}" _h
   shift
-  _cbc_in_real_dir "${_d}" grep -r -D skip "$@" . 2> /dev/null \
+  [ -n "${_show}" ] || _show="$(/bin/pwd -P)"
+  grep -r -D skip "$@" . 2> /dev/null \
     | while IFS= read -r _h; do
-        printf '%s/%s\n' "${_d}" "${_h#./}"
+        printf '%s/%s\n' "${_show}" "${_h#./}"
       done
+}
+# grep -r over the directory $1 from inside it (_cbc_grep_here): entered as
+# _cbc_in_real_dir enters it, each hit under $1; or as _cbc_in_store_dir
+# enters it, each hit under its real path in the store, so a tree many
+# platforms share is named once, where it is.
+_cbc_grep_tree() {
+  local _d="$1"
+  shift
+  if _cbc_in_real_dir "${_d}" true; then
+    _cbc_in_real_dir "${_d}" _cbc_grep_here "${_d}" "$@"
+  else
+    _cbc_in_store_dir "${_d}" _cbc_grep_here "" "$@"
+  fi
 }
 
 # Function to get the core version of a codebase.
 # $1 = codebase path. Prints the version token (e.g. 7.105, 6.60, backdrop-1.35.x-dev) to stdout,
 # or an empty line if it cannot be determined. Diagnostics go to stderr.
-# Every version file is read inside its real directory: a codebase reached
-# through a link on the way reads as not determined.
+# Every version file is read inside its real directory, or inside the
+# store where a platform BOA builds links its core (_cbc_read_file): a
+# codebase reached through any other link reads as not determined.
 get_drupal_version() {
   local _path="${1%/}"
   local _version_line
@@ -154,13 +321,14 @@ get_drupal_version() {
   fi
 
   # Grav 2: a site capsule or its platform seed — bin/grav + system/defines.php,
-  # no core/ dir (matches the provision detector). Version lives in GRAV_VERSION.
+  # no core/ dir (matches the provision detector). Version lives in GRAV_VERSION,
+  # in double quotes in Grav 2 and single quotes in Grav 1.7.
   if [ -f "${_path}/bin/grav" ] \
     && [ -f "${_path}/system/defines.php" ] \
     && [ ! -d "${_path}/core" ]; then
     echo "Detected Grav." >&2
-    _version_line=$(_cbc_read_file "${_path}/system/defines.php" | grep -m1 "define('GRAV_VERSION'")
-    _version=$(echo "${_version_line}" | sed -E "s/.*define\('GRAV_VERSION',[[:space:]]*'([^']+)'\).*/\1/")
+    _version_line=$(_cbc_read_file "${_path}/system/defines.php" | grep -m1 -E "define\([\"']GRAV_VERSION[\"']")
+    _version=$(echo "${_version_line}" | sed -E "s/.*define\([\"']GRAV_VERSION[\"'],[[:space:]]*[\"']([^\"']+)[\"']\).*/\1/")
     echo "Detected Grav version: ${_version}" >&2
     echo "grav-${_version}"
     return
@@ -440,20 +608,37 @@ run_path_mode() {
 # Static per-platform red-flags in contrib/custom module code. $1 = platform, $2 = log.
 # Flags NO_AUTO_CREATE_USER (a removed sql_mode -> error 1231 on 8.x, cannot be restored) and
 # TYPE=<engine> CREATE-TABLE syntax (removed). Increments _DEEP_REVIEW_COUNT.
-# Each root is searched from inside itself (_cbc_grep_tree).
+# The roots are the platform's contrib and custom module directories and the
+# modules of its install profiles, where a distribution keeps its contrib
+# (behind the profiles link into the store on a platform BOA builds). Each
+# root is searched from inside itself (_cbc_grep_tree), once a run by its
+# real path (_DEEP_SEEN), so a shared tree in the store is not searched and
+# counted again for every platform that links it.
 _deep_static_scan() {
   local _plr="${1%/}"
   local _log="$2"
+  local _cand=()
   local _roots=()
   local _r
+  local _real
   local _hits
   local _n
-  [ -d "${_plr}/sites/all/modules" ] && _roots+=("${_plr}/sites/all/modules")
+  [ -d "${_plr}/sites/all/modules" ] && _cand+=("${_plr}/sites/all/modules")
   while IFS= read -r _r; do
-    [ -n "${_r}" ] && _roots+=("${_plr}/sites/${_r}")
+    [ -n "${_r}" ] && _cand+=("${_plr}/sites/${_r}")
   done < <(_cbc_in_real_dir "${_plr}/sites" compgen -G '*/modules')
-  [ -d "${_plr}/modules/contrib" ] && _roots+=("${_plr}/modules/contrib")
-  [ -d "${_plr}/modules/custom" ] && _roots+=("${_plr}/modules/custom")
+  [ -d "${_plr}/modules/contrib" ] && _cand+=("${_plr}/modules/contrib")
+  [ -d "${_plr}/modules/custom" ] && _cand+=("${_plr}/modules/custom")
+  while IFS= read -r _r; do
+    [ -n "${_r}" ] && _cand+=("${_plr}/profiles/${_r}")
+  done < <(_cbc_in_read_dir "${_plr}/profiles" compgen -G '*/modules')
+  for _r in "${_cand[@]}"; do
+    _real=$(_cbc_in_read_dir "${_r}" /bin/pwd -P)
+    [ -n "${_real}" ] || continue
+    [ -n "${_DEEP_SEEN["${_real}"]:-}" ] && continue
+    _DEEP_SEEN["${_real}"]=1
+    _roots+=("${_r}")
+  done
   [ "${#_roots[@]}" -eq 0 ] && return 0
 
   _hits=$(for _r in "${_roots[@]}"; do
