@@ -3285,9 +3285,10 @@ _s500_services_up() {
 # the vhost's server_name line that lists the host, which is what nginx hands
 # PHP as SERVER_NAME and what the site's window scope is made of. The account
 # writes its vhosts, so they are read the way root reads its flag folders:
-# each folder on the path a folder and not a link, each file opened first
-# (O_NOFOLLOW, O_NONBLOCK) and read only when it turned out a regular file
-# of at most 64 KB, at most 20000 files a folder and 32 MB in all.
+# each folder on the path entered as the folder it was found to be, never a
+# link, each file opened first (O_NOFOLLOW, O_NONBLOCK) and read only when
+# it turned out a regular file of at most 1 MB, at most 20000 entries a
+# folder and 32 MB an account.
 _S500_SITE_PL='
 use strict;
 use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG S_ISDIR);
@@ -3304,33 +3305,37 @@ sub rd {
   close($f);
   return $b;
 }
+sub into {
+  my ($n) = @_;
+  my @l = lstat($n);
+  return 0 unless @l && S_ISDIR($l[2]) && chdir($n);
+  my @s = stat(".");
+  return (@s && $s[0] == $l[0] && $s[1] == $l[1]) ? 1 : 0;
+}
 my @v;
 if (opendir(my $dd, "/data/disk")) {
-  push @v, map { ["/data/disk/$_", $_] } sort grep { /\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z/ } readdir($dd);
+  push @v, map { ["/data/disk", $_] } sort grep { /\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z/ } readdir($dd);
   closedir($dd);
 }
-push @v, ["/var/aegir", "aegir"];
+push @v, ["/var", "aegir"];
 for my $x (@v) {
-  my ($p, $a) = @$x;
-  my $ok = 1;
-  for my $c ("", "/config", "/server_master", "/nginx", "/vhost.d") {
-    $p .= $c;
-    my @l = lstat($p);
-    unless (@l && S_ISDIR($l[2])) { $ok = 0; last; }
-  }
+  my ($top, $a) = @$x;
+  next unless chdir($top) && into($a) && into("config") && into("server_master")
+    && into("nginx") && into("vhost.d");
   my $vh;
-  next unless $ok && opendir($vh, $p);
+  next unless opendir($vh, ".");
   my @n;
+  my $k = 0;
   while (defined(my $n = readdir($vh))) {
+    last if ++$k > 20000;
     next if $n =~ /\A\./;
-    last if @n >= 20000;
     push @n, $n;
   }
   closedir($vh);
   my $sz = 0;
   for my $n (sort @n) {
     last if $sz > 33554432;
-    my $b = rd("$p/$n", 65536);
+    my $b = rd($n, 1048576);
     next unless defined $b;
     $sz += length($b);
     while ($b =~ /^[ \t]*server_name[ \t]+([^\n]*)/mg) {
