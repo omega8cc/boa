@@ -288,7 +288,10 @@ class WindowMarker {
    * request takes it over and scans again from the start). One whose
    * pass is under way may have passed what the request wrote: the request
    * waits for it to end and then opens the site's next window, or joins the
-   * one it left pending. Only the site's own keys, never the box's: a box
+   * one it left pending; after 30 s it records the site for that window
+   * instead, so the pass opens the site's next window as it ends (a record
+   * already there for that window, written before the pass began, does not
+   * do it). Only the site's own keys, never the box's: a box
    * window may empty the whole cache database. Up to 30 s, from the end of a
    * request whose answer went out already.
    */
@@ -315,6 +318,13 @@ class WindowMarker {
         return array($pending, $how);
       }
       if (microtime(TRUE) >= $deadline) {
+        // The pass read the window's records as it began, and before it
+        // closes the window it opens the site's next one for a record
+        // written since (_valkey_window_recover()): what this request wrote
+        // after the pass went over it is cleared by that next window.
+        if (function_exists('_valkey_window_record')) {
+          _valkey_window_record($flag_path, $scope, $pending, $scope . '_');
+        }
         return array($pending, 'busy');
       }
       usleep(100000);
