@@ -114,6 +114,15 @@
       only running tasks, so a dispatch started just before the pause could
       start a task while the switch changed the account's database grants.
 
+    * PHP-FPM starts after the database and Valkey at boot: it started
+      first, and a Drupal 10 or 11 request served before the database
+      answered could compile a service container with no modules and leave
+      it in Valkey, so the site answered 500 until its caches were cleared.
+      The mysql init script now returns once the server answers, at most
+      120 seconds after the start, and the PHP-FPM init scripts start after
+      mysql and valkey-server and stop before them. A barracuda upgrade
+      brings the new order to a running server.
+
 @=> Changes and Upgrades
 
     * The usage report and its notices follow the published Ultra and

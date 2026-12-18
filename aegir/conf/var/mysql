@@ -116,8 +116,25 @@ start_mysql() {
     else
         $DAEMON --defaults-file=$MYCNF $MYSQL_OPTS > /dev/null 2>> "$ERRORLOG" &
     fi
+    _t0=$SECONDS
     sleep 5
     log_malloc
+
+    # Return once the server answers: at boot each PHP-FPM starts only after
+    # this script, and a request it served before then could leave the
+    # sites' caches holding what a missing database gave them. The pid file
+    # comes tens of ms before the server takes connections, so the probe
+    # follows it; any reply, a refusal included, is an answer, as BOA's
+    # database watchdog reads it. At most 120 seconds from the launch; a
+    # server that runs longer without one is reported below.
+    while [ $((SECONDS - _t0)) -lt 120 ] && pgrep -x mysqld > /dev/null 2>&1; do
+        if [ -f $PIDFILE ]; then
+            case "$(timeout 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
+                *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) break ;;
+            esac
+        fi
+        sleep 1
+    done
 
     if [ -f $PIDFILE ]; then
         echo "Percona MySQL started successfully."
