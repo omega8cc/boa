@@ -3917,6 +3917,12 @@ _php_not_used_enable_again() {
       fi
       if [ -e "${_vBs}/initd-php${_re}-fpm" ]; then
         mv -f ${_vBs}/initd-php${_re}-fpm /etc/init.d/php${_re}-fpm
+        # The parked copy may predate the boot order its header now gives
+        # (after the database and Valkey): the links are made from this one.
+        if [ -x "/opt/php${_re}/sbin/php-fpm" ] \
+          && [ -s "${_locCnf}/php/php${_re}-fpm" ]; then
+          cp -f "${_locCnf}/php/php${_re}-fpm" /etc/init.d/php${_re}-fpm
+        fi
         chmod 755 /etc/init.d/php${_re}-fpm
         _mrun "update-rc.d php${_re}-fpm defaults"
         _mrun "service php${_re}-fpm start"
