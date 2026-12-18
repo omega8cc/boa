@@ -3905,10 +3905,11 @@ _php_not_used_enable_again() {
   fi
   _PHP_V="5.6 7.0 7.1 7.2 7.3 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6"
   for e in ${_PHP_V}; do
-    _re=
+    _re="${e}"
+    _re=${_re//[^0-9]/}
+    # only a version that is not installed: a parked copy of an installed
+    # one (left by an older pass) never replaces its live init script
     if [ ! -e "/opt/php${_re}/bin/php" ]; then
-      _re="${e}"
-      _re=${_re//[^0-9]/}
       if [ -e "${_vBs}/off-php${_re}-arch/bin/php" ] \
         && [ ! -e "/opt/php${_re}/bin/php" ]; then
         rm -f -r /opt/php${_re}
