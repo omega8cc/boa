@@ -241,39 +241,45 @@ class WindowMarker {
 
   /**
    * Opens the site's window, or joins the one pending, after all the request
-   * wrote: the window's id and how ('opened', 'joined' or 'box'), or FALSE.
+   * wrote: the window's id and how ('opened' or 'joined'), or FALSE.
    *
-   * A pending window whose recovery has begun may already have passed what
-   * the request wrote, so the site is then recorded in the box window, as
-   * the window code records a request that ran on the database meanwhile.
+   * A site window's pass always clears the site's own prefix, so a pending
+   * window is joined while its pass has not begun: deciding, failed (the
+   * next attempt reads afresh) or silent for over 7 s (the next request
+   * takes it over and starts again). One whose pass is under way may have
+   * passed what the request wrote: the request waits for it to end (a live
+   * one rewrites its marker at least every 5 s) and then opens the site's
+   * next window, or joins the one it left pending. Only the site's own keys,
+   * never the box's: a box window may empty the whole cache database. Up to
+   * 30 s, from the end of a request whose answer went out already.
    */
   public static function openSite($scope, $flag_path) {
     if (!preg_match('/^[0-9a-f]{32}$/', (string) $scope) || (string) $flag_path === ''
         || !function_exists('_valkey_window_open') || !function_exists('_valkey_window_pending')
-        || !function_exists('_valkey_window_file') || !function_exists('_valkey_window_read_recovering')
-        || !function_exists('_valkey_window_record')) {
+        || !function_exists('_valkey_window_file') || !function_exists('_valkey_window_read_recovering')) {
       return FALSE;
     }
-    $pending = _valkey_window_pending($flag_path, $scope);
-    if ($pending === FALSE) {
-      $id = _valkey_window_open($scope, $flag_path);
-      return ($id !== FALSE) ? array($id, 'opened') : FALSE;
-    }
-    $rec = _valkey_window_read_recovering(_valkey_window_file($flag_path, $scope, 'recovering'));
-    if ($rec === FALSE || $rec[0] !== $pending || $rec[1] === 'failed') {
-      return array($pending, 'joined');
-    }
-    for ($i = 0; $i < 3; $i++) {
-      $id = _valkey_window_open('box', $flag_path);
-      if ($id === FALSE) {
+    $deadline = microtime(TRUE) + 30;
+    while (TRUE) {
+      $pending = _valkey_window_pending($flag_path, $scope);
+      $how = 'joined';
+      if ($pending === FALSE) {
+        $pending = _valkey_window_open($scope, $flag_path);
+        if ($pending === FALSE) {
+          return FALSE;
+        }
+        $how = 'opened';
+      }
+      $rec = _valkey_window_read_recovering(_valkey_window_file($flag_path, $scope, 'recovering'));
+      if ($rec === FALSE || $rec[0] !== $pending || $rec[1] === 'deciding' || $rec[1] === 'failed'
+          || time() - $rec[2] > 7) {
+        return array($pending, $how);
+      }
+      if (microtime(TRUE) >= $deadline) {
         return FALSE;
       }
-      _valkey_window_record($flag_path, 'box', $id, $scope . '_');
-      if (_valkey_window_pending($flag_path, 'box') === $id) {
-        return array($id, 'box');
-      }
+      usleep(100000);
     }
-    return FALSE;
   }
 
   public function __destruct() {
@@ -293,12 +299,15 @@ class WindowMarker {
  * on the database, so such a request opens its site's window as it ends,
  * after all it wrote, or joins one already pending (WindowMarker::openSite),
  * and the site's next request clears its keys. The ready moment is the time of STAMP, root's own
- * file, which BOA's mysql init script writes when the server answers and
- * container_guard.sh writes for a start the script did not make. Its time is
- * in whole seconds and can trail the moment by a second, so a request that
- * started up to a second after it counts too; one that started later never
- * does, so only the requests in flight at the start open a window. Every
- * other request does one lstat() at its end, nothing else.
+ * file, which BOA's mysql init script writes when the server answers (within
+ * a fifth of a second, plus the probe) and container_guard.sh writes for a
+ * start the script did not make (at its next minute's check). Its time is in
+ * whole seconds, so a request that started up to a second after the moment
+ * counts too; one that started later never does, so only the requests in
+ * flight at the start open a window. A request that ends before the stamp is
+ * written reads the start before and opens none; its site is cleared by the
+ * heals and the sweep of container_guard.sh. Every other request does one
+ * lstat() at its end, nothing else.
  */
 class ReadyMarker {
 
@@ -370,16 +379,18 @@ class ReadyMarker {
       return;
     }
     $win = WindowMarker::openSite($this->scope, $this->flagPath);
-    if ($win !== FALSE) {
-      $how = array(
-        'opened' => 'its window ' . $win[0] . ' opened',
-        'joined' => 'its pending window ' . $win[0] . ' joined',
-        'box' => 'its window being recovered, the site recorded in the box window ' . $win[0],
-      );
-      ContainerGuard::log('a request of site ' . ($this->site !== '' ? $this->site : 'unknown')
-        . ' started at ' . date('H:i:s', (int) $this->start) . ' ran across the database start at '
-        . date('H:i:s', $ready) . ': ' . $how[$win[1]] . ', so the next request clears its cache');
+    $line = 'a request of site ' . ($this->site !== '' ? $this->site : 'unknown')
+      . ' started at ' . date('H:i:s', (int) $this->start) . ' ran across the database start at '
+      . date('H:i:s', $ready) . ': ';
+    if ($win === FALSE) {
+      ContainerGuard::log($line . 'its window could not be opened in ' . dirname($this->flagPath));
+      return;
     }
+    $how = array(
+      'opened' => 'its window ' . $win[0] . ' opened',
+      'joined' => 'its pending window ' . $win[0] . ' joined',
+    );
+    ContainerGuard::log($line . $how[$win[1]] . ', so the next request clears its cache');
   }
 
   public function __destruct() {

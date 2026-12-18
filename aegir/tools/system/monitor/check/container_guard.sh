@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# BOA service container watchdog — container_guard v1.6.
+# BOA service container watchdog — container_guard v1.7.
 #
 # Drupal 8+ compiles its service container once and keeps it in a cache; on
 # BOA that cache is Valkey (db 8, or the account's own database where each
@@ -70,10 +70,14 @@
 # ten-minute ones run that sweep alone while a start has one due. Such a
 # request knows the start from /var/tmp/fpm/mysql.ready, which BOA's mysql
 # init script writes when the server answers; a start the script did not
-# make is stamped here, at its first check. Each heal gets an incident line,
-# and the alert mail goes out at the MINI and ALL levels, held back as the
-# other alerts are. Nothing is restarted, and no other site's keys are
-# touched.
+# make is stamped here, at its first check. A window is opened, or one
+# pending joined, only in a flag folder the sites' requests can clear one
+# in, never in the fallback folder, and every file in those folders is read
+# as those requests read it. At most fifty heals of empty containers, fifty
+# of the sweep and five hundred of a start's writes a check. Each heal gets
+# an incident line, and the alert mail goes out at the MINI and ALL levels,
+# held back as the other alerts are. Nothing is restarted, and no other
+# site's keys are touched.
 #
 # A site is named, with its account, by its own sites/<name>/services.yml or
 # the sites/<name> deployment identifier its container's cache key carries,
@@ -126,6 +130,11 @@ _ROW_REBUILT=6
 _ROW_GAP=3600
 # sites a run writes to the log and the mail lists, the rest counted
 _MAX_SITES=50
+# Heals a check opens at most: of containers with no modules, of the sweep,
+# and of a database start's writes; the rest wait for the next check.
+_MAX_HEAL_E=50
+_MAX_SWEEP=50
+_MAX_HEAL_R=500
 
 _FORCE=NO
 _STDOUT=NO
@@ -233,6 +242,25 @@ _mysql_ready() {
   echo "${_t:-${_pid}}"
 }
 
+# The ready times of the starts after the one at pid file time $1 and before
+# the one at $2, when two starts came within one check: every "ready for
+# connections" line from two seconds after the first to a second before the
+# second.
+_mysql_readies() {
+  local _a="$1" _b="$2" _log _ts
+  [[ "${_a}" =~ ^[0-9]+$ ]] && [[ "${_b}" =~ ^[0-9]+$ ]] || return 0
+  _log="$(timeout 5 mysql -NBe 'SELECT @@GLOBAL.log_error' 2> /dev/null)"
+  [[ "${_log}" = /* ]] || _log="/var/log/mysql/error.log"
+  [[ -r "${_log}" ]] && [[ ! -L "${_log}" ]] || return 0
+  while read -r _ts _; do
+    _ts="$(date -d "${_ts}" +%s.%3N 2> /dev/null)"
+    [[ "${_ts}" =~ ^[0-9]+\.[0-9]+$ ]] || continue
+    if awk -v t="${_ts}" -v a="${_a}" -v b="${_b}" 'BEGIN { exit !(t + 0 >= a + 2 && t + 0 < b - 1) }'; then
+      echo "${_ts}"
+    fi
+  done < <(tail -n 20000 "${_log}" 2> /dev/null | grep -F 'ready for connections' | tail -n 10)
+}
+
 # Stamps the ready moment $1 (epoch) for the sites' PHP
 # (global-container-d8.php), unless the stamp already says this start or a
 # later one: BOA's mysql init script writes it when the server answers, and a
@@ -240,24 +268,36 @@ _mysql_ready() {
 # is stamped here, later, with the time the server was ready, so a request
 # still running then that began before it opens its site's window as it
 # ends. Root's own file in root's sticky /var/tmp/fpm, its time the moment,
-# made under a new name and renamed over the old one.
+# made under a new name and renamed over the old one. Anything else at the
+# name (a folder or a link made while there was none) is moved aside and
+# removed first, as php.sh does at the sites' Valkey folder: the rename
+# replaces a file, never a folder, and never writes into one (mv -T).
 _stamp_ready() {
-  local _at="$1" _m _t
+  local _at="$1" _m _t _o _try
   [[ "${_at}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
   [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
     && [[ "$(stat -c %u /var/tmp/fpm 2> /dev/null)" = "0" ]] || return 1
-  _m="$(stat -c '%u %Y' "${_READY_STAMP}" 2> /dev/null)"
-  if [[ -f "${_READY_STAMP}" ]] && [[ ! -L "${_READY_STAMP}" ]] && [[ "${_m%% *}" = "0" ]] \
-    && [[ "${_m##* }" =~ ^[0-9]+$ ]] && (( ${_m##* } >= ${_at%%.*} )); then
-    return 0
-  fi
-  _t="$(mktemp /var/tmp/fpm/.mysql.ready.XXXXXXXXXX 2> /dev/null)" || return 1
-  if echo "${_at}" > "${_t}" && chmod 0644 "${_t}" && touch -d "@${_at}" "${_t}" \
-    && mv -f "${_t}" "${_READY_STAMP}"; then
-    _say "STAMP ready=${_at}"
-    return 0
-  fi
-  rm -f "${_t}"
+  for _try in 1 2 3; do
+    _m="$(stat -c '%u %Y' "${_READY_STAMP}" 2> /dev/null)"
+    if [[ -f "${_READY_STAMP}" ]] && [[ ! -L "${_READY_STAMP}" ]] && [[ "${_m%% *}" = "0" ]] \
+      && [[ "${_m##* }" =~ ^[0-9]+$ ]] && (( ${_m##* } >= ${_at%%.*} )); then
+      return 0
+    fi
+    if [[ -L "${_READY_STAMP}" ]] || { [[ -e "${_READY_STAMP}" ]] \
+      && { [[ ! -f "${_READY_STAMP}" ]] || [[ "${_m%% *}" != "0" ]]; }; }; then
+      _o="$(mktemp -d /var/tmp/fpm/.mysql.ready.old.XXXXXXXXXX 2> /dev/null)" || return 1
+      mv -T -- "${_READY_STAMP}" "${_o}/mysql.ready" 2> /dev/null
+      rm -rf --one-file-system -- "${_o}"
+      _say "STAMP moved aside what was at ${_READY_STAMP}"
+    fi
+    _t="$(mktemp /var/tmp/fpm/.mysql.ready.XXXXXXXXXX 2> /dev/null)" || return 1
+    if echo "${_at}" > "${_t}" && chmod 0644 "${_t}" && touch -d "@${_at}" "${_t}" \
+      && mv -fT -- "${_t}" "${_READY_STAMP}" 2> /dev/null; then
+      _say "STAMP ready=${_at}"
+      return 0
+    fi
+    rm -f -- "${_t}"
+  done
   return 1
 }
 
@@ -275,25 +315,31 @@ fi
 # Its check runs once the server answers and ten seconds have passed since it
 # was ready, so every entry those seconds wrote is there to read: a check
 # started sooner waits for them, so the heal does not slip to the next minute.
+# A start BOA's mysql init script did not stamp is stamped for the sites' PHP
+# before that wait, so a request ending meanwhile reads it. A start before
+# it that no check saw (two starts within one check) is taken too.
 _myReady=""
+_myEarlier=""
 if [[ -n "${_myStart}" ]] && _mysql_answers; then
   _myReady="$(_mysql_ready "${_myStart}")"
   _myWait="$(awk -v r="${_myReady}" -v n="$(date +%s.%N)" 'BEGIN {
     w = r + 11 - n; if (w <= 0) print 0; else if (w <= 12) printf "%d", w + 1; else print "x" }')"
   if [[ "${_myWait}" =~ ^[0-9]+$ ]]; then
+    _stamp_ready "${_myReady}"
+    _myEarlier="$(_mysql_readies "$(cat "${_MY_SEEN}" 2> /dev/null)" "${_myStart}")"
     (( _myWait > 0 )) && sleep "${_myWait}"
   else
     _myReady=""
   fi
 fi
 
-# A start is stamped for the sites' PHP when BOA's mysql init script did
-# not stamp it, and kept for its sweep (below).
+# Each start is kept for its sweep (below).
 if [[ -n "${_myReady}" ]]; then
-  _stamp_ready "${_myReady}"
   touch "${_SWEEP}"
   chmod 0600 "${_SWEEP}" 2> /dev/null
-  grep -qxF "${_myReady}" "${_SWEEP}" || echo "${_myReady}" >> "${_SWEEP}"
+  for _r in ${_myEarlier} ${_myReady}; do
+    grep -qxF "${_r}" "${_SWEEP}" || echo "${_r}" >> "${_SWEEP}"
+  done
 fi
 
 # Every ten minutes, unless --force or a database start is due: the reads
@@ -409,69 +455,146 @@ trap _cleanup EXIT
 ### The heal: containers with no modules, and the sites a database start caught
 ###
 
+# Root's read of a flag folder the way the sites' requests read it
+# (global-if-valkey.inc), never following a link and never waiting on a
+# pipe: each file is opened first (O_NOFOLLOW, O_NONBLOCK) and judged by what
+# it turned out to be: a regular file, small, of an owner that counts there
+# (root, or in an account's own folder one of the users its owners file
+# lists, the account's name first). "scan <folder>": "<scope> <id>" for each
+# window open there. "state <folder> <scope>": the window open, the one
+# closed, and the recovering marker's id, state and age in seconds, "-" for
+# each one missing.
+_WIN_PL='
+use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG);
+my ($mode, $d, $sc) = @ARGV;
+sub rd {
+  my ($p, $max) = @_;
+  my $f;
+  sysopen($f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+  my @s = stat($f);
+  unless (@s && S_ISREG($s[2]) && $s[7] <= $max) { close($f); return; }
+  my $b = "";
+  sysread($f, $b, $max);
+  close($f);
+  return ($s[4], $s[9], $b);
+}
+my $acct = ($d =~ m{/valkey\.([^/]+)\z}) ? $1 : "";
+my %ok = (0 => 1);
+if ($acct ne "") {
+  my ($u, $m, $b) = rd("$d/owners", 4096);
+  if (defined $u && $u == 0) {
+    my @t = split(" ", $b);
+    if (@t && shift(@t) eq $acct) {
+      for (@t) { $ok{$_ + 0} = 1 if /\A[0-9]{1,10}\z/; }
+    }
+  }
+}
+sub win {
+  my ($p, $max) = @_;
+  my ($u, $m, $b) = rd($p, $max);
+  return unless defined $u;
+  return if $acct ne "" && !$ok{$u};
+  return unless $b =~ /\A([0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32})(?: (deciding|selective|full|failed))?\s*\z/;
+  return ($1, defined $2 ? $2 : "", time() - $m);
+}
+if ($mode eq "scan") {
+  opendir(my $dh, $d) or exit 1;
+  for my $n (sort readdir($dh)) {
+    next unless $n =~ /\Awin\.([0-9a-f]{32})\.open\z/;
+    my $s = $1;
+    my ($id, $st) = win("$d/$n", 64);
+    print "$s $id\n" if defined $id && $st eq "";
+  }
+}
+elsif ($mode eq "state" && defined $sc && $sc =~ /\A[0-9a-f]{32}\z/) {
+  my ($o, $os) = win("$d/win.$sc.open", 64);
+  my ($c, $cs) = win("$d/win.$sc.closed", 64);
+  my ($r, $rs, $ra) = win("$d/win.$sc.recovering", 128);
+  $o = "-" unless defined $o && $os eq "";
+  $c = "-" unless defined $c && $cs eq "";
+  print join(" ", $o, $c, (defined $r && $rs ne "") ? ($r, $rs, $ra) : ("-", "-", "-")), "\n";
+}
+'
+
 # The flag folder of a cache database's sites, as their requests choose it
 # (global-if-valkey.inc): the account's own where each account has a login,
-# the shared one where none has. Database 8 on a box with logins, and an
-# account's database on one without, are read by no site's request. The
-# folder must be root's own directory inside root's sticky /var/tmp/fpm, or
-# requests use the fallback folder, and so does the heal.
+# the shared one where none has. Sets _FD_DIR, and _FD_ACCT to the account
+# whose own database it is. 1: no site's request reads this database
+# (database 8 on a box with logins, an account's database on one without).
+# 2: the folder is not root's own directory inside root's sticky
+# /var/tmp/fpm, so the sites' requests use the fallback folder, where no
+# request can clear a window: no heal is possible there.
 _flag_dir() {
-  local _db="$1" _sub="valkey" _a
+  local _db="$1" _sub="valkey"
+  _FD_DIR=""
+  _FD_ACCT=""
   if [[ -e "/data/conf/valkey/acct/armed" ]]; then
     [[ "${_db}" != "8" ]] || return 1
-    _a="$(awk -v d="${_db}" '$2 == d && $1 ~ /^[A-Za-z0-9._-]+$/ { print $1; exit }' \
+    _FD_ACCT="$(awk -v d="${_db}" '$2 == d && $1 ~ /^[A-Za-z0-9._-]+$/ { print $1; exit }' \
       /root/.valkey.acct/logins 2> /dev/null)"
-    [[ -n "${_a}" ]] || return 1
-    _sub="valkey.${_a}"
+    [[ -n "${_FD_ACCT}" ]] || return 1
+    _sub="valkey.${_FD_ACCT}"
   elif [[ "${_db}" != "8" ]]; then
     return 1
   fi
+  _FD_DIR="/var/tmp/fpm/${_sub}"
   if [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
     && [[ "$(stat -c '%u %A' /var/tmp/fpm 2> /dev/null)" =~ ^0\ d........[tT]$ ]] \
-    && [[ -d "/var/tmp/fpm/${_sub}" ]] && [[ ! -L "/var/tmp/fpm/${_sub}" ]] \
-    && [[ "$(stat -c %u "/var/tmp/fpm/${_sub}" 2> /dev/null)" = "0" ]]; then
-    echo "/var/tmp/fpm/${_sub}"
-  else
-    echo "/data/conf/arch"
+    && [[ -d "${_FD_DIR}" ]] && [[ ! -L "${_FD_DIR}" ]] \
+    && [[ "$(stat -c %u "${_FD_DIR}" 2> /dev/null)" = "0" ]]; then
+    return 0
   fi
+  return 2
 }
 
-# Opens a window of the site's scope in the folder, the way a request opens
-# one (global-if-valkey.inc): one new id in win.<scope>.open and in
-# .selective, each written to a new file of a random name (never one that
-# exists) and renamed over the old one.
+# Opens a window of the site's scope in its flag folder, or joins the one
+# pending, the way a request does (global-if-valkey.inc, and
+# WindowMarker::openSite in global-container-d8.php). A site window's pass
+# always clears the site's own prefix, so a pending window whose pass has
+# not begun (deciding, failed, or its marker silent for over 7 s) is joined;
+# one whose pass is under way is waited for, up to 30 s, and the site's next
+# window opened after it. A new window is a new id in win.<scope>.open and
+# in .selective, each written to a new file of a random name and renamed
+# over the name (mv -T: a link there is replaced, never followed; a folder
+# there makes it fail). Only in a flag folder in /var/tmp/fpm: no request can
+# clear a window anywhere else. Sets _WIN_ID, and _WIN_HOW to opened or
+# joined.
 _open_window() {
-  local _scope="$1" _dir="$2" _id _k _t
+  local _scope="$1" _dir="$2" _id _k _t _o _c _r _rs _ra _end
+  _WIN_ID=""
+  _WIN_HOW=""
   [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [[ "${_dir}" =~ ^/var/tmp/fpm/valkey(\.[A-Za-z0-9._-]+)?$ ]] || return 1
   [[ -d "${_dir}" ]] && [[ ! -L "${_dir}" ]] || return 1
+  _end=$(( SECONDS + 30 ))
+  while :; do
+    _o=""
+    read -r _o _c _r _rs _ra < <(perl -e "${_WIN_PL}" state "${_dir}" "${_scope}" 2> /dev/null)
+    [[ -n "${_o}" ]] || return 1
+    [[ "${_o}" != "-" ]] && [[ "${_o}" != "${_c}" ]] || break
+    if [[ "${_r}" != "${_o}" ]] || [[ "${_rs}" = "deciding" ]] || [[ "${_rs}" = "failed" ]] \
+      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 7 )); }; then
+      _WIN_ID="${_o}"
+      _WIN_HOW="joined"
+      return 0
+    fi
+    (( SECONDS < _end )) || return 1
+    sleep 0.2
+  done
   _id="$(date +%s.%6N)-$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
   [[ "${_id}" =~ ^[0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32}$ ]] || return 1
   for _k in open selective; do
     _t="${_dir}/win.${_scope}.${_k}.$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
     if ! ( umask 022; set -o noclobber; printf '%s\n' "${_id}" > "${_t}" ) 2> /dev/null \
-      || ! mv -f "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
-      rm -f "${_t}" 2> /dev/null
+      || ! mv -fT -- "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
+      rm -f -- "${_t}" 2> /dev/null
       return 1
     fi
   done
+  _WIN_ID="${_id}"
+  _WIN_HOW="opened"
   return 0
-}
-
-# Whether a window file of uid $2 in flag folder $1 speaks for it, as the
-# sites' requests judge one (global-if-valkey.inc): in an account's own
-# folder (valkey.<account>) only root's, or one of the account's own users',
-# as root lists them in the folder's owners file (the account's name, then
-# the uids); in the shared folder any.
-_win_owner_ok() {
-  local _dir="$1" _uid="$2" _o
-  [[ "${_dir##*/}" == valkey.* ]] || return 0
-  [[ "${_uid}" = "0" ]] && return 0
-  _o="${_dir}/owners"
-  [[ -f "${_o}" ]] && [[ ! -L "${_o}" ]] && [[ "$(stat -c %u "${_o}" 2> /dev/null)" = "0" ]] || return 1
-  LC_ALL=C awk -v a="${_dir##*/valkey.}" -v u="${_uid}" '
-    NR == 1 && $1 != a { bad = 1; exit }
-    { for (i = (NR == 1 ? 2 : 1); i <= NF; i++) if ($i == u) f = 1 }
-    END { exit (bad || !f) }' "${_o}" 2> /dev/null
 }
 
 # The vhost names of every account, for a key that names no site: the
@@ -518,34 +641,37 @@ _pool_limit() {
 
 # One pass of the sweep (_sweep_run, below): clears each site due now, and
 # sets _next to the time the first site not yet due will be. The flag
-# folders are the ones requests and this check use (_flag_dir), root's own
-# directories only, and a window file counts as the requests count it.
+# folders are the ones the sites' requests read (_flag_dir), root's own
+# directories only, read as those requests read them (_WIN_PL). A site's
+# window counts for a start when it was opened from a second before the
+# start was ready to the site's due time, and not by this sweep itself (it
+# never sweeps its own windows again, for this start or a later one); one a
+# heal of this very run opened after its due time is recorded as swept, as
+# it came after every request of the start had ended. At most _MAX_SWEEP
+# sites a run; the rest wait for the next run.
 _sweep_pass() {
-  local _r _rs _d _f _scope _id _ws _a _s _t _due _uid
+  local _r _rs _d _scope _id _ws _a _s _t _due
   _now2="$(date +%s)"
   _next=""
   while read -r _r; do
     [[ "${_r}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
     _rs="${_r%%.*}"
-    for _d in /var/tmp/fpm/valkey /var/tmp/fpm/valkey.* /data/conf/arch; do
+    for _d in /var/tmp/fpm/valkey /var/tmp/fpm/valkey.*; do
       [[ -d "${_d}" ]] && [[ ! -L "${_d}" ]] && [[ "$(stat -c %u "${_d}" 2> /dev/null)" = "0" ]] || continue
-      for _f in "${_d}"/win.*.open; do
-        _scope="${_f##*/win.}"
-        _scope="${_scope%.open}"
+      while read -r _scope _id; do
         [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || continue
-        [[ -f "${_f}" ]] && [[ ! -L "${_f}" ]] || continue
-        _uid="$(stat -c %u "${_f}" 2> /dev/null)"
-        _win_owner_ok "${_d}" "${_uid}" || continue
-        _id="$(head -c 64 "${_f}" 2> /dev/null | head -n 1)"
         [[ "${_id}" =~ ^([0-9]{9,11})\.[0-9]{6}-[0-9a-f]{32}$ ]] || continue
         _ws="${BASH_REMATCH[1]}"
         (( _ws >= _rs - 1 )) || continue
-        LC_ALL=C awk -v r="${_r}" -v d="${_d}" -v s="${_scope}" \
-          '$1 == r && $2 == d && $3 == s { f = 1 } END { exit !f }' "${_SWEPT}" && continue
+        LC_ALL=C awk -v r="${_r}" -v d="${_d}" -v s="${_scope}" -v i="${_id}" \
+          '($1 == r && $2 == d && $3 == s) || $5 == i { f = 1 } END { exit !f }' "${_SWEPT}" && continue
         [[ -s "${_NAMES}" ]] || _names_build
         _s="$(awk -v h="${_scope}" '$1 == h { print $2; exit }' "${_NAMES}" 2> /dev/null)"
         _a="$(awk -v h="${_scope}" '$1 == h { print $3; exit }' "${_NAMES}" 2> /dev/null)"
-        [[ "${_d##*/}" == valkey.* ]] && _a="${_d##*/valkey.}"
+        if [[ "${_d##*/}" == valkey.* ]]; then
+          [[ "${_a}" = "${_d##*/valkey.}" ]] || _s=""
+          _a="${_d##*/valkey.}"
+        fi
         _s="${_s:-unknown}"
         _a="${_a:-unknown}"
         if [[ -z "${_lims["${_a}"]}" ]]; then
@@ -556,23 +682,35 @@ _sweep_pass() {
         fi
         _t="${_lims["${_a}"]}"
         _due=$(( _rs + _t + 10 ))
+        (( _ws < _due )) || continue
         if (( _now2 < _due )); then
           if [[ -z "${_next}" ]] || (( _due < _next )); then
             _next="${_due}"
           fi
           continue
         fi
-        printf '%s %s %s %s\n' "${_r}" "${_d}" "${_scope}" "${_now2}" >> "${_SWEPT}"
+        if [[ " ${_RUN_IDS} " == *" ${_id} "* ]]; then
+          printf '%s %s %s %s -\n' "${_r}" "${_d}" "${_scope}" "${_now2}" >> "${_SWEPT}"
+          continue
+        fi
+        if (( _nSweep >= _MAX_SWEEP )); then
+          _sweepMore=1
+          continue
+        fi
+        _nSweep=$(( _nSweep + 1 ))
         if _open_window "${_scope}" "${_d}"; then
-          _say "SWEEP prefix=${_scope}_ site=${_s} account=${_a} window=${_id} folder=${_d}"
+          printf '%s %s %s %s %s\n' "${_r}" "${_d}" "${_scope}" "${_now2}" \
+            "$([[ "${_WIN_HOW}" = "opened" ]] && echo "${_WIN_ID}" || echo -)" >> "${_SWEPT}"
+          _say "SWEEP prefix=${_scope}_ site=${_s} account=${_a} window=${_id} ${_WIN_HOW}=${_WIN_ID} folder=${_d}"
           _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_scope}_) had its outage window opened at $(date -d "@${_ws}" '+%F %T' 2> /dev/null), after the database start at $(date -d "@${_rs}" '+%F %T' 2> /dev/null): cleared once more, now that every request running at that start has ended (its pools allow ${_t} s)")
           _healItems+=("  ${_s} (account ${_a}): cleared once more after the database start at $(date -d "@${_rs}" '+%F %T' 2> /dev/null)")
         else
+          printf '%s %s %s %s -\n' "${_r}" "${_d}" "${_scope}" "${_now2}" >> "${_SWEPT}"
           _say "SWEEP failed prefix=${_scope}_ site=${_s} folder=${_d}"
           _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_scope}_) was due to be cleared once more after the database start at $(date -d "@${_rs}" '+%F %T' 2> /dev/null), but its outage window could not be opened in ${_d}")
           _healItems+=("  ${_s} (account ${_a}): due to be cleared once more after the database start, but its outage window could not be opened")
         fi
-      done
+      done < <(perl -e "${_WIN_PL}" scan "${_d}" 2> /dev/null)
     done
   done < "${_SWEEP}"
 }
@@ -586,10 +724,12 @@ _sweep_pass() {
 # may have written entries built from them after it. A site's time is the
 # start plus the longest request its account's pools allow (all pools' for a
 # site of no known account) plus ten seconds; each site is cleared once per
-# start, and a start is kept until the time of its slowest pools has passed.
-# With "wait", a site due within the next 55 seconds is waited for.
+# start, and a start is kept until the time of its slowest pools has passed
+# (and while sites due were left for the next run). With "wait", a site due
+# before 50 seconds into the run is waited for, so the run ends before the
+# next minute's starts.
 _sweep_run() {
-  local _now2 _next _tmax _r _rs
+  local _now2 _next _tmax _r _rs _nSweep=0 _sweepMore=""
   local -A _lims=()
   [[ -s "${_SWEEP}" ]] || return 0
   touch "${_SWEPT}"
@@ -597,16 +737,17 @@ _sweep_run() {
   _tmax="$(_pool_limit "")"
   (( _tmax > 0 )) || _tmax=180
   _sweep_pass
-  if [[ "$1" = "wait" ]] && [[ -n "${_next}" ]] && (( _next - _now2 <= 55 )); then
+  if [[ "$1" = "wait" ]] && [[ -n "${_next}" ]] && (( _next - _now2 <= 50 - SECONDS )); then
     _say "SWEEP waits $(( _next - _now2 ))s"
-    sleep "$(( _next - _now2 ))"
+    (( _next > _now2 )) && sleep "$(( _next - _now2 ))"
     _sweep_pass
   fi
+  [[ -z "${_sweepMore}" ]] || _say "SWEEP more sites due: left for the next run"
   : > "${_SWEEP}.new"
   while read -r _r; do
     [[ "${_r}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
     _rs="${_r%%.*}"
-    if (( _now2 < _rs + _tmax + 10 )) && (( _now2 - _rs < 86400 )); then
+    if { (( _now2 < _rs + _tmax + 10 )) || [[ -n "${_sweepMore}" ]]; } && (( _now2 - _rs < 86400 )); then
       echo "${_r}" >> "${_SWEEP}.new"
     fi
   done < "${_SWEEP}"
@@ -691,6 +832,7 @@ _heal_finish() {
 # Between the full checks a kept sweep runs alone.
 _healLines=()
 _healItems=()
+_RUN_IDS=""
 if [[ "${_LIGHT}" = "YES" ]]; then
   _sweep_run wait
   _heal_finish
@@ -1145,36 +1287,75 @@ LC_ALL=C awk -F'\t' -v rf="${_CONT}.read" -v sf="${_CONT_STATE}" '
 mv -f "${_CONT_STATE}.new" "${_CONT_STATE}"
 chmod 0600 "${_CONT_STATE}" 2> /dev/null
 
-# The sites to heal: E, a container there now whose last read found no
-# modules (1 when read at this check, 0 when it was read before); R, a
-# container or entity types written from a second before the database was
-# ready (its log line trails the socket by milliseconds) to ten seconds
-# after. Each site once a check, E first.
+# The sites to heal: R, a container or entity types written from a second
+# before the database was ready (its log line trails the socket by
+# milliseconds) to ten seconds after, for this start and any start before it
+# no check saw; E, a container there now whose last read found no modules (1
+# when read at this check, 0 when it was read before). Each site once a
+# check, R first: E stays there for the next check, a start's writes are
+# read at this one only. At most _MAX_HEAL_R and _MAX_HEAL_E heals a check.
 {
+  if [[ -n "${_myReady}" ]]; then
+    cat "${_CONT}" "${_ENT}" | LC_ALL=C awk -F'\t' -v rl="${_myEarlier} ${_myReady}" '
+      BEGIN { n = split(rl, rs, " ") }
+      { for (i = 1; i <= n; i++) if ($3 + 0 >= rs[i] - 1 && $3 + 0 <= rs[i] + 10) {
+          print "R\t" $1 "\t" $2 "\t" $3 "\t1\t" rs[i]; break } }'
+  fi
   LC_ALL=C awk -F'\t' -v rf="${_CONT}.read" '
     BEGIN { while ((getline l < rf) > 0) { n = split(l, w, "\t"); if (n == 4) nw[w[1] "\t" w[2]] = 1 } }
-    $4 == "E" { print "E\t" $1 "\t" $2 "\t" $3 "\t" ((($1 "\t" $2) in nw) ? 1 : 0) }' "${_CONT_STATE}"
-  if [[ -n "${_myReady}" ]]; then
-    cat "${_CONT}" "${_ENT}" | LC_ALL=C awk -F'\t' -v r="${_myReady}" \
-      '$3 + 0 >= r - 1 && $3 + 0 <= r + 10 { print "R\t" $1 "\t" $2 "\t" $3 "\t1" }'
-  fi
-} | LC_ALL=C sort -s -t$'\t' -k1,1 > "${_pthDat}/.cand"
+    $4 == "E" { print "E\t" $1 "\t" $2 "\t" $3 "\t" ((($1 "\t" $2) in nw) ? 1 : 0) "\t-" }' "${_CONT_STATE}"
+} | LC_ALL=C sort -s -t$'\t' -k1,1r > "${_pthDat}/.cand"
+
+# The names and the last heals, read once.
+declare -A _nmS=() _nmA=() _hl=()
+while read -r _h _n _x; do
+  [[ -n "${_nmS["${_h}"]}" ]] && continue
+  _nmS["${_h}"]="${_n}"
+  _nmA["${_h}"]="${_x}"
+done < <(cat "${_NAMES}" 2> /dev/null)
+while read -r _h _x _n; do
+  [[ "${_n}" =~ ^[0-9]+$ ]] && _hl["${_h} ${_x}"]="${_n}"
+done < <(cat "${_HEALED}" 2> /dev/null)
 
 # An empty container found within an hour of its site's heal is reported
 # once, when it is first read, and not healed; one still there an hour after
-# the heal is healed again. So a site is healed once an hour at most.
+# the heal is healed again. So a site is healed once an hour at most. Where
+# each account has its own database, the site is named only when it is one
+# of that account's: a key can name any prefix.
 _done=" "
-while IFS=$'\t' read -r _kind _db _key _at _new; do
+_nE=0
+_nR=0
+_RUN_IDS=""
+_rMore=""
+while IFS=$'\t' read -r _kind _db _key _at _new _rr; do
   _p="${_key%%:*}"
   [[ "${_p}" =~ ^([0-9a-f]{32})_ ]] || continue
   _scope="${BASH_REMATCH[1]}"
   [[ "${_done}" == *" ${_db}:${_scope} "* ]] && continue
   _done="${_done}${_db}:${_scope} "
-  _dir="$(_flag_dir "${_db}")" || continue
-  _s="$(awk -v h="${_scope}" '$1 == h { print $2; exit }' "${_NAMES}" 2> /dev/null)"
-  _a="$(awk -v h="${_scope}" '$1 == h { print $3; exit }' "${_NAMES}" 2> /dev/null)"
+  _flag_dir "${_db}"
+  _fdRc=$?
+  (( _fdRc == 1 )) && continue
+  _dir="${_FD_DIR}"
+  if [[ "${_kind}" = "E" ]]; then
+    (( _nE < _MAX_HEAL_E )) || continue
+    _nE=$(( _nE + 1 ))
+  else
+    (( _nR < _MAX_HEAL_R )) || { _rMore=$(( ${_rMore:-0} + 1 )); continue; }
+    _nR=$(( _nR + 1 ))
+  fi
+  _s="${_nmS["${_scope}"]}"
+  _a="${_nmA["${_scope}"]}"
+  if [[ -n "${_FD_ACCT}" ]] && [[ "${_a}" != "${_FD_ACCT}" ]]; then
+    _s=""
+    _a="${_FD_ACCT}"
+  fi
   if [[ -z "${_s}" ]] && [[ "${_key}" =~ sites/([A-Za-z0-9][A-Za-z0-9._-]*)[:/] ]]; then
     _s="${BASH_REMATCH[1]}"
+    if [[ -n "${_FD_ACCT}" ]] \
+      && [[ ! -f "/data/disk/${_FD_ACCT}/config/server_master/nginx/vhost.d/${_s}" ]]; then
+      _s=""
+    fi
   fi
   if [[ -z "${_a}" ]] && [[ "${_key}" =~ /data/disk/([A-Za-z0-9._-]+)/ ]]; then
     _a="${BASH_REMATCH[1]}"
@@ -1182,7 +1363,7 @@ while IFS=$'\t' read -r _kind _db _key _at _new; do
   _s="${_s:-unknown}"
   _a="${_a:-unknown}"
   _when="$(date -d "@${_at%%.*}" '+%F %T' 2> /dev/null)"
-  _last="$(awk -v s="${_scope}" -v d="${_db}" '$1 == s && $2 == d { t = $3 } END { print t }' "${_HEALED}" 2> /dev/null)"
+  _last="${_hl["${_scope} ${_db}"]}"
   if [[ "${_kind}" = "E" ]] && [[ "${_last}" =~ ^[0-9]+$ ]] && (( _now - _last < 3600 )); then
     [[ "${_new}" = "1" ]] || continue
     _say "HEAL again prefix=${_p} site=${_s} account=${_a} written=${_when}"
@@ -1194,13 +1375,25 @@ while IFS=$'\t' read -r _kind _db _key _at _new; do
     _why="had a service container with no modules, written ${_when}"
     _item="  ${_s} (account ${_a}): a container with no modules, written ${_when}: healed"
   else
-    _why="wrote its container or entity types at ${_when}, within ten seconds of the database start at $(date -d "@${_myReady%%.*}" '+%F %T' 2> /dev/null)"
+    _why="wrote its container or entity types at ${_when}, within ten seconds of the database start at $(date -d "@${_rr%%.*}" '+%F %T' 2> /dev/null)"
     _item="  ${_s} (account ${_a}): cached at ${_when}, within ten seconds of the database start: healed"
+  fi
+  if (( _fdRc == 2 )); then
+    _say "HEAL failed prefix=${_p} site=${_s} folder=${_dir} (not root's own folder)"
+    _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}, but its flag folder ${_dir} is missing or not root's own, so no request could clear a window: not healed")
+    _healItems+=("  ${_s} (account ${_a}): needed a heal, but its flag folder is missing or not root's own")
+    continue
   fi
   if _open_window "${_scope}" "${_dir}"; then
     printf '%s %s %s\n' "${_scope}" "${_db}" "${_now}" >> "${_HEALED}"
-    _say "HEAL ${_kind} prefix=${_p} site=${_s} account=${_a} written=${_when} folder=${_dir}"
-    _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}: its outage window was opened in ${_dir}, so its next request clears its cache and compiles its container again")
+    _hl["${_scope} ${_db}"]="${_now}"
+    _RUN_IDS="${_RUN_IDS} ${_WIN_ID}"
+    _say "HEAL ${_kind} prefix=${_p} site=${_s} account=${_a} written=${_when} folder=${_dir} ${_WIN_HOW}=${_WIN_ID}"
+    if [[ "${_WIN_HOW}" = "joined" ]]; then
+      _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}: the outage window pending in ${_dir} was joined, so its next request clears its cache and compiles its container again")
+    else
+      _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}: its outage window was opened in ${_dir}, so its next request clears its cache and compiles its container again")
+    fi
     _healItems+=("${_item}")
   else
     _say "HEAL failed prefix=${_p} site=${_s} folder=${_dir}"
@@ -1208,6 +1401,9 @@ while IFS=$'\t' read -r _kind _db _key _at _new; do
     _healItems+=("  ${_s} (account ${_a}): needed a heal, but its outage window could not be opened")
   fi
 done < "${_pthDat}/.cand"
+if [[ -n "${_rMore}" ]]; then
+  _healLines+=("$(date) HEAL: and ${_rMore} more sites that wrote their container or entity types within ten seconds of the database start, not healed (at most ${_MAX_HEAL_R} a check)")
+fi
 
 _sweep_run nowait
 _heal_finish

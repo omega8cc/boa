@@ -3300,40 +3300,113 @@ _s500_site() {
     /var/aegir/config/server_master/nginx/vhost.d/* 2> /dev/null
 }
 
+# Root's read of a flag folder the way the sites' requests read it
+# (global-if-valkey.inc), never following a link and never waiting on a
+# pipe: each file is opened first (O_NOFOLLOW, O_NONBLOCK) and judged by what
+# it turned out to be: a regular file, small, of an owner that counts there
+# (root, or in an account's own folder one of the users its owners file
+# lists, the account's name first). Prints the window open, the one closed,
+# and the recovering marker's id, state and age in seconds of scope $2 in
+# folder $1, "-" for each one missing.
+_S500_WIN_PL='
+use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG);
+my ($d, $sc) = @ARGV;
+exit 1 unless defined $sc && $sc =~ /\A[0-9a-f]{32}\z/;
+sub rd {
+  my ($p, $max) = @_;
+  my $f;
+  sysopen($f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+  my @s = stat($f);
+  unless (@s && S_ISREG($s[2]) && $s[7] <= $max) { close($f); return; }
+  my $b = "";
+  sysread($f, $b, $max);
+  close($f);
+  return ($s[4], $s[9], $b);
+}
+my $acct = ($d =~ m{/valkey\.([^/]+)\z}) ? $1 : "";
+my %ok = (0 => 1);
+if ($acct ne "") {
+  my ($u, $m, $b) = rd("$d/owners", 4096);
+  if (defined $u && $u == 0) {
+    my @t = split(" ", $b);
+    if (@t && shift(@t) eq $acct) {
+      for (@t) { $ok{$_ + 0} = 1 if /\A[0-9]{1,10}\z/; }
+    }
+  }
+}
+sub win {
+  my ($p, $max) = @_;
+  my ($u, $m, $b) = rd($p, $max);
+  return unless defined $u;
+  return if $acct ne "" && !$ok{$u};
+  return unless $b =~ /\A([0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32})(?: (deciding|selective|full|failed))?\s*\z/;
+  return ($1, defined $2 ? $2 : "", time() - $m);
+}
+my ($o, $os) = win("$d/win.$sc.open", 64);
+my ($c, $cs) = win("$d/win.$sc.closed", 64);
+my ($r, $rs, $ra) = win("$d/win.$sc.recovering", 128);
+$o = "-" unless defined $o && $os eq "";
+$c = "-" unless defined $c && $cs eq "";
+print join(" ", $o, $c, (defined $r && $rs ne "") ? ($r, $rs, $ra) : ("-", "-", "-")), "\n";
+'
+
 # The flag folder of an account's sites, as their requests choose it: the
-# account's own where account logins are armed, else the shared one; it must
-# be root's own directory inside root's sticky /var/tmp/fpm, or requests use
-# the fallback folder, and so does the heal.
+# account's own where account logins are armed, else the shared one. It
+# must be root's own directory inside root's sticky /var/tmp/fpm; else the
+# sites' requests use the fallback folder, where no request can clear a
+# window, and there is no heal (2, the folder still printed).
 _s500_flag_dir() {
   local _sub="valkey"
   if [[ -e "/data/conf/valkey/acct/armed" ]]; then
     [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
     _sub="valkey.$1"
   fi
+  echo "/var/tmp/fpm/${_sub}"
   if [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
     && [[ "$(stat -c '%u %A' /var/tmp/fpm 2> /dev/null)" =~ ^0\ d........[tT]$ ]] \
     && [[ -d "/var/tmp/fpm/${_sub}" ]] && [[ ! -L "/var/tmp/fpm/${_sub}" ]] \
     && [[ "$(stat -c %u "/var/tmp/fpm/${_sub}" 2> /dev/null)" = "0" ]]; then
-    echo "/var/tmp/fpm/${_sub}"
-  else
-    echo "/data/conf/arch"
+    return 0
   fi
+  return 2
 }
 
-# Opens a window of the site's scope in the folder, the way a request opens
-# one: one new id in win.<scope>.open and in .selective, each written to a
-# new file of a random name (never one that exists) and renamed over the old.
+# Opens a window of the site's scope in its flag folder, or joins the one
+# pending, the way a request does (global-if-valkey.inc). A site window's
+# pass always clears the site's own prefix, so a pending window whose pass
+# has not begun (deciding, failed, or its marker silent for over 7 s) is
+# joined; one whose pass is under way is waited for, up to 30 s, and the
+# site's next window opened after it. A new window is a new id in
+# win.<scope>.open and in .selective, each written to a new file of a random
+# name and renamed over the name (mv -T: a link there is replaced, never
+# followed; a folder there makes it fail). Only in a flag folder in
+# /var/tmp/fpm.
 _s500_open_window() {
-  local _scope="$1" _dir="$2" _id _k _t
+  local _scope="$1" _dir="$2" _id _k _t _o _c _r _rs _ra _end
   [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [[ "${_dir}" =~ ^/var/tmp/fpm/valkey(\.[A-Za-z0-9._-]+)?$ ]] || return 1
   [[ -d "${_dir}" ]] && [[ ! -L "${_dir}" ]] || return 1
+  _end=$(( SECONDS + 30 ))
+  while :; do
+    _o=""
+    read -r _o _c _r _rs _ra < <(perl -e "${_S500_WIN_PL}" "${_dir}" "${_scope}" 2> /dev/null)
+    [[ -n "${_o}" ]] || return 1
+    [[ "${_o}" != "-" ]] && [[ "${_o}" != "${_c}" ]] || break
+    if [[ "${_r}" != "${_o}" ]] || [[ "${_rs}" = "deciding" ]] || [[ "${_rs}" = "failed" ]] \
+      || { [[ "${_ra}" =~ ^[0-9]+$ ]] && (( _ra > 7 )); }; then
+      return 0
+    fi
+    (( SECONDS < _end )) || return 1
+    sleep 0.2
+  done
   _id="$(date +%s.%6N)-$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
   [[ "${_id}" =~ ^[0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32}$ ]] || return 1
   for _k in open selective; do
     _t="${_dir}/win.${_scope}.${_k}.$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
     if ! ( umask 022; set -o noclobber; printf '%s\n' "${_id}" > "${_t}" ) 2> /dev/null \
-      || ! mv -f "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
-      rm -f "${_t}" 2> /dev/null
+      || ! mv -fT -- "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
+      rm -f -- "${_t}" 2> /dev/null
       return 1
     fi
   done
@@ -3463,7 +3536,14 @@ _site500_watch() {
     fi
     [[ "${_up}" = "yes" ]] || break
     _scope="$(printf '%s' "${_name#www.}" | md5sum | cut -c1-32)"
-    _dir="$(_s500_flag_dir "${_acct}")" || continue
+    _dir="$(_s500_flag_dir "${_acct}")"
+    _fdRc=$?
+    (( _fdRc == 1 )) && continue
+    if (( _fdRc == 2 )); then
+      echo "${_h} ${_now} ok" >> "${_d}/healed"
+      echo "$(date) HEAL: ${_h} (site ${_name}, account ${_acct}) answered only 500, but its flag folder ${_dir} is missing or not root's own, so no request could clear a window: not healed" >> "${_S500_LOG}"
+      continue
+    fi
     if _s500_open_window "${_scope}" "${_dir}"; then
       echo "${_h} ${_now} healed" >> "${_d}/healed"
       echo "$(date) HEAL: ${_h} (site ${_name}, account ${_acct}) answered only 500 within half a second (${_n} answers in five minutes) while the database and Valkey answered: its outage window was opened in ${_dir}, so its next request clears its cache" >> "${_S500_LOG}"
