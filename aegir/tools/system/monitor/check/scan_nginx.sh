@@ -3417,13 +3417,13 @@ _site500_watch() {
     END { for (k in n) print k, n[k], f[k], e[k] }' \
     "${_d}/minutes" "${_d}/.pass" > "${_d}/minutes.new" && mv -f "${_d}/minutes.new" "${_d}/minutes"
   rm -f "${_d}/.pass"
-  # the first pass of each minute judges the last five
-  _cur="$(date +%Y%m%d%H%M)"
+  # the first pass of each minute judges the five whole minutes before it
+  _now="$(date +%s)"
+  _cur="$(date -d "@${_now}" +%Y%m%d%H%M)"
   [[ "$(cat "${_d}/.judged" 2> /dev/null)" != "${_cur}" ]] || return 0
   echo "${_cur}" > "${_d}/.judged"
-  _now="$(date +%s)"
-  _from="$(date -d '-4 min' +%Y%m%d%H%M)"
-  _rows="$(LC_ALL=C awk -v a="${_from}" '$1 >= a { n[$2] += $3; f[$2] += $4; e[$2] += $5 }
+  _from="$(date -d "@$(( _now - 300 ))" +%Y%m%d%H%M)"
+  _rows="$(LC_ALL=C awk -v a="${_from}" -v c="${_cur}" '$1 >= a && $1 < c { n[$2] += $3; f[$2] += $4; e[$2] += $5 }
     END { for (h in n) print h, n[h], f[h], e[h] }' "${_d}/minutes")"
 
   # Ten minutes after a heal: a site with answers, every one a 500, was not
