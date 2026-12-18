@@ -644,11 +644,12 @@ _pool_limit() {
 # folders are the ones the sites' requests read (_flag_dir), root's own
 # directories only, read as those requests read them (_WIN_PL). A site's
 # window counts for a start when it was opened from a second before the
-# start was ready to the site's due time, and not by this sweep itself (it
-# never sweeps its own windows again, for this start or a later one); one a
-# heal of this very run opened after its due time is recorded as swept, as
-# it came after every request of the start had ended. At most _MAX_SWEEP
-# sites a run; the rest wait for the next run.
+# start was ready to the site's due time: a window opened later came after
+# every request of the start had ended, the sweep's own for that start
+# among them. A window of the sweep for an earlier start may count for a
+# later one, since it hides any window opened before it; each site is still
+# swept once per start. At most _MAX_SWEEP sites a run; the rest wait for
+# the next run.
 _sweep_pass() {
   local _r _rs _d _scope _id _ws _a _s _t _due
   _now2="$(date +%s)"
@@ -663,8 +664,8 @@ _sweep_pass() {
         [[ "${_id}" =~ ^([0-9]{9,11})\.[0-9]{6}-[0-9a-f]{32}$ ]] || continue
         _ws="${BASH_REMATCH[1]}"
         (( _ws >= _rs - 1 )) || continue
-        LC_ALL=C awk -v r="${_r}" -v d="${_d}" -v s="${_scope}" -v i="${_id}" \
-          '($1 == r && $2 == d && $3 == s) || $5 == i { f = 1 } END { exit !f }' "${_SWEPT}" && continue
+        LC_ALL=C awk -v r="${_r}" -v d="${_d}" -v s="${_scope}" \
+          '$1 == r && $2 == d && $3 == s { f = 1 } END { exit !f }' "${_SWEPT}" && continue
         [[ -s "${_NAMES}" ]] || _names_build
         _s="$(awk -v h="${_scope}" '$1 == h { print $2; exit }' "${_NAMES}" 2> /dev/null)"
         _a="$(awk -v h="${_scope}" '$1 == h { print $3; exit }' "${_NAMES}" 2> /dev/null)"
@@ -687,10 +688,6 @@ _sweep_pass() {
           if [[ -z "${_next}" ]] || (( _due < _next )); then
             _next="${_due}"
           fi
-          continue
-        fi
-        if [[ " ${_RUN_IDS} " == *" ${_id} "* ]]; then
-          printf '%s %s %s %s -\n' "${_r}" "${_d}" "${_scope}" "${_now2}" >> "${_SWEPT}"
           continue
         fi
         if (( _nSweep >= _MAX_SWEEP )); then
@@ -832,7 +829,6 @@ _heal_finish() {
 # Between the full checks a kept sweep runs alone.
 _healLines=()
 _healItems=()
-_RUN_IDS=""
 if [[ "${_LIGHT}" = "YES" ]]; then
   _sweep_run wait
   _heal_finish
@@ -1307,26 +1303,29 @@ chmod 0600 "${_CONT_STATE}" 2> /dev/null
 } | LC_ALL=C sort -s -t$'\t' -k1,1r > "${_pthDat}/.cand"
 
 # The names and the last heals, read once.
-declare -A _nmS=() _nmA=() _hl=()
+declare -A _nmS=() _nmA=() _hl=() _hlf=()
 while read -r _h _n _x; do
   [[ -n "${_nmS["${_h}"]}" ]] && continue
   _nmS["${_h}"]="${_n}"
   _nmA["${_h}"]="${_x}"
 done < <(cat "${_NAMES}" 2> /dev/null)
-while read -r _h _x _n; do
-  [[ "${_n}" =~ ^[0-9]+$ ]] && _hl["${_h} ${_x}"]="${_n}"
+while read -r _h _x _n _f; do
+  [[ "${_n}" =~ ^[0-9]+$ ]] || continue
+  _hl["${_h} ${_x}"]="${_n}"
+  _hlf["${_h} ${_x}"]="${_f}"
 done < <(cat "${_HEALED}" 2> /dev/null)
 
 # An empty container found within an hour of its site's heal is reported
 # once, when it is first read, and not healed; one still there an hour after
-# the heal is healed again. So a site is healed once an hour at most. Where
+# the heal is healed again. So a site is healed once an hour at most, a heal
+# that could not be done counting too. Where
 # each account has its own database, the site is named only when it is one
 # of that account's: a key can name any prefix.
 _done=" "
 _nE=0
 _nR=0
-_RUN_IDS=""
 _rMore=""
+_eMore=""
 while IFS=$'\t' read -r _kind _db _key _at _new _rr; do
   _p="${_key%%:*}"
   [[ "${_p}" =~ ^([0-9a-f]{32})_ ]] || continue
@@ -1337,13 +1336,6 @@ while IFS=$'\t' read -r _kind _db _key _at _new _rr; do
   _fdRc=$?
   (( _fdRc == 1 )) && continue
   _dir="${_FD_DIR}"
-  if [[ "${_kind}" = "E" ]]; then
-    (( _nE < _MAX_HEAL_E )) || continue
-    _nE=$(( _nE + 1 ))
-  else
-    (( _nR < _MAX_HEAL_R )) || { _rMore=$(( ${_rMore:-0} + 1 )); continue; }
-    _nR=$(( _nR + 1 ))
-  fi
   _s="${_nmS["${_scope}"]}"
   _a="${_nmA["${_scope}"]}"
   if [[ -n "${_FD_ACCT}" ]] && [[ "${_a}" != "${_FD_ACCT}" ]]; then
@@ -1366,10 +1358,24 @@ while IFS=$'\t' read -r _kind _db _key _at _new _rr; do
   _last="${_hl["${_scope} ${_db}"]}"
   if [[ "${_kind}" = "E" ]] && [[ "${_last}" =~ ^[0-9]+$ ]] && (( _now - _last < 3600 )); then
     [[ "${_new}" = "1" ]] || continue
+    [[ -z "${_hlf["${_scope} ${_db}"]}" ]] || continue
     _say "HEAL again prefix=${_p} site=${_s} account=${_a} written=${_when}"
     _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) has a service container with no modules again, written ${_when}, within an hour of its heal at $(date -d "@${_last}" '+%F %T'): not healed again; its database or its own code may be at fault")
     _healItems+=("  ${_s} (account ${_a}): a container with no modules again, written ${_when}, within an hour of its heal: not healed again")
     continue
+  fi
+  if [[ "${_kind}" = "E" ]]; then
+    if (( _nE >= _MAX_HEAL_E )); then
+      _eMore=$(( ${_eMore:-0} + 1 ))
+      continue
+    fi
+    _nE=$(( _nE + 1 ))
+  else
+    if (( _nR >= _MAX_HEAL_R )); then
+      _rMore=$(( ${_rMore:-0} + 1 ))
+      continue
+    fi
+    _nR=$(( _nR + 1 ))
   fi
   if [[ "${_kind}" = "E" ]]; then
     _why="had a service container with no modules, written ${_when}"
@@ -1382,12 +1388,12 @@ while IFS=$'\t' read -r _kind _db _key _at _new _rr; do
     _say "HEAL failed prefix=${_p} site=${_s} folder=${_dir} (not root's own folder)"
     _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}, but its flag folder ${_dir} is missing or not root's own, so no request could clear a window: not healed")
     _healItems+=("  ${_s} (account ${_a}): needed a heal, but its flag folder is missing or not root's own")
+    printf '%s %s %s failed\n' "${_scope}" "${_db}" "${_now}" >> "${_HEALED}"
     continue
   fi
   if _open_window "${_scope}" "${_dir}"; then
     printf '%s %s %s\n' "${_scope}" "${_db}" "${_now}" >> "${_HEALED}"
     _hl["${_scope} ${_db}"]="${_now}"
-    _RUN_IDS="${_RUN_IDS} ${_WIN_ID}"
     _say "HEAL ${_kind} prefix=${_p} site=${_s} account=${_a} written=${_when} folder=${_dir} ${_WIN_HOW}=${_WIN_ID}"
     if [[ "${_WIN_HOW}" = "joined" ]]; then
       _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}: the outage window pending in ${_dir} was joined, so its next request clears its cache and compiles its container again")
@@ -1399,8 +1405,10 @@ while IFS=$'\t' read -r _kind _db _key _at _new _rr; do
     _say "HEAL failed prefix=${_p} site=${_s} folder=${_dir}"
     _healLines+=("$(date) HEAL: ${_s} (account ${_a}, cache prefix ${_p}) ${_why}, but its outage window could not be opened in ${_dir}")
     _healItems+=("  ${_s} (account ${_a}): needed a heal, but its outage window could not be opened")
+    printf '%s %s %s failed\n' "${_scope}" "${_db}" "${_now}" >> "${_HEALED}"
   fi
 done < "${_pthDat}/.cand"
+[[ -z "${_eMore}" ]] || _say "HEAL ${_eMore} more empty containers left for the next check"
 if [[ -n "${_rMore}" ]]; then
   _healLines+=("$(date) HEAL: and ${_rMore} more sites that wrote their container or entity types within ten seconds of the database start, not healed (at most ${_MAX_HEAL_R} a check)")
 fi
