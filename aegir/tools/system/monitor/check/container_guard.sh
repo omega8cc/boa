@@ -640,10 +640,18 @@ elsif ($mode eq "notes") {
     my $fa = defined $1 ? $1 : "";
     owners($dir);
     my %el = map { $_ => 1 } ($fa eq "" ? keys %by : keys %{$of{$fa} || {}});
-    my %held;
-    for my $s (sort keys %el) {
+    my (%held, %st, @cand);
+    for my $s (keys %el) {
       my @l = Time::HiRes::lstat("$dir/win.$s.note");
       next unless @l && $l[9] <= $now + 60 && $now - $l[9] <= 86400;
+      $st{$s} = [@l];
+      push @cand, sprintf("%018.6f %s", $l[9], $s);
+    }
+    # oldest note first: notes rewritten at every check never keep the
+    # other sites of the account past its cap
+    for my $c (sort @cand) {
+      my $s = substr($c, 19);
+      my @l = @{$st{$s}};
       my $e = sprintf("note:%s:%s:%d.%d.%.6f", $dir, $s, $l[1], $l[7], $l[9]);
       next if $done{$e};
       my ($u, $m, $b) = rd("$dir/win.$s.note", 512);
@@ -778,8 +786,9 @@ _open_window() {
 # other note found at a note's name is said once in the incident log and
 # relayed nowhere, at most twenty named each time, the rest counted; a
 # folder that lists more names than are looked at is said once a day. At
-# most _MAX_NOTE_ACCT notes of one account are relayed each time, the rest
-# the next time (said once a day), so no account delays another's. A note
+# most _MAX_NOTE_ACCT notes of one account are relayed each time, the oldest
+# first, the rest the next time (said once a day), so no account delays
+# another's and no site rewriting its note keeps the account's others. A note
 # is read once (the done file lists each one read, and each window relayed
 # in its folder at its scope), a note older than a day not at all; the done
 # file keeps two days, and of the notes' entries and of the windows each
