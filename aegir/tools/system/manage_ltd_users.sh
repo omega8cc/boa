@@ -6172,6 +6172,22 @@ _ltd_fpm_test() {
   "/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
     -c "/opt/php${1}/etc/php${1}.ini" 2>&1 9>&-
 }
+# What the init script of PHP version $1 would refuse a reload for although
+# PHP-FPM's own test passes (a user or group a pool names that does not exist,
+# which that test sees only from PHP 8.3 on; a pool's socket another version
+# serves), its lines printed; true when there is none. Read by those lines, as
+# an older script's configtest fails for reasons of its own. The socket of pool
+# $2, which is about to be let go, does not count.
+_ltd_fpm_init_test() {
+  local _l
+  [ -e "/etc/init.d/php${1}-fpm" ] || return 0
+  _l=$(service "php${1}-fpm" configtest 2>&1 9>&- \
+    | grep -E '^ERROR: \[pool .*( does not exist \(| still serves )' \
+    | grep -vF " still serves /run/${2}.fpm.socket")
+  [ -z "${_l}" ] && return 0
+  printf '%s\n' "${_l}"
+  return 1
+}
 # PHP version $1 reloaded for the account's pool files: the init script sends
 # the reload whenever the master's pid file is there, and a master that is not
 # running reads every pool file when it starts, so the owed record goes. A
@@ -6229,8 +6245,9 @@ _ltd_fpm_reload() {
 # back: the file leaves the new version, the single pool's returns to the old
 # one, and a later pass makes the move (the .fpm-move record, as the version
 # asked for is already written down as the one in use; the panel pool is set up
-# on every pass). A new version whose own config fails would not take the pool
-# up, so the old one is not asked to let go of it.
+# on every pass). A new version whose own config fails, by PHP-FPM's test or by
+# its init script's, would not take the pool up, so the old one is not asked to
+# let go of it.
 _ltd_fpm_let_go() {
   local _w _d _o _out _mv=NO _wt=0 _rec="/var/backups/ltd/fpmcore/${_USER}.fpm-move"
   _w=$(_ltd_fpm_sock_ver "/run/${1}.fpm.socket")
@@ -6241,7 +6258,7 @@ _ltd_fpm_let_go() {
     mkdir -p "${_rec%/*}" && chmod 700 "${_rec%/*}"
     : > "${_rec}"
   fi
-  if ! _out=$(_ltd_fpm_test "${2}"); then
+  if ! _out=$(_ltd_fpm_test "${2}") || ! _out=$(_ltd_fpm_init_test "${2}" "${1}"); then
     _ltd_fpm_refused "${2}" "${_out}"
   else
     if [ -e "${_d}/${1}.conf" ] || [ -L "${_d}/${1}.conf" ]; then
@@ -8161,6 +8178,15 @@ _switch_php() {
         echo "ALRT: _PHP_FPM_VERSION of ${_USER} is not one PHP version, set up again on 8.4"
         _T_FPM_VRN=8.4
       fi
+      # A move of the single pool that waits (.fpm-move) goes to the version in
+      # use when the file names none; the file stays as the login wrote it.
+      _ltdFpmKeep=NO
+      if [ -z "${_T_FPM_VRN}" ] \
+        && [ -e "/var/backups/ltd/fpmcore/${_USER}.fpm-move" ] \
+        && _ltd_php_vrn_ok "${_PHP_FPM_VERSION}"; then
+        _T_FPM_VRN="${_PHP_FPM_VERSION}"
+        _ltdFpmKeep=YES
+      fi
 
       # Define fallback chains for PHP-FPM versions (same as CLI)
       declare -A fpm_fallback=(
@@ -8289,7 +8315,8 @@ _switch_php() {
         ( umask 022; _ltd_put_in "${_dscUsr}/log" fpm.txt "${_T_FPM_VRN}" )
         if [ "${_PHP_FPM_MULTI}" = "NO" ]; then
           # a held move keeps the file as the login wrote it
-          [ "${_ltdVrnHeld}" = "YES" ] || _ltd_ctrl_put fpm.info "${_T_FPM_VRN}"
+          [ "${_ltdVrnHeld}" = "YES" ] || [ "${_ltdFpmKeep}" = "YES" ] \
+            || _ltd_ctrl_put fpm.info "${_T_FPM_VRN}"
         else
           # the main login's own file, handed over through a handle: never
           # a hard link it put at the name
@@ -8479,6 +8506,11 @@ _switch_php() {
                 _pHeld=YES
                 continue
               fi
+              # the file of a version that served the socket in the loop above
+              # and ended since: two versions with the pool keep each other down
+              for _pf in /opt/php*/etc/pool.d/"${_USER}".conf; do
+                _ltd_pool_drop "${_pf}" "${m}"
+              done
             fi
 
             if [ -f "${_pFile}" ] && [ ! -L "${_pFile}" ] \

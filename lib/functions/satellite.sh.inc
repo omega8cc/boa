@@ -1936,6 +1936,21 @@ _satellite_fpm_test() {
     -c "/opt/php${1}/etc/php${1}.ini" >> "${_LOG_INFO:-/dev/null}" 2>&1
 }
 
+# What version $1's init script would refuse a reload for although that test
+# passes, its lines in the pass's log; true when there is none. The account's
+# single pool's own socket does not count (as _ltd_fpm_init_test in
+# manage_ltd_users.sh).
+_satellite_fpm_init_test() {
+  local _l
+  [ -e "/etc/init.d/php${1}-fpm" ] || return 0
+  _l=$(service "php${1}-fpm" configtest 2>&1 \
+    | grep -E '^ERROR: \[pool .*( does not exist \(| still serves )' \
+    | grep -vF " still serves /run/${_USER}.fpm.socket")
+  [ -z "${_l}" ] && return 0
+  printf '%s\n' "${_l}" >> "${_LOG_INFO:-/dev/null}"
+  return 1
+}
+
 # PHP version $1 reloaded. A config that fails its test would end the running
 # master, so such a reload is not sent, or the init script refuses it: it is
 # owed to the ltd worker then, and this returns 1. A master that is not running
@@ -1959,14 +1974,14 @@ _satellite_fpm_reload() {
 # once its workers end (process_control_timeout, 5 s): waited for, 10 s at
 # most. One that keeps it goes on serving the pool with its file back in place,
 # and the ltd worker makes the move later; nor is it asked to let go when the
-# new version's own config fails.
+# new version's own config fails, by PHP-FPM's test or by its init script's.
 _satellite_fpm_let_go() {
   local _w _d _wt=0 _s="/run/${_USER}.fpm.socket"
   _w=$(_satellite_fpm_sock_ver "${_s}")
   [ -n "${_w}" ] && [ "${_w}" != "${1}" ] || return 0
   _d="/opt/php${_w}/etc/pool.d"
   _satellite_fpm_note fpm-move
-  if _satellite_fpm_test "${1}"; then
+  if _satellite_fpm_test "${1}" && _satellite_fpm_init_test "${1}"; then
     [ -e "${_d}/${_USER}.conf" ] \
       && mv -f -- "${_d}/${_USER}.conf" "${_d}/.${_USER}.conf.moving"
     if _satellite_fpm_reload "${_w}"; then
