@@ -384,6 +384,12 @@
       before it changes anything and says what to do. A Backup of such
       a site succeeds and names the folder in its log (BACKUP/FOLDER).
 
+    * The upgrades of a Drupal 6 or 7 site towards Backdrop start from a
+      backup that holds the site's files and its database, as a Clone
+      does. The upgraded copy has files of its own from the start, the
+      Pre-upgrade backup listed on the site restores it whole, and the
+      disk space check asks for the room of a Clone.
+
     * staticbuild builds farmOS again in a run that names no target: farmOS
       4.1 is on Drupal 11.4, with the JSON:API fix of SA-CORE-2026-020.
 
