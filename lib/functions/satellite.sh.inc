@@ -2003,11 +2003,11 @@ _satellite_fpm_reload() {
 # The version that serves it is reloaded without the pool's file and lets go
 # once its workers end (process_control_timeout, 5 s): waited for, 10 s at
 # most. One that keeps it goes on serving the pool with its file back in place
-# (the new version's, when an earlier pass left the old one without), and the
-# ltd worker makes the move later; nor is it asked to let go when the new
-# version's config fails its test or its reload would be refused.
+# (another version's or the one just made, when an earlier pass left the old one
+# without), and the ltd worker makes the move later; nor is it asked to let go
+# when the new version's config fails its test or its reload would be refused.
 _satellite_fpm_let_go() {
-  local _w _d _n="/opt/php${1}/etc/pool.d/${_USER}.conf" _wt=0 _s="/run/${_USER}.fpm.socket"
+  local _w _d _f _n="/opt/php${1}/etc/pool.d/${_USER}.conf" _wt=0 _s="/run/${_USER}.fpm.socket"
   _w=$(_satellite_fpm_sock_ver "${_s}")
   [ -n "${_w}" ] && [ "${_w}" != "${1}" ] || return 0
   _d="/opt/php${_w}/etc/pool.d"
@@ -2029,8 +2029,13 @@ _satellite_fpm_let_go() {
   fi
   if [ -e "${_d}/.${_USER}.conf.moving" ]; then
     mv -f -- "${_d}/.${_USER}.conf.moving" "${_d}/${_USER}.conf"
-  elif [ ! -e "${_d}/${_USER}.conf" ] && [ -e "${_n}" ]; then
-    mv -f -- "${_n}" "${_d}/${_USER}.conf"
+  elif [ ! -e "${_d}/${_USER}.conf" ]; then
+    # the pool's only file, in any version, or the one just made for version $1
+    for _f in /opt/php*/etc/pool.d/"${_USER}".conf "${_n%/*}/.${_USER}.conf.new"; do
+      [ -e "${_f}" ] || continue
+      mv -f -- "${_f}" "${_d}/${_USER}.conf"
+      break
+    done
   fi
   rm -f -- "${_n}"
   return 1

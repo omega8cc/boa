@@ -6264,14 +6264,15 @@ _ltd_fpm_reload() {
 # (process_control_timeout, 5 s): waited for, 10 s at most. One whose reload is
 # refused even without that file goes on serving the pool, and the move is taken
 # back: the file leaves the new version, the single pool's returns to the old
-# one (the new one's, when an earlier pass left the old one without: its next
-# reload would drop the pool), and a later pass makes the move (the .fpm-move
-# record, as the version asked for is already written down as the one in use;
-# the panel pool is set up on every pass). A new version that would not take the
-# pool up, as its config fails PHP-FPM's test or its reload would be refused
-# (_ltd_fpm_init_test), does not get it: the old one is not asked to let go.
+# one (the new one's or the one just made, when an earlier pass left the old
+# one without: its next reload would drop the pool), and a later pass makes the
+# move (the .fpm-move record, as the version asked for is already written down
+# as the one in use; the panel pool is set up on every pass). A new version that
+# would not take the pool up, as its config fails PHP-FPM's test or its reload
+# would be refused (_ltd_fpm_init_test), does not get it: the old one is not
+# asked to let go.
 _ltd_fpm_let_go() {
-  local _w _d _n _o _out _mv=NO _wt=0 _rec="/var/backups/ltd/fpmcore/${_USER}.fpm-move"
+  local _w _d _n _o _f _out _mv=NO _wt=0 _rec="/var/backups/ltd/fpmcore/${_USER}.fpm-move"
   _w=$(_ltd_fpm_sock_ver "/run/${1}.fpm.socket")
   [ -n "${_w}" ] && [ "${_w}" != "${2}" ] || return 0
   _d="/opt/php${_w}/etc/pool.d"
@@ -6311,8 +6312,13 @@ _ltd_fpm_let_go() {
   if [ "${1}" = "${_USER}" ]; then
     if [ -e "${_d}/.${1}.conf.moving" ]; then
       mv -f -- "${_d}/.${1}.conf.moving" "${_d}/${1}.conf"
-    elif [ ! -e "${_d}/${1}.conf" ] && [ -e "${_n}" ]; then
-      mv -f -- "${_n}" "${_d}/${1}.conf"
+    elif [ ! -e "${_d}/${1}.conf" ]; then
+      # the pool's only file, or the one just made for version $2
+      for _f in "${_n}" "${_n%/*}/.${1}.conf.new"; do
+        [ -e "${_f}" ] || continue
+        mv -f -- "${_f}" "${_d}/${1}.conf"
+        break
+      done
     fi
   fi
   rm -f -- "${_d}/.${1}.conf.moving" "${_n}"
@@ -6762,7 +6768,9 @@ _ltd_pool_deny_heal_skipped() {
 }
 # The reloads a cut-off pass owed the account's pool files, made now. A pool
 # whose file such a pass left in a version that does not serve its socket yet
-# goes through the move's own order first (_ltd_fpm_let_go).
+# goes through the move's own order first (_ltd_fpm_let_go). An Octopus pass
+# from before that order left the single pool's file so with no record, and
+# that version could not start again: looked for with nothing owed too.
 _ltd_fpm_owed_reload() {
   local _f _v _p _w _owed=""
   for _f in /var/backups/ltd/fpmcore/"${_USER}".fpm-owed.*; do
@@ -6774,11 +6782,13 @@ _ltd_fpm_owed_reload() {
       rm -f -- "${_f}"
     fi
   done
-  [ -n "${_owed}" ] || return 0
   for _p in "${_USER}" "${_USER}.hm"; do
-    _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket")
+    # with nothing owed, the single pool alone: the panel pool's own setup
+    # looks at every pass
+    [ -n "${_owed}" ] || [ "${_p}" = "${_USER}" ] || continue
     for _f in /opt/php*/etc/pool.d/"${_p}".conf; do
       [ -e "${_f}" ] || continue
+      _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket")
       _v="${_f#/opt/php}"
       _v="${_v%%/*}"
       if [ -n "${_w}" ]; then
