@@ -2873,6 +2873,39 @@ _xcopy_sql_maint_hold() {
   fi
   echo "$$" > "${_mf}"
 }
+### The account $1 (its directory) has static copies of retired sites: its
+### static-copies folder is a real one, holds provision's marker and no
+### codebase. The path counts as well as the marker, so no platform below
+### static/ is ever taken for it.
+_xcopy_static_here() {
+  [ -f ./boa-static-copies.info ] && [ ! -L ./boa-static-copies.info ] \
+    && [ ! -e ./index.php ] && [ ! -e ./core ]
+}
+_xcopy_has_static() {
+  [ -d "${1}/static-copies" ] && [ ! -L "${1}/static-copies" ] || return 1
+  _xcopy_in_real_dir "${1}/static-copies" _xcopy_static_here
+}
+### True when a site is one of those copies, which has no database:
+### $1 = the account's directory, $2 = the alias's root, $3 = its site_path.
+_xcopy_static_site() {
+  local _n="${3%/}"
+  [ "${2%/}" = "${1}/static-copies" ] || return 1
+  case "${_n}" in
+    "${1}/static-copies/sites/"?*) _n="${_n#"${1}/static-copies/sites/"}" ;;
+    *) return 1 ;;
+  esac
+  case "${_n}" in
+    */*) return 1 ;;
+  esac
+  _xcopy_has_static "${1}"
+}
+### True when the site name $2 is a static copy's in the account $1 (its
+### directory): a PHP version the account once chose for the site of that
+### name serves nothing now.
+_xcopy_static_name() {
+  [[ "${2}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  [ -d "${1}/static-copies/sites/${2}/html" ] && _xcopy_has_static "${1}"
+}
 _migrate_sites() {
   # Account tree group, derived once for this run's account.
   _octGrp=$(_acct_group "${_oct}")
@@ -2936,6 +2969,8 @@ _migrate_sites() {
       [ "${_DIR_OK}" = "YES" ] \
         || echo "ALRT: site ${_Dom} on ${_oct}: site_path ${_Dir} is outside the account or not a real directory -- its db/drushrc steps are skipped"
       _OWN_DB=NO
+      ### a static copy of a retired site has no database to dump or load
+      _IS_COPY=NO
       if { [ "${_cmd}" = "import" ] || [ "${_cmd}" = "export" ]; } \
         && [ "${_DIR_OK}" = "YES" ]; then
         _xcopy_sql_maint_hold
@@ -2950,6 +2985,7 @@ _migrate_sites() {
           | head -1 | sed -e 's/\\\x27/\x27/g' -e 's/\\\\/\\/g')
         _DBP=${_DBP_LIT//[^a-zA-Z0-9_]/}
         echo "site ${_Dom} clean _DBN is ${_DBN}"
+        [ -z "${_DBN}" ] && _xcopy_static_site "${_USR}" "${_Plr}" "${_Dir}" && _IS_COPY=YES
         # A database is dumped, or loaded over, only when the site's own
         # db_user equals db_name and its credentials open it.
         if [ -n "${_DBN}" ] && [ "${_DBU}" = "${_DBN}" ] \
@@ -3044,7 +3080,22 @@ _migrate_sites() {
         _xcopy_in_real_dir "${_Vht%/*}" _xcopy_sed_here "${_Dom}" \
           "s/.*fastcgi_param.*db_host.*;/  fastcgi_param db_host   localhost;/g"
         echo "INFO: site ${_Dom} db_host on ${_TGT_HM_USER} fixed"
-        if [ ! -z "${_DBN}" ] && [ ! -z "${_DBP}" ]; then
+        if [ "${_IS_COPY}" = "YES" ]; then
+          ### Nothing to load: it counts as loaded, and its Verify follows as
+          ### any site's does.
+          echo "INFO: site ${_Dom} is a static copy, with no database to import"
+          if [ "${_XCOPY_SITES_STAGE}" = "load" ]; then
+            if [ -n "${_SIDN}" ]; then
+              _XCOPY_LOADED_DIRS="${_XCOPY_LOADED_DIRS} ${_SIDN}"
+              _XCOPY_LOADED_NAMES="${_XCOPY_LOADED_NAMES} ${_SIDN}=${_Dom}"
+            fi
+          else
+            _xcopy_verify_before "${_Dom}"
+            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xcopy_runner_wait_opt)"
+            _xcopy_verify_note "${_Dom}"
+            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+          fi
+        elif [ ! -z "${_DBN}" ] && [ ! -z "${_DBP}" ]; then
           _DB_FRESH=NO
           if [ ! -d "/var/lib/mysql/${_DBN}" ]; then
             _DB_FRESH=YES
@@ -3242,6 +3293,8 @@ EOFMYSQL
           _XCOPY_EXPORT_FAIL=$(( ${_XCOPY_EXPORT_FAIL:-0} + 1 ))
           _XCOPY_EXPORT_FAILED_DBS="${_XCOPY_EXPORT_FAILED_DBS} ${_Dom}:site-path-refused"
           echo "ALRT: site ${_Dom} on ${_oct}: site_path refused -- NOT dumped"
+        elif [ "${_IS_COPY}" = "YES" ]; then
+          echo "INFO: site ${_Dom} is a static copy, with no database to dump"
         elif [ "${_OWN_DB}" != "YES" ]; then
           _XCOPY_EXPORT_FAIL=$(( ${_XCOPY_EXPORT_FAIL:-0} + 1 ))
           _XCOPY_EXPORT_FAILED_DBS="${_XCOPY_EXPORT_FAILED_DBS} ${_DBN:-${_Dom}}:not-owned"
@@ -3443,6 +3496,7 @@ _xcopy_heal_fpm_pins() {
   # this heal exists to prevent.
   while read -r _dom _ver; do
     case "${_dom}" in ''|place.holder*|\#*) continue ;; esac
+    _xcopy_static_name "${_root}" "${_dom}" && continue
     [ -z "${_ver}" ] && continue
     _ver="${_ver//[^0-9]/}"
     [ -z "${_ver}" ] && continue
@@ -4812,6 +4866,7 @@ _mig_php_versions_needed() {
       ### site pin -- counting it would refuse migrations over a version no
       ### site actually uses.
       case "${_dom}" in \#*|""|place.holder.dont.remove) continue ;; esac
+      _xcopy_static_name "${_u}" "${_dom}" && continue
       _v="$(_mig_php_norm "${_v}")"
       _mig_php_here "${_v}" && _out="${_out} ${_v}"
     done <<< "$(_xcopy_read_in "${_u}/static/control" multi-fpm.info)"
@@ -4858,6 +4913,7 @@ _mig_php_inert_choices() {
   if [ -e "${_u}/static/control/multi-fpm.info" ]; then
     while read -r _dom _v _rest; do
       case "${_dom}" in \#*|""|place.holder.dont.remove) continue ;; esac
+      _xcopy_static_name "${_u}" "${_dom}" && continue
       _v="$(_mig_php_norm "${_v}")"
       [ -n "${_v}" ] && [ ! -x "/opt/php${_v//./}/bin/php" ] || continue
       _dom="${_dom//[^A-Za-z0-9._~\/-]/?}"
@@ -6861,6 +6917,68 @@ _xcopy_toolchain_src_ok() {   # 1 = the tree here
   [ "${_MODE}" = "LIVE" ] && _XCOPY_STORE_RC=1
   return 1
 }
+### The static copies of the account tree $1 carried to the account tree $2 on
+### the target $3 ($4 the rsync error option), from inside the real folder into
+### the real one there, the folder itself with its owner and mode. What a run
+### still works in (html.next, html.old, record/state) stays here: on the
+### target the next refresh starts afresh, never from half a run. A copy that
+### fails counts as a failed backups copy does: named, and the live transfer
+### is not marked complete; so does a folder with the marker that is not one of
+### copies any more. Nothing for an account without static copies.
+### With $5 (the transfer itself, not the warm-up before it) each copy's html/
+### on the target is then made to hold the files it has here and no others, so
+### a page a refresh dropped since the warm-up is gone there too. Nothing else
+### is ever removed there.
+_xcopy_static_leg() {
+  local _u="${1}" _d="${2}" _h="${3}" _ie="${4}" _w="${5:-}" _s _rc _n _XCOPY_RSYNC_ERR=""
+  if ! _xcopy_has_static "${_u}"; then
+    [ -e "${_u}/static-copies/boa-static-copies.info" ] \
+      || [ -n "$(find "${_u}/static-copies/sites" -mindepth 3 -maxdepth 3 -path '*/record/meta.ini' 2> /dev/null | head -n 1)" ] \
+      || return 0
+    echo "DENY: ${_u}/static-copies is a link, has lost its file boa-static-copies.info, or holds a codebase beside it -- its static copies do not travel until it is a plain folder of copies again"
+    # in a dry run too: called clean, it would let the live one through
+    _XCOPY_NOT_CLEAN=YES
+    [ "${_MODE}" = "LIVE" ] && _XCOPY_STORE_RC=1
+    return 1
+  fi
+  [ "${_MODE}" = "LIVE" ] && _XCOPY_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
+  # shellcheck disable=SC2086
+  _xcopy_in_real_dir "${_u}/static-copies" _xcopy_copy_mk_here "${_h}" "${_d}/static-copies" '' \
+    -aEAXqu '--exclude=/sites/*/html.next' '--exclude=/sites/*/html.old' \
+    '--exclude=/sites/*/record/state' ${_ie}
+  _rc="$(_xcopy_leg_rc "$?")"
+  if [ "${_rc}" != "0" ] && [ "${_rc}" != "24" ] && [ "${_MODE}" = "LIVE" ]; then
+    echo "DENY: ${_u}/static-copies copy to ${_h} failed (rc ${_rc})"
+    _XCOPY_NOT_CLEAN=YES
+    _XCOPY_STORE_RC=1
+    return 1
+  fi
+  [ -n "${_w}" ] || return 0
+  if [ "${_MODE}" != "LIVE" ]; then
+    echo "[DRY-PLAN] would make html/ of each static copy on ${_h} hold the files it has here and no others"
+    return 0
+  fi
+  for _s in "${_u}/static-copies/sites"/*/; do
+    _s="${_s%/}"
+    [[ "${_s##*/}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -d "${_s}/html" ] || continue
+    # Files that vanish under it: a refresh put new pages in the place of these
+    # and the folder read was the old one, so it is done once more on the new.
+    for _n in 1 2; do
+      _XCOPY_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
+      # shellcheck disable=SC2086
+      _xcopy_in_real_dir "${_s}/html" _xcopy_copy_here "${_h}" \
+        "${_d}/static-copies/sites/${_s##*/}/html" '' -aEAXq --delete ${_ie}
+      _rc="$(_xcopy_leg_rc "$?")"
+      [ "${_rc}" = "24" ] || break
+    done
+    if [ "${_rc}" != "0" ]; then
+      echo "DENY: ${_s}/html could not be made the same on ${_h} (rc ${_rc})"
+      _XCOPY_NOT_CLEAN=YES
+      _XCOPY_STORE_RC=1
+    fi
+  done
+  return 0
+}
 ### The client toolchain tree $3 here copied to $4 on the target $1 ($2 the
 ### rsync error option): from inside the real directory into the real one
 ### there, once that tree is the account's here (_xcopy_toolchain_src_ok)
@@ -8200,6 +8318,14 @@ _migrate_init() {
           _xcopy_leg_ok "${_USR}/distro" \
             && _xcopy_in_real_dir "${_USR}/distro" _xcopy_copy_mk_here "${_tgt}" \
               "${_DST}/distro" '*' -aEAXqu ${_ieni}
+          # static-copies/ is the account's platform of static copies, whole
+          # in itself: it travels beside distro/, the transfer leaving each
+          # copy's pages on the target exactly as they are here.
+          if [ "${_cmd}" = "transfer" ]; then
+            _xcopy_static_leg "${_USR}" "${_DST}" "${_tgt}" "${_ieni}" whole
+          else
+            _xcopy_static_leg "${_USR}" "${_DST}" "${_tgt}" "${_ieni}"
+          fi
           ### src/ travels with the transfer alone, after this run's export:
           ### before it, src/ can hold an older copy's panel dump and site
           ### dump folders (an import this box once received), and the
