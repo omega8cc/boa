@@ -4095,6 +4095,7 @@ _xcopy_own_dbs() {
 ### there its purge would leave them without a login the import could use, so
 ### they are dropped, by name. A site that no retiring helps gets a new
 ### database on the sending server, which its Migrate task gives it.
+_XCOPY_RETIRE_SAID=" "
 _xcopy_db_clash_hints() {
   local _d _s _b _a _t _k _y _done=" " _new="" _own="" _dbs _then="" _park=NO
   local _ret="boa cleanup detect noscreen; boa cleanup purge" _on="here" _at="on the sending server"
@@ -4149,6 +4150,7 @@ _xcopy_db_clash_hints() {
         echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account: retiring ${_a} does not free this one"
         ;;
       retire|drop)
+        _XCOPY_RETIRE_SAID="${_XCOPY_RETIRE_SAID}${_a} "
         if [ "${_y}" = "retire" ]; then
           if [ -n "${1}" ]; then
             echo "HINT: to keep the copy that moves, retire ${_a} on ${1}${_then}:"
@@ -4201,8 +4203,14 @@ _xcopy_db_unread_say() {
 ### the installed panel names it ($1), and each site's. Asked before anything
 ### is changed, and one clash refuses the whole import: a site refused alone
 ### would still be verified and served, on the other account's live database.
+### Sets _XCOPY_DB_WHY, why it is refused, and _XCOPY_DB_HINT, the next step when
+### it is the panel's.
+_XCOPY_DB_WHY=""
+_XCOPY_DB_HINT=""
 _xcopy_import_dbs_free() {
-  local _acct="${_USR##*/}" _sw=NO _rec _d _b _a _t _k _hint="" _rc=0
+  local _acct="${_USR##*/}" _sw=NO _rec _d _b _a _t _k _rc=0
+  _XCOPY_DB_WHY=""
+  _XCOPY_DB_HINT=""
   _xcopy_db_switched "${_acct}" && _sw=YES
   _rec=$(_xcopy_read_in "${_USR}/log" panel_db.txt | tr -cd 'a-zA-Z0-9_')
   for _d in "${_rec}" "${1}"; do
@@ -4217,10 +4225,10 @@ _xcopy_import_dbs_free() {
     fi
     if [ "${_d}" = "${_rec}" ]; then
       echo "ALRT: log/panel_db.txt names ${_d}, ${_t} on this server"
-      _hint="remove ${_USR}/log/panel_db.txt and re-run"
+      _XCOPY_DB_HINT="remove ${_USR}/log/panel_db.txt and re-run"
     else
       echo "ALRT: the control panel installed for ${_acct} names ${_d}, ${_t} on this server"
-      _hint="db_name in ${_THIS_HM_SITE}/drushrc.php needs a look"
+      _XCOPY_DB_HINT="db_name in ${_THIS_HM_SITE}/drushrc.php needs a look"
     fi
     break
   done
@@ -4231,15 +4239,12 @@ _xcopy_import_dbs_free() {
   _xcopy_db_unread_say "" "${_acct}" <<< "${_XCOPY_DBS_NAMED}"
   [ "${_rc}" = "0" ] && return 0
   if [ "${_XCOPY_DB_REFUSED}" != "0" ]; then
-    echo "ERROR: import for ${_oct}: ${_XCOPY_DB_REFUSED} site(s) use a database that belongs to another account here; loading them would overwrite that account's live data"
-  elif [ -n "${_hint}" ]; then
-    echo "ERROR: import for ${_oct}: the control panel would be loaded over another account's live data"
+    _XCOPY_DB_WHY="${_XCOPY_DB_REFUSED} site(s) use a database that belongs to another account here; loading them would overwrite that account's live data"
+  elif [ -n "${_XCOPY_DB_HINT}" ]; then
+    _XCOPY_DB_WHY="the control panel would be loaded over another account's live data"
   else
-    echo "ERROR: import for ${_oct}: whose databases its sites would be loaded into is unknown"
+    _XCOPY_DB_WHY="whose databases its sites would be loaded into is unknown"
   fi
-  echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
-  [ -n "${_hint}" ] && echo "HINT: ${_hint}"
-  [ -n "${_XCOPY_DB_CLASH}" ] && _xcopy_db_clash_hints "" "${_acct}" "${_sw}"
   return 1
 }
 ### The same question asked of the server $3 before a step that would end in
@@ -4309,6 +4314,136 @@ _xcopy_db_holders_answer() {   # 1 account here 2 the asking server's host name 
   exit 0
 }
 
+### The names of the sites of account $1 here, asked of ngxstore on the server
+### they go to, $3 (empty: this one), where the account is $2: which of them,
+### as the rename there leaves them ($4: the host name they carry now), another
+### account or the server's own config already serves. nginx gives a name to
+### the first vhost it loads, so a site brought under such a name may show its
+### visitors the other one. Sets _XCOPY_NAMES_HELD, the HELD lines, and
+### _XCOPY_NAMES_UNREAD, why the answer is not whole.
+_XCOPY_NAMES_HELD=""
+_XCOPY_NAMES_UNREAD=""
+_xcopy_names_ask() {
+  local _nx=/opt/local/bin/ngxstore _n _sent _out _u
+  _XCOPY_NAMES_HELD=""
+  _XCOPY_NAMES_UNREAD=""
+  _n=$(bash "${_nx}" names "${1}" 2> /dev/null)
+  case $? in
+    0) ;;
+    3) _XCOPY_NAMES_UNREAD="'ngxstore names ${1}' here names a vhost it cannot read" ;;
+    *)
+      _XCOPY_NAMES_UNREAD="${_nx} on this server is missing, older or failed"
+      return 0
+      ;;
+  esac
+  _sent=$(grep -c . <<< "${_n}")
+  [ "${_sent}" = "0" ] && return 0
+  if [ -n "${3}" ]; then
+    # shellcheck disable=SC2029
+    _out=$(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      -o ServerAliveCountMax=3 root@"${3}" \
+      "bash ${_nx} held '${2}' '${4}' \"\$(hostname -f)\"" 2> /dev/null <<< "${_n}")
+  else
+    _out=$(bash "${_nx}" held "${2}" "${4}" "$(hostname -f)" 2> /dev/null <<< "${_n}")
+  fi
+  _XCOPY_NAMES_HELD=$(grep '^HELD ' <<< "${_out}")
+  if ! grep -qx "ANSWERED ${_sent}" <<< "${_out}"; then
+    _XCOPY_NAMES_UNREAD="${_nx} on ${3:-this server} is missing, older or did not answer"
+  else
+    _u=$(grep -m 1 '^UNREAD ' <<< "${_out}")
+    [ -n "${_u}" ] \
+      && _XCOPY_NAMES_UNREAD="${3:-this server} cannot read $(grep -c '^UNREAD ' <<< "${_out}") file(s) nginx loads: ${_u#UNREAD }"
+  fi
+  return 0
+}
+### The held names, one line each, on the server $1 (empty: this one).
+_xcopy_names_say() {
+  local _k _f _x _how _kind _a _w
+  while read -r _k _f _x _how _kind _a _w; do
+    [ "${_k}" = "HELD" ] || continue
+    echo "ALRT: the name ${_x} (vhost ${_f}) is in use on ${1:-this server}: ${_w}"
+  done <<< "${_XCOPY_NAMES_HELD}"
+}
+### The next steps for the held names. An account whose purge the databases'
+### own steps already name (_XCOPY_RETIRE_SAID) takes its names along, so it is
+### not named again. 1 the server that has them, empty for this one 2 how many
+### of them refuse the step
+_xcopy_names_hints() {
+  local _k _f _x _how _kind _a _w _done="${_XCOPY_RETIRE_SAID}" _root=NO
+  local _on="here" _t="here" _go=", then re-run this import"
+  if [ -n "${1}" ]; then
+    _on="on ${1}"
+    _t="there"
+    _go=", then run this step again"
+  fi
+  while read -r _k _f _x _how _kind _a _w; do
+    [ "${_k}" = "HELD" ] || continue
+    if [ "${_kind}" = "root" ]; then
+      _root=YES
+      continue
+    fi
+    [[ "${_done}" == *" ${_a} "* ]] && continue
+    _done="${_done}${_a} "
+    if grep -qE "^HELD [^ ]+ [^ ]+ [a-z]+ holds ${_a} " <<< "${_XCOPY_NAMES_HELD}"; then
+      echo "HINT: free the names ${_a} has ${_on}: in its control panel delete or rename the site, or take the alias off it${_go}"
+      { [ -n "${1}" ] || [ -e /run/boa_migration_park.pid ]; } \
+        && echo "HINT:   pre-mig holds the task queue ${_t}: run post-mig ${_t}, free the name, wait for the task, then pre-mig again"
+      echo "HINT: or, when no site of ${_a} is needed ${_t}, retire it ${_on}${_go}:"
+    else
+      echo "HINT: ${_a} only relays, for visitors whose DNS still names that server: when none are left, retire it ${_on}${_go}:"
+    fi
+    echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_a}"
+    echo "HINT:   the purge deletes the files and local backups of all its sites there"
+  done <<< "${_XCOPY_NAMES_HELD}"
+  [ "${_root}" = "YES" ] \
+    && echo "HINT: the server's own config has a name above: take it out of that file ${_t}, or rename the site that moves"
+  return 0
+}
+### The same question asked of the server $3 while the sites still serve here,
+### before a vhost of theirs lands there: nginx there loads it at its next
+### reload, under the name it has now.
+### An account that only relays there refuses like any other: the sites here
+### serve on, and visitors may still come through that relay.
+_xcopy_names_free_there() {   # 1 account here 2 account on the target 3 target
+  local _n
+  _xcopy_names_ask "${1}" "${2}" "${3}" "$(_xcopy_this_fqdn)"
+  [ -n "${_XCOPY_NAMES_UNREAD}" ] \
+    && echo "ALRT: whether ${3} serves a name of ${1} already is not known in full: ${_XCOPY_NAMES_UNREAD}; the import there asks again"
+  [ -n "${_XCOPY_NAMES_HELD}" ] || return 0
+  _xcopy_names_say "${3}"
+  _n=$(grep -cE '^HELD [^ ]+ [^ ]+ [a-z]+ (holds|relays|root) ' <<< "${_XCOPY_NAMES_HELD}")
+  [ "${_n}" != "0" ] \
+    && echo "DENY: ${_cmd} for ${1}: ${_n} name(s) of its sites are in use on ${3}, where nginx gives a name to the first vhost it loads"
+  _xcopy_names_hints "${3}" "${_n}"
+  _XCOPY_NOT_CLEAN=YES
+  [ "${_MODE}" = "LIVE" ] && exit 1
+  return 1
+}
+### What this import brings, the databases and the names, checked against what
+### this server has, both listed whole before the import is refused. $1 is the
+### installed panel's database.
+_xcopy_import_free() {
+  local _acct="${_USR##*/}" _sw=NO _db=0 _nm=0
+  _XCOPY_RETIRE_SAID=" "
+  _xcopy_import_dbs_free "${1}" || _db=1
+  _xcopy_names_ask "${_acct}" "${_acct}" "" \
+    "$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')"
+  [ -n "${_XCOPY_NAMES_UNREAD}" ] \
+    && echo "ALRT: whether another account here serves a name of ${_acct} is not known in full: ${_XCOPY_NAMES_UNREAD}; the rename asks again"
+  _xcopy_names_say ""
+  [ -n "${_XCOPY_NAMES_HELD}" ] && _nm=$(grep -c . <<< "${_XCOPY_NAMES_HELD}")
+  [ "${_db}" = "0" ] && [ "${_nm}" = "0" ] && return 0
+  [ "${_db}" = "0" ] || echo "ERROR: import for ${_oct}: ${_XCOPY_DB_WHY}"
+  [ "${_nm}" = "0" ] \
+    || echo "ERROR: import for ${_oct}: ${_nm} name(s) of its sites are in use here already; nginx gives a name to the first vhost it loads, so the site that came could stay unseen"
+  echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
+  [ -n "${_XCOPY_DB_HINT}" ] && echo "HINT: ${_XCOPY_DB_HINT}"
+  _xcopy_db_switched "${_acct}" && _sw=YES
+  [ "${_db}" != "0" ] && [ -n "${_XCOPY_DB_CLASH}" ] && _xcopy_db_clash_hints "" "${_acct}" "${_sw}"
+  [ "${_nm}" = "0" ] || _xcopy_names_hints "" "${_nm}"
+  return 1
+}
+
 # What import needs before it touches anything: the account installed here,
 # the transferred panel dump, the source hostname export recorded (the
 # rename pins OLD from it; this box's own server_master alias names this
@@ -4316,8 +4451,8 @@ _xcopy_db_holders_answer() {   # 1 account here 2 the asking server's host name 
 # whose drushrc.php names the panel database. Each gap used to skip the
 # whole panel import silently and still exit 0. Refused here instead,
 # before cron, chattr or any file of the account is changed. Last, no
-# database the import would load into may be another account's
-# (_xcopy_import_dbs_free).
+# database the import would load into, and no name of its sites, may be
+# another account's (_xcopy_import_free).
 _xcopy_import_precheck() {
   local _why="" _hdb=""
   if [ ! -e "${_USR}/config/includes/nginx_vhost_common.conf" ]; then
@@ -4336,7 +4471,7 @@ _xcopy_import_precheck() {
     fi
   fi
   if [ -z "${_why}" ]; then
-    _xcopy_import_dbs_free "${_hdb}"
+    _xcopy_import_free "${_hdb}"
     return
   fi
   echo "ERROR: import for ${_oct}: ${_why}"
@@ -6061,7 +6196,11 @@ _migrate_prepare() {
       && [ ! -z "${_CLIENT_CORES}" ]; then
       ### No site may share a database with another account there: the import
       ### would refuse the whole account.
-      _xcopy_dbs_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || exit 1
+      _THERE_FREE=YES
+      _xcopy_dbs_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || _THERE_FREE=NO
+      ### nor may a name of theirs be served there already
+      _xcopy_names_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || _THERE_FREE=NO
+      [ "${_THERE_FREE}" = "YES" ] || exit 1
       ### An account the target already holds is this migration's only
       ### under its create marker: asked before --fix-php or anything else
       ### changes the target.
@@ -8305,6 +8444,9 @@ _migrate_init() {
         # No site may share a database with another account there: the import
         # would refuse the whole account.
         _xcopy_dbs_free_there "${_oct}" "${_DST##*/}" "${_tgt}"
+        # Nor may a name of theirs be served there already: the vhosts below
+        # land under their live names.
+        _xcopy_names_free_there "${_oct}" "${_DST##*/}" "${_tgt}"
         # --live requires a prior CLEAN dry run for this account+target.
         [ "${_MODE}" = "LIVE" ] && _xcopy_require_clean_dry "${_oct}" "${_tgt}"
         _XCOPY_STORE_RC=0
