@@ -212,6 +212,10 @@
       path and counts in the verdict. What root follows is unchanged, and
       BOA's own links into the store are not named.
 
+    * codebasecheck --deep searches the whole modules directory of a Drupal 8
+      or newer platform, or a Backdrop one: a module put straight into it,
+      beside contrib and custom, was never searched and nothing said so.
+
     * codebasecheck --deep also scans a platform whose path holds a space;
       it was passed over.
 

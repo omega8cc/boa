@@ -772,15 +772,40 @@ _deep_unread_report() {
   return 0
 }
 
+# The roots in the modules directory of the platform $1, one a line. Where the
+# core lives in core/ (Drupal 8 and newer, Backdrop) the directory holds
+# contributed and custom code alone, often put straight into it, so all of it
+# is one root; its contrib and custom are roots of their own only as links,
+# which a search from above does not follow. The modules of a Drupal 6 or 7
+# core are core's own and stay out.
+_deep_module_roots() {
+  local _m="${1}/modules"
+  local _whole=0
+  local _n
+  if [ -d "${_m}" ] \
+    && { [ -f "${1}/core/lib/Drupal.php" ] || [ -f "${1}/core/includes/bootstrap.inc" ]; }; then
+    _whole=1
+    printf '%s\n' "${_m}"
+    # One that cannot be entered is named whole, with all it holds.
+    _cbc_in_read_dir "${_m}" true || return 0
+  fi
+  for _n in contrib custom; do
+    [ -d "${_m}/${_n}" ] || continue
+    [ "${_whole}" = "1" ] && [ ! -L "${_m}/${_n}" ] && continue
+    printf '%s\n' "${_m}/${_n}"
+  done
+}
+
 # Static per-platform red-flags in contrib/custom module code. $1 = platform, $2 = log.
 # Flags NO_AUTO_CREATE_USER (a removed sql_mode -> error 1231 on 8.x, cannot be restored) and
 # TYPE=<engine> CREATE-TABLE syntax (removed). Increments _DEEP_REVIEW_COUNT.
-# The roots are the platform's contrib and custom module directories and the
-# modules of its install profiles, where a distribution keeps its contrib
-# (behind the profiles link into the store on a platform BOA builds). Each
-# root is searched from inside itself (_cbc_grep_tree), once a run by its
-# real path (_DEEP_SEEN), so a shared tree in the store is not searched and
-# counted again for every platform that links it. A root, or a sites or
+# The roots are the module directories of the platform's sites, the modules of
+# its install profiles, where a distribution keeps its contrib (behind the
+# profiles link into the store on a platform BOA builds), and its own modules
+# directory (_deep_module_roots). Each root is searched from inside itself
+# (_cbc_grep_tree), once a run by its real path (_DEEP_SEEN), so a shared
+# tree in the store is not searched and counted again for every platform
+# that links it. A root, or a sites or
 # profiles directory, that is there and cannot be entered that way is noted
 # for _deep_unread_report, and so is each link to a directory inside a root
 # unless it leads into the store: the search does not follow links.
@@ -802,8 +827,9 @@ _deep_static_scan() {
   while IFS= read -r _r; do
     [ -n "${_r}" ] && _cand+=("${_plr}/sites/${_r}")
   done < <(_cbc_in_real_dir "${_plr}/sites" compgen -G '*/modules')
-  [ -d "${_plr}/modules/contrib" ] && _cand+=("${_plr}/modules/contrib")
-  [ -d "${_plr}/modules/custom" ] && _cand+=("${_plr}/modules/custom")
+  while IFS= read -r _r; do
+    [ -n "${_r}" ] && _cand+=("${_r}")
+  done < <(_deep_module_roots "${_plr}")
   while IFS= read -r _r; do
     [ -n "${_r}" ] && _cand+=("${_plr}/profiles/${_r}")
   done < <(_cbc_in_read_dir "${_plr}/profiles" compgen -G '*/modules')
@@ -817,11 +843,13 @@ _deep_static_scan() {
       _DEEP_UNREAD+=("${_r}")
       continue
     fi
-    [ -n "${_DEEP_SEEN["${_real}"]:-}" ] && continue
+    if _deep_was_read "${_real}"; then continue; fi
     _DEEP_SEEN["${_real}"]=1
     _roots+=("${_r}")
     while LC_ALL=C IFS= read -r -d '' _link && LC_ALL=C IFS= read -r -d '' _to; do
       _deep_in_store "${_to}" && continue
+      # These two, linked, are roots of their own (_deep_module_roots).
+      case "${_r#"${_plr}"}/${_link}" in /modules/contrib|/modules/custom) continue ;; esac
       _DEEP_LINK_ROOT+=("${_real}")
       _DEEP_LINK_NAME+=("${_link}")
       _DEEP_LINK_REAL+=("${_to}")
