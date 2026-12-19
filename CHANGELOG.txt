@@ -462,6 +462,25 @@
       it left unfinished named, and the worker now takes over the lock of a
       pass that is gone.
 
+    * An account moved or copied to a server is refused while another
+      account there, or the server's own nginx config, serves one of its
+      site names or aliases. nginx gives a name to the first vhost it
+      loads, so such a move left two sites under one name, could take a
+      live site of the target offline before the import, and still called
+      the name confirmed. xoct and xcopy ask before a vhost reaches the
+      target and again before the import changes anything, for the names
+      the import would make too, and print the commands that free a name.
+      renameaegirhost makes no such name, and confirms none.
+
+    * An account that came to a server by a move can be moved on with xoct
+      as it is. Its export kept the control panel's dump of the earlier
+      move, and the transfer then refused, after the sites had gone to
+      503. The export now takes a new dump once the earlier import has
+      finished here, and refuses before it closes the account when it has
+      not. The next server no longer takes the account for one it imported
+      already, and the moved control panel never arrives in maintenance
+      mode.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
