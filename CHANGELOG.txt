@@ -495,6 +495,19 @@
       the sending server; a site no dump came for gets the same. An account
       moved again to a server it had been on before tells its owner again.
 
+    * After an account has moved, its old server relays a domain that only
+      carries subdirectory sites (example.com/shop) too. It served them
+      from its old copy again once the proxy step had lifted the 503, and
+      wrote into databases that had moved. xoct proxy with --repair
+      converts it for an account that moved before. The 503 is lifted only
+      when every vhost of the account relays, is the control panel's or is
+      held back on purpose; any other is named. xmass uses the same step.
+
+    * create, pretransfer and transfer of xoct and xcopy ask the target
+      for databases a purged account left there under the name of a site
+      that moves, and refuse with the way to delete them. Only the import
+      refused them, when the sites were on 503 already.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
