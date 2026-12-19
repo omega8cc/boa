@@ -94,6 +94,20 @@
       changes an existing ini on its next run and reloads the master after
       its config test.
 
+@=> New Features
+
+    * Static copies of retired sites, off by default on every system. With
+      _STATIC_COPIES=YES beside _GRAV_SUPPORT=YES in an account's
+      /root/.oN.octopus.cnf, its next upgrade adds two tasks to its control
+      panel. "Make static copy" saves the public pages of a site, with their
+      images, stylesheets and scripts, as plain files that nginx serves at a
+      name of their own. "Replace with static copy" takes a last full backup
+      of the site, deletes the site and gives its name, aliases and
+      certificate to the copy, which needs no database and runs no PHP. The
+      nightly maintenance, an account move, a host rename, a mirror and the
+      off-site backups all know the copies. NO set later leaves the copies,
+      their tasks and their platform as they are.
+
 @=> Important Fixes
 
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
