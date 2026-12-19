@@ -216,6 +216,28 @@ _GRAV_SUPPORT=NO
 ###
 _TXP_SUPPORT=NO
 
+###--------------------------------------###
+###
+### Static copies of retired sites are off
+### by default on all systems, hosted ones
+### too. With YES the next full install or
+### upgrade of this Octopus instance adds
+### the tasks "Make static copy" and
+### "Replace with static copy" to its control
+### panel, and the platform "Static copies"
+### in its static-copies directory. It needs
+### _GRAV_SUPPORT=YES as well and never sets
+### it. A static copy has no database and
+### runs no PHP: it counts as disk space
+### only. NO set later leaves the copies, the
+### tasks and the platform as they are.
+### An upgrade with _PLATFORMS_ONLY=YES does
+### not act on this setting.
+###
+### _STATIC_COPIES=YES
+###
+_STATIC_COPIES=NO
+
 
 ###----------------------------------------###
 ### DRUSH DEBUG MODE                       ###

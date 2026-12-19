@@ -3,7 +3,7 @@
 export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
-export _sPid="f59"
+export _sPid="f58"
 
 # Base directory for user configurations
 _BASE_DIR="/data/disk"
@@ -318,6 +318,7 @@ Notes:
 - A backslash is never the last character of a pattern, and never doubled.
 - Paths must stay in the ${_user_static_dir} or ${_user_ftp_dir} directory trees.
 - Paths for platforms without direct access in /data/disk/${_user}/distro are included by default.
+- Static copies of retired sites in /data/disk/${_user}/static-copies, if any, are included whole by default.
 - Lines that do not match the expected format are skipped and logged; valid lines and the default directives still apply.
 
 Example Configuration:

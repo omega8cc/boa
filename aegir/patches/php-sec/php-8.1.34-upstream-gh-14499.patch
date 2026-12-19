@@ -1,0 +1,166 @@
+diff --git a/main/rfc1867.c b/main/rfc1867.c
+index 094082ed..508dce9b 100644
+--- a/main/rfc1867.c
++++ b/main/rfc1867.c
+@@ -198,6 +198,7 @@ PHPAPI void destroy_uploaded_files_hash(void) /* {{{ */
+ 	} ZEND_HASH_FOREACH_END();
+ 	zend_hash_destroy(SG(rfc1867_uploaded_files));
+ 	FREE_HASHTABLE(SG(rfc1867_uploaded_files));
++	SG(rfc1867_uploaded_files) = NULL;
+ }
+ /* }}} */
+ 
+diff --git a/sapi/cli/tests/gh14499.phpt b/sapi/cli/tests/gh14499.phpt
+new file mode 100644
+index 00000000..65c8955f
+--- /dev/null
++++ b/sapi/cli/tests/gh14499.phpt
+@@ -0,0 +1,77 @@
++--TEST--
++GH-14499: the built-in server frees the upload list once when a request fails to start after an upload
++--SKIPIF--
++<?php
++include "skipif.inc";
++if (substr(PHP_OS, 0, 3) == 'WIN') {
++    die("skip not for Windows");
++}
++?>
++--FILE--
++<?php
++include "php_cli_server.inc";
++
++$dir = __DIR__ . '/gh14499_uploads';
++@mkdir($dir);
++
++// The system allocator turns a second free of the upload list into an abort.
++putenv('USE_ZEND_ALLOC=0');
++
++php_cli_server_start('echo "OK";', 'index.php', [
++    '-d', 'upload_tmp_dir=' . $dir,
++    '-d', 'max_file_uploads=1',
++    '-d', 'upload_max_filesize=8M',
++    '-d', 'post_max_size=16M',
++    '-d', 'display_errors=1',
++    '-d', 'display_startup_errors=1',
++    '-d', 'output_buffering=0',
++]);
++
++// The first file is stored and registered. The second one exceeds
++// max_file_uploads, and its warning is written to a client that has already
++// gone, so the request startup bails out with the first upload registered.
++$boundary = '---------------------------gh14499';
++$body = "--$boundary\r\n"
++    . "Content-Disposition: form-data; name=\"first\"; filename=\"first.txt\"\r\n"
++    . "Content-Type: text/plain\r\n\r\n"
++    . str_repeat('x', 4 * 1024 * 1024) . "\r\n"
++    . "--$boundary\r\n"
++    . "Content-Disposition: form-data; name=\"second\"; filename=\"second.txt\"\r\n"
++    . "Content-Type: text/plain\r\n\r\n"
++    . "y\r\n"
++    . "--$boundary--\r\n";
++
++$fp = php_cli_server_connect();
++fwrite($fp, "POST / HTTP/1.1\r\n"
++    . "Host: " . PHP_CLI_SERVER_HOSTNAME . "\r\n"
++    . "Content-Type: multipart/form-data; boundary=$boundary\r\n"
++    . "Content-Length: " . strlen($body) . "\r\n\r\n"
++    . $body);
++fclose($fp);
++unset($body);
++
++usleep(500000);
++
++// The server must still answer.
++$fp = php_cli_server_connect();
++fwrite($fp, "GET / HTTP/1.1\r\nHost: " . PHP_CLI_SERVER_HOSTNAME . "\r\nConnection: close\r\n\r\n");
++$response = stream_get_contents($fp);
++fclose($fp);
++echo substr($response, strpos($response, "\r\n\r\n") + 4), "\n";
++
++var_dump(glob($dir . '/*'));
++?>
++--CLEAN--
++<?php
++$dir = __DIR__ . '/gh14499_uploads';
++foreach (glob($dir . '/*') as $file) {
++    unlink($file);
++}
++@rmdir($dir);
++@unlink(__DIR__ . '/gh14499/index.php');
++@rmdir(__DIR__ . '/gh14499');
++?>
++--EXPECT--
++OK
++array(0) {
++}
+diff --git a/tests/basic/GHSA-626f-5vcj-8h2p.phpt b/tests/basic/GHSA-626f-5vcj-8h2p.phpt
+index 2fbf2a02..d99fc2be 100644
+--- a/tests/basic/GHSA-626f-5vcj-8h2p.phpt
++++ b/tests/basic/GHSA-626f-5vcj-8h2p.phpt
+@@ -30,6 +30,6 @@ foreach (glob($dir . '/*') as $file) {
+ @rmdir($dir);
+ ?>
+ --EXPECTF--
+-%SFatal error: Allowed memory size of 8388608 bytes exhausted %S(tried to allocate %d bytes) in Unknown on line 0
++stderr: Fatal error: Allowed memory size of 8388608 bytes exhausted %S(tried to allocate %d bytes) in Unknown on line 0
+ array(0) {
+ }
+diff --git a/tests/basic/GHSA-626f-5vcj-8h2p_hard_memory_limit.inc b/tests/basic/GHSA-626f-5vcj-8h2p_hard_memory_limit.inc
+new file mode 100644
+index 00000000..67ee515e
+--- /dev/null
++++ b/tests/basic/GHSA-626f-5vcj-8h2p_hard_memory_limit.inc
+@@ -0,0 +1,7 @@
++<?php
++$dir = ini_get('upload_tmp_dir');
++move_uploaded_file($_FILES['moved']['tmp_name'], $dir . '/moved');
++$temp = fopen('php://temp/maxmemory:0', 'w+');
++fwrite($temp, 'x');
++file_put_contents('php://stderr', count(glob($dir . '/*')) . " files before the hard memory limit\n");
++random_bytes(64 * 1024 * 1024);
+diff --git a/tests/basic/GHSA-626f-5vcj-8h2p_hard_memory_limit.phpt b/tests/basic/GHSA-626f-5vcj-8h2p_hard_memory_limit.phpt
+new file mode 100644
+index 00000000..64d1656e
+--- /dev/null
++++ b/tests/basic/GHSA-626f-5vcj-8h2p_hard_memory_limit.phpt
+@@ -0,0 +1,40 @@
++--TEST--
++GHSA-626f-5vcj-8h2p: uploaded and temporary files are removed on a hard memory limit, moved ones are kept
++--SKIPIF--
++<?php require __DIR__ . "/oom_rfc1867_skipif.inc"; ?>
++--FILE--
++<?php
++require __DIR__ . '/oom_rfc1867.inc';
++
++$dir = sys_get_temp_dir() . '/GHSA-626f-5vcj-8h2p_hard_memory_limit';
++@mkdir($dir);
++
++oom_rfc1867_request(function ($fh) {
++    foreach (['moved', 'removed'] as $name) {
++        oom_rfc1867_part($fh,
++            "Content-Disposition: form-data; name=\"$name\"; filename=\"$name.txt\"\r\nContent-Type: text/plain",
++            'x');
++    }
++}, '8M', [
++    'upload_tmp_dir=' . $dir,
++    'sys_temp_dir=' . $dir,
++], __DIR__ . '/GHSA-626f-5vcj-8h2p_hard_memory_limit.inc');
++
++var_dump(glob($dir . '/*'));
++?>
++--CLEAN--
++<?php
++$dir = sys_get_temp_dir() . '/GHSA-626f-5vcj-8h2p_hard_memory_limit';
++foreach (glob($dir . '/*') as $file) {
++    unlink($file);
++}
++@rmdir($dir);
++?>
++--EXPECTF--
++stderr: 3 files before the hard memory limit
++
++Fatal error: Allowed memory size of 8388608 bytes exhausted %S(tried to allocate %d bytes) in %s on line %d
++array(1) {
++  [0]=>
++  string(%d) "%s/moved"
++}

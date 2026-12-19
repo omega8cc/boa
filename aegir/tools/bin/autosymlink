@@ -3728,6 +3728,21 @@ _convert_or_note() {
   return 0
 }
 
+_is_static_copy() {
+  # A static copy of a retired site: a folder on the account's own platform of
+  # static copies, its static-copies folder, a real one with provision's
+  # marker and no codebase in it. It has no files and no private, so nothing
+  # is linked or moved for it, and a store a retired site of its name left is
+  # a left-over. $1 = account dir, $2 = site dir.
+  local _r="${1%/}/static-copies" _p
+  [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+  [ -f "${_r}/boa-static-copies.info" ] \
+    && [ ! -L "${_r}/boa-static-copies.info" ] || return 1
+  [ ! -e "${_r}/index.php" ] && [ ! -e "${_r}/core" ] || return 1
+  _p=$(_path_real "${2}" 2>/dev/null) && _r=$(_path_real "${_r}" 2>/dev/null) || return 1
+  [ -n "${_r}" ] && [ "${_p%/*}" = "${_r}/sites" ]
+}
+
 _process_site() {
   # Handle single site for given account.
   # Args:
@@ -3781,6 +3796,11 @@ _process_site() {
       ;;
   esac
   _SITE_PATH="${_SITE_PATH_REAL}"
+
+  if _is_static_copy "${_ACCOUNT_DIR}" "${_SITE_PATH}"; then
+    _log "[INFO] Site: ${_SITE_NAME} is a static copy, with no files or private of its own: nothing to do"
+    return
+  fi
 
   _FILES_PATH="${_SITE_PATH}/files"
   _PRIVATE_PATH="${_SITE_PATH}/private"
@@ -4056,7 +4076,11 @@ _process_account() {
       continue
     fi
 
-    _SITES_IN_ACCOUNT["${_SITE_NAME}"]="YES"
+    # A static copy reads no store, so one of its name is a left-over below.
+    if [ ! -d "${_ACCOUNT_DIR}/static-copies" ] \
+      || ! _is_static_copy "${_ACCOUNT_DIR}" "$(_get_site_path "${_ALIAS_FILE}")"; then
+      _SITES_IN_ACCOUNT["${_SITE_NAME}"]="YES"
+    fi
 
     _process_site "${_ACCOUNT_NAME}" "${_ACCOUNT_DIR}" "${_SITE_NAME}" "${_ALIAS_FILE}"
   done

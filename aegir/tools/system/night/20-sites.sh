@@ -357,6 +357,21 @@ if ! declare -F _validate_ctrl_dir > /dev/null 2>&1; then
   }
 fi
 
+### The test for the platform of static copies: without it the ghost sweep below
+### would take that platform for a broken one. Mirrors night.inc.sh deliberately.
+if ! declare -F _is_static_copies_root > /dev/null 2>&1; then
+  _is_static_copies_root() {
+    local _r="${1%/}" _u
+    [ "${_r##*/}" = "static-copies" ] && [ -n "${_usEr}" ] || return 1
+    [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+    _u=$(_path_real "${_usEr}" 2>/dev/null) || return 1
+    [ -n "${_u}" ] \
+      && [ "$(_path_real "${_r}" 2>/dev/null)" = "${_u}/static-copies" ] || return 1
+    [ -f "${_r}/boa-static-copies.info" ] \
+      && [ ! -L "${_r}/boa-static-copies.info" ] || return 1
+    [ ! -e "${_r}/index.php" ] && [ ! -e "${_r}/core" ]
+  }
+fi
 ### The Grav/Textpattern root test and its heal ride the same skew: with an
 ### older library the test would read false everywhere (127) and every INI leg
 ### below would keep seeding foreign trees, while a missing heal would leave
@@ -366,6 +381,7 @@ if ! declare -F _is_foreign_cms_root > /dev/null 2>&1; then
   _is_foreign_cms_root() {
     local _r="${1%/}"
     [ -n "${_r}" ] && [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+    _is_static_copies_root "${_r}" && return 0
     [ -f "${_r}/index.php" ] || return 1
     [ -e "${_r}/core" ] && return 1
     [ -e "${_r}/modules/system/system.module" ] && return 1
@@ -3719,6 +3735,8 @@ _fix_permissions() {
   ### on an unconverted box), the account's own group only for a tree under
   ### /data/disk/<account>. Local, so nothing leaks across the per-site loop.
   local _grp _drTxt _wgP _wgS _wgF _own
+  ### Static copies keep the owners and modes provision gave them.
+  _is_static_copies_root "${_Plr}" && return 0
   _grp=$(_acct_group "$(_night_phys "${_Plr}")")
   ### The web group the same way: www-data on the shared stores and until
   ### the account is converted to its own.
@@ -4370,6 +4388,10 @@ _ghost_drushrc_heal() {
     _GH_HEAL_WHY="its alias names no plain platform context"
     return 1
   fi
+  if _is_static_copies_root "${_r}"; then
+    _GH_HEAL_WHY="a static copy"
+    return 1
+  fi
   if _is_foreign_cms_root "${_r}" \
     || { [ -f "${_r}/core/misc/backdrop.js" ] && [ ! -e "${_r}/autoload.php" ]; }; then
     _GH_HEAL_WHY="not a Drupal site"
@@ -4513,8 +4535,10 @@ _cleanup_ghost_drushrc() {
       elif [ -d "${_Plm}" ] && ! _validate_loop_dir "${_Plm}"; then
         echo "SKIP: platform root symlinked or outside ${_usEr}: ${_Plm}"
       elif [ -d "${_Plm}" ]; then
-        # Version-agnostic: a real docroot or a vendor/ tree = live platform.
-        if [ -n "$(_detect_real_docroot "${_Plm}")" ] || [ -e "${_Plm}/vendor" ]; then
+        # Version-agnostic: a real docroot or a vendor/ tree = live platform,
+        # and so is the platform of static copies, which has neither.
+        if [ -n "$(_detect_real_docroot "${_Plm}")" ] || [ -e "${_Plm}/vendor" ] \
+          || _is_static_copies_root "${_Plm}"; then
           _ghost_seen_reset_acct "${_gh_pmark}"
         elif _ghost_seen_enough_acct "${_gh_pmark}" \
           && { _cnf_flag_yes /root/.${_HM_U}.octopus.cnf _GHOST_PLATFORMS_CLEANUP \
@@ -4588,6 +4612,7 @@ _cleanup_ghost_drushrc() {
           # the static store whose target can be transiently absent (unmounted,
           # mid-repoint), so a present settings file alone keeps the site.
           if [ ! -e "${_T_SITE_FDIR}/modules" ] \
+            && ! _is_static_copies_root "${_T_SITE_FDIR%/sites/*}" \
             && ! _is_foreign_cms_root "${_T_SITE_FDIR%/sites/*}"; then
             _site_in_resolved_dir "${_T_SITE_FDIR}" mkdir ./modules
           fi
@@ -4702,6 +4727,8 @@ _cleanup_ghost_drushrc() {
               fi
             elif [ -n "${_GH_HEAL_PANEL}" ]; then
               echo "GHOST candidate ${_T_SITE_NAME} SKIPPED (drushrc-lost: its site dir is there without drushrc.php, nothing moved; not rebuilt: ${_GH_HEAL_WHY}; a Verify would follow the panel's platform, so settle which copy is the site first)"
+            elif [ "${_GH_HEAL_WHY}" = "a static copy" ]; then
+              echo "GHOST candidate ${_T_SITE_NAME} SKIPPED (drushrc-lost: a static copy without drushrc.php, nothing moved; put the file back from the box's own backup as ${_HM_U}, then run a Verify. An archive of that name in ${_usEr}/backups is the former site's, not the copy's)"
             else
               echo "GHOST candidate ${_T_SITE_NAME} SKIPPED (drushrc-lost: its site dir is there without drushrc.php, nothing moved; not rebuilt: ${_GH_HEAL_WHY}; put ./drushrc.php back from the site's newest archive in ${_usEr}/backups as ${_HM_U}, then run a Verify)"
             fi
@@ -5217,13 +5244,15 @@ _daily_process() {
         "${_Dir}/modules/default.boa_site_control.ini" \
         "${_PLR_CTRL_F}" \
         "${_Plr}/sites/all/modules/default.boa_platform_control.ini"
-      # Grav and Textpattern trees carry no BOA control INI: nothing reads one
-      # there. Decide once, from the platform
+      # Grav and Textpattern trees and static copies carry no BOA control INI:
+      # nothing reads one there. Decide once, from the platform
       # root, AFTER the gates above -- a planted modules link skips a foreign
       # site's iteration exactly as it skips a Drupal one, which keeps every
       # later leg off that path -- and clear what an earlier release seeded.
       _FOREIGN_CMS=NO
-      _is_foreign_cms_root "${_Plr}" && _FOREIGN_CMS=YES
+      # both are asked: an older library's second test knows no static copies
+      { _is_static_copies_root "${_Plr}" || _is_foreign_cms_root "${_Plr}"; } \
+        && _FOREIGN_CMS=YES
       if [ "${_FOREIGN_CMS}" = "YES" ]; then
         if [ -n "${_Dir}" ] && [ ! -f "${_Dir}/settings.php" ]; then
           _heal_foreign_cms_ctrl_ini "${_Dir}/modules" boa_site_control.ini
