@@ -1911,7 +1911,7 @@ declare -A _distros_versions=(
   ["CK2"]="2.41"
   ["CK3"]="5.1.0"
   ["EZC"]="2.2.15"
-  ["FOS"]="4.0.13"
+  ["FOS"]="4.1.1"
   ["LGV"]="4.0.6"
   ["OCS"]="3.1.13"
   ["OFD"]="13.6.15"
@@ -1936,7 +1936,7 @@ declare -A _distros_versions=(
   ["DE3"]="${_SMALLCORE11_3_V}"
   ["DE4"]="${_SMALLCORE11_4_V}"
   ["DE5"]="${_SMALLCORE11_5_V}"
-  ["DEC"]="6.21.2"
+  ["DEC"]="6.21.3"
   ["DT0"]="${_SMALLCORE12_0_V}"
   ["BDR"]="${_BACKDROP_V}"
   ["BDC"]="${_BDC_V}"
@@ -1951,13 +1951,13 @@ declare -A _distros_drupal_cores=(
   ["CK2"]="${_SMALLCORE10_1_V}"
   ["CK3"]="11.4.15"
   ["EZC"]="10.3.6"
-  ["FOS"]="11.3.23"
+  ["FOS"]="11.4.15"
   ["LGV"]="${_SMALLCORE11_5_V}"
   ["OCS"]="${_SMALLCORE11_4_V}"
   ["OFD"]="10.6.23"
   ["OPG"]="${_SMALLCORE10_6_V}"
   ["SOC"]="10.6.23"
-  ["THR"]="11.4.14"
+  ["THR"]="${_SMALLCORE11_4_V}"
   ["UC6"]="${_SMALLCORE6_V}"
   ["UC7"]="${_SMALLCORE7_V}"
   ["VBX"]="11.4.15"
@@ -2875,15 +2875,6 @@ _d_dist_loop() {
       DE1|DE2|DE3|DX0|DX1|DX2|DX3|DX4|DX5|DX6|CK2|EZC|OFD|OPG|SOC)
         if [[ "${_PLATFORMS_LIST}" =~ ${_dist} ]]; then
           _msg "NOTE! ${_dist} (${_d_name} ${_d_vers}) is retired from the catalogue: not built; platforms already here keep their sites"
-        fi
-        continue
-        ;;
-      # farmOS is held out until it releases on Drupal 11.4: its release pins
-      # Drupal 11.3, which gets no fix for SA-CORE-2026-020, and its API
-      # module requires JSON:API. Platforms already on the box keep their sites.
-      FOS)
-        if [[ "${_PLATFORMS_LIST}" =~ ${_dist} ]]; then
-          _msg "NOTE! ${_dist} (${_d_name} ${_d_vers}) is held out of the catalogue until farmOS releases on Drupal 11.4: not built; platforms already here keep their sites"
         fi
         continue
         ;;
