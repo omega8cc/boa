@@ -1223,7 +1223,9 @@ else
   # documented default exclusion silently never fired. The pattern has no
   # whitespace and the leading ^ defeats pathname expansion, so the bare
   # word expands intact.
-  _EXCLUDE="--exclude /data/conf/arch --exclude-regexp ^/data/disk/.*/backups"
+  # An address of a static copy may begin with "backups" as well: nothing in
+  # an account's own static-copies/ is taken for a backups folder.
+  _EXCLUDE="--exclude /data/conf/arch --exclude-regexp ^/data/disk/(?![^/]+/static-copies/).*/backups"
 fi
 
 _USER_INCLUDE=""

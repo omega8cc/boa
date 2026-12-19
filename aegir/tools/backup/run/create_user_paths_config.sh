@@ -3,7 +3,7 @@
 export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
-export _sPid="f56"
+export _sPid="f55"
 
 # Log file for escape attempts and validation issues
 _VALIDATION_LOG_FILE="/var/log/backup_validation_issues.log"
@@ -559,21 +559,26 @@ EOF
 
     ### Create default exclude/include files if they don't exist
 
-    # _include_file
+    # _include_file: static-copies holds the static copies of the account's
+    # retired sites, each with the last backup of its site
     if [ ! -f "${_include_ctrl_file}" ]; then
       cat << EOF > "${_include_file}"
 --include /data/disk/${_user}/distro
 --include /data/disk/${_user}/platforms
 --include /data/disk/${_user}/static
+--include /data/disk/${_user}/static-copies
 --include /home/${_user}.ftp
 EOF
       rm -f ./.backboa."${_user}".*.include.ctrl.file
       touch "${_include_ctrl_file}"
     fi
 
-    # _exclude_file
+    # _exclude_file: the static copies come first and whole. The exclude list
+    # drops the stylesheets and scripts a Drupal site builds again; nothing
+    # builds a copy's again, and the first match decides.
     if [ ! -f "${_exclude_ctrl_file}" ]; then
       cat << EOF > "${_exclude_file}"
+--include /data/disk/${_user}/static-copies
 --exclude /data/disk/${_user}/.tmp
 --exclude /data/disk/${_user}/clients
 --exclude /data/disk/${_user}/static/restores
