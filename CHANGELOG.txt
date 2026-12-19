@@ -176,7 +176,8 @@
       the reload due to its next pass, logs the version once a pass with
       the test's first error line and mails that notice at most once a day,
       and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
-      script gains the configtest action.
+      script gains the configtest action. A barracuda pass prints a refused
+      reload in one ALRT line with the version and the test's error line.
 
     * A PHP version no longer goes down when an account's pool moves to it.
       The pool of an account in single-FPM mode and the pool of a control
