@@ -127,12 +127,18 @@
       mysql and valkey-server and stop before them. A barracuda upgrade
       brings the new order to a running server.
 
-    * A server with ClamAV off no longer recomputes its boot order every five
-      minutes: autoupboa removed ClamAV's boot links on each run, also when
-      none was there, and each removal makes insserv work out the order of
-      every service again and rewrite its files in /etc/init.d. It removes
-      them now only while one is there, as after an update of the ClamAV
-      packages.
+    * A server with ClamAV off no longer recomputes its boot order every
+      five minutes: autoupboa removed ClamAV's boot links on each run, also
+      when none was there, and each removal makes insserv work out the order
+      of every service again and rewrite its files in /etc/init.d. It
+      removes them now only while one is there, as after an update of the
+      ClamAV packages.
+
+    * php-idle enable brings back only a PHP version that is not installed:
+      it tested the php binary of no version at all, so every version
+      passed, and a parked init script that an older pass had left beside
+      an installed version was moved over the live one and the service
+      started again.
 
     * Folders Drupal makes in a site's files keep the files' web group:
       Drupal sets each folder it makes to 0775, which clears the group bit
@@ -247,7 +253,14 @@
       it opens none where the site's requests could not clear it, and it
       writes no file through a link. Each check heals at most fifty empty
       containers, fifty sites due again and five hundred sites written
-      after a start.
+      after a start, taken by account in turn, so no account's sites hold
+      back another's; the rest are counted by account in its incident log,
+      and the sites written after a start past the first check's five
+      hundred are named there and healed by the next checks, within the
+      minute. All of a check's waits for a cache window being cleared take
+      at most 30 s together. A server whose Valkey it cannot read keeps to
+      one check every ten minutes after a database start too, once ten
+      minutes of checks have failed to read it.
 
     * The container check relays the notes the sites' requests leave
       beside their cache windows (a container with no modules not saved, a
@@ -267,13 +280,26 @@
       vhosts are read without following a link or waiting on a pipe they
       put there, files of up to 1 MB, here and in the access log scanner.
 
-    * The access log scanner (scan_nginx.sh) clears the cache of a site
-      that answered only 500 within half a second, at least five times over
-      five minutes, while the database and Valkey answered: once, through
-      the site's own cache window, with an incident line and a mail at the
-      MINI and ALL levels. A site still answering only 500 ten minutes
-      later is reported at the ALERT level and not cleared again within the
-      hour. No service is restarted and no other site's cache is touched.
+    * The access log scanner (scan_nginx.sh) heals a site that answered
+      only 500 within half a second, at least five times over five
+      minutes on all the names its vhost serves together, while the
+      database and Valkey answered: once, by opening the cache window
+      of the site its requests name, or joining one already pending
+      there, so its next request clears its cache in Valkey, with an
+      incident line and a mail at the MINI and ALL levels. A site whose
+      cache BOA's window cannot clear (its INI sets
+      redis_cache_disable, its requests cannot use Valkey, its pool
+      having no login or no phpredis or its own connection failing, it
+      runs on Backdrop, whose cache keys the window does not name, or
+      it is not a Drupal site of the panel) gets no window: it is
+      reported with the cache rebuild it needs, the panel's Flush all
+      caches task or drush cr on Drupal 8 and later, drush cc all on
+      Drupal 6, 7 and Backdrop. A healed site still answering only 500
+      ten minutes later is reported at the ALERT level, saying whether
+      its cache was cleared, and is not healed again within the hour.
+      Requests that reach a site through Cloudflare and the server's
+      SSL front are counted once. No service is restarted and no other
+      site's cache is touched.
 
     * xoct and xcopy send the shared code store into the store the target
       keeps: their shared run copied /data/all into the target's /data/,
