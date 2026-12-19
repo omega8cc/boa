@@ -4387,7 +4387,7 @@ _xcopy_names_hints() {
     if grep -qE "^HELD [^ ]+ [^ ]+ [a-z]+ holds ${_a} " <<< "${_XCOPY_NAMES_HELD}"; then
       echo "HINT: free the names ${_a} has ${_on}: in its control panel delete or rename the site, or take the alias off it${_go}"
       { [ -n "${1}" ] || [ -e /run/boa_migration_park.pid ]; } \
-        && echo "HINT:   pre-mig holds the task queue ${_t}: run post-mig ${_t}, free the name, wait for the task, then pre-mig again"
+        && echo "HINT:   pre-mig holds the task queue ${_t}: run post-mig ${_t}, free the name, wait until its task and any BOA upgrade ${_t} have ended, then pre-mig again"
       if [ -n "${1}" ]; then
         echo "HINT: or, to keep them with ${_a}: here, delete or rename the site that moves, or take the alias off it (post-mig first, since pre-mig holds the task queue), then pre-mig and this step again"
       else
