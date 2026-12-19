@@ -8678,7 +8678,7 @@ _xoct_own_dbs() {
 ### they are dropped, by name. A site that no retiring helps gets a new
 ### database on the sending server, which its Migrate task gives it.
 _xoct_db_clash_hints() {
-  local _d _s _b _a _t _k _y _w _done=" " _new="" _own="" _dbs _then="" _park=NO
+  local _d _s _b _a _t _k _y _w _done=" " _new="" _own="" _dbs _then="" _park=NO _ab=""
   local _ret="boa cleanup detect noscreen; boa cleanup purge" _on="here" _at="on the sending server"
   { [ -z "${1}" ] || [ -e /run/boa_migration_park.pid ]; } && _park=YES
   if [ -n "${1}" ]; then
@@ -8687,10 +8687,11 @@ _xoct_db_clash_hints() {
   fi
   while IFS='|' read -r _d _s _b _a _t _k _y _w; do
     case "${_y}" in
-      login|other|broker)
-        [[ "${_new} " == *" ${_s} "* ]] || _new="${_new} ${_s}"
-        ;;
+      login|other|broker) ;;
+      look) [ "${_b}" = "registry" ] || continue ;;
+      *) continue ;;
     esac
+    [[ "${_new} " == *" ${_s} "* ]] || _new="${_new} ${_s}"
   done <<< "${_XOCT_DB_CLASH}"
   if [ -z "${_new}" ]; then
     _then=", then re-run this import"
@@ -8733,6 +8734,7 @@ _xoct_db_clash_hints() {
         if [ -n "${1}" ] && [ "${_w}" = "relays" ]; then
           echo "HINT: retire ${_a} on ${1} after the live transfer and before the import there, which refuses until then:"
           echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
+          echo "HINT:   the purge deletes the files and local backups of all its sites there and keeps the databases, which the import then loads over"
           continue
         elif [ "${_y}" = "retire" ]; then
           if [ -n "${1}" ]; then
@@ -8741,7 +8743,7 @@ _xoct_db_clash_hints() {
             echo "HINT: to keep the copy that came, retire ${_a} here${_then}:"
           fi
           echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
-          echo "HINT:   the purge keeps the databases, and the import then loads over them"
+          echo "HINT:   the purge deletes the files and local backups of all its sites there and keeps the databases, which the import then loads over"
         else
           _dbs=$(awk -F'|' -v a="${_a}" '$4 == a && $7 == "drop" { printf " %s", $1 }' <<< "${_XOCT_DB_CLASH}")
           echo "HINT: to keep the copy that moves, ${_a} goes from ${1} with all its sites, their data deleted for good; there:"
@@ -8761,10 +8763,14 @@ _xoct_db_clash_hints() {
   fi
   if [ -z "${1}" ] \
     || { [ "${_cmd}" = "transfer" ] && [ "${_XOCT_DB_REFUSED}" != "0" ]; }; then
-    echo "HINT: the sites ${_at} answer 503 since the export; there 'xoct abandon ${_oct}' lifts it"
+    _ab="the sites of ${_oct} ${_at} answer 503 since the export: there 'xoct abandon ${_oct}' lifts it"
   fi
-  [ -n "${_new}" ] || return 0
+  if [ -z "${_new}" ]; then
+    [ -n "${_ab}" ] && echo "HINT: ${_ab}"
+    return 0
+  fi
   echo "HINT: to give a new database to${_new}, ${_at}:"
+  [ -n "${_ab}" ] && echo "HINT:   ${_ab}; do that first"
   [ "${_park}" = "YES" ] \
     && echo "HINT:   run post-mig first, since pre-mig holds the task queue"
   echo "HINT:   move each to another platform of its account with its Migrate task (one that changes nothing is refused)"

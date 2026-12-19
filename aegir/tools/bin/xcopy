@@ -4023,10 +4023,11 @@ _xcopy_db_clash_hints() {
   fi
   while IFS='|' read -r _d _s _b _a _t _k _y; do
     case "${_y}" in
-      login|other|broker)
-        [[ "${_new} " == *" ${_s} "* ]] || _new="${_new} ${_s}"
-        ;;
+      login|other|broker) ;;
+      look) [ "${_b}" = "registry" ] || continue ;;
+      *) continue ;;
     esac
+    [[ "${_new} " == *" ${_s} "* ]] || _new="${_new} ${_s}"
   done <<< "${_XCOPY_DB_CLASH}"
   if [ -z "${_new}" ]; then
     _then=", then re-run this import"
@@ -4073,7 +4074,7 @@ _xcopy_db_clash_hints() {
             echo "HINT: to keep the copy that came, retire ${_a} here${_then}:"
           fi
           echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
-          echo "HINT:   the purge keeps the databases, and the import then loads over them"
+          echo "HINT:   the purge deletes the files and local backups of all its sites there and keeps the databases, which the import then loads over"
         else
           _dbs=$(awk -F'|' -v a="${_a}" '$4 == a && $7 == "drop" { printf " %s", $1 }' <<< "${_XCOPY_DB_CLASH}")
           echo "HINT: to keep the copy that moves, ${_a} goes from ${1} with all its sites, their data deleted for good; there:"
@@ -7108,7 +7109,8 @@ _xcopy_reset_state() {
     fi
   fi
   if [ -d "${_U}/log" ]; then
-    _xcopy_read_in "${_U}/log" import_failed.pid | grep -qx 'gate=xcopy' && _gate=YES
+    _xcopy_read_in "${_U}/log" import_failed.pid | grep -qx 'gate=xcopy' \
+      && [ -e "${_U}/static/control/http-off.pid" ] && _gate=YES
     _xcopy_in_real_dir "${_U}/log" rm -f -- "${_log[@]/#/./}"
     if _l="$(_xcopy_in_real_dir "${_U}/log" _xcopy_names_left_here "${_log[@]}")"; then
       [ -z "${_l}" ] || _left="${_left}${_l// / log/}"
