@@ -21,6 +21,24 @@
       ID that carries a path (CVE-2026-150728). A box rebuilds 8.1.34 with
       them at its next barracuda upgrade.
 
+    * PHP 5.6 to 8.0 build with backports of the same four fixes, and PHP 5.6
+      to 8.1 with the other fixes of those releases that concern them:
+      escapeshellarg() and escapeshellcmd() keep their quoting in every
+      multibyte locale (CVE-2026-128988, CVE-2026-150185); MySQL string
+      escaping holds on a gb18030 connection (CVE-2026-151070); a SOAP
+      schema whose attribute, group or attributeGroup refers to itself is
+      refused (CVE-2026-151055, CVE-2026-151056); PHP-FPM's sample status
+      page shows every value as text (CVE-2026-150387); and on 8.1.34
+      DateTimeZone::getTransitions() ends whatever bounds it is given
+      (CVE-2026-150739). PHP 5.6 to 7.2 also check every length in a packet
+      sent by the MySQL server (CVE-2025-1218). A box rebuilds these
+      versions with them at its next barracuda upgrade. The PHP security
+      floor brings every box running one of them to the patched build.
+
+    * On PHP 5.6 to 8.0 built with OpenSSL 3, openssl_csr_get_public_key()
+      returns the public key only. It returned the key pair, so code that
+      exported the result could write out the private key.
+
     * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, and 8.1.34 with the four
       backports above, are brought to every box through the PHP security
       floor: a box running an older build of an installed version starts
@@ -77,7 +95,45 @@
       changes an existing ini on its next run and reloads the master after
       its config test.
 
+@=> New Features
+
+    * Static copies of retired sites, off by default on every system. With
+      _STATIC_COPIES=YES beside _GRAV_SUPPORT=YES in an account's
+      /root/.oN.octopus.cnf, its next upgrade adds two tasks to its control
+      panel. "Make static copy" saves the public pages of a site, with their
+      images, stylesheets and scripts, as plain files that nginx serves at a
+      name of their own. "Replace with static copy" takes a last full backup
+      of the site, deletes the site and gives its name, aliases and
+      certificate to the copy, which needs no database and runs no PHP. The
+      nightly maintenance, an account move, a host rename, a mirror and the
+      off-site backups all know the copies. NO set later leaves the copies,
+      their tasks and their platform as they are.
+
 @=> Important Fixes
+
+    * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
+      imagettfbbox() and the other functions that draw text with a font
+      file. Their configure looks for FreeType with the freetype-config
+      program only, which current systems no longer have, so these versions
+      were built without it. A box gets it when it next rebuilds them.
+
+    * PHP 5.6 to 8.1 read a WSDL or an XML schema whose DOCTYPE has the name
+      of its root element again, the W3C XMLDSIG schema among them. Since
+      the backports of November such a WSDL ended the PHP process, and
+      importing such a schema failed with "can't import schema".
+
+    * PHP 5.6 to 7.4 remove a request's uploaded files also when the
+      visitor leaves before the script ends. On 7.4.33 a DatePeriod call
+      with wrong arguments no longer turns every later warning of the
+      request into an exception.
+
+    * A site backup that was cut short no longer makes later backups hold
+      some folders empty. A backup marks each folder it leaves out with a
+      small file, exclude.tag, and each backup mode leaves out folders of
+      its own, so a later backup of another mode met the leftovers and
+      reported success without those folders' content. Every backup now
+      clears the old ones of every mode first, for Drupal, Backdrop, Grav
+      and Textpattern sites, and names one it cannot remove in a warning.
 
     * edgetest checks hosted sites again: it looked for a site's bare name
       in the running nginx configuration, where a hosted account's names
@@ -383,6 +439,28 @@
       Backup holds the files alone and says so; a Clone, a Migrate and a
       Restore, which need the database, stop before they change anything
       and say how to go on when the database is the site's own.
+
+    * An account moved or copied to a server never loads a site over the
+      database of another account there. BOA names a database after the
+      first 16 letters of the domain, and a copy carries the original's
+      login, so an account that came back to the server it was copied from
+      overwrote the original's live sites. xoct and xcopy ask the target
+      first, at create, pretransfer and transfer, while the sites still
+      serve on the sending server; the import asks again and refuses the
+      whole account before it changes anything. Each clash is named, with
+      the commands of the way out. The name is read from the site's vhost
+      when its drushrc.php is gone.
+
+    * xtrim shrink refuses to drop the databases of an account while a site
+      of another account on the server uses one of them, and names both.
+
+    * pre-mig of xoct, xcopy and xmass lets a running pass of the limited
+      shell worker finish, for up to three minutes. It used to kill the
+      pass, whose lock then kept the worker off for up to an hour after
+      the move, and a login the pass was making could stay without its
+      groups and password. A pass that overruns is stopped, with the logins
+      it left unfinished named, and the worker now takes over the lock of a
+      pass that is gone.
 
 @=> Changes and Upgrades
 

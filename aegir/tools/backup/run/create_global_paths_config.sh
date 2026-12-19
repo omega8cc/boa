@@ -3,7 +3,7 @@
 export HOME=/root
 export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
-export _sPid="f62"
+export _sPid="f61"
 
 # Function to create or update global paths configuration
 _create_global_paths_config() {
@@ -235,6 +235,10 @@ EOF
         # Append the --exclude line to the exclude data path
         if [ "${sanitized_subdir}" != "/data/disk/arch" ] \
           && [ "${sanitized_subdir}" != "/data/disk/static" ]; then
+          # An account's static copies come first and whole: the exclude list
+          # drops stylesheets and scripts a Drupal site builds again, nothing
+          # builds a copy's again, and the first match decides.
+          echo "--include ${sanitized_subdir}/static-copies" >> "${_exclude_data_file}"
           echo "--exclude ${sanitized_subdir}/.tmp" >> "${_exclude_data_file}"
           echo "--exclude ${sanitized_subdir}/backup-exports" >> "${_exclude_data_file}"
           echo "--exclude ${sanitized_subdir}/backups" >> "${_exclude_data_file}"
