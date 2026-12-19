@@ -5126,13 +5126,25 @@ _xoct_site_paths_here() {
   return 0
 }
 ### The databases the vhost $1 in the current (pinned) directory hands to PHP,
-### by its $boa_db_name or its db_name parameter; "none" stands for no database.
+### by its $boa_db_name, its db_name parameter or, for a Grav shop, the name in
+### its GRAV_CONFIG__ overrides; "none" stands for no database.
 _xoct_vhost_dbs_here() {
   _xoct_read_here "${1}" \
     | sed -n -e 's/^[[:space:]]*set[[:space:]]*\$boa_db_name[[:space:]]*"\([A-Za-z0-9_][A-Za-z0-9_]*\)";.*/\1/p' \
       -e 's/^[[:space:]]*fastcgi_param[[:space:]]*db_name[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*GRAV_CONFIG__plugins__kahunacart__database__mysql__dbname[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
     | grep -vx none \
     | sort -u
+}
+### Whether the site directory $1 holds anything but folders: a file, a link,
+### anything at all. One of empty folders is what a site that is gone leaves
+### behind. Listed inside the real directory: one that cannot be listed so,
+### and a link at its name, count as holding something.
+_xoct_site_dir_holds() {
+  local _f
+  _f=$(_xoct_in_real_dir "${1}" find . -mindepth 1 ! -type d -print -quit 2> /dev/null) \
+    || return 0
+  [ -n "${_f}" ]
 }
 ### The databases the sites and the control panel under the home $1 name, a
 ### line "<database> $2 <site> <kind>" each: the db_name of the drushrc.php in
@@ -5143,9 +5155,9 @@ _xoct_vhost_dbs_here() {
 ### taken from there. <site> is the last part of the site_path: an account's
 ### own extra alias of a site has another file name. Everything is read inside
 ### its real directory, and a site_path counts only inside the home. A site
-### whose directory is gone names none; one that is there and whose drushrc.php
-### cannot be read so, with no name in its vhost either, is a line
-### "? $2 <site> unread".
+### whose directory is gone, or left with nothing but folders in it, names none;
+### one that is there and whose drushrc.php cannot be read so, with no name in
+### its vhost either, is a line "? $2 <site> unread".
 _xoct_dbs_in() {   # 1 home 2 the account it is listed under
   local _q _f _sp _t _k _n _d _read _seen=$'\n'
   for _q in .drush undo; do
@@ -5177,6 +5189,7 @@ _xoct_dbs_in() {   # 1 home 2 the account it is listed under
           ;;
       esac
       if [ -z "${_t}" ]; then
+        _xoct_site_dir_holds "${_sp}" || continue
         _t=$(_xoct_in_real_dir "${1}/config/server_master/nginx/vhost.d" _xoct_vhost_dbs_here "${_n}")
         [ -z "${_t}" ] && [ "${_read}" = "NO" ] && echo "? ${2} ${_n} unread"
       fi
