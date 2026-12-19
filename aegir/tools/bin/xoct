@@ -9290,12 +9290,23 @@ _xoct_names_say() {
   done <<< "${_XOCT_NAMES_HELD}"
 }
 ### The next steps for the held names. An account whose purge the databases'
-### own steps already name (_XOCT_RETIRE_SAID) takes its names along, so it is
-### not named again. 1 the server that has them, empty for this one 2 how many
-### of them refuse the step
+### own steps already name (_XOCT_RETIRE_SAID) takes its names along, so that
+### is not said again; where it still serves one, how to free or leave the name
+### is. 1 the server that has them, empty for this one 2 how many of them refuse
+### the step
+### From the export on, the dump in src/ has the site as it was: a change made
+### here reaches the other server only with a new one. At the import the names
+### that came are read from the files the account has here, and no step of a
+### move deletes one: a site gone from the sending server since an earlier live
+### pretransfer is still among them.
 _xoct_names_hints() {
-  local _k _f _x _how _kind _a _w _done="${_XOCT_RETIRE_SAID}" _root=NO
-  local _on="here" _t="here" _go=", then re-run this import"
+  local _k _f _x _how _kind _a _w _done=" " _root=NO _real _left=""
+  local _on="here" _t="here" _go=", then re-run this import" _new=", then pre-mig and this step again"
+  if [ -z "${1}" ]; then
+    _new=" on the sending server, and there 'xoct reset-state', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  elif [ "${_cmd}" = "transfer" ]; then
+    _new=", then 'xoct reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  fi
   if [ -n "${1}" ]; then
     _on="on ${1}"
     _t="there"
@@ -9303,22 +9314,29 @@ _xoct_names_hints() {
   fi
   while read -r _k _f _x _how _kind _a _w; do
     [ "${_k}" = "HELD" ] || continue
+    [ -z "${1}" ] && [[ "${_f}" =~ ^[A-Za-z0-9._-]+$ ]] \
+      && [[ "${_left} " != *"/vhost.d/${_f} "* ]] \
+      && _left="${_left} ${_USR}/config/server_master/nginx/vhost.d/${_f} ${_USR}/.drush/${_f}.alias.drushrc.php"
     if [ "${_kind}" = "root" ]; then
       _root=YES
       continue
     fi
     [[ "${_done}" == *" ${_a} "* ]] && continue
     _done="${_done}${_a} "
-    if grep -qE "^HELD [^ ]+ [^ ]+ [a-z]+ holds ${_a} " <<< "${_XOCT_NAMES_HELD}"; then
+    _real=NO
+    grep -qE "^HELD [^ ]+ [^ ]+ [a-z]+ holds ${_a} " <<< "${_XOCT_NAMES_HELD}" && _real=YES
+    [ "${_real}" = "NO" ] && [[ "${_XOCT_RETIRE_SAID}" == *" ${_a} "* ]] && continue
+    if [ "${_real}" = "YES" ]; then
       echo "HINT: free the names ${_a} has ${_on}: in its control panel delete or rename the site, or take the alias off it${_go}"
       { [ -n "${1}" ] || [ -e /run/boa_migration_park.pid ]; } \
         && echo "HINT:   pre-mig holds the task queue ${_t}: run post-mig ${_t}, free the name, wait until its task and any BOA upgrade ${_t} have ended, then pre-mig again"
       if [ -n "${1}" ]; then
-        echo "HINT: or, to keep them with ${_a}: here, delete or rename the site that moves, or take the alias off it (post-mig first, since pre-mig holds the task queue), then pre-mig and this step again"
+        echo "HINT: or, to keep them with ${_a}: here, delete or rename the site that moves, or take the alias off it (post-mig first, since pre-mig holds the task queue)${_new}"
       else
         echo "HINT: or, to keep them with ${_a}, change nothing there and retire ${_USR##*/} here:"
         echo "HINT:   touch ${_USR}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_USR##*/}"
       fi
+      [[ "${_XOCT_RETIRE_SAID}" == *" ${_a} "* ]] && continue
       echo "HINT: or, when no site of ${_a} is needed ${_t}, retire it ${_on}${_go}:"
     elif [ -n "${1}" ]; then
       echo "HINT: ${_a} only relays there: retire it ${_on} after the live transfer and before the import there, which refuses until then:"
@@ -9329,7 +9347,14 @@ _xoct_names_hints() {
     echo "HINT:   the purge deletes the files and local backups of all its sites there"
   done <<< "${_XOCT_NAMES_HELD}"
   [ "${_root}" = "YES" ] \
-    && echo "HINT: the server's own config has a name above: take it out of that file ${_t}, or rename the site that moves"
+    && echo "HINT: the server's own config has a name above: take it out of that file ${_t}, or rename the site that moves${_new}"
+  if [ -n "${_left}" ]; then
+    echo "HINT: or, when a site above was deleted or renamed on the sending server since the last live pretransfer, only its"
+    echo "HINT: files are left here: remove those of that site (its vhost and its alias file), then run this import again:"
+    while read -r _f _x; do
+      echo "HINT:   rm -f ${_f} ${_x}"
+    done < <(xargs -n 2 <<< "${_left}")
+  fi
   [ "${_XOCT_ABANDON_SAID}" = "YES" ] && return 0
   if [ -z "${1}" ]; then
     echo "HINT: the sites of ${_oct} on the sending server answer 503 since the export: there 'xoct abandon ${_oct}' lifts it"

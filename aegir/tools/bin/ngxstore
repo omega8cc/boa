@@ -102,6 +102,7 @@ my %O = (
   pause_at => 'root',
   sync_fail => '',
   shared => '',
+  roothome => '/root',
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
   for my $k (keys %O) {
@@ -2831,23 +2832,64 @@ sub name_keys {
   return ();
 }
 
+# A file only root writes: its text and its time, or undef.
+sub root_text {
+  my ($p) = @_;
+  sysopen(my $h, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
+  my @s = stat $h;
+  return undef unless @s && S_ISREG($s[2]) && $s[3] == 1 && !($s[2] & 022)
+    && $s[4] == ($O{test_owner} ? $> : 0) && $s[7] <= 65536;
+  local $/;
+  my $t = <$h>;
+  return [$t // '', $s[9]];
+}
+
+# Whether root's own mark says that the account has moved away and only relays
+# from here, as xoct reads it (_mig_relays): /root/.<account>.migproxy.proxied,
+# or, until the one import of older tools' records has run, log/proxied.pid as
+# root wrote it. Such an account may keep a plain vhost for a domain that only
+# carries subdirectory sites.
+sub moved_away {
+  my ($acct) = @_;
+  my $sane = sub { $_[0] =~ /^[0-9]{9,11}\z/ && $_[0] <= time + 86400 };
+  if (my $t = root_text("$O{roothome}/.$acct.migproxy.proxied")) {
+    my %k;
+    my $bad = 0;
+    for my $l (grep { !/^#/ } split /\n/, $t->[0]) {
+      if ($l =~ /^(_MIG_[A-Z_]+)=(.*)$/ && !exists $k{$1}) { $k{$1} = $2; } else { $bad = 1; }
+    }
+    return 1 if !$bad && ($k{_MIG_PROXIED} // '') eq 'COMPLETE' && $sane->($k{_MIG_PROXIED_AT} // '');
+  }
+  return 0 if -e "$O{roothome}/.migration.records.adopted";
+  local $A = $acct;
+  my $real = real_reldir('log', '');
+  my $t = defined $real && enter_real($real) ? root_text('proxied.pid') : undef;
+  chdir '/';
+  return $t && length $t->[0] <= 64 && $t->[0] =~ /^COMPLETE(?:\n|\z)/ && $sane->($t->[1]) ? 1 : 0;
+}
+
 # Which of the "<file> <name>" lines on descriptor 3, as they read once
 # <old-host> is <new-host>, another account's vhosts or the server's own
 # config holds, one line a name, the first file that has it:
 #   HELD <file> <name> <made|kept> <holds|relays|root> <account|-> <text>
 # made when the rename makes the name; relays when every account that has it
-# only relays it to another server. A file that could not be read, root's or
+# only relays it to another server, or has moved away by root's own mark
+# (moved_away). A file that could not be read, root's or
 # an account's, is a line UNREAD, and last comes ANSWERED <lines>. Exit 0 none
 # held, 1 some, 3 something unread. nginx prefers a name to a wildcard, so
 # without the store the same name alone counts; the store leaves out a name
-# that another account's wildcard reaches, so with it in use those count too.
+# that another account's wildcard reaches, so with it in use those count too:
+# with a line of root's config that points into it, since its folder stays on
+# a server that switched it off.
 sub cmd_held {
   my ($acct, $old, $new) = @_;
   die "usage: held <account> [<old-host> <new-host>]\n"
     unless defined $acct && $acct =~ $ACCT_RE && (!defined $old || defined $new);
   ($old, $new) = map { lc($_ // '') } ($old, $new);
   die "held: no new host name\n" if length $old && !length $new;
-  my @acc = grep { $_ ne $acct } accounts_named(root_walk());
+  my $refs = root_walk();
+  my $inuse = grep { index($_->[3], "$O{store}/") == 0 } @$refs;
+  my @acc = grep { $_ ne $acct } accounts_named($refs);
   my $un = @ROOT_SKIP;
   print one_line("UNREAD $_") . "\n" for @ROOT_SKIP;
   my $rix = root_index();
@@ -2858,9 +2900,10 @@ sub cmd_held {
     my ($n, $bad) = acct_vhost_names($o);
     $un += @$bad;
     print one_line("UNREAD $O{disk}/$o/config/server_master/nginx/vhost.d/$_") . "\n" for @$bad;
+    my $gone = moved_away($o);
     for my $e (@$n) {
       idx_add(\%all, $o, $e->[1]);
-      idx_add(\%real, $o, $e->[1]) unless $e->[2];
+      idx_add(\%real, $o, $e->[1]) unless $e->[2] || $gone;
     }
   }
   my $who = sub {
@@ -2869,7 +2912,7 @@ sub cmd_held {
       my ($h) = held_by($ix->{ $k->[0] }{ $k->[1] }, $acct);
       return ($h, "account $h holds it") if defined $h;
     }
-    return () unless -d $O{store};
+    return () unless $inuse;
     my $w = name_taken($acct, $x, {}, $ix, {});
     return ($1, $w) if defined $w && $w =~ /\baccount ([A-Za-z0-9_-]+)/;
     return ();
