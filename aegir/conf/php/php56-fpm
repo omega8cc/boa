@@ -53,7 +53,8 @@ wait_for_pid() {
 # in, $3: how deep the include is), one ERROR line for each that does not
 # resolve. $pool stands for the pool's name, as PHP-FPM reads it; a numeric
 # id, or a value naming a variable, is left to the master. Ids found are kept
-# in ids_ok, so one shared by every pool is looked up once.
+# in ids_ok, so one shared by every pool is looked up once. The unix socket a
+# pool listens on comes out as a line "LISTEN <pool> <socket>" (socks_held).
 pool_ids() {
 	local line key val db inc sec="$2"
 	[ -f "$1" ] && [ "$3" -lt 8 ] || return 0
@@ -86,10 +87,18 @@ pool_ids() {
 			;;
 			user|listen.owner) db=passwd ;;
 			group|listen.group) db=group ;;
+			listen) db=socket ;;
 			*) continue ;;
 		esac
 		[ -n "$sec" ] && [ "$sec" != "global" ] || continue
 		val="${val//\$pool/$sec}"
+		if [ "$db" = "socket" ]; then
+			case "$val" in
+				*'$'*) ;;
+				/*) echo "LISTEN $sec $val" ;;
+			esac
+			continue
+		fi
 		case "$val" in
 			''|*'$'*) continue ;;
 			*[!0-9]*) ;;
@@ -106,23 +115,90 @@ pool_ids() {
 	done < "$1"
 }
 
+# One ERROR line for each pool socket in $1 (pool_ids' LISTEN lines) that the
+# master of another PHP version serves. An account's single pool and its panel
+# pool keep one socket whatever their version. A new master is handed the
+# sockets the old one held and binds the others itself, and one that another
+# master still answers on ends it with every pool it has; PHP-FPM's own test
+# does not look. A socket this version serves, or nobody does, is no error, nor
+# is an answer of ss that cannot be read. /var/run is /run.
+socks_held() {
+	local sec sock pids pid exe who
+	{ printf '%s\n' "$1"; ss -xlpn 2> /dev/null; } | awk '
+		$1 == "LISTEN" { sub(/^\/var\/run\//, "/run/", $3); pool[$3] = $2; next }
+		{ sub(/^\/var\/run\//, "/run/", $5) }
+		$5 in pool {
+			row = $0
+			while (match(row, /pid=[0-9]+/)) {
+				pids[$5] = pids[$5] " " substr(row, RSTART + 4, RLENGTH - 4)
+				row = substr(row, RSTART + RLENGTH)
+			}
+		}
+		END { for (s in pids) print pool[s], s pids[s] }' \
+	| while read -r sec sock pids; do
+		[ -S "$sock" ] || continue
+		who=""
+		for pid in $pids; do
+			exe=`readlink "/proc/$pid/exe" 2> /dev/null`
+			case "$exe" in
+				'') ;;
+				"$php_fpm_BIN"|"$php_fpm_BIN (deleted)") who=""; break ;;
+				*) who="${exe% (deleted)}" ;;
+			esac
+		done
+		[ -z "$who" ] || echo "ERROR: [pool $sec] $who still serves $sock"
+	done
+}
+
 # The test start would pass, with the options start uses, then the users and
 # groups the pools name: PHP-FPM's own test resolves those only from PHP 8.3
 # on, and an older master that reads a pool naming one that does not exist
-# ends all the same. The output is left in test_out. A reload makes the master
-# read every file again, and a config that fails ends it, so a reload, and a
-# restart of a running master, are refused when this fails: the master keeps
-# serving on what it read.
+# ends all the same; then the sockets they listen on (socks_held). The output
+# is left in test_out, and in socks_out when only a socket fails it. A reload
+# makes the master read every file again, and a config that fails ends it, so a
+# reload, and a restart of a running master, are refused when this fails: the
+# master keeps serving on what it read.
 config_test() {
-	local ids_out
+	local pools
+	socks_out=""
 	test_out=`$php_fpm_BIN -t $php_opts 2>&1` || return
 	command -v getent > /dev/null 2>&1 || return 0
 	ids_ok=" "
-	ids_out=`pool_ids $php_fpm_CONF "" 0`
-	[ -z "$ids_out" ] && return 0
+	pools=`pool_ids $php_fpm_CONF "" 0`
+	case "$pools" in
+		*"ERROR: "*)
+			test_out="$test_out
+`echo "$pools" | grep '^ERROR: '`"
+			return 78
+		;;
+	esac
+	socks_out=`socks_held "$pools"`
+	[ -z "$socks_out" ] && return 0
 	test_out="$test_out
-$ids_out"
+$socks_out"
 	return 78
+}
+
+# config_test before a reload or a restart: a master that was just reloaded
+# without a pool frees its socket only when its workers have ended
+# (process_control_timeout, 5 seconds), so a socket another version serves is
+# waited for, 10 seconds at most.
+config_ready() {
+	local tries=0
+	while ! config_test; do
+		[ -n "$socks_out" ] && [ "$tries" -lt 10 ] || return 1
+		tries=`expr $tries + 1`
+		sleep 1
+	done
+}
+
+# Why config_ready failed, in words.
+why_refused() {
+	if [ -n "$socks_out" ]; then
+		echo "another PHP version still serves a socket of its pools"
+	else
+		echo "its config test fails"
+	fi
 }
 
 case "$1" in
@@ -203,8 +279,8 @@ case "$1" in
 
 	restart)
 		if [ -r $php_fpm_PID ] && kill -0 `cat $php_fpm_PID` 2>/dev/null; then
-			if ! config_test; then
-				echo "Restart of php56-fpm refused: its config test fails, the running master is kept"
+			if ! config_ready; then
+				echo "Restart of php56-fpm refused: `why_refused`, the running master is kept"
 				echo "$test_out"
 				exit 1
 			fi
@@ -222,8 +298,8 @@ case "$1" in
 			exit 1
 		fi
 
-		if ! config_test; then
-			echo " refused: its config test fails, the running master keeps its config"
+		if ! config_ready; then
+			echo " refused: `why_refused`, the running master keeps its config"
 			echo "$test_out"
 			exit 1
 		fi
@@ -235,7 +311,8 @@ case "$1" in
 
 	configtest)
 		# The test a reload and a restart run: start's options (a bare -t reads the
-		# default php-fpm.conf, which BOA never installs), then the pools' ids.
+		# default php-fpm.conf, which BOA never installs), then the pools' ids and
+		# their sockets, as they are now.
 		config_test
 		rc=$?
 		echo "$test_out"
