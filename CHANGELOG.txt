@@ -190,6 +190,22 @@
       link into the store on a platform BOA builds; a tree many platforms
       share is searched once and named by its path in the store.
 
+    * codebasecheck --deep names the code it did not read: a modules folder,
+      a sites or profiles directory, or module folders inside one, linked in
+      from outside the shared store, was passed over without a word, so a
+      box could read READY over it. Each now prints a REVIEW line with its
+      path and counts in the verdict. What root follows is unchanged, and
+      BOA's own links into the store are not named.
+
+    * codebasecheck --deep also scans a platform whose path holds a space;
+      it was passed over.
+
+    * codebasecheck calls a core older than Drupal 6, or newer than it
+      knows, UNKNOWN, as its documentation says; it printed OK.
+
+    * codebasecheck --deep knows the four words Percona 8.4 reserves beyond
+      its list: qualify, tablesample, clustering and percona_sequence_table.
+
     * A Drupal 8 or newer site never saves a service container with no
       modules: a request whose kernel read its module list while the
       database did not answer compiles one, and when the database answered
