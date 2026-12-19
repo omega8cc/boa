@@ -158,13 +158,13 @@ Platform symbols:
 
   Drupal 11.5
     DE5 — Drupal 11.5 prod/stage/dev
-    CK3 — Commerce v.3
     CMS — Drupal CMS
     DEC — CiviCRM on Drupal 11 (built only when named)
     LGV — LocalGov
 
   Drupal 11.4
     DE4 — Drupal 11.4 prod/stage/dev
+    CK3 — Commerce v.3
     OCS — OpenCulturas
     THR — Thunder
     VBX — Varbase 11

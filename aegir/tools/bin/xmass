@@ -14083,7 +14083,7 @@ _xmass_sync_store() {
     R|N) _tp=/data/all ;;
     L) _tp=/data/disk/all ;;
     X)
-      _alrt "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is NOT sent there. Point it at /data/disk/all (or make it a real directory) on the target and sync again."
+      _alrt "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is NOT sent there. Octopus stops on it there too and names the repair; sync again after it."
       _XMASS_NOT_CLEAN=YES
       _XMASS_STORE_RC=3
       return 0
