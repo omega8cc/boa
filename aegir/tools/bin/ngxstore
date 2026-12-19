@@ -291,7 +291,7 @@ sub ngx_emit {
 ### -------- where an account path leads, and what kind of file it may be --------
 
 my %SRV_OK = map { $_ => 1 } qw(absolute_redirect access_log add_header alias allow
-  auth_basic auth_basic_user_file charset default_type deny error_page etag expires
+  auth_basic auth_basic_user_file charset default_type deny disable_symlinks error_page etag expires
   fastcgi_cache fastcgi_cache_bypass fastcgi_cache_key fastcgi_cache_lock
   fastcgi_cache_lock_timeout fastcgi_cache_methods fastcgi_cache_min_uses
   fastcgi_cache_use_stale fastcgi_cache_valid fastcgi_ignore_headers fastcgi_index
@@ -556,7 +556,11 @@ sub judge_srv_node {
   } elsif ($d eq 'proxy_pass') {
     why($n, "proxy_pass other than to another server's address") unless @a == 1 && proxy_target_ok($a[0]);
   } elsif ($d eq 'disable_symlinks') {
-    why($n, 'disable_symlinks off') unless @a && $a[0] ne 'off';
+    # a rendered file only turns the check on, whole: from= leaves a part out
+    if (!@a || $a[0] eq 'off') { why($n, 'disable_symlinks off'); }
+    elsif (!$MANUAL && (@a != 1 || $a[0] !~ /^(on|if_not_owner)$/)) {
+      why($n, 'disable_symlinks other than on or if_not_owner');
+    }
   } elsif ($d =~ /^(proxy|fastcgi|scgi|uwsgi)_store$/) {
     why($n, "\"$d\" other than off") unless @a == 1 && $a[0] eq 'off';
   } elsif (!$MANUAL && $d =~ /^(proxy_buffering|recursive_error_pages|gzip_vary)$/) {

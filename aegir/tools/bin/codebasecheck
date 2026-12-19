@@ -310,6 +310,19 @@ get_drupal_version() {
 
   echo "Checking core version in path: ${_path}" >&2
 
+  # The account's platform of static copies: plain files, no codebase. The
+  # path counts as well as provision's marker.
+  if [[ "${_path}" =~ ^/data/disk/[^/]+/static-copies$ ]] \
+    && [ ! -L "${_path}" ] \
+    && [ -f "${_path}/boa-static-copies.info" ] \
+    && [ ! -L "${_path}/boa-static-copies.info" ] \
+    && [ ! -e "${_path}/index.php" ] \
+    && [ ! -e "${_path}/core" ]; then
+    echo "Detected static copies." >&2
+    echo "static-copies"
+    return
+  fi
+
   # Backdrop CMS: unique marker BACKDROP_VERSION in core/includes/bootstrap.inc (has core/ but no
   # core/lib/Drupal.php, so it must be matched before the Drupal 8+ probe below).
   if [ -f "${_path}/core/includes/bootstrap.inc" ] \
@@ -483,6 +496,10 @@ classify_codebase() {
 
   # Backdrop: supported on MySQL/Percona 8.x.
   case "${_version}" in
+    static-copies)
+      printf 'OK\t%s\tPlain files, no code and no database — MySQL-8 review not applicable\n' "${_version}"
+      return 0
+      ;;
     grav-*)
       # Not "compatible": the question does not arise. A Grav platform's
       # code holds no SQL, and KahunaCart, which gives a Grav shop its

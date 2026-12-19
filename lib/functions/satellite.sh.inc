@@ -2572,6 +2572,7 @@ _satellite_cnf() {
     echo "### _BACKDROP_SUPPORT_MIGRATED"                       >> ${_octCnf}
     echo "_GRAV_SUPPORT=${_GRAV_SUPPORT}"                       >> ${_octCnf}
     echo "_TXP_SUPPORT=${_TXP_SUPPORT}"                         >> ${_octCnf}
+    echo "_STATIC_COPIES=${_STATIC_COPIES}"                     >> ${_octCnf}
     _if_hosted_sys
     if [ "${_hostedSys}" = "YES" ]; then
       echo "### _GRAV_TXP_SUPPORT_MIGRATED"                     >> "${_octCnf}"
@@ -2624,15 +2625,22 @@ _satellite_cnf() {
           echo "${_seedLine}" >> ${_octCnf}
         fi
         # this run reads these from the variables, not from the file: the
-        # switch, and the database server the install builds the account
-        # on, or the INIT built it on this box and its first upgrade then
-        # synced the account to the seeded server
+        # switch, static copies, and the database server the install builds
+        # the account on, or the INIT built it on this box and its first
+        # upgrade then synced the account to the seeded server
         case "${_seedKey}" in
-          _INSTANCE_GROUP|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+          _INSTANCE_GROUP|_STATIC_COPIES|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
             printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')"
             ;;
         esac
       done <<< "${_octSeed}"
+      # static copies need Grav support in this very run; without them a
+      # seeded _GRAV_SUPPORT counts from the first upgrade on, as before
+      if [ "${_STATIC_COPIES}" = "YES" ]; then
+        _seedLine=$(grep '^_GRAV_SUPPORT=' <<< "${_octSeed}" | tail -n 1)
+        [ -z "${_seedLine}" ] \
+          || _GRAV_SUPPORT=$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')
+      fi
     fi
   else
     # a NUL byte (a crash can zero-fill the cnf's tail) ends bash's read of
@@ -2642,6 +2650,9 @@ _satellite_cnf() {
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "INFO: Reading your ${_octCnf} config file"
     fi
+    # a last line without its line end would take the next setting added below
+    # into its own value, and both would be lost
+    [ -z "$(tail -c 1 "${_octCnf}")" ] || echo >> "${_octCnf}"
     sleep 1
     _PHP_FPM_WORKERS_TEST=$(grep -a _PHP_FPM_WORKERS ${_octCnf} 2>&1)
     if [[ "${_PHP_FPM_WORKERS_TEST}" =~ "_PHP_FPM_WORKERS" ]]; then
@@ -2725,6 +2736,10 @@ _satellite_cnf() {
       _DO_NOTHING=YES
     else
       echo "_TXP_SUPPORT=${_TXP_SUPPORT}" >> ${_octCnf}
+    fi
+    ### Off everywhere: no hosted default, no flip.
+    if ! grep -aq "^_STATIC_COPIES=" ${_octCnf} 2> /dev/null; then
+      echo "_STATIC_COPIES=${_STATIC_COPIES}" >> ${_octCnf}
     fi
     ### One-shot opt-out migration; see the barracuda-side twin in
     ### system.sh.inc for the why. Runs before this cnf is sourced, so
@@ -9775,6 +9790,8 @@ _satellite_make() {
   # gate, so an unpropagated _TXP_SUPPORT is permanently dead in the child.
   # Fail-closed: NO/empty keeps the gate shut.
   echo "export _TXP_SUPPORT=\"${_TXP_SUPPORT}\""             >> ${_writeTo}
+  # The same for the static copies of retired sites: child B reads it here.
+  echo "export _STATIC_COPIES=\"${_STATIC_COPIES}\""         >> ${_writeTo}
 
   echo "export _DRUSH_VERSION=\"${_DRUSH_VERSION}\""         >> ${_writeTo}
   echo "export _F_TIME=\"${_F_TIME}\""                       >> ${_writeTo}
@@ -13057,6 +13074,79 @@ _satellite_export_path() {
   )
   return 0
 }
+
+#
+# The number a COUNT query $1 gives in the panel's database, nothing when the
+# panel does not answer.
+_satellite_child_b_panel_count() {
+  ${_DRUSHCMD} @hostmaster sqlq "${1}" 2> /dev/null | grep -E '^[0-9]+$' | tail -n 1
+}
+
+#
+# _STATIC_COPIES=YES: the account gets the panel's hosting_static module, its
+# static-copies directory with the marker provision knows it by, and the
+# platform "Static copies" on it. The directory comes before the platform and
+# the module does too: the platform's Verify tells the panel what it is, and
+# only the enabled module writes that down. Run by the account's own user, who
+# must own the directory. The panel is asked whether the platform is there,
+# never the directory or an alias: the import of a moved account replaces the
+# panel's database, so a directory can be there without its record. Nothing
+# is undone when the setting goes back to NO, and a directory of that name
+# that is not the platform's is left alone.
+_satellite_child_b_static_copies() {
+  local _d="${_ROOT}/static-copies" _n="${_ROOT}/.static-copies.new"
+  local _mk="boa-static-copies.info" _hm="${_HM_ROOT}/sites/${_DOMAIN}" _q _c _w=""
+  [ "${_STATIC_COPIES}" = "YES" ] || return 0
+  if [ "${_GRAV_SUPPORT}" != "YES" ]; then
+    _msg "NOTE: static copies need Grav support: set _GRAV_SUPPORT=YES beside _STATIC_COPIES=YES in /root/.${_USER}.octopus.cnf, then upgrade again"
+    return 0
+  fi
+  if [ -e "${_d}" ] || [ -L "${_d}" ]; then
+    if [ -L "${_d}" ] || [ ! -f "${_d}/${_mk}" ] || [ -L "${_d}/${_mk}" ] \
+      || [ -e "${_d}/index.php" ] || [ -e "${_d}/core" ]; then
+      _msg "ALRT: static copies stay off for ${_USER}: ${_d} is there already and is not their platform; it is left as it is. Move it away, then upgrade again"
+      return 0
+    fi
+  else
+    # whole at once, the marker in it: a pass stopped here leaves no
+    # directory that would be taken for someone else's
+    [ -L "${_n}" ] || rm -f "${_n}/${_mk}"
+    rmdir "${_n}" 2> /dev/null
+    if ! ( umask 022
+      mkdir -m 0755 "${_n}" \
+        && printf '%s\n' "; The platform of this account's static copies of retired sites." \
+          "name = Static copies" > "${_n}/${_mk}" \
+        && mv -n -T "${_n}" "${_d}" ) 2> /dev/null || [ ! -f "${_d}/${_mk}" ]; then
+      [ -e "${_n}" ] || [ -L "${_n}" ] && _w="; ${_n} is in the way, move it away, then upgrade again"
+      _msg "ALRT: static copies stay off for ${_USER}: ${_d} could not be made${_w}"
+      return 0
+    fi
+  fi
+  ${_DRUSHCMD} @hostmaster en hosting_static -y &> /dev/null
+  # quoted: the table's name is a reserved word in MySQL 8
+  _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_static' AND status=1"
+  if [ "$(_satellite_child_b_panel_count "${_q}")" != "1" ]; then
+    _msg "ALRT: static copies stay off for ${_USER}: the panel's hosting_static module could not be enabled"
+    return 0
+  fi
+  _q="SELECT COUNT(*) FROM hosting_platform p INNER JOIN node n ON n.vid=p.vid \
+    WHERE p.publish_path='${_d}' AND p.status > -2"
+  _c="$(_satellite_child_b_panel_count "${_q}")"
+  if [ "${_c}" = "0" ]; then
+    if ! cp -af /opt/tmp/boa/aegir/helpers/make_platform.php.txt "${_hm}/make_platform.php" 2> /dev/null; then
+      _msg "ALRT: static copies are not ready for ${_USER}: the script that registers their platform could not be copied from the build tree into ${_hm}. Upgrade again"
+      return 0
+    fi
+    ( cd "${_hm}" && ${_DRUSHCMD} php-script make_platform "Static copies" static "${_d}" ) &> /dev/null
+    rm -f "${_hm}/make_platform.php"
+    _c="$(_satellite_child_b_panel_count "${_q}")"
+    [ "${_c}" = "1" ] && _msg "INFO: static copies are on for ${_USER}: the platform Static copies is registered at ${_d}"
+  fi
+  if [[ ! "${_c}" =~ ^[1-9][0-9]*$ ]]; then
+    _msg "ALRT: static copies are not ready for ${_USER}: the panel has no platform at ${_d} and could not register it (another platform may hold the name Static copies)"
+  fi
+  return 0
+}
 _satellite_child_b_aegir_ui_enhance() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_aegir_ui_enhance"
@@ -13108,6 +13198,9 @@ _satellite_child_b_aegir_ui_enhance() {
     if [ "${_TXP_SUPPORT}" = "YES" ]; then
       ${_DRUSHCMD} @hostmaster en hosting_txp -y &> /dev/null
     fi
+    ### Static copies of retired sites, behind _STATIC_COPIES; after Grav,
+    ### whose module the static copies' own module needs.
+    _satellite_child_b_static_copies
     ${_DRUSHCMD} @hostmaster en libraries -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en overlay -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en overlay_paths -y &> /dev/null
@@ -13471,13 +13564,19 @@ _satellite_child_b_redis_enable_finalize() {
 # gives the site, as the ltd worker judges it: its own include, else the last
 # platform rule holding its root, else the account's default include. The
 # root is the vhost's, or the alias's for a disabled site, whose vhost has
-# none of its own. The control panel has a pool of its own.
+# none of its own. The control panel has a pool of its own. A static copy of a
+# retired site runs no PHP and has no database: it is not one of them.
 _satellite_db_tls_old_php() {
   local _inc="${_ROOT}/config/server_master/nginx/post.d"
   local _vh="${_ROOT}/config/server_master/nginx/vhost.d"
   local _al="${_ROOT}/.drush"
   local _sed='s/.*user_socket "[^"]*\.\([0-9][0-9]\)".*/\1/p'
-  local _dv _rules _f _s _r _v _rr _rv
+  local _dv _rules _f _s _r _v _rr _rv _sc="${_ROOT}/static-copies"
+  if [ -L "${_sc}" ] || [ ! -f "${_sc}/boa-static-copies.info" ] \
+    || [ -L "${_sc}/boa-static-copies.info" ] \
+    || [ -e "${_sc}/index.php" ] || [ -e "${_sc}/core" ]; then
+    _sc=""
+  fi
   _dv=$(_acct_read_in "${_inc}" fpm_include_default.inc | sed -n "${_sed}" | head -n 1)
   [ -n "${_dv}" ] || _dv="${_PHP_FPM_VERSION//[^0-9]/}"
   _rules=$(_acct_read_in "${_inc}" fpm_include_platform.inc \
@@ -13485,6 +13584,7 @@ _satellite_db_tls_old_php() {
   while IFS= read -r _f; do
     _s="${_f#./}"
     [[ "${_s}" =~ ^[a-z0-9.-]+$ ]] && [ "${_s}" != "${_DOMAIN}" ] || continue
+    [ -n "${_sc}" ] && [ -d "${_sc}/sites/${_s}/html" ] && continue
     _v=$(_acct_read_in "${_inc}" "fpm_include_site_${_s}.inc" | sed -n "${_sed}" | head -n 1)
     if [ -z "${_v}" ] && [ -n "${_rules}" ]; then
       _r=$(_acct_read_in "${_vh}" "${_s}" \

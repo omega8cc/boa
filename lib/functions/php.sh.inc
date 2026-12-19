@@ -2595,6 +2595,29 @@ _get_php_conf_extra() {
 }
 
 #
+# The configure of PHP 7.3 and older finds FreeType by freetype-config only,
+# and current systems have just the pkg-config file. Without the program, and
+# with FreeType known to pkg-config, give the source tree in the current folder
+# a freetype-config of its own that asks pkg-config, and print the option that
+# makes configure use it. Print nothing otherwise: named without a working
+# freetype-config, FreeType stops configure.
+_php_freetype_extra() {
+  local _ftDir
+  _ftDir="$(pwd)/boa-freetype"
+  [ -x "/usr/bin/freetype-config" ] && return 0
+  PKG_CONFIG_PATH="${_PKG_CONFIG_PATH}" \
+    pkg-config --exists freetype2 2> /dev/null || return 0
+  mkdir -p "${_ftDir}/bin"
+  printf '%s\n' '#!/bin/sh' 'exec pkg-config "$@" freetype2' \
+    > "${_ftDir}/bin/freetype-config"
+  chmod 755 "${_ftDir}/bin/freetype-config"
+  if PKG_CONFIG_PATH="${_PKG_CONFIG_PATH}" \
+    "${_ftDir}/bin/freetype-config" --libs > /dev/null 2>&1; then
+    echo "--with-freetype-dir=${_ftDir}"
+  fi
+}
+
+#
 # Build PHP /opt/phpNN from sources.
 _install_php_multi_src() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -2776,6 +2799,9 @@ _install_php_multi_src() {
         patch -p1 &> /dev/null < ${_bldPth}/aegir/patches/${_patchFile}
       fi
     fi
+  fi
+  if [ "$1" -lt 74 ]; then
+    _PHP_EXTRA="${_PHP_EXTRA} $(_php_freetype_extra)"
   fi
   _PHP_NO_AVIF=NO
   if [ "$1" -gt 80 ]; then
