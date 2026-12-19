@@ -984,8 +984,11 @@ _if_disable_not_used_services() {
     if [ "${_clamRestored}" = "YES" ]; then
       DEBIAN_FRONTEND=noninteractive /usr/bin/dpkg --configure -a &> /dev/null
     fi
+    # Only while a boot link of the service is there, one whose script is gone
+    # included: each removal makes insserv recompute the whole server's boot
+    # order, and this runs every five minutes.
     for _svc in clamav-daemon clamav-freshclam; do
-      if [ -e "/etc/init.d/${_svc}" ]; then
+      if compgen -G "/etc/rc[0-6S].d/[SK][0-9][0-9]${_svc}" > /dev/null; then
         update-rc.d -f "${_svc}" remove &> /dev/null
       fi
     done

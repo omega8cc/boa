@@ -127,6 +127,13 @@
       mysql and valkey-server and stop before them. A barracuda upgrade
       brings the new order to a running server.
 
+    * A server with ClamAV off no longer recomputes its boot order every five
+      minutes: autoupboa removed ClamAV's boot links on each run, also when
+      none was there, and each removal makes insserv work out the order of
+      every service again and rewrite its files in /etc/init.d. It removes
+      them now only while one is there, as after an update of the ClamAV
+      packages.
+
     * Folders Drupal makes in a site's files keep the files' web group:
       Drupal sets each folder it makes to 0775, which clears the group bit
       the files folder hands down, so the folders made below that one, by a
