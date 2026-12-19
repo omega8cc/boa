@@ -4486,7 +4486,7 @@ _xcopy_names_hints() {
   local _k _f _x _how _kind _a _w _done=" " _root=NO _real _left=""
   local _on="here" _t="here" _go=", then re-run this import" _new=", then pre-mig and this step again"
   if [ -z "${1}" ]; then
-    _new=" on the sending server, and there 'xcopy reset-state', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+    _new=" on the sending server (post-mig there first, since pre-mig holds the task queue), and there 'xcopy reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
   elif [ "${_cmd}" = "transfer" ]; then
     _new=", then 'xcopy reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
   fi
@@ -4528,7 +4528,7 @@ _xcopy_names_hints() {
     echo "HINT:   the purge deletes the files and local backups of all its sites there"
   done <<< "${_XCOPY_NAMES_HELD}"
   [ "${_root}" = "YES" ] \
-    && echo "HINT: the server's own config has a name above: take it out of that file ${_t}, or rename the site that moves${_new}"
+    && echo "HINT: the server's own config has a name above: take it out of that file ${_t}, or delete or rename the site that moves$([ -n "${1}" ] && echo " here (post-mig first, since pre-mig holds the task queue)")${_new}"
   if [ -n "${_left}" ]; then
     echo "HINT: or, when a site above was deleted or renamed on the sending server since the last live pretransfer, only its"
     echo "HINT: files are left here: remove those of that site (its vhost and its alias file), then run this import again:"
