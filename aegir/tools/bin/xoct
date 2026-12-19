@@ -2519,6 +2519,157 @@ _xoct_export_fqdn() {
   [ -z "${_f}" ] && _f=$(hostname -f 2>/dev/null | tr -d '\n')
   printf '%s' "${_f}"
 }
+### What the panel dump src/prev_hostmaster.sql of the account in _USR is, in
+### one word: "none" no dump there (a link in place of src/ counts as none,
+### export replaces it with a directory); "done" an earlier move's, its import here
+### finished; "stopped" an earlier move's, its import here stamped but not
+### finished (log/import_failed.pid, or the 503 gate it lifts last still up);
+### "own" this server's own export; "pending" anything else: a move received
+### here and not imported, or this server renamed since its own export. The
+### times decide first: an import stamps
+### log/imported.pid after the dump it loaded was made, and a dump this server
+### takes later is newer than the stamp. Then log/sourcefqdn.txt, written
+### before every dump. An export stamp beside the import's is a later export's
+### (the import removes the ones that travelled), and so is the gate then.
+_xoct_dump_state() {
+  local _d="${_USR}/src/prev_hostmaster.sql" _n
+  if [ -L "${_USR}/src" ] || { [ ! -e "${_d}" ] && [ ! -L "${_d}" ]; }; then
+    echo none
+  elif [ -e "${_USR}/log/imported.pid" ] \
+    && [ ! "${_d}" -nt "${_USR}/log/imported.pid" ]; then
+    if [ -e "${_USR}/log/import_failed.pid" ]; then
+      echo stopped
+    elif [ -e "${_USR}/static/control/http-off.pid" ] \
+      && [ ! -e "${_USR}/log/exported.pid" ] \
+      && [ ! -e "${_USR}/log/export_failed.pid" ]; then
+      echo stopped
+    else
+      echo done
+    fi
+  else
+    _n="$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')"
+    if [ -n "${_n}" ] \
+      && [ "${_n}" = "$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')" ]; then
+      echo own
+    else
+      echo pending
+    fi
+  fi
+}
+### Why an export of the account in _USR is refused at a dump in the state $1
+### (_xoct_dump_state), after "is not eligible for migration: ".
+_xoct_dump_why() {
+  if [ "${1}" = "pending" ]; then
+    echo "the control panel dump in src/ was not taken on this server"
+  elif [ -e "${_USR}/log/import_failed.pid" ]; then
+    echo "its import here did not finish (log/import_failed.pid)"
+  else
+    echo "its 503 gate is up and no export here put it there (static/control/http-off.pid)"
+  fi
+}
+### The next step for an export or a transfer stopped at a dump in the state
+### $1. An import run again loads the dumps it received over the control panel
+### and every site, so it is named last, and only for an account that never
+### served here.
+_xoct_dump_hint() {
+  local _re="'xoct reset-state ${_oct}', then 'xoct export ${_oct} ${_tgt}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}'"
+  case "${1}" in
+    done)
+      echo "INFO: src/prev_hostmaster.sql came with the move that brought ${_oct} here, and that import is finished;"
+      echo "INFO: if an export ran here, it kept that dump and took none of this server's control panel"
+      echo "INFO: run ${_re}"
+      echo "INFO: if that export put its sites on 503 and the move has to wait, 'xoct abandon ${_oct}' lifts it"
+      ;;
+    stopped)
+      echo "INFO: if ${_oct} has served here since that import, its data here is the newer one: run ${_re}"
+      echo "INFO: if it never served here, finish that import first"
+      ;;
+    *)
+      echo "INFO: if a move to this server waits here and was not imported, finish that import first"
+      echo "INFO: otherwise (this server was renamed since the dump, for one) run ${_re}"
+      ;;
+  esac
+}
+### A create marks the account it installed on the target: a root-only file
+### naming this box and the source account, put only after the install
+### succeeded. A later create goes on into an account the target already
+### holds (no install, the seed again) only under that marker, so an
+### unrelated account that carries the name is never seeded, and its LE
+### config and control pids are never removed. The marker also records the
+### account's uid there and the inode and birth time of /data/disk/<account>,
+### read on the target when it is put: an account made again under the name
+### usually gets its old uid back (adduser hands out the lowest free one) but
+### a directory born later, so a marker left from the first is not trusted
+### for it; no device number, which can change at a reboot. Same text in
+### xoct and xcopy: a marker either tool put is read by both.
+_xoct_create_marker() {   # 1 = account on the target
+  printf '/root/.%s.migration-create.txt' "${1}"
+}
+### True when log/imported.pid of the account in _USR is older than the
+### account itself on this server, so it travelled here with a transfer. Only
+### under root's create marker for this very account (its inode and birth
+### time, as the create gate compares them): a directory restored or moved to
+### another disk is born later than its own import.
+_xoct_import_stamp_carried() {
+  local _m _i _t
+  _m="$(_xoct_create_marker "${_USR##*/}")"
+  _i="$(stat -c %i:%W -- "${_USR}" 2> /dev/null)"
+  _t="$(stat -c %Y -- "${_USR}/log/imported.pid" 2> /dev/null)"
+  [[ "${_i}" =~ ^[0-9]+:[1-9][0-9]*$ ]] && [[ "${_t}" =~ ^[0-9]+$ ]] || return 1
+  [ -f "${_m}" ] && [ ! -L "${_m}" ] \
+    && grep -qxF -- "_MIG_CREATE_TGT_INODE=${_i}" "${_m}" || return 1
+  [ "${_t}" -lt "${_i##*:}" ]
+}
+### What to do at an import stopped by log/imported.pid. Running it again
+### loads the dumps in src/ over the control panel and every site, so it is
+### offered only with that said, and never on the 503 gate alone, which an
+### operator puts by hand too.
+_xoct_imported_hint() {
+  local _a="${_USR##*/}" _n
+  local _im="xoct import ${_oct} ${_tgt}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}"
+  _n="$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')"
+  case "$(_xoct_dump_state)" in
+    pending)
+      echo "INFO: a transfer from ${_n:-another server} waits in src/, newer than that import. Importing it loads that copy"
+      echo "INFO: over the control panel and the sites ${_a} has here. If ${_a} serves here, keep it, or retire it first (its"
+      echo "INFO: log/CANCELLED, then boa cleanup purge ${_a}) and start the move again; if it never served here, run:"
+      echo "INFO:   rm ${_USR}/log/imported.pid"
+      echo "INFO:   ${_im}"
+      ;;
+    stopped)
+      if [ -e "${_USR}/log/import_failed.pid" ]; then
+        echo "INFO: that import did not finish (log/import_failed.pid). Running it again replaces the control panel and every"
+        echo "INFO: site ${_a} has here with the dumps it received: right only when ${_a} has not served here since."
+        echo "INFO: Then fix the cause that import named and run it whole:"
+        echo "INFO:   rm ${_USR}/log/imported.pid"
+        echo "INFO:   ${_im}"
+      else
+        echo "INFO: its 503 gate is up (${_USR}/static/control/http-off.pid): its sites answer 503;"
+        echo "INFO: check whether ${_a} is meant to serve here"
+      fi
+      ;;
+    *)
+      echo "INFO: no newer transfer waits here: nothing is left to import"
+      ;;
+  esac
+}
+### An older sender's pretransfer or transfer brought its own import's records
+### along (log/imported.pid, import_failed.pid and panel_db.txt): they say
+### nothing of this server, and no later transfer takes them away. Dropped
+### here, once the import's checks have passed.
+_xoct_import_stamp_drop() {
+  local _f _had=""
+  for _f in imported.pid import_failed.pid panel_db.txt; do
+    [ -e "${_USR}/log/${_f}" ] && _had="${_had:+${_had}, }log/${_f}"
+  done
+  _xoct_in_real_dir "${_USR}/log" rm -f -- ./imported.pid ./import_failed.pid ./panel_db.txt
+  if [ -e "${_USR}/log/imported.pid" ]; then
+    echo "ERROR: import for ${_oct}: log/imported.pid, which travelled here with the move, could not be removed"
+    echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
+    return 1
+  fi
+  echo "INFO: ${_had} removed: older than ${_USR##*/} itself on this server, so the move brought it along from the sending one"
+}
 ### Whether the export of the account $1 (its /data/disk path) went to the
 ### target: log/transferred.pid there and no older than the export's own
 ### stamp (exported.pid, or the latch a --force run passes over). The export
@@ -2678,21 +2829,6 @@ _xoct_named_under_host() {
   [ -n "$2" ] && [ "$1" != "${1//$2/}" ]
 }
 
-### A create marks the account it installed on the target: a root-only file
-### naming this box and the source account, put only after the install
-### succeeded. A later create goes on into an account the target already
-### holds (no install, the seed again) only under that marker, so an
-### unrelated account that carries the name is never seeded, and its LE
-### config and control pids are never removed. The marker also records the
-### account's uid there and the inode and birth time of /data/disk/<account>,
-### read on the target when it is put: an account made again under the name
-### usually gets its old uid back (adduser hands out the lowest free one) but
-### a directory born later, so a marker left from the first is not trusted
-### for it; no device number, which can change at a reboot. Same text in
-### xoct and xcopy: a marker either tool put is read by both.
-_xoct_create_marker() {   # 1 = account on the target
-  printf '/root/.%s.migration-create.txt' "${1}"
-}
 ### This box as the marker names it: hostname -f, nothing when that is not
 ### a hostname.
 _xoct_create_src_host() {
@@ -3463,6 +3599,13 @@ _run_drush8_hmr_cmd() {
   _rc=$?
   wait
   return ${_rc}
+}
+### The control panel of _THIS_HM_USER out of Drupal's maintenance mode, its
+### page cache flushed, or the cached maintenance page stays in front.
+_xoct_panel_maint_off() {
+  _run_drush8_hmr_cmd "variable-set --always-set maintenance_mode 0" &> /dev/null || return 1
+  _run_drush8_hmr_cmd "cache-clear all" &> /dev/null
+  return 0
 }
 
 _run_drush8_nosilent_cmd() {
@@ -9542,6 +9685,20 @@ _migrate_prepare() {
       echo "ERROR: ${_USR##*/} not exported: something that is not a regular file sits at static/control/http-off.pid and could not be removed"
       exit 1
     fi
+    ### The panel dump of the move that brought the account here goes, its
+    ### import being finished, so the block below takes this server's panel: a
+    ### dump kept there would be refused at the transfer, with the client told
+    ### and the sites on 503. This server's own dump, an interrupted or failed
+    ### export's, stays: its re-run goes on from it.
+    if [ "$(_xoct_dump_state)" = "done" ]; then
+      _xoct_in_real_dir "${_USR}/src" rm -f -- ./prev_hostmaster.sql
+      if [ "$(_xoct_dump_state)" != "none" ]; then
+        echo "ERROR: ${_USR##*/} not exported: src/prev_hostmaster.sql, left by the move that brought the account here, could not be removed"
+        echo "ERROR: nothing was exported and the client was not told; fix the cause and re-run"
+        exit 1
+      fi
+      echo "INFO: the control panel dump of the move that brought ${_oct} here is removed (src/prev_hostmaster.sql): this export takes a new one"
+    fi
   fi
 
   if [ "${_cmd}" = "export" ] && [ ! -z "${_CLIENT_EMAIL}" ]; then
@@ -9582,8 +9739,13 @@ _migrate_prepare() {
     fi
   fi
 
-  if [ "${_cmd}" = "import" ] && [ ! -e "${_USR}/log/imported.pid" ]; then
-    _xoct_import_precheck || exit 1
+  if [ "${_cmd}" = "import" ]; then
+    if [ ! -e "${_USR}/log/imported.pid" ]; then
+      _xoct_import_precheck || exit 1
+    elif _xoct_import_stamp_carried; then
+      _xoct_import_precheck || exit 1
+      _xoct_import_stamp_drop || exit 1
+    fi
   fi
   ### The panel site is the account's: drushrc.php is read inside its real
   ### directory, never through a link or into a FIFO. Read before anything
@@ -9659,7 +9821,8 @@ _migrate_prepare() {
   ### the name is removed) so the dump below cannot be steered elsewhere.
   _xoct_in_real_dir "${_USR}" _xoct_realdir_here src
   ### An export starts from no earlier run's state but the panel dump it
-  ### keeps: an earlier run's failure latch goes, so a run that stops at the
+  ### keeps, this server's own (an earlier move's, its import here finished,
+  ### went above): an earlier run's failure latch goes, so a run that stops at the
   ### panel leaves none for a transfer to take for an export, and every
   ### per-site dump folder in src/ goes (an earlier copy's, or one a killed
   ### run left), so a site this run does not dump has no folder for the
@@ -9732,6 +9895,12 @@ _migrate_prepare() {
       _mysqldump_gtid_opts
       [ "${#_MYSQLDUMP_GTID[@]}" -eq 0 ] \
         && echo "INFO: this mysqldump takes no --set-gtid-purged: its dump carries no GTID state"
+      ### An earlier export left the panel in maintenance mode (reset-state
+      ### and a failed dump leave it there), and nothing on the target
+      ### switches it off: the dump is taken without it, the panel goes
+      ### back into it right below.
+      _xoct_panel_maint_off \
+        || echo "ALRT: ${_oct}'s control panel could not be taken out of maintenance mode before its dump: if it is in it, the moved panel will be too"
       if _xoct_in_real_dir "${_USR}/src" _xoct_dump_hm_here \
         mysqldump -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp \
         "${_MYSQLDUMP_GTID[@]}" \
@@ -12061,15 +12230,14 @@ _xoct_abandon_dumps() {
     echo "ALRT: ${_oct}'s src/*.sql could not be cleared: a fresh export would reuse the panel dump"
   fi
 }
-### Export put the account's control panel into Drupal's maintenance mode
+### Export puts the account's control panel into Drupal's maintenance mode
 ### (proxy keeps it there, the canary of a moved account): a move given up
 ### takes it out, and flushes the panel's page cache as export did, or the
 ### cached maintenance page stays in front. abandon runs without
 ### _migrate_init, so the panel's user is set here, as go-live sets it.
 _xoct_abandon_panel() {
   _THIS_HM_USER="${_oct}"
-  if _run_drush8_hmr_cmd "variable-set --always-set maintenance_mode 0" &> /dev/null; then
-    _run_drush8_hmr_cmd "cache-clear all" &> /dev/null
+  if _xoct_panel_maint_off; then
     echo "INFO: ${_oct}'s control panel is out of maintenance mode"
   else
     echo "ALRT: ${_oct}'s control panel could not be taken out of maintenance mode; as ${_oct}:"
@@ -13461,6 +13629,10 @@ _migrate_init() {
     ### proxy step the root record: records older tools left in log/ are
     ### imported first (a no-op once done).
     _mig_adopt_once
+    _XOCT_DUMP_IS=""
+    case "${_cmd}" in
+      export|transfer) _XOCT_DUMP_IS="$(_xoct_dump_state)" ;;
+    esac
     if [ "${_oct}" = "arch" ] \
       || [ "${_oct}" = "all" ] \
       || [ "${_oct}" = "lost+found" ] \
@@ -13511,6 +13683,18 @@ _migrate_init() {
       exit 1
     elif [ "${_cmd}" = "export" ] && [ -e "${_USR}/log/exported.pid" ]; then
       echo "_USR ${_oct} is not eligible for migration: already exported"
+      case "${_XOCT_DUMP_IS}" in
+        done|stopped|pending) _xoct_dump_hint "${_XOCT_DUMP_IS}" ;;
+      esac
+      exit 1
+    ### Refused here, before the client is told, the sites go on 503 or
+    ### anything is dumped: the transfer would refuse what this export made.
+    elif [ "${_cmd}" = "export" ] \
+      && { [ "${_XOCT_DUMP_IS}" = "pending" ] || [ "${_XOCT_DUMP_IS}" = "stopped" ]; }; then
+      echo "_USR ${_oct} is not eligible for migration: $(_xoct_dump_why "${_XOCT_DUMP_IS}")"
+      [ "${_XOCT_DUMP_IS}" = "pending" ] \
+        && echo "INFO: log/sourcefqdn.txt names '$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')', this server is '$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')'"
+      _xoct_dump_hint "${_XOCT_DUMP_IS}"
       exit 1
     elif [ "${_cmd}" = "transfer" ] && [ -e "${_USR}/log/transferred.pid" ]; then
       echo "_USR ${_oct} is not eligible for migration: already transferred"
@@ -13544,8 +13728,7 @@ _migrate_init() {
         != "$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')" ]; then
       echo "_USR ${_oct} is not eligible for migration: exported on another server"
       echo "INFO: log/sourcefqdn.txt names '$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')', this server is '$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')'"
-      echo "INFO: a move this server received and did not finish importing: finish that import here first"
-      echo "INFO: otherwise run 'xoct reset-state ${_oct}', then 'xoct export ${_oct} ${_tgt}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}'"
+      _xoct_dump_hint "${_XOCT_DUMP_IS}"
       exit 1
     elif [ "${_cmd}" = "import" ] && [ -e "${_USR}/log/export_failed.pid" ] \
       && [ "${_XOCT_FORCE}" != "YES" ]; then
@@ -13554,8 +13737,12 @@ _migrate_init() {
       _xoct_read_in "${_USR}/log" export_failed.pid | sed "s/^/ALRT:   /"
       echo "INFO: fix and re-run export + transfer on the source, or pass --force to import anyway"
       exit 1
-    elif [ "${_cmd}" = "import" ] && [ -e "${_USR}/log/imported.pid" ]; then
+    ### A stamp that travelled here is no import of this server: it goes
+    ### once the import's checks have passed (_xoct_import_stamp_drop).
+    elif [ "${_cmd}" = "import" ] && [ -e "${_USR}/log/imported.pid" ] \
+      && ! _xoct_import_stamp_carried; then
       echo "_USR ${_oct} is not eligible for migration: already imported"
+      _xoct_imported_hint
       exit 1
     elif [ "${_cmd}" = "proxy" ] \
       && { [ -e "${_USR}/log/proxied.pid" ] || _mig_is_proxied "${_USR##*/}"; } \
@@ -13706,7 +13893,12 @@ _migrate_init() {
           # instance-group.txt records the SOURCE box's conversion (its gid);
           # it must never travel, the destination pass writes its own, and
           # web-group-notes.txt (a temp copy of it too) names the source
-          # box's web-group state.
+          # box's web-group state. imported.pid, import_failed.pid and
+          # panel_db.txt record an import this box once received: sent on,
+          # the target's import would refuse the account as already imported,
+          # or take the recorded panel database where one of that name exists
+          # there. The target's own import writes its own. sourcefqdn.txt
+          # travels: that import renames from it.
           ### log/ is oN's on both boxes: copied from inside the real
           ### directory into the real directory, the glob expanded there.
           ### The account's own log/email.txt goes over the install's copy
@@ -13715,7 +13907,8 @@ _migrate_init() {
           if _xoct_leg_ok "${_USR}/log"; then
             _xoct_in_real_dir "${_USR}/log" _xoct_copy_here "${_tgt}" "${_DST}/log" '*' \
               -aEAXqu ${_ieni} --exclude=instance-group.txt '--exclude=.instance-group.txt.put.*' --exclude=proxy-failed.pid \
-              --exclude=web-group-notes.txt '--exclude=.web-group-notes.txt.put.*'
+              --exclude=web-group-notes.txt '--exclude=.web-group-notes.txt.put.*' \
+              --exclude=imported.pid --exclude=import_failed.pid --exclude=panel_db.txt
             _xoct_in_real_dir "${_USR}/log" _xoct_put_file_remote_here \
               email.txt "${_tgt}" "${_DST}/log" "${_ieni}"
           fi
