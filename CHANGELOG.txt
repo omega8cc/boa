@@ -480,8 +480,7 @@
       503. The export now takes a new dump once the earlier import has
       finished here, and refuses before it closes the account when it has
       not. The next server no longer takes the account for one it imported
-      already, and the moved control panel never arrives in maintenance
-      mode.
+      already, and the moved control panel never arrives in maintenance mode.
 
     * An import by xoct no longer takes the record of an account's earlier
       move for leave to load the dumps of that move over the live account,
