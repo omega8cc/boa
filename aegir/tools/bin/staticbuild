@@ -1302,6 +1302,13 @@ _fix_why() {
   esac
 }
 
+_fix_lower() {
+  # 0 when version $1 is below version $2 by their numbers (a pre-release suffix is not
+  # compared, so 1.0.0 after 1.0.0-beta1 is no step down).
+  local _a="${1%%-*}" _b="${2%%-*}"
+  [[ "${_a}" != "${_b}" && "$(printf '%s\n%s\n' "${_a}" "${_b}" | sort -V | head -n 1)" == "${_a}" ]]
+}
+
 _fix_answered() {
   # 0 when _fix_why's reason $1 is Composer's own answer, that nothing within the
   # constraints resolves; 1 when the resolve ended without one (a refusal, a network
@@ -1522,6 +1529,8 @@ _fix_holders() {
         ;;
     esac
   done < <(_fix_requirers "${_wd}" "${_p}")
+  # something requires every locked package: an empty list is a read that failed
+  [[ -n "${_own[*]}${_others[*]}" ]] || _FIX_UNREAD="its requirers (none listed)"
   for _l in "${_own[@]}" "${_others[@]}"; do
     IFS=$'\t' read -r _n _nv _c <<< "${_l}"
     _x="$(_fix_newest "${_wd}" "${_p}" "${_c}")"
@@ -1571,7 +1580,10 @@ _fix_dependents() {
   # drupal/core and the held packages did not; the others are the package's reason.
   # A freed library can meet its next holder, so this repeats after a fresh audit,
   # three rounds at most, while a resolve moved something; a package is tried once
-  # per release it sits at. Returns 1 when the holders could not be checked.
+  # per release it sits at. _open[<package>] marks a move up without an answer:
+  # "resolve" (a resolve ended without Composer's own), until a later one has it, or
+  # "unread" (a requirer whose releases were not read), until the package is tried
+  # again. Returns 1 when the holders could not be checked.
   local _wd="$1" _label="$2" _round _rep _left _p _v0 _v1 _d _out _rc _any _with _names _moved
   local -A _tried=() _dv=()
   # The scratch projects go first: one left by a run that died before its cleanup
@@ -1600,14 +1612,17 @@ _fix_dependents() {
       _v0="$(_lock_version "${_wd}" "${_p}")"
       _tried[${_p}]="${_v0}"
       _fix_holders "${_wd}" "${_p}" "${_v0}"
+      [[ "${_open[${_p}]:-}" != "unread" ]] || unset "_open[${_p}]"
       if [[ -n "${_FIX_HELD}" ]]; then
-        # A pinned holder caps the package whatever the other holders allow.
+        # A pinned holder caps the package whatever the other holders allow, so no
+        # resolve is left to wait for.
+        unset "_open[${_p}]"
         _why[${_p}]="${_FIX_HELD}${_FIX_FREE:+; also held by ${_FIX_FREE// /, }}"
         continue
       fi
       if [[ -z "${_FIX_FREE}" ]]; then
         if [[ -n "${_FIX_UNREAD}" ]]; then
-          _open[${_p}]=1
+          _open[${_p}]="${_open[${_p}]:-unread}"
           _why[${_p}]="${_why[${_p}]:-no fixed release within the constraints}; the releases of ${_FIX_UNREAD} were not read"
         fi
         continue
@@ -1622,17 +1637,18 @@ _fix_dependents() {
       _msg "${_label}: ${_p} ${_v0} is held by ${_names}: one resolve with them"
       if ! _run_as_o8 "cp -f '${_wd}/composer.lock' '${_wd}/.lock.step'"; then
         _why[${_p}]="held by ${_names}; could not keep a copy of composer.lock"
-        _open[${_p}]=1
+        _open[${_p}]=resolve
         continue
       fi
       _out="$(_run_as_o8 "cd '${_wd}' && ${_up} '${_p}'${_with} 2>&1")"
       _rc=$?
       printf '%s\n' "${_out}"
       _v1="$(_lock_version "${_wd}" "${_p}")"
+      unset "_open[${_p}]"
       if [[ "${_rc}" != "0" ]]; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
         _why[${_p}]="$(_fix_why "${_out}")"
-        _fix_answered "${_why[${_p}]}" || _open[${_p}]=1
+        _fix_answered "${_why[${_p}]}" || _open[${_p}]=resolve
         _why[${_p}]+="; with ${_names} listed"
       elif ! _fix_kept "${_wd}"; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
@@ -1655,7 +1671,7 @@ _fix_dependents() {
       # a requirer Composer could not name a release of was not listed: it may be the
       # one that holds the package
       if [[ -n "${_FIX_UNREAD}" ]]; then
-        _open[${_p}]=1
+        _open[${_p}]="${_open[${_p}]:-unread}"
         _why[${_p}]+="; the releases of ${_FIX_UNREAD} were not read"
       fi
     done
@@ -1789,8 +1805,8 @@ _fix_older() {
   # stayed where they were, the audit no longer names the package, and it names nothing
   # it did not name before. drupal/core, its companions and the held packages are not
   # in _was, so none of them steps down. A package whose move up went unanswered
-  # (_open: a resolve that ended without Composer's own answer, a requirer's releases
-  # not read) waits for the next build, which may reach the newer release.
+  # (_open, see _fix_dependents) waits for the next build, which may reach the newer
+  # release.
   local _wd="$1" _label="$2" _rep _new _p _v0 _v1 _list _out _rc _because
   _rep="$(_audit_tree "${_wd}")"
   if [[ ! "$(sed -n '1s/^advisories: //p' <<< "${_rep}")" =~ ^[0-9]+$ ]]; then
@@ -1950,7 +1966,7 @@ _fix_advisories() {
       if [[ "${_rc}" != "0" ]]; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
         _why[${_p}]="$(_fix_why "${_out}")"
-        _fix_answered "${_why[${_p}]}" || _open[${_p}]=1
+        _fix_answered "${_why[${_p}]}" || _open[${_p}]=resolve
       elif ! _fix_kept "${_wd}"; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
         _why[${_p}]="its fix needs ${_FIX_MOVED}"
@@ -1965,6 +1981,11 @@ _fix_advisories() {
     [[ -n "${_was[${_p}]+x}" ]] || continue
     _v1="$(_lock_version "${_wd}" "${_p}")"
     if [[ "${_v1}" != "${_was[${_p}]}" ]]; then
+      # a package that went down with another one says so too
+      if [[ -z "${_down[${_p}]:-}" ]] && _fix_lower "${_v1}" "${_was[${_p}]}"; then
+        _down[${_p}]="${_was[${_p}]}"
+        _fix_note_add "${_p} stepped down to ${_v1}"
+      fi
       _FIX_LINES+=("# updated: ${_p} ${_was[${_p}]} -> ${_v1}${_via[${_p}]:+ (with ${_via[${_p}]}, which held it)}${_down[${_p}]:+ (stepped down from ${_down[${_p}]}: no update reached a newer fixed release)}")
       _moved=1
     else
@@ -2478,8 +2499,8 @@ _patch_gap_guard() {
   # declared patch carries too gives way to it: composer-patches keeps one patch per
   # description, and ignoring the one it kept brings the other in. That one stays
   # only when it applies; when it fails as well, after the same second try, it is
-  # ignored like any other, and a patch it kept out applies again without it, so two
-  # rounds settle a package. The repair may change nothing else: the applied patches
+  # ignored like any other, and one it kept out that applied before applies again, so
+  # two rounds settle a package. The repair may change nothing else: the applied patches
   # after it are those before it and the ones it brought in. A gap or duplicate that
   # survives or cannot be repaired safely, a check that cannot run (reporting off
   # included), or any .rej file in a package composer-patches patched fails the
@@ -2499,20 +2520,22 @@ _patch_gap_guard() {
   fi
   [[ "${_rc}" == "0" ]] || { _record_fail "${_label} (patch check)"; _patch_gap_done; return 1; }
   if [[ "$(_patch_gap_count "${_out}" gaps)" != "0" ]]; then
-    # one reinstall with the declarations unchanged first
+    # one reinstall with the declarations unchanged first, and a second one when a patch
+    # that had not failed before did in it: every patch gets two tries
     _was="${_out}"
-    _dirs="$(_patch_gap_run "${_wd}" dirs)" && _patch_gap_reinstall "${_wd}" "${_dirs}" \
-      && _out="$(_patch_gap_run "${_wd}" list)" \
-      || { _record_fail "${_label} (patch check: reinstall as declared failed)"; _patch_gap_done; return 1; }
+    for _round in 1 2; do
+      _dirs="$(_patch_gap_run "${_wd}" dirs)" && _patch_gap_reinstall "${_wd}" "${_dirs}" \
+        && _out="$(_patch_gap_run "${_wd}" list)" \
+        || { _record_fail "${_label} (patch check: reinstall as declared failed)"; _patch_gap_done; return 1; }
+      grep $'^gap\t' <<< "${_out}" | grep -qvxF -- "$(grep $'^gap\t' <<< "${_was}")" || break
+    done
     # composer-patches merges the installed packages' declarations in another order than
     # those of packages being installed, so this reinstall can by itself bring in the
     # other patch of a failed one's description: that is named too
-    while IFS=$'\t' read -r _kind _pkg _url; do
-      [[ "${_kind}" == "gap" ]] || continue
+    while IFS=$'\t' read -r _kind _pkg _url _other; do
+      [[ "${_kind}" == "other" ]] || continue
       grep -qxF -e $'gap\t'"${_pkg}"$'\t'"${_url}" -e $'applied\t'"${_pkg}"$'\t'"${_url}" <<< "${_out}" && continue
-      _other="$(awk -F'\t' -v p="${_pkg}" 'NR == FNR { if ($1 == "gap" || $1 == "applied") was[$2 FS $3] = 1; next }
-        $1 == "applied" && $2 == p && !(($2 FS $3) in was) { printf "%s%s", s, $3; s = ", " }' <(printf '%s\n' "${_was}") <(printf '%s\n' "${_out}"))"
-      [[ -n "${_other}" ]] || continue
+      grep -qxF -- $'applied\t'"${_pkg}"$'\t'"${_other}" <<< "${_out}" || continue
       _alrt "${_label}: ${_pkg}: a declared patch did not apply; the reinstall took the other one its description carries: ${_url} gave way to ${_other}"
       _FIX_LINES+=("# patch replaced: ${_pkg} ${_url} (did not apply; still declared) by ${_other} (declared under the same description; applied)")
     done <<< "${_was}"
