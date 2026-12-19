@@ -486,12 +486,15 @@
     * An import by xoct no longer takes the record of an account's earlier
       move for leave to load the dumps of that move over the live account,
       which an account that then came along with its whole server still
-      has: such a record counts only beside a dump newer than itself. An
-      xcopy import that stops part way says that it is not finished until
-      one ends well, so a later export keeps the dump it needs. An import
-      that meets a database a purged account left says how to drop it. An
-      account moved again to a server it had been on before tells its
-      owner again.
+      has: such a record counts only beside a dump made after the account's
+      folder on this server. An import by xoct or xcopy that stops part way
+      says that it is not finished until one ends well: a later export
+      keeps the dump it needs, and the sending server's proxy step waits.
+      An import that meets a database a purged account left says how to
+      drop it. When another site of the same account has that database, it
+      names both sites instead, and the files of the one that is gone from
+      the sending server; a site no dump came for gets the same. An account
+      moved again to a server it had been on before tells its owner again.
 
 @=> Changes and Upgrades
 
