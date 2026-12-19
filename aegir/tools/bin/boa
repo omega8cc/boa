@@ -5266,6 +5266,10 @@ _octopus_cleanup() {
             _rmTrees=( .gnupg )
             if [ -d "${_usr_home}/static" ]; then
               _rmTrees+=( backups distro src static undo )
+              # the static copies of its retired sites are sites of its own
+              # too, each with the last backup of the site it was made from
+              [ -f "${_usr_home}/static-copies/boa-static-copies.info" ] \
+                && _rmTrees+=( static-copies )
             fi
             echo purging ${_usr_name}..
             # quiet: what +i kept is expected here, and taken below

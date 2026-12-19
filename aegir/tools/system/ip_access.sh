@@ -547,6 +547,54 @@ _build_owners() {
     rm -rf -- "${_c}")
 }
 
+# site -> the static copies of one context that take its list, and the vhost.d
+# dir of that context; built by _build_copies once per context.
+declare -A _copy_takes=()
+_copies_dir=""
+
+_build_copies() {
+  # The index of the static copies of the context whose vhost.d dir is $1: a
+  # copy at a name of its own includes the fragment of the site it was made
+  # from in its own vhost (provision's static vhost). Each copy's vhost is
+  # read once, as _site_hosts reads one, however many sites are listed. In the
+  # main shell, so the command substitutions after it inherit it. The folder
+  # of the copies is the account's own, with its marker and no codebase in it.
+  local _acct _d _n _s _c="${_work}/vhost.copy"
+  [[ "${_copies_dir}" != "$1" ]] || return 0
+  _copies_dir="$1"
+  _copy_takes=()
+  _acct="${1%/config/server_master/nginx/vhost.d}"
+  [[ "${_acct}" != "$1" && -d "${_acct}/static-copies" && ! -L "${_acct}/static-copies" \
+    && -f "${_acct}/static-copies/boa-static-copies.info" \
+    && ! -L "${_acct}/static-copies/boa-static-copies.info" \
+    && ! -e "${_acct}/static-copies/index.php" && ! -e "${_acct}/static-copies/core" ]] || return 0
+  for _d in "${_acct}"/static-copies/sites/*/; do
+    _n="${_d%/}"
+    _n="${_n##*/}"
+    [[ "${_n}" =~ ${_site_name_regex} && -f "$1/${_n}" ]] || continue
+    rm -f -- "${_c}"
+    printf '%s\0' "$1/${_n}" "${_c}" | perl -e "${_ACCT_COPY_PL}" 1048576 || continue
+    while LC_ALL=C IFS= read -r _s; do
+      [[ "${_s}" != "${_n}" && "${_s}" =~ ${_site_name_regex} ]] && _copy_takes["${_s}"]+="${_n} "
+    done < <(awk -v inc="${_acct}/config/includes/ip_access/" \
+      '$1 == "include" && index($2, inc) == 1 { s = substr($2, length(inc) + 1); if (sub(/\.conf\*;$/, "", s)) print s }' \
+      "${_c}" 2>/dev/null | sort -u)
+  done
+}
+
+_copy_hosts() {
+  # The names of the account's static copies that take this site's list: the
+  # front map of that list claims them too. Nothing for an account without
+  # static copies. $1 = the site's vhost, there or not.
+  local _n _c="${_work}/vhost.copy"
+  _build_copies "${1%/*}"
+  for _n in ${_copy_takes["${1##*/}"]:-}; do
+    rm -f -- "${_c}"
+    printf '%s\0' "${1%/*}/${_n}" "${_c}" | perl -e "${_ACCT_COPY_PL}" 1048576 || continue
+    awk -v max="${_host_max}" "${_names_awk}" "${_c}" 2>/dev/null
+  done
+}
+
 _ensure_owners() {
   # One pass over every rendered vhost on the box, and only when the front
   # takes copies and this context lists a site that has a vhost of its own.
@@ -579,6 +627,36 @@ _front_hosts() {
   _site_hosts "$1" | while IFS= read -r _h; do
     [[ "${_host_owners[${_h}]:-0}" == "1" ]] && echo "${_h}"
   done
+}
+
+_ensure_copies() {
+  # What _ensure_owners does, for the static copies of this context: their
+  # index, and the pass over every rendered vhost when a copy takes the list
+  # of a listed site, whose own vhost may be gone. Runs in the main shell.
+  # Zero bytes go first, as bash's read drops them where the list is applied.
+  # $1 = control file, $2 = the context's vhost.d dir.
+  local _s
+  [[ -n "${_front_on}" ]] || return 0
+  _build_copies "$2"
+  [[ -z "${_owners_built}" ]] || return 0
+  for _s in "${!_copy_takes[@]}"; do
+    if LC_ALL=C awk -v s="${_s}" '{ sub(/#.*/, "") } tolower($1) == s { f = 1; exit } END { exit !f }' <(tr -d '\000' < "$1"); then
+      _build_owners
+      return 0
+    fi
+  done
+}
+
+_list_hosts() {
+  # The names the front map of a site's list may claim: the site's own
+  # (_front_hosts) and those of the static copies that take the list
+  # (_copy_hosts), each only while no other rendered vhost on the box also
+  # serves it. $1 = the site's vhost, there or not.
+  local _h
+  { _front_hosts "$1"
+    _copy_hosts "$1" | while IFS= read -r _h; do
+      [[ "${_host_owners[${_h}]:-0}" == "1" ]] && echo "${_h}"
+    done; } | sort -u
 }
 
 _front_clear() {
@@ -619,8 +697,9 @@ _front_keep_valid() {
   for _f in "$1"/*.http.conf; do
     [[ -e "${_f}" ]] || continue
     _build_owners
+    _build_copies "$2"
     _site=$(basename "${_f}" .http.conf)
-    _want=$(_front_hosts "$2/${_site}" | tr '\n' ' ')
+    _want=$(_list_hosts "$2/${_site}" | tr '\n' ' ')
     rm -rf -- "${_w}"
     mkdir -m 0700 -- "${_w}" || return 0
     _acct_in_real_dir "$1" _acct_copies_here "${_w}" "${_site}.http.conf"
@@ -727,7 +806,8 @@ _front_fill_frozen() {
       | while IFS= read -r _ip; do _valid_ip "${_ip}" && echo "${_ip}"; done | sort -u)
     [[ -n "${_list}" ]] || continue
     _build_owners
-    _hosts=$(_front_hosts "$3/${_site}")
+    _build_copies "$3"
+    _hosts=$(_list_hosts "$3/${_site}")
     [[ -n "${_hosts}" ]] || continue
     _acct_in_real_dir "${2%/*}" mkdir -p -- "./${2##*/}" 2> /dev/null
     _front_write "$1" "${_w}/out" "${_site}" "${_hosts}" "${_list}" 2> /dev/null
@@ -768,7 +848,7 @@ _front_signature() {
     read -r _s _ <<< "${_line}"
     _s=$(echo "${_s}" | tr '[:upper:]' '[:lower:]')
     [[ ${_s} =~ ${_site_name_regex} ]] || continue
-    echo "${_s}:$(_front_hosts "${2}/${_s}" | tr '\n' ' ')"
+    echo "${_s}:$(_list_hosts "${2}/${_s}" | tr '\n' ' ')"
   done < "${1}"
 }
 
@@ -1034,6 +1114,7 @@ _process_context() {
   local _last_mod_time _previous_ssh_hash _last_version
   local _front_hash _previous_front_hash
   _ensure_owners "${_ctrl}" "${_vhost_dir}"
+  _ensure_copies "${_ctrl}" "${_vhost_dir}"
   _front_hash=$(_front_signature "${_ctrl}" "${_vhost_dir}" | md5sum | awk '{print $1}')
   rm -rf -- "${_mk}"
   mkdir -m 0700 -- "${_mk}" || return 1
@@ -1106,7 +1187,7 @@ _process_context() {
     # Front copy: the same list, judged at the wildcard SSL front on the real
     # visitor for every name the site's vhost serves.
     _hosts=""
-    [[ -n "${_front_on}" ]] && _hosts=$(_front_hosts "${_vhost_dir}/${_site}")
+    [[ -n "${_front_on}" ]] && _hosts=$(_list_hosts "${_vhost_dir}/${_site}")
     if [[ -n "${_hosts}" ]]; then
       _front_write "${_nginx_path}" "${_front_new}" "${_site}" "${_hosts}" "${_ip_sorted}"
       _front_kept+=("${_site}.http.conf" "${_site}.srv.conf")

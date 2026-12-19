@@ -166,13 +166,31 @@ _validate_ctrl_dir() {
   esac
 }
 
+_is_static_copies_root() {
+  # The account's platform of static copies (mirrors night.inc.sh): its own
+  # static-copies folder, a real one, with provision's marker and no codebase
+  # in it. The path counts as well as the marker, so no platform below static/
+  # is ever taken for it. Reads _usEr. $1 = platform root.
+  local _r="${1%/}" _u
+  [ "${_r##*/}" = "static-copies" ] && [ -n "${_usEr}" ] || return 1
+  [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+  _u=$(_path_real "${_usEr}" 2>/dev/null) || return 1
+  [ -n "${_u}" ] \
+    && [ "$(_path_real "${_r}" 2>/dev/null)" = "${_u}/static-copies" ] || return 1
+  [ -f "${_r}/boa-static-copies.info" ] \
+    && [ ! -L "${_r}/boa-static-copies.info" ] || return 1
+  [ ! -e "${_r}/index.php" ] && [ ! -e "${_r}/core" ]
+}
+
 _is_foreign_cms_root() {
-  # A Grav 2 or Textpattern platform root (mirrors night.inc.sh): provision's
+  # A Grav 2 or Textpattern platform root, or the platform of static copies
+  # (mirrors night.inc.sh). For the first two provision's
   # provision_platform_is_grav/_txp shape plus the platform scripts' Drupal
   # negatives, so no Drupal or Backdrop tree can ever read as foreign. False
   # for a link and for an absent path. $1 = platform root.
   local _r="${1%/}"
   [ -n "${_r}" ] && [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+  _is_static_copies_root "${_r}" && return 0
   [ -f "${_r}/index.php" ] || return 1
   [ -e "${_r}/core" ] && return 1
   [ -e "${_r}/modules/system/system.module" ] && return 1
@@ -2146,15 +2164,19 @@ _check_sites_list() {
         echo "SKIP: _Plr resolves outside allowed roots: ${_Plr}"
         continue
       fi
-      # Grav and Textpattern sites carry no BOA control INI and no Solr
-      # binding: never seed, read or act on
+      # Grav and Textpattern sites and static copies carry no BOA control INI
+      # and no Solr binding: never seed, read or act on
       # one for them. A core an earlier pass made for such a site is left to
       # the orphan sweep, which no longer counts its INI either.
       if [ -n "${_Plr}" ] \
         && _is_foreign_cms_root "$(_path_real "${_Plr}" 2>/dev/null)"; then
         _acct_in_real_dir "${_usEr}/.boa-ctrl" \
           rm -f -- "./solr-reseeded.oct.${_HM_U}.${_Dan}" &> /dev/null
-        echo "SKIP: ${_Dom} is a Grav or Textpattern site (no control INI)"
+        if _is_static_copies_root "${_Plr}"; then
+          echo "SKIP: ${_Dom} is a static copy (no control INI)"
+        else
+          echo "SKIP: ${_Dom} is a Grav or Textpattern site (no control INI)"
+        fi
         continue
       fi
       # The checks above validate the alias-derived roots, not the modules

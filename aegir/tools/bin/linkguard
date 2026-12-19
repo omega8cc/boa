@@ -364,17 +364,21 @@ _lg_heal_selftest() {
 }
 
 # The roots and aliases nginx serves, from nginx -T: one "R<TAB>path" line
-# per directory (a value with a variable cut to the directory before it),
-# and one "D<TAB>file" line per disable_symlinks found outside BOA's file.
+# per directory (a value with a variable cut to the directory before it, the
+# two pages of a static copy served as files to the folder they are in),
+# and one "D<TAB>file" line per disable_symlinks found outside BOA's file,
+# but for "on", which refuses every link (provision's static vhosts; quoted in
+# the copy of a vhost that ngxstore judged).
 _LG_ROOTS_PL='use strict; my ($own) = @ARGV; my ($file, %r) = ("");
 while (my $l = <STDIN>) {
   if ($l =~ /^# configuration file (.+):$/) { $file = $1; next; }
   $l =~ s/^\s+//; next if $l =~ /^#/; $l =~ s/\s#.*$//;
-  print "D\t$file\n" if $l =~ /(?:^|[\s;{])disable_symlinks\s/ && $file ne $own;
+  print "D\t$file\n" if $l =~ /(?:^|[\s;{])disable_symlinks\s++(?!"?on"?\s*;)/ && $file ne $own;
   while ($l =~ /(?:^|[\s;{])(?:root|alias)\s+("?)([^";\s]+)\1\s*;/g) {
     my $v = $2;
     if ($v =~ /\$/) { $v =~ s/\$.*$//; $v =~ s{/[^/]*$}{}; }
     $v =~ s{/+$}{};
+    $v =~ s{(/static-copies/sites/[^/]+/pages)/(?:archive|404)\.html$}{$1};
     $r{$v} = 1 if $v =~ m{^/.};
   }
 }
