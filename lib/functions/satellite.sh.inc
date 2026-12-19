@@ -1960,10 +1960,10 @@ _satellite_fpm_init_test() {
   local _l _s _r=0
   while IFS= read -r _l; do
     case "${_l}" in
+      *" still serves /run/${_USER}.fpm.socket") continue ;;
       "ERROR: [pool "*"/opt/php${2}/sbin/php-fpm still serves /run/"*".fpm.socket")
         _s="${_l##* /run/}"
         _s="${_s%.fpm.socket}"
-        [ "${_s}" = "${_USER}" ] && continue
         [ -e "/opt/php${1}/etc/pool.d/${_s}.conf" ] \
           && [ ! -e "/opt/php${2}/etc/pool.d/${_s}.conf" ] && continue
         ;;
@@ -2002,11 +2002,12 @@ _satellite_fpm_reload() {
 # master that finds another one answering there ends with every pool it has).
 # The version that serves it is reloaded without the pool's file and lets go
 # once its workers end (process_control_timeout, 5 s): waited for, 10 s at
-# most. One that keeps it goes on serving the pool with its file back in place,
-# and the ltd worker makes the move later; nor is it asked to let go when the
-# new version's config fails its test or its reload would be refused.
+# most. One that keeps it goes on serving the pool with its file back in place
+# (the new version's, when an earlier pass left the old one without), and the
+# ltd worker makes the move later; nor is it asked to let go when the new
+# version's config fails its test or its reload would be refused.
 _satellite_fpm_let_go() {
-  local _w _d _wt=0 _s="/run/${_USER}.fpm.socket"
+  local _w _d _n="/opt/php${1}/etc/pool.d/${_USER}.conf" _wt=0 _s="/run/${_USER}.fpm.socket"
   _w=$(_satellite_fpm_sock_ver "${_s}")
   [ -n "${_w}" ] && [ "${_w}" != "${1}" ] || return 0
   _d="/opt/php${_w}/etc/pool.d"
@@ -2026,9 +2027,12 @@ _satellite_fpm_let_go() {
     fi
     _satellite_fpm_note "fpm-owed.${_w}"
   fi
-  [ -e "${_d}/.${_USER}.conf.moving" ] \
-    && mv -f -- "${_d}/.${_USER}.conf.moving" "${_d}/${_USER}.conf"
-  rm -f -- "/opt/php${1}/etc/pool.d/${_USER}.conf"
+  if [ -e "${_d}/.${_USER}.conf.moving" ]; then
+    mv -f -- "${_d}/.${_USER}.conf.moving" "${_d}/${_USER}.conf"
+  elif [ ! -e "${_d}/${_USER}.conf" ] && [ -e "${_n}" ]; then
+    mv -f -- "${_n}" "${_d}/${_USER}.conf"
+  fi
+  rm -f -- "${_n}"
   return 1
 }
 
