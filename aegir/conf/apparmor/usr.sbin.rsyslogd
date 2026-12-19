@@ -20,6 +20,14 @@
   signal (receive) peer=/opt/php*/bin/php,
   signal (receive) peer=boa_sudo_cmd,
 
+  # rsyslog.conf has the log socket take each sender's uid from the kernel, to route
+  # by it; rsyslog then also reads the sender's comm, exe and cmdline for every line.
+  # exe is a link the kernel gives only to a process allowed to read the sender.
+  capability sys_ptrace,
+  ptrace (read),
+  /proc/[0-9]*/comm r,
+  /proc/[0-9]*/cmdline r,
+
   # Allow execution of the rsyslogd binary
   /usr/sbin/rsyslogd mrix,
 

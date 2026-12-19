@@ -226,9 +226,12 @@ _incident_email_report() {
 # A reload of PHP version $1 refused, logged by the first error line of $2
 # (what the config test or the init script printed).
 _fpm_refused_log() {
-  local _o
+  local _o _w="its config test fails"
   _o=$(printf '%s\n' "${2}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//')
-  echo "$(date) php${1}-fpm reload refused: its config test fails (${_o:-the test printed nothing}); the running master keeps the config it read" >> ${_pthOml}
+  case "${_o}" in
+    *" still serves "*) _w="another PHP version still serves a pool's socket" ;;
+  esac
+  echo "$(date) php${1}-fpm reload refused: ${_w} (${_o:-the test printed nothing}); the running master keeps the config it read" >> ${_pthOml}
 }
 
 # PHP version $1's FPM reloaded unless its config fails the test, run with the

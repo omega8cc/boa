@@ -42,20 +42,33 @@
       stays on core 11.4.14 until its build takes the fixed core; its profile
       does not turn JSON:API on.
 
-    * Commerce v.3 stays on its Drupal 11.5.0 platform, without the JSON:API
-      fix, and installs no new site there: Commerce Kickstart 5.1.0 cannot
+    * Commerce v.3 goes back from Drupal core 11.5.0 to 11.4.15, with the
+      JSON:API fix of SA-CORE-2026-020: Commerce Kickstart 5.1.0 cannot
       install on Drupal 11.5, whose installer reads the profile's recipes
-      list in a form the profile does not use. staticbuild now builds
-      Commerce Kickstart on core 11.4.15, and Commerce v.3 moves there once
-      that build is published.
+      list in a form the profile does not use. A site on an 11.4 platform
+      gets the fix with a Migrate to the new one; a site already on the
+      11.5.0 platform cannot move down to it.
 
     * The new distribution platforms carry composer/installers 2.4.0, which
       fixes a path traversal through a package's install name.
 
-    * New Grav platforms are built on Grav 2.2.46: Twig in page content no
-      longer prints an unpublished page, or one with access rules, through
-      yaml_encode, json_encode and the other serializing filters, and
-      theme_var(), header_var() and body_class() skip such a page.
+    * staticbuild's advisory fix step takes a fixed release of an older
+      line when its updates reach no newer one. A library that still
+      carries an advisory after them steps down to the newest older release
+      outside every advisory, as symfony/cache 8.0.15 does to 7.4.27 in
+      Drupal CMS on Drupal 11.5. Drupal core and its companion
+      packages, the packages a build holds, and Drupal modules, themes and
+      profiles never step down. The platform's row and its .advisories file
+      name the move.
+
+    * New Grav platforms are built on Grav 2.2.47. Since 2.2.46 Twig in page
+      content no longer prints an unpublished page, or one with access rules,
+      through yaml_encode, json_encode and the other serializing filters, and
+      theme_var(), header_var() and body_class() skip such a page. In 2.2.47
+      Flex collections can keep their content and their labels in several
+      languages, and the permission editor offers every action for a Flex
+      collection group, not List alone. An existing site gets both releases
+      with Upgrade Grav.
 
     * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
       PHP version. From PHP 8.4 the setting off still sets up the JIT's
@@ -94,6 +107,23 @@
       and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
       script gains the configtest action.
 
+    * A PHP version no longer goes down when an account's pool moves to it.
+      The pool of an account in single-FPM mode and the pool of a control
+      panel keep one socket on every PHP version, and PHP-FPM ends on a
+      reload while another version still serves a socket of its pools: every
+      site on the version the pool moved to then answered 502 until it was
+      started again. A healthy old version, busy with a request that took a
+      few seconds to finish, was enough, in earlier releases too; so was an
+      old version whose reload is refused for a failing config. The ltd
+      worker and the octopus upgrade now reload the version that loses the
+      pool first, wait until it lets the socket go, and only then reload the
+      one that takes it. A version that cannot let go keeps the pool, with
+      its sites served as before, and a later worker pass makes the move.
+      The PHP-FPM init scripts wait up to 10 seconds for such a socket, then
+      refuse the reload, or the restart of a running master, and name the
+      pool, the socket and the version that serves it; the worker's notice
+      and php.incident.log give that reason too.
+
     * Adminer answers again on a server whose control panel was converted
       to its own web group (the web group conversion, off by default): the
       tools under /var/www took the master pool's own group, so nginx could
@@ -122,6 +152,19 @@
       120 seconds after the start, and the PHP-FPM init scripts start after
       mysql and valkey-server and stop before them. A barracuda upgrade
       brings the new order to a running server.
+
+    * A server with ClamAV off no longer recomputes its boot order every
+      five minutes: autoupboa removed ClamAV's boot links on each run, also
+      when none was there, and each removal makes insserv work out the order
+      of every service again and rewrite its files in /etc/init.d. It
+      removes them now only while one is there, as after an update of the
+      ClamAV packages.
+
+    * php-idle enable brings back only a PHP version that is not installed:
+      it tested the php binary of no version at all, so every version
+      passed, and a parked init script that an older pass had left beside
+      an installed version was moved over the live one and the service
+      started again.
 
     * Folders Drupal makes in a site's files keep the files' web group:
       Drupal sets each folder it makes to 0775, which clears the group bit
@@ -159,6 +202,15 @@
       /data/disk/all too, read-only. A server takes it with its next
       barracuda upgrade.
 
+    * AppArmor no longer fills the audit log with rsyslog's own reads: for
+      every local line rsyslog reads the sender's name, program and command
+      line, because BOA has it take the sender's uid from the kernel, and
+      its profile refused that thousands of times an hour in enforce mode
+      and logged it as allowed in complain mode, so a refusal that matters
+      was lost among them. The profile now lets it read those three and
+      nothing else of a process. Logging itself worked before and is
+      unchanged. A server takes it with its next barracuda upgrade.
+
     * codebasecheck reads the core version of the Drupal 6 and 7 platforms
       BOA builds in an account again: their core files and profiles are
       links into the shared store, which the check would not read through,
@@ -178,6 +230,26 @@
       profiles, where a distribution keeps its contrib, behind the profiles
       link into the store on a platform BOA builds; a tree many platforms
       share is searched once and named by its path in the store.
+
+    * codebasecheck --deep names the code it did not read: a modules folder,
+      a sites or profiles directory, or module folders inside one, linked in
+      from outside the shared store, was passed over without a word, so a
+      box could read READY over it. Each now prints a REVIEW line with its
+      path and counts in the verdict. What root follows is unchanged, and
+      BOA's own links into the store are not named.
+
+    * codebasecheck --deep searches the whole modules directory of a Drupal 8
+      or newer platform, or a Backdrop one: a module put straight into it,
+      beside contrib and custom, was never searched and nothing said so.
+
+    * codebasecheck --deep also scans a platform whose path holds a space;
+      it was passed over.
+
+    * codebasecheck calls a core older than Drupal 6, or newer than it
+      knows, UNKNOWN, as its documentation says; it printed OK.
+
+    * codebasecheck --deep knows the four words Percona 8.4 reserves beyond
+      its list: qualify, tablesample, clustering and percona_sequence_table.
 
     * A Drupal 8 or newer site never saves a service container with no
       modules: a request whose kernel read its module list while the
@@ -220,7 +292,14 @@
       it opens none where the site's requests could not clear it, and it
       writes no file through a link. Each check heals at most fifty empty
       containers, fifty sites due again and five hundred sites written
-      after a start.
+      after a start, taken by account in turn, so no account's sites hold
+      back another's; the rest are counted by account in its incident log,
+      and the sites written after a start past the first check's five
+      hundred are named there and healed by the next checks, within the
+      minute. All of a check's waits for a cache window being cleared take
+      at most 30 s together. A server whose Valkey it cannot read keeps to
+      one check every ten minutes after a database start too, once ten
+      minutes of checks have failed to read it.
 
     * The container check relays the notes the sites' requests leave
       beside their cache windows (a container with no modules not saved, a
@@ -240,15 +319,79 @@
       vhosts are read without following a link or waiting on a pipe they
       put there, files of up to 1 MB, here and in the access log scanner.
 
-    * The access log scanner (scan_nginx.sh) clears the cache of a site
-      that answered only 500 within half a second, at least five times over
-      five minutes, while the database and Valkey answered: once, through
-      the site's own cache window, with an incident line and a mail at the
-      MINI and ALL levels. A site still answering only 500 ten minutes
-      later is reported at the ALERT level and not cleared again within the
-      hour. No service is restarted and no other site's cache is touched.
+    * The access log scanner (scan_nginx.sh) heals a site that answered
+      only 500 within half a second, at least five times over five
+      minutes on all the names its vhost serves together, while the
+      database and Valkey answered: once, by opening the cache window
+      of the site its requests name, or joining one already pending
+      there, so its next request clears its cache in Valkey, with an
+      incident line and a mail at the MINI and ALL levels. A site whose
+      cache BOA's window cannot clear (its INI sets
+      redis_cache_disable, its requests cannot use Valkey, its pool
+      having no login or no phpredis or its own connection failing, it
+      runs on Backdrop, whose cache keys the window does not name, or
+      it is not a Drupal site of the panel) gets no window: it is
+      reported with the cache rebuild it needs, the panel's Flush all
+      caches task or drush cr on Drupal 8 and later, drush cc all on
+      Drupal 6, 7 and Backdrop. A healed site still answering only 500
+      ten minutes later is reported at the ALERT level, saying whether
+      its cache was cleared, and is not healed again within the hour.
+      Requests that reach a site through Cloudflare and the server's
+      SSL front are counted once. No service is restarted and no other
+      site's cache is touched.
+
+    * xoct and xcopy send the shared code store into the store the target
+      keeps: their shared run copied /data/all into the target's /data/,
+      so on a target that keeps its store behind root's link /data/all to
+      /data/disk/all the copy replaced that link with a directory, the
+      target's own Drupal 6 and 7 platforms lost the core they link to,
+      and the run still said complete. The run now reads where each box
+      keeps the store, by the rule the Octopus store check uses, as xmass
+      does, and adds the source's store to the target's where it is; the
+      target's link is never replaced or followed. A link at /data/all
+      that does not lead to /data/disk/all, or a real /data/disk/all that
+      is not the store, on either box, is refused before anything is
+      sent, in the dry run too, and a store copy that fails stops the run
+      with an error. For a wrong link on the target, xmass no longer says
+      to re-point it by hand, which would leave the platforms there on an
+      empty store: Octopus stops on it there too and names the repair.
+
+    * staticbuild no longer fails a build over a declared patch that does
+      not apply when another package declares a different patch under the
+      same description. The failed one is dropped and the other takes its
+      place, kept only when it applies whole; the .advisories file names
+      both. Thunder's build failed that way over two patches for one Inline
+      Entity Form issue, so its platform stayed on Drupal 11.4.14.
+
+    * staticbuild gives a good patch a second try when one failed download
+      kept it out while it reinstalled the package for another patch. Such
+      a patch was left out of the platform, named in its row as skipped.
 
 @=> Changes and Upgrades
+
+    * A site backup that carries files holds the content of the site's own
+      files and private folders, as before, and keeps every other symlink
+      in the site as a symlink. The task log names each symlink whose
+      target is not in the archive (BACKUP/LINKS, a warning), the first 20
+      by name, and the backup succeeds. The disk space check of Clone,
+      Migrate and Restore counts the same folders.
+
+    * Clone refuses a site whose files or private folder is a symlink to a
+      place outside the account's own files store, or to none, because the
+      copy would work in the same folder as its original. The upgrades that
+      make an upgraded copy of a site refuse it too, and for Grav and
+      Textpattern their own content folders are looked at. The task stops
+      before it changes anything and says what to do. A Backup of such
+      a site succeeds and names the folder in its log (BACKUP/FOLDER).
+
+    * The upgrades of a Drupal 6 or 7 site towards Backdrop start from a
+      backup that holds the site's files and its database, as a Clone
+      does. The upgraded copy has files of its own from the start, the
+      Pre-upgrade backup listed on the site restores it whole, and the
+      disk space check asks for the room of a Clone.
+
+    * staticbuild builds farmOS again in a run that names no target: farmOS
+      4.1 is on Drupal 11.4, with the JSON:API fix of SA-CORE-2026-020.
 
     * The usage report and its notices follow the published Ultra and
       Monster plans: Ultra allows 50 GB of live databases, 100 GB of
