@@ -32,7 +32,8 @@
       DateTimeZone::getTransitions() ends whatever bounds it is given
       (CVE-2026-150739). PHP 5.6 to 7.2 also check every length in a packet
       sent by the MySQL server (CVE-2025-1218). A box rebuilds these
-      versions with them at its next barracuda upgrade.
+      versions with them at its next barracuda upgrade. The PHP security
+      floor brings every box running one of them to the patched build.
 
     * On PHP 5.6 to 8.0 built with OpenSSL 3, openssl_csr_get_public_key()
       returns the public key only. It returned the key pair, so code that
