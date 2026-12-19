@@ -112,6 +112,14 @@
       with wrong arguments no longer turns every later warning of the
       request into an exception.
 
+    * A site backup that was cut short no longer makes later backups hold
+      some folders empty. A backup marks each folder it leaves out with a
+      small file, exclude.tag, and each backup mode leaves out folders of
+      its own, so a later backup of another mode met the leftovers and
+      reported success without those folders' content. Every backup now
+      clears the old ones of every mode first, for Drupal, Backdrop, Grav
+      and Textpattern sites, and names one it cannot remove in a warning.
+
     * edgetest checks hosted sites again: it looked for a site's bare name
       in the running nginx configuration, where a hosted account's names
       are printed in double quotes, so it skipped the AI bot checks of every
