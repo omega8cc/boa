@@ -2783,7 +2783,7 @@ sub acct_vhost_names {
     my ($text) = read_acct("$dir/$f", follow_mode('vhost', "$dir/$f"));
     my $tree = defined $text ? ngx_parse_soft($text) : undef;
     if (!$tree) { push @unread, $f; next; }
-    my $relay = $text =~ /^### (?:Plain HTTP|Secure HTTPS) proxy \(START\)/m ? 1 : 0;
+    my $relay = $text =~ /^### (?:Plain HTTP|Secure HTTPS) proxy(?: for \S+)? \(START\)/m ? 1 : 0;
     my @stack = @$tree;
     my $panel = 0;
     while (my $d = shift @stack) {
@@ -2853,6 +2853,8 @@ sub cmd_held {
   my $rix = root_index();
   my (%all, %real);
   for my $o (@acc) {
+    # a folder with no vhosts at all (root's own backups, say) is no account
+    next if !lstat("$O{disk}/$o/config/server_master/nginx/vhost.d") && ($!{ENOENT} || $!{ENOTDIR});
     my ($n, $bad) = acct_vhost_names($o);
     $un += @$bad;
     print one_line("UNREAD $O{disk}/$o/config/server_master/nginx/vhost.d/$_") . "\n" for @$bad;

@@ -4388,6 +4388,12 @@ _xcopy_names_hints() {
       echo "HINT: free the names ${_a} has ${_on}: in its control panel delete or rename the site, or take the alias off it${_go}"
       { [ -n "${1}" ] || [ -e /run/boa_migration_park.pid ]; } \
         && echo "HINT:   pre-mig holds the task queue ${_t}: run post-mig ${_t}, free the name, wait for the task, then pre-mig again"
+      if [ -n "${1}" ]; then
+        echo "HINT: or, to keep them with ${_a}: here, delete or rename the site that moves, or take the alias off it (post-mig first, since pre-mig holds the task queue), then pre-mig and this step again"
+      else
+        echo "HINT: or, to keep them with ${_a}, change nothing there and retire ${_USR##*/} here:"
+        echo "HINT:   touch ${_USR}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_USR##*/}"
+      fi
       echo "HINT: or, when no site of ${_a} is needed ${_t}, retire it ${_on}${_go}:"
     else
       echo "HINT: ${_a} only relays, for visitors whose DNS still names that server: when none are left, retire it ${_on}${_go}:"
