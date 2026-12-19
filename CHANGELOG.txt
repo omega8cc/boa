@@ -38,8 +38,8 @@
     * New Drupal platforms are built on Drupal 11.4.15, 11.5.1 and 12.0.1,
       with the JSON:API fix of SA-CORE-2026-020, and so are Drupal CMS 2.3.1,
       LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas 3.1.13 and
-      Thunder 8.4.7 on 11.4.15. A site gets the fix with a Migrate to the new
-      platform.
+      Thunder 8.4.7 on 11.4.15. A site gets the fix with a Migrate to the
+      new platform.
 
     * Commerce v.3 goes back from Drupal core 11.5.0 to 11.4.15, with the
       JSON:API fix of SA-CORE-2026-020: Commerce Kickstart 5.1.0 cannot
@@ -55,10 +55,10 @@
       line when its updates reach no newer one. A library that still
       carries an advisory after them steps down to the newest older release
       outside every advisory, as symfony/cache 8.0.15 does to 7.4.27 in
-      Drupal CMS on Drupal 11.5. Drupal core and its companion
-      packages, the packages a build holds, and Drupal modules, themes and
-      profiles never step down. The platform's row and its .advisories file
-      name the move.
+      Drupal CMS on Drupal 11.5. Drupal core and its companion packages,
+      the packages a build holds, and Drupal modules, themes and profiles
+      never step down. The platform's row and its .advisories file name
+      the move.
 
     * New Grav platforms are built on Grav 2.2.47. Since 2.2.46 Twig in page
       content no longer prints an unpublished page, or one with access rules,
@@ -365,6 +365,24 @@
     * staticbuild gives a good patch a second try when one failed download
       kept it out while it reinstalled the package for another patch. Such
       a patch was left out of the platform, named in its row as skipped.
+
+    * A setting or a plugin's translation changed on a Grav site takes
+      effect within two seconds, Grav's own check interval. For up to a
+      minute after the change most requests could still get the old one,
+      also after bin/grav cache: Grav keeps saved lists of its settings
+      and language files next to the compiled ones, and OPcache went on
+      serving the old lists. These lists are now in the OPcache blacklist
+      file, with Drupal's sites.php and settings.php.
+
+    * A task no longer drops or copies a site's database when the login the
+      site records cannot open it. The tasks work with the account's login,
+      which opens every database of the server, so deleting a site that an
+      account's move had brought without its database, because the name was
+      taken by another site, dropped that other site's database. Delete,
+      Migrate, Restore and a forced reinstall now keep it and say so; a
+      Backup holds the files alone and says so; a Clone, a Migrate and a
+      Restore, which need the database, stop before they change anything
+      and say how to go on when the database is the site's own.
 
 @=> Changes and Upgrades
 
