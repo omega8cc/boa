@@ -21,6 +21,23 @@
       ID that carries a path (CVE-2026-150728). A box rebuilds 8.1.34 with
       them at its next barracuda upgrade.
 
+    * PHP 5.6 to 8.0 build with backports of the same four fixes, and PHP 5.6
+      to 8.1 with the other fixes of those releases that concern them:
+      escapeshellarg() and escapeshellcmd() keep their quoting in every
+      multibyte locale (CVE-2026-128988, CVE-2026-150185); MySQL string
+      escaping holds on a gb18030 connection (CVE-2026-151070); a SOAP
+      schema whose attribute, group or attributeGroup refers to itself is
+      refused (CVE-2026-151055, CVE-2026-151056); PHP-FPM's sample status
+      page shows every value as text (CVE-2026-150387); and on 8.1.34
+      DateTimeZone::getTransitions() ends whatever bounds it is given
+      (CVE-2026-150739). PHP 5.6 to 7.2 also check every length in a packet
+      sent by the MySQL server (CVE-2025-1218). A box rebuilds these
+      versions with them at its next barracuda upgrade.
+
+    * On PHP 5.6 to 8.0 built with OpenSSL 3, openssl_csr_get_public_key()
+      returns the public key only. It returned the key pair, so code that
+      exported the result could write out the private key.
+
     * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, and 8.1.34 with the four
       backports above, are brought to every box through the PHP security
       floor: a box running an older build of an installed version starts
@@ -78,6 +95,16 @@
       its config test.
 
 @=> Important Fixes
+
+    * PHP 5.6 to 8.1 read a WSDL or an XML schema whose DOCTYPE has the name
+      of its root element again, the W3C XMLDSIG schema among them. Since
+      the backports of November such a WSDL ended the PHP process, and
+      importing such a schema failed with "can't import schema".
+
+    * PHP 5.6 to 7.4 remove a request's uploaded files also when the
+      visitor leaves before the script ends. On 7.4.33 a DatePeriod call
+      with wrong arguments no longer turns every later warning of the
+      request into an exception.
 
     * edgetest checks hosted sites again: it looked for a site's bare name
       in the running nginx configuration, where a hosted account's names
