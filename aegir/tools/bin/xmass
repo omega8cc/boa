@@ -15021,40 +15021,44 @@ _xmass_ltd_half_made() {
     [[ " $(id -nG "${_u}" 2> /dev/null) " == *" ltd-shell "* ]] || echo "${_u}"
   done < <(getent passwd)
 }
+_xmass_ltd_half_made_say() {
+  local _l
+  for _l in $(_xmass_ltd_half_made); do
+    _alrt "the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
+    _alrt "and the worker makes it again on its next pass"
+  done
+}
 ### Park the limited-shell worker. Its script moves away first, so no new pass
 ### starts; one already running is let finish, for 180 seconds at most (the
 ### bound the nightly and instgrp give it): killed half way, it can leave a
 ### login it was making without its groups or its password, which no later pass
 ### repairs. One that overruns is stopped. The lock a stopped pass left goes
-### too, on a re-run as well.
+### too. All of it on a re-run as well: the first run may have been cut off in
+### its wait, its script moved and the pass still running.
 _xmass_park_ltd_worker() {
-  local _p _l _w=0 _i=0 _over=NO
-  if [ -e "/var/xdrago/manage_ltd_users.sh" ]; then
-    mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
-    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
-    if _xmass_ltd_pass_live; then
-      _info "a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
-      while _xmass_ltd_pass_live && [ "${_w}" -lt 180 ]; do
-        sleep 5
-        _w=$(( _w + 5 ))
-      done
-      _xmass_ltd_pass_live && _over=YES
-    fi
-    pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
-    while _xmass_ltd_pass_live && [ "${_i}" -lt 5 ]; do
-      sleep 1
-      _i=$(( _i + 1 ))
+  local _p _w=0 _i=0 _over=NO
+  [ -e "/var/xdrago/manage_ltd_users.sh" ] \
+    && mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  if _xmass_ltd_pass_live; then
+    _info "a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
+    while _xmass_ltd_pass_live && [ "${_w}" -lt 180 ]; do
+      sleep 5
+      _w=$(( _w + 5 ))
     done
-    if [ "${_over}" = "YES" ] && _xmass_ltd_pass_live; then
-      _alrt "pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
-      _alrt "not stopped: the worker stays off here until it ends"
-    elif [ "${_over}" = "YES" ]; then
-      _alrt "the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
-      for _l in $(_xmass_ltd_half_made); do
-        _alrt "the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
-        _alrt "and the worker makes it again after post-mig"
-      done
-    fi
+    _xmass_ltd_pass_live && _over=YES
+  fi
+  pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
+  while _xmass_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
+  if [ "${_over}" = "YES" ] && _xmass_ltd_pass_live; then
+    _alrt "pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
+    _alrt "not stopped: the worker stays off here until it ends"
+  elif [ "${_over}" = "YES" ]; then
+    _alrt "the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
+    _xmass_ltd_half_made_say
   fi
   _xmass_drop_ltd_lock
 }
@@ -15066,7 +15070,7 @@ _xmass_park_ltd_worker() {
 ### This park, unlike pre-mig's, writes the migration park marker, so it
 ### also holds through the relay window, when cron runs again.
 _xmass_park_runners_and_cron() {
-  local _p
+  local _p _i=0 _ltd=NO
   _info "Stopping cron and parking BOA runners for the cutover window ..."
   _XMASS_RUNNERS_PARKED=YES
   /etc/init.d/cron stop &> /dev/null || service cron stop &> /dev/null
@@ -15084,14 +15088,21 @@ _xmass_park_runners_and_cron() {
     > /run/boa_migration_park.pid; then
     _alrt "could not write /run/boa_migration_park.pid; a cron tick would fetch the parked runners back"
   fi
+  _xmass_ltd_pass_live && _ltd=YES
   for _p in runner.sh owl.sh usage.sh graceful.sh manage_ltd_users.sh; do
     if [ -e "/var/xdrago/${_p}" ]; then
       mv -f "/var/xdrago/${_p}" "/var/xdrago/.${_p}.off"
       pkill -9 -f "(^|(^| )[^ ]*bash )/var/xdrago/${_p%.sh}\.sh( |$)" &> /dev/null
     fi
   done
-  # no wait for a running pass here: on a resume the source answers 503
+  # no wait for a running pass here, as on a resume the source answers 503:
+  # only for the one just killed to be gone, or its lock would stay
+  while _xmass_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
   _xmass_drop_ltd_lock
+  [ "${_ltd}" = "YES" ] && _xmass_ltd_half_made_say
   if pgrep -x cron &> /dev/null; then
     # The loop above already parked all five runners, so this refusal is
     # NOT free: if the operator abandons the cutover here, the box stays

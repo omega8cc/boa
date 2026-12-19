@@ -11349,11 +11349,11 @@ _ltd_reap_stale_run_lock
 # end. A pass killed outright (a migration's park, the OOM killer) leaves it,
 # and every later run, the ones an import makes of the parked copy included,
 # would wait for it until clear.sh's one-hour sweep. The same test as above,
-# but read, judged and removed under a lock that only those who remove it so
-# take: two starts at once would otherwise both read the dead pid, and the
-# slower one would remove the lock the faster one has taken since. A start
-# that finds another at it goes on to the test below. An empty lock names no
-# pass and is left: a run creates the file just before it writes its pid.
+# but read, judged and removed under a lock of its own, which a start holds
+# too while it creates the file: otherwise two starts at once both read the
+# dead pid, and the slower one removes the lock the faster one has taken
+# since. A start that finds another at it goes on to the test below. An empty
+# file names no pass and is left to that sweep.
 _ltd_reap_stale_own_lock() {
   [ -s "/run/manage_ltd_users.pid" ] || return 0
   (
@@ -11364,6 +11364,8 @@ _ltd_reap_stale_own_lock() {
       && [ "$(awk '/^Uid:/ { print $2; exit }' "/proc/${_held}/status" 2> /dev/null)" = "0" ]; then
       exit 0
     fi
+    # gone by itself since the read: that pass ended as it should
+    [ -e "/run/manage_ltd_users.pid" ] || exit 0
     rm -f /run/manage_ltd_users.pid
     [ -d /var/log/boa ] \
       && echo "$(date) reaped /run/manage_ltd_users.pid left by a killed pass (pid ${_held})" >> /var/log/boa/manage_ltd.incident.log
@@ -11386,8 +11388,10 @@ else
   # the pid, not a bare touch: the nightly's per-account pass and instgrp wait
   # only on a LIVE worker (every other reader tests existence and removes it).
   # Created exclusively: two workers can both pass the test above, and the
-  # second must not write over the first's pid, it defers as above.
-  if ! ( set -C; echo $$ > /run/manage_ltd_users.pid ) 2> /dev/null; then
+  # second must not write over the first's pid, it defers as above. Under
+  # the lock of those who remove a dead one, so none takes this one for it.
+  if ! ( flock -w 5 9 && set -C && echo $$ > /run/manage_ltd_users.pid ) \
+    9> /run/manage_ltd_users.reap 2> /dev/null; then
     touch /var/log/boa/wait-manage-ltd-users.pid
     echo "Another BOA task is running, we have to wait"
     sleep 3

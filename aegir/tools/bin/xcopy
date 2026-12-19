@@ -8744,40 +8744,44 @@ _mig_ltd_half_made() {
     [[ " $(id -nG "${_u}" 2> /dev/null) " == *" ltd-shell "* ]] || echo "${_u}"
   done < <(getent passwd)
 }
+_mig_ltd_half_made_say() {
+  local _l
+  for _l in $(_mig_ltd_half_made); do
+    echo "ALRT: the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
+    echo "ALRT: and the worker makes it again after post-mig"
+  done
+}
 # Park the limited-shell worker. Its script moves away first, so no new pass
 # starts; one already running is let finish, for 180 seconds at most (the
 # bound the nightly and instgrp give it): killed half way, it can leave a
 # login it was making without its groups or its password, which no later pass
 # repairs. One that overruns is stopped. The lock a stopped pass left goes
-# too, on a re-run as well.
+# too. All of it on a re-run as well: the first run may have been cut off in
+# its wait, its script moved and the pass still running.
 _mig_park_ltd_worker() {
-  local _p _l _w=0 _i=0 _over=NO
-  if [ -e "/var/xdrago/manage_ltd_users.sh" ]; then
-    mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
-    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
-    if _mig_ltd_pass_live; then
-      echo "INFO: a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
-      while _mig_ltd_pass_live && [ "${_w}" -lt 180 ]; do
-        sleep 5
-        _w=$(( _w + 5 ))
-      done
-      _mig_ltd_pass_live && _over=YES
-    fi
-    pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
-    while _mig_ltd_pass_live && [ "${_i}" -lt 5 ]; do
-      sleep 1
-      _i=$(( _i + 1 ))
+  local _p _w=0 _i=0 _over=NO
+  [ -e "/var/xdrago/manage_ltd_users.sh" ] \
+    && mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  if _mig_ltd_pass_live; then
+    echo "INFO: a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
+    while _mig_ltd_pass_live && [ "${_w}" -lt 180 ]; do
+      sleep 5
+      _w=$(( _w + 5 ))
     done
-    if [ "${_over}" = "YES" ] && _mig_ltd_pass_live; then
-      echo "ALRT: pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
-      echo "ALRT: not stopped: the worker stays off here until it ends"
-    elif [ "${_over}" = "YES" ]; then
-      echo "ALRT: the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
-      for _l in $(_mig_ltd_half_made); do
-        echo "ALRT: the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
-        echo "ALRT: and the worker makes it again after post-mig"
-      done
-    fi
+    _mig_ltd_pass_live && _over=YES
+  fi
+  pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
+  while _mig_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
+  if [ "${_over}" = "YES" ] && _mig_ltd_pass_live; then
+    echo "ALRT: pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
+    echo "ALRT: not stopped: the worker stays off here until it ends"
+  elif [ "${_over}" = "YES" ]; then
+    echo "ALRT: the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
+    _mig_ltd_half_made_say
   fi
   _mig_drop_ltd_lock
 }
