@@ -5265,45 +5265,108 @@ _xoct_same_site() {
   fi
   [ "${1//"${3}"/${4}}" = "${2}" ]
 }
+### What the account $1 here has for the database $2: "none" when no site of
+### it names the database (no copy is here yet), else whether the login of
+### that site opens it, "opens" or "shut" (_xoct_cred_ok, with a db_user equal
+### to the db_name, as the site loop asks).
+_xoct_db_copy() {   # 1 account here 2 database
+  local _s _sp _t _p
+  _s=$(awk -v d="${2}" -v a="${1}" '$1 == d && $2 == a && $4 == "site" { print $3; exit }' \
+    <<< "${_XOCT_DBS_NAMED}")
+  [ -n "${_s}" ] || { echo none; return 0; }
+  _sp=$(_xoct_in_real_dir "/data/disk/${1}/.drush" _xoct_site_paths_here \
+    | awk -F'\t' -v f="${_s}.alias.drushrc.php" '$1 == f { print $2; exit }')
+  _t=$(_xoct_read_in "${_sp%/}" drushrc.php)
+  _p=$(sed -n 's/^[[:space:]]*\$options\[\x27db_passwd\x27\][[:space:]]*=[[:space:]]*\x27\(.*\)\x27;[[:space:]]*$/\1/p' <<< "${_t}" \
+    | head -1 | sed -e 's/\\\x27/\x27/g' -e 's/\\\\/\\/g')
+  if grep -q "^[[:space:]]*\$options\['db_user'\][[:space:]]*=[[:space:]]*'${2}'" <<< "${_t}" \
+    && _xoct_cred_ok "${2}" "${_p}" < /dev/null; then
+    echo opens
+  else
+    echo shut
+  fi
+}
 ### Which of the databases $4 (lines of _xoct_own_dbs) someone here other than
 ### the account $1 has, into _XOCT_DB_CLASH, a line
-### "<database>|<site>|<by>|<account>|<its site>|<kind>|<same>|<holds>" each:
-### <by> and <kind> as _xoct_db_holders gives them, <same> YES when the two are
-### one site (_xoct_same_site, $3 = the sending server's host name), <holds>
-### "relays" for an account that moved away and only relays from here.
-_xoct_db_clashes() {   # 1 account here 2 whether it is switched 3 host name 4 list
-  local _d _s _b _a _t _k _m _w _h
+### "<database>|<site>|<by>|<account>|<its site>|<kind>|<way>|<holds>" each:
+### <by> and <kind> as _xoct_db_holders gives them, <way> what ends the clash,
+### judged here, where the holder is:
+###   retire  both are one site (_xoct_same_site, $3 = the sending server's
+###           host name): the holder goes, its databases stay, and the copy
+###           here opens them with its own login
+###   drop    the same, with no copy here yet: at its purge the logins go, as
+###           no record here claims them, so the databases have to go too
+###   login   the same, but the copy's login does not open the database, and
+###           the purge would keep the holder's password on it
+###   other   the holder's site is another one, never to be retired for this
+###   broker  the account is switched to the broker, which keeps every name of
+###           a purged account
+###   look    a control panel's database, or an entry of the registry that no
+###           site stands behind
+###   unread  the registry could not be read
+### With login, other and broker the site that moves needs a new database.
+### <holds> "relays": the holder moved away, only relays from here, and its
+### retiring ends the clash.
+_xoct_db_clashes() {   # 1 account here 2 whether it is switched 3 host name 4 list 5 _xoct_db_copy's answer, when known
+  local _d _s _b _a _t _k _y _w _h _c
   _XOCT_DB_CLASH=""
   _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
   while read -r _d _s; do
     [ -n "${_s}" ] || continue
     _xoct_db_holders "${1}" "${_d}" "${2}" || continue
+    _c="${5}"
     while read -r _b _a _t _k; do
       [ -n "${_b}" ] || continue
-      _m=NO
       _w=holds
-      if [ "${_b}" = "site" ]; then
-        _xoct_same_site "${_s}" "${_t}" "${3}" "${_h}" && _m=YES
-        [ "${_a}" != "master" ] && _mig_relays "${_a}" && _w=relays
-      fi
-      _XOCT_DB_CLASH="${_XOCT_DB_CLASH}${_d}|${_s}|${_b}|${_a}|${_t}|${_k}|${_m}|${_w}"$'\n'
+      case "${_b}:${_a}:${_k}" in
+        unread:*) _y=unread ;;
+        purged:*) _y=broker ;;
+        site:master:*|site:*:panel) _y=look ;;
+        registry:*)
+          _y=look
+          if [ "${2}" = "YES" ]; then
+            _y=broker
+          elif _mig_relays "${_a}"; then
+            _y=retire
+            _w=relays
+          fi
+          ;;
+        *)
+          if ! _xoct_same_site "${_s}" "${_t}" "${3}" "${_h}"; then
+            _y=other
+          elif [ "${2}" = "YES" ] \
+            && [[ $'\n'"${_XOCT_DBREG_ROWS}" == *$'\n'"${_d} ${_a} "* ]]; then
+            _y=broker
+          else
+            [ -n "${_c}" ] || _c=$(_xoct_db_copy "${1}" "${_d}" < /dev/null)
+            case "${_c}" in
+              opens) _y=retire ;;
+              shut) _y=login ;;
+              *) _y=drop ;;
+            esac
+            [ "${_y}" != "login" ] && _mig_relays "${_a}" && _w=relays
+          fi
+          ;;
+      esac
+      _XOCT_DB_CLASH="${_XOCT_DB_CLASH}${_d}|${_s}|${_b}|${_a}|${_t}|${_k}|${_y}|${_w}"$'\n'
     done <<< "${_XOCT_DB_HOLD}"
   done <<< "${4}"
   [ -n "${_XOCT_DB_CLASH}" ]
 }
 ### The lines of _XOCT_DB_CLASH said, for an import here ($1 empty) or for a
 ### step towards the server $1. An import refuses on each of them. Before it
-### an account that only relays there, or a registry there that could not be
-### read, warns, since the import asks again. _XOCT_DB_REFUSED counts the
-### sites refused, _XOCT_DB_UNKNOWN says that a registry could not be read.
+### an account that only relays there, when its retiring ends the clash, or a
+### registry there that could not be read, warns, since the import asks again.
+### _XOCT_DB_REFUSED counts the sites refused, _XOCT_DB_UNKNOWN says that a
+### registry could not be read.
 _xoct_db_clash_say() {
-  local _d _s _b _a _t _k _m _w _v _x _on="on this server" _seen=" "
+  local _d _s _b _a _t _k _y _w _v _x _on="on this server" _seen=" "
   _XOCT_DB_REFUSED=0
   _XOCT_DB_UNKNOWN=NO
   [ -n "${1}" ] && _on="on ${1}"
-  while IFS='|' read -r _d _s _b _a _t _k _m _w; do
+  while IFS='|' read -r _d _s _b _a _t _k _y _w; do
     [ -n "${_d}" ] || continue
-    if [ "${_b}" = "unread" ]; then
+    if [ "${_y}" = "unread" ]; then
       [ "${_XOCT_DB_UNKNOWN}" = "YES" ] && continue
       _XOCT_DB_UNKNOWN=YES
       echo "ALRT: the database broker's registry (boa_dbreg.owners) ${_on} could not be read: whose the sites' databases are there is unknown"
@@ -5317,11 +5380,13 @@ _xoct_db_clash_say() {
       purged:*)
         _x="the name of a database that the broker ${_on} keeps for the removed account ${_a}" ;;
       registry:*)
-        _x="the database of account ${_a} in the database broker's registry ${_on}" ;;
+        _x="the database of account ${_a} in the database broker's registry ${_on}${_x}" ;;
       site:master:*)
         _x="the database of ${_t}, the master's own control panel ${_on}" ;;
       site:*:panel)
-        _x="the control panel database of account ${_a} ${_on}${_x}" ;;
+        _x="the control panel database of account ${_a} ${_on}" ;;
+      site:*:undo)
+        _x="the database of site ${_t}, whose alias is set aside in undo/ of account ${_a} ${_on}${_x}" ;;
       *)
         _x="the database of site ${_t} in account ${_a} ${_on}${_x}" ;;
     esac
@@ -5609,7 +5674,9 @@ _migrate_sites() {
         echo "ALRT: site ${_Dom} on ${_oct}: NOT imported (site_path refused)"
       elif [ "${_cmd}" = "import" ] \
         && _xoct_db_clashes "${_USR##*/}" \
-          "$(_xoct_db_switched "${_USR##*/}" && echo YES || echo NO)" "" "${_DBN} ${_Dom}"; then
+          "$(_xoct_db_switched "${_USR##*/}" && echo YES || echo NO)" \
+          "$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')" \
+          "${_DBN} ${_Dom}" "$([ "${_OWN_DB}" = "YES" ] && echo opens || echo shut)"; then
         ### The precheck refuses on this before anything is changed: what is
         ### met only here is a site whose directory it could not enter. It is
         ### neither made, nor registered, nor loaded over, and the account
@@ -8603,76 +8670,109 @@ _xoct_own_dbs() {
     echo "${_d} ${_s}"
   done < <(_xoct_dbs_in "${_USR}" own)
 }
-### The way out of the lines of _XOCT_DB_CLASH, once per holder, for the
-### account $2 ($3 = YES: switched to the broker there), at an import here ($1
-### empty) or before the sites go to 503, towards the server $1. Of two copies
-### of one site either account is retired. A different site with the same
-### database name is never retired: the site that moves gets a new database.
-### A purge made before the transfer drops the logins with no copy there to
-### claim them and keeps the databases, which the import would then refuse as
-### not the site's own: they are dropped with sqlclean.
+### The way out of the lines of _XOCT_DB_CLASH (their <way>), for the account
+### $2, at an import here ($1 empty) or before the sites go to 503, towards the
+### server $1. Of two copies of one site either account is retired: at the
+### import the holder's databases stay and are loaded over; before a copy is
+### there its purge would leave them without a login the import could use, so
+### they are dropped, by name. A site that no retiring helps gets a new
+### database on the sending server, which its Migrate task gives it.
 _xoct_db_clash_hints() {
-  local _d _s _b _a _t _k _m _w _done=" " _new="" _own=""
-  local _ret="boa cleanup detect noscreen; boa cleanup purge" _at="on the sending server"
-  [ -n "${1}" ] && _at="on this server"
-  while IFS='|' read -r _d _s _b _a _t _k _m _w; do
-    [ -n "${_d}" ] || continue
-    case "${_b}:${_a}:${_k}:${_m}" in
-      unread:*)
-        [[ "${_done}" == *" - "* ]] && continue
-        _done="${_done}- "
-        echo "HINT: fix the read there (does 'mysql -u root' work?), then run this again"
-        continue
-        ;;
-      site:master:*|site:*:panel:*)
-        echo "HINT: no site shares a control panel's database: db_name in the drushrc.php of site ${_s} needs a look"
-        continue
-        ;;
-      site:*:NO)
-        echo "HINT: ${_t} is another site whose database has the same name (BOA takes it from the first 16 letters of the site name)"
+  local _d _s _b _a _t _k _y _w _done=" " _new="" _own="" _dbs _then="" _park=NO
+  local _ret="boa cleanup detect noscreen; boa cleanup purge" _on="here" _at="on the sending server"
+  { [ -z "${1}" ] || [ -e /run/boa_migration_park.pid ]; } && _park=YES
+  if [ -n "${1}" ]; then
+    _on="on ${1}"
+    _at="here"
+  fi
+  while IFS='|' read -r _d _s _b _a _t _k _y _w; do
+    case "${_y}" in
+      login|other|broker)
         [[ "${_new} " == *" ${_s} "* ]] || _new="${_new} ${_s}"
-        continue
         ;;
     esac
-    if [ "${3}" = "YES" ]; then
-      [[ "${_new} " == *" ${_s} "* ]] || _new="${_new} ${_s}"
-    fi
-    [[ "${_done}" == *" ${_a} "* ]] && continue
-    _done="${_done}${_a} "
-    if [ "${_b}" = "purged" ]; then
-      echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account"
-      continue
-    elif [ "${3}" = "YES" ]; then
-      echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account: retiring ${_a} does not free this one"
-    elif [ -z "${1}" ]; then
-      echo "HINT: to keep the copy that came, retire ${_a} here, then re-run this import:"
-      echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
-      echo "HINT:   the purge keeps the databases, and this import then loads over them"
-    elif [ "${_w}" = "relays" ]; then
-      echo "HINT: retire ${_a} on ${1} after the live transfer and before the import there, which refuses until then:"
-      echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
-      continue
-    else
-      echo "HINT: to keep the copy that moves, retire ${_a} on ${1} and drop its databases, then run this step again:"
-      echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
-      echo "HINT:   the purge keeps the databases without their logins: 'sqlclean' lists them, 'sqlclean LIVE' drops them"
-    fi
-    _own="${_own:+${_own} and }${_a}"
+  done <<< "${_XOCT_DB_CLASH}"
+  if [ -z "${_new}" ]; then
+    _then=", then re-run this import"
+    [ -n "${1}" ] && _then=", then run this step again"
+  fi
+  while IFS='|' read -r _d _s _b _a _t _k _y _w; do
+    [ -n "${_d}" ] || continue
+    case "${_y}" in
+      other)
+        echo "HINT: ${_t} is another site whose database has the same name (BOA takes it from the first 16 letters of the site name)"
+        continue
+        ;;
+      look)
+        if [ "${_b}" = "registry" ]; then
+          echo "HINT: no site of ${_a} ${_on} names ${_d}, only the broker's registry: 'boa-dbctl list --account ${_a}' there shows its entries"
+        else
+          echo "HINT: no site shares a control panel's database: db_name in the drushrc.php of site ${_s} needs a look"
+        fi
+        continue
+        ;;
+      login)
+        echo "HINT: the login that came with ${_s} does not open ${_d} ${_on}: with ${_a} retired the import would still refuse it"
+        ;;
+    esac
+    [[ "${_done}" == *" ${_a}:${_y} "* ]] && continue
+    _done="${_done}${_a}:${_y} "
+    case "${_y}" in
+      unread)
+        echo "HINT: fix the read ${_on} (does 'mysql -u root' work?), then run this again"
+        continue
+        ;;
+      broker)
+        if [ "${_b}" = "purged" ]; then
+          echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account"
+          continue
+        fi
+        echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account: retiring ${_a} does not free this one"
+        ;;
+      retire|drop)
+        if [ -n "${1}" ] && [ "${_w}" = "relays" ]; then
+          echo "HINT: retire ${_a} on ${1} after the live transfer and before the import there, which refuses until then:"
+          echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
+          continue
+        elif [ "${_y}" = "retire" ]; then
+          if [ -n "${1}" ]; then
+            echo "HINT: to keep the copy that moves, retire ${_a} on ${1}${_then}:"
+          else
+            echo "HINT: to keep the copy that came, retire ${_a} here${_then}:"
+          fi
+          echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
+          echo "HINT:   the purge keeps the databases, and the import then loads over them"
+        else
+          _dbs=$(awk -F'|' -v a="${_a}" '$4 == a && $7 == "drop" { printf " %s", $1 }' <<< "${_XOCT_DB_CLASH}")
+          echo "HINT: to keep the copy that moves, ${_a} goes from ${1} with all its sites, their data deleted for good; there:"
+          echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
+          echo "HINT:   sqlclean; touch /root/.sqlclean.protect.cnf; sqlclean LIVE"
+          echo "HINT:   and at its questions type the name of${_dbs}, and NO for every other database${_then}"
+        fi
+        ;;
+    esac
+    [[ " ${_own} " == *" ${_a} "* ]] || _own="${_own:+${_own} and }${_a}"
   done <<< "${_XOCT_DB_CLASH}"
   if [ -n "${_own}" ] && [ -z "${1}" ]; then
-    echo "HINT: to keep the one in ${_own}, change nothing there and retire ${2} here (its log/CANCELLED, ${_ret} ${2})"
+    echo "HINT: to keep the one in ${_own}, change nothing there and retire ${2} here:"
+    echo "HINT:   touch /data/disk/${2}/log/CANCELLED; ${_ret} ${2}"
   elif [ -n "${_own}" ]; then
     echo "HINT: to keep the one in ${_own}, leave this account where it is"
   fi
-  if [ -z "${1}" ] || [ "${_cmd}" = "transfer" ]; then
-    echo "HINT: the sites ${_at} answer 503 since the export; 'xoct abandon ${_oct}' there lifts it"
-    [ -n "${_new}" ] \
-      && echo "HINT: then give a new database to${_new}: run its Migrate task in the control panel there, then 'xoct reset-state ${_oct}', a new export and transfer"
-  elif [ -n "${_new}" ]; then
-    echo "HINT: give a new database to${_new}: run its Migrate task in the control panel here, then this step again"
+  if [ -z "${1}" ] \
+    || { [ "${_cmd}" = "transfer" ] && [ "${_XOCT_DB_REFUSED}" != "0" ]; }; then
+    echo "HINT: the sites ${_at} answer 503 since the export; there 'xoct abandon ${_oct}' lifts it"
   fi
-  if [ -n "${_new}" ] && { [ -z "${1}" ] || [ -e /run/boa_migration_park.pid ]; }; then
-    echo "HINT: pre-mig holds the task queue: run post-mig first, and pre-mig again once the task is done"
+  [ -n "${_new}" ] || return 0
+  echo "HINT: to give a new database to${_new}, ${_at}:"
+  [ "${_park}" = "YES" ] \
+    && echo "HINT:   run post-mig first, since pre-mig holds the task queue"
+  echo "HINT:   move each to another platform of its account with its Migrate task (one that changes nothing is refused)"
+  if [ -z "${1}" ] || [ "${_cmd}" = "transfer" ]; then
+    echo "HINT:   then 'xoct reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  else
+    [ "${_park}" = "YES" ] && _then="pre-mig and "
+    echo "HINT:   then ${_then}this step again"
   fi
 }
 ### The site aliases the scan could not judge, one line each: the "?" lines of
@@ -9184,7 +9284,10 @@ _xoct_create_mark() {   # 1 = account here 2 = account on the target 3 = target
 ### step of the import that lifted it or while one of its sites must not serve:
 ### the put refuses a gate file already there, so it is judged by what is there
 ### after it. What the probes cached while the gate was lifted goes with it.
+### Status 1 when its sites serve from this box all the same.
 _xoct_gate_back() {
+  local _did="put back" _rc=0
+  _xoct_in_real_dir "${_USR}/static/control" test -f ./http-off.pid && _did="still up"
   _xoct_in_real_dir "${_USR}/static" _xoct_ctrl_dir_here \
     && _xoct_in_real_dir "${_USR}/static/control" _xoct_gate_names_here \
     && _xoct_in_real_dir "${_USR}/static/control" \
@@ -9192,21 +9295,25 @@ _xoct_gate_back() {
       "${_THIS_HM_USER}:$(_acct_group "${_USR}")"
   if ! _XOCT_GATE_WHY="$(_xoct_gate_own "${_USR}" t)"; then
     echo "ALRT: account ${_THIS_HM_USER} 503 gate is not honoured by its sites (static/control: ${_XOCT_GATE_WHY}): its sites serve from this box"
+    _rc=1
   elif _xoct_in_real_dir "${_USR}/static/control" test -f ./http-off.pid \
     && ! _xoct_in_real_dir "${_USR}/static/control" test -L ./http-off.pid; then
-    echo "INFO: account ${_THIS_HM_USER} 503 gate put back"
+    echo "INFO: account ${_THIS_HM_USER} 503 gate ${_did}"
   else
     echo "ALRT: account ${_THIS_HM_USER} 503 gate could NOT be put back (static/control/http-off.pid): its sites serve from this box"
+    _rc=1
   fi
   if [ -d "/var/lib/nginx/speed" ]; then
     find /var/lib/nginx/speed -type f -delete &> /dev/null
   fi
+  return "${_rc}"
 }
 ### An import that met another account's database only while it loaded
-### (_XOCT_DB_GUARD holds the lines of _xoct_db_clashes) leaves the account on
+### (_XOCT_DB_GUARD holds the lines of _xoct_db_clashes) keeps the account on
 ### 503, and says so with the way out.
 _xoct_db_guard_say() {
-  echo "ERROR: ${_THIS_HM_USER} stays on 503 here (${_USR}/static/control/http-off.pid): a site of it may open another account's database, which its pages and tasks would write to"
+  _xoct_gate_back \
+    && echo "ERROR: ${_THIS_HM_USER} stays on 503 here (${_USR}/static/control/http-off.pid): a site of it may open another account's database, which its pages and tasks would write to"
   _XOCT_DB_CLASH="${_XOCT_DB_GUARD}"
   _xoct_db_clash_hints "" "${_USR##*/}" \
     "$(_xoct_db_switched "${_USR##*/}" && echo YES || echo NO)"
@@ -9714,9 +9821,8 @@ _migrate_prepare() {
         echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
       } | _xoct_in_real_dir "${_USR}/log" _xoct_write_here import_failed.pid 022
       echo "ERROR: import for ${_oct} stopped before the rename, whose queue would verify that site on the other account's live database -- this import is INCOMPLETE"
-      _xoct_gate_back
       _xoct_db_guard_say
-      echo "ERROR: then re-run the FULL import:"
+      echo "ERROR: after that the FULL import runs again with:"
       echo "ERROR:   rm ${_USR}/log/imported.pid"
       echo "ERROR:   xoct import ${_oct} ${_tgt:-<target-ip>}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}"
       exit 1
@@ -10216,10 +10322,10 @@ _migrate_prepare() {
     ### for the 503 response, not a self-expiry). The account imported onto
     ### THIS box is ready to serve now; the source keeps its own copy until
     ### the proxy step replaces it there. An account with a site on another
-    ### account's database stays on 503.
+    ### account's database stays on 503 (said by _xoct_db_guard_say below).
     ###
     if [ -n "${_XOCT_DB_GUARD}" ]; then
-      _xoct_gate_back
+      _xoct_gate_back > /dev/null
     else
       _xoct_in_real_dir "${_USR}/static/control" rm -f -- ./http-off.pid
       if [ -d "/var/lib/nginx/speed" ]; then
