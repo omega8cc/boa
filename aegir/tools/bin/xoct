@@ -3691,9 +3691,25 @@ _xoct_revert_converted_vhosts() {
   return 0
 }
 
+### Whether the vhost $2 of the account $1 serves and is no site's: it names
+### its hosts, and the account has no alias for it. The one of a domain that
+### only carries subdirectory sites (<domain>/<path>) is such: it runs those
+### sites' code on their databases. One that names a root in a panel tree, in
+### whatever spelling, may be a control panel's and is none of these.
+_xoct_vhost_no_site() {
+  local _t
+  case "${2}" in
+    https.*|.*) return 1 ;;
+  esac
+  [ ! -e "${1}/.drush/${2}.alias.drushrc.php" ] || return 1
+  _t=$(_xoct_read_in "${1}/config/server_master/nginx/vhost.d" "${2}")
+  grep -qE '^[[:space:]]*server_name[[:space:]]' <<< "${_t}" \
+    && ! grep -qE '[[:space:]]root[[:space:]].*/aegir/' <<< "${_t}"
+}
 ### The first site of this account named under hostname $1, as the
-### conversion loop finds its sites (a vhost file with a site alias), never
-### the control panel, which stays local; status 1 and nothing when none.
+### conversion loop finds its sites (a vhost file with a site alias, or
+### _xoct_vhost_no_site), never the control panel, which stays local; status
+### 1 and nothing when none.
 _xoct_first_host_named_site() {
   local _vd="${_USR}/config/server_master/nginx/vhost.d" _pf _v _d
   _pf=$(_xoct_read_in "${_USR}/.drush" hostmaster.alias.drushrc.php \
@@ -3706,7 +3722,8 @@ _xoct_first_host_named_site() {
     [ -f "${_v}" ] && [ ! -L "${_v}" ] || continue
     _d="${_v##*/}"
     [ -n "${_pf}" ] && [ "${_d}" = "${_pf}" ] && continue
-    [ -e "${_USR}/.drush/${_d}.alias.drushrc.php" ] || continue
+    [ -e "${_USR}/.drush/${_d}.alias.drushrc.php" ] \
+      || _xoct_vhost_no_site "${_USR}" "${_d}" || continue
     if _xoct_named_under_host "${_d}" "$1"; then
       printf '%s' "${_d}"
       return 0
@@ -5130,6 +5147,24 @@ _xoct_reassert_here() {
 _xoct_vhd_reassert() {
   _xoct_in_real_dir "${1}" _xoct_reassert_here "${2}" "${4:-600}" "${3}"
 }
+### The names of the vhosts in the current (real) directory, as nginx loads
+### them (vhost.d/*), that hold a server and are no relay of the proxy step: what
+### they name is answered from this box. A dot-file is not loaded; a link is, and
+### is never read here.
+_xoct_vhosts_local_here() {
+  local _f _t
+  for _f in ./*; do
+    if [ -L "${_f}" ]; then
+      printf '%s\n' "${_f#./}"
+      continue
+    fi
+    [ -f "${_f}" ] || continue
+    _t=$(_xoct_read_here "${_f#./}")
+    grep -qE '^[[:space:]]*server[[:space:]]*[{]' <<< "${_t}" || continue
+    grep -q -e "Plain HTTP proxy (START)" -e "Secure HTTPS proxy" <<< "${_t}" && continue
+    printf '%s\n' "${_f#./}"
+  done
+}
 ### Whether the vhost $2 in the real vhost.d $1 holds the text $3, read as
 ### _xoct_read_in reads it: never through a link, never blocked on a FIFO.
 _xoct_vh_has() {
@@ -5823,6 +5858,40 @@ _xoct_sql_maint_hold() {
   fi
   echo "$$" > "${_mf}"
 }
+### The account's 503 gate is lifted after a conversion, so by then every vhost
+### nginx loads for it has to relay, be the control panel's or be held by the
+### per-host gate (_XOCT_PROXY_LOCAL names those two). Any other would serve the
+### old copy again, on the local database that has moved: it is counted as a
+### failed one, and the conversion stops with the gate up.
+_xoct_proxy_still_local() {
+  local _f _v="${_USR}/config/server_master/nginx/vhost.d"
+  while IFS= read -r _f; do
+    [[ -z "${_f}" || "${_XOCT_PROXY_LOCAL}" == *" ${_f} "* ]] && continue
+    _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+    echo "ALRT: $(_xoct_shown "${_f}") on ${_oct} still serves from this box and could not be made a relay"
+    echo "ALRT:   when nothing needs it, move it out of ${_v}; otherwise put its site's alias back in ${_USR}/.drush"
+  done < <(_xoct_in_real_dir "${_v}" _xoct_vhosts_local_here)
+}
+### The subdirectory sites whose config files are in the current directory.
+_xoct_confs_here() {
+  local _f
+  for _f in ./*.conf; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    _f="${_f#./}"
+    printf ' /%s' "$(tr -cd 'A-Za-z0-9._-' <<< "${_f%.conf}")"
+  done
+}
+### What the vhost of the domain $2 of the account $1, which is no site, holds:
+### the subdirectory sites under it, as provision puts each in its own file.
+_xoct_vhost_carries() {
+  local _l
+  _l=$(_xoct_in_real_dir "${1}/config/server_master/nginx/subdir.d/${2}" _xoct_confs_here)
+  if [ -n "${_l}" ]; then
+    echo "the subdirectory site(s)${_l}"
+  else
+    echo "no site of this account"
+  fi
+}
 _migrate_sites() {
   ### Group of the tree these vhost/control files live in -- derived from the
   ### PATH, because on a rename import ${_USR} is the destination account while
@@ -5846,6 +5915,8 @@ _migrate_sites() {
   _HM_PANEL_FQDN=$(basename "${_HM_PANEL_FQDN}" 2>/dev/null)
   _HM_PANEL_FQDN=${_HM_PANEL_FQDN//[^a-zA-Z0-9.\-]/}
   _XOCT_PANEL_RESTORED=NO
+  ### The vhosts the proxy step leaves local for a reason it has named.
+  _XOCT_PROXY_LOCAL=" ${_HM_PANEL_FQDN} https.${_HM_PANEL_FQDN} "
   for _Site in `find ${_USR}/config/server_master/nginx/vhost.d -maxdepth 1 -mindepth 1 -type f | sort`
   do
     _Dom=`echo ${_Site} | cut -d'/' -f9 | awk '{ print $1}'`
@@ -5880,11 +5951,13 @@ _migrate_sites() {
       case "$(_xoct_vhost_panel_kind "${_USR}" "${_Vht%/*}" "${_Dom}")" in
         other)
           echo "INFO: ${_Dom} on ${_oct} is the vhost of another box's control panel, not a site -- never proxied, left as it is"
+          _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
           continue
           ;;
         held)
           echo "ALRT: ${_Dom} on ${_oct} is a control panel this box holds, and the hostmaster alias does not name it -- never proxied; put the alias right and run again"
           _XOCT_PROXY_ELIGIBLE=$(( ${_XOCT_PROXY_ELIGIBLE:-0} + 1 ))
+          _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
           continue
           ;;
       esac
@@ -5902,6 +5975,7 @@ _migrate_sites() {
       && ! _xoct_vh_has "${_Vht%/*}" "${_Dom}" "Plain HTTP proxy (START)"; then
       if _xoct_site_host_gateable "${_USR}" "${_Dom}" "${_Vht}"; then
         _XOCT_PROXY_DEFERRED="${_XOCT_PROXY_DEFERRED} ${_Dom}"
+        _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
         echo "INFO: site ${_Dom} on ${_oct}: named under ${_XOCT_DEFER_FQDN}, deferred (stays local on 503 until it is renamed)"
         continue
       fi
@@ -5927,7 +6001,10 @@ _migrate_sites() {
       _xoct_vhd_reassert "${_Vht%/*}" "${_oct}:${_OCT_GRP}" "${_Dom}"
       _xoct_vhd_reassert "${_Vht%/*}" "${_oct}:${_OCT_GRP}" ".${_Dom}"
     fi
-    if [ -e "${_USR}/.drush/${_Dom}.alias.drushrc.php" ]; then
+    ### The proxy step relays a vhost that is no site's like a site's own.
+    _NO_SITE=NO
+    [ "${_cmd}" = "proxy" ] && _xoct_vhost_no_site "${_USR}" "${_Dom}" && _NO_SITE=YES
+    if [ "${_NO_SITE}" = "YES" ] || [ -e "${_USR}/.drush/${_Dom}.alias.drushrc.php" ]; then
       echo Dom is ${_Dom}
       ### Each value is read whole by its own key: a Platform Path may hold a
       ### colon, and another key's value may end in site_path or root.
@@ -5946,7 +6023,7 @@ _migrate_sites() {
       case "${_Dir}/" in
         "${_USR}"/*) _xoct_in_real_dir "${_Dir}" true && _DIR_OK=YES ;;
       esac
-      [ "${_DIR_OK}" = "YES" ] \
+      [ "${_DIR_OK}" = "YES" ] || [ "${_NO_SITE}" = "YES" ] \
         || echo "ALRT: site ${_Dom} on ${_oct}: site_path ${_Dir} is outside the account or not a real directory -- its db/drushrc steps are skipped"
       _OWN_DB=NO
       ### a static copy of a retired site has no database to dump or load
@@ -6612,6 +6689,9 @@ REDIR
             ### Remember what THIS run rewrote: a configtest failure must
             ### revert only these, never a previous conversion's vhosts.
             _XOCT_CONVERTED_DOMS="${_XOCT_CONVERTED_DOMS} ${_Dom}"
+            if [ "${_NO_SITE}" = "YES" ]; then
+              echo "INFO: ${_Dom} on ${_oct} is no site, its vhost carries $(_xoct_vhost_carries "${_USR}" "${_Dom}"): relayed like one"
+            fi
             echo "INFO: site ${_Dom} proxy conversion on ${_oct} complete"
           else
             ### Counted, not just echoed: the caller must never mail "migration
@@ -14492,6 +14572,7 @@ _migrate_init() {
               exit 1
             fi
           fi
+          _xoct_proxy_still_local
           if [ "${_XOCT_PROXY_FAIL:-0}" != "0" ] || { [ "${_XOCT_PROXY_OK:-0}" = "0" ] && [ "${_XOCT_PROXY_ELIGIBLE:-0}" != "0" ]; }; then
             echo "ALRT: proxy conversion for ${_oct}: ${_XOCT_PROXY_OK:-0} site(s) converted, ${_XOCT_PROXY_FAIL:-0} failed"
             echo "ERROR: NOT stamping proxied.pid and NOT mailing the client; fix the cause and re-run"
@@ -14586,8 +14667,8 @@ _migrate_init() {
             _xoct_warn_proxy_cert_horizon "${_USR}"
           fi
           ###
-          ### Every site on this account now answers from a proxy or redirect
-          ### vhost, or is held by the per-host gate written above, so the
+          ### Every vhost of this account now is a proxy or a redirect, the
+          ### panel's, or held by the per-host gate written above, so the
           ### account-wide 503 short-circuit is no longer needed. Remove the
           ### per-account pid file and purge any lingering cached 503
           ### responses from the speed cache so post-migration traffic to the
