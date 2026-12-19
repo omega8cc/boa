@@ -96,6 +96,12 @@
 
 @=> Important Fixes
 
+    * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
+      imagettfbbox() and the other functions that draw text with a font
+      file. Their configure looks for FreeType with the freetype-config
+      program only, which current systems no longer have, so these versions
+      were built without it. A box gets it when it next rebuilds them.
+
     * PHP 5.6 to 8.1 read a WSDL or an XML schema whose DOCTYPE has the name
       of its root element again, the W3C XMLDSIG schema among them. Since
       the backports of November such a WSDL ended the PHP process, and
