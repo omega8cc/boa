@@ -2383,10 +2383,44 @@ _xcopy_db_holders() {   # 1 account here 2 database 3 whether it is switched
 _xcopy_db_switched() {
   [ -e "/data/conf/${1}_db_broker.txt" ] || [ -L "/data/conf/${1}_db_broker.txt" ]
 }
+### Whether the site $1 that moves and the site $2 here are one site: the names
+### are equal, or equal once the sending server's host name $3 in $1 is
+### replaced by this server's $4, as renameaegirhost replaces it.
+_xcopy_same_site() {
+  [ "${1}" = "${2}" ] && return 0
+  [ -n "${3}" ] && [ -n "${4}" ] || return 1
+  if [ "${4}" != "${4//"${3}"/}" ] && [ "${1}" != "${1//"${4}"/}" ]; then
+    return 1
+  fi
+  [ "${1//"${3}"/${4}}" = "${2}" ]
+}
+### The site of the account in _USR, other than $2, that names the database $1
+### here, into _XCOPY_DB_TWIN; status 1 when none does. provision gives
+### example.com and www.example.com one name, and two long names alike in their
+### first 16 letters too: what is in the database may be that site's, or what
+### this import has just loaded. $2 itself is here under its name before the
+### rename or after it.
+_XCOPY_DB_TWIN=""
+_xcopy_db_twin() {   # 1 database 2 site
+  local _d _a _s _k _o _h
+  _XCOPY_DB_TWIN=""
+  _o=$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
+  _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
+  _xcopy_dbs_named
+  while read -r _d _a _s _k; do
+    [ "${_d}" = "${1}" ] && [ "${_a}" = "${_USR##*/}" ] || continue
+    _xcopy_same_site "${2}" "${_s}" "${_o}" "${_h}" && continue
+    _xcopy_same_site "${_s}" "${2}" "${_o}" "${_h}" && continue
+    _XCOPY_DB_TWIN="${_s} ${_k}"
+    return 0
+  done <<< "${_XCOPY_DBS_NAMED}"
+  return 1
+}
 ### Whether the database $1, refused at the import as not the site's own, is one
 ### nobody here has: what a purged account left. An alias that could not be read
 ### may name it, and a database server elsewhere holds other servers' too, so
-### neither counts as nobody.
+### neither counts as nobody; a database that another site of the account names
+### is never asked about here (_xcopy_db_refused).
 _xcopy_db_left() {
   local _sw=NO
   [ "${_THIS_DB_HOST}" != "PROXYSQL" ] || return 1
@@ -2398,27 +2432,73 @@ _xcopy_db_left() {
   _xcopy_db_holders "${_USR##*/}" "${1}" "${_sw}" && return 1
   ! grep -qE "^[?] " <<< "${_XCOPY_DBS_NAMED}"
 }
+### The database $1 of the site $2, refused as not its own, noted for the way
+### out said at the import's end.
 _XCOPY_DB_LEFT=""
+_XCOPY_DB_TWINS=""
+_xcopy_db_refused() {   # 1 database 2 site
+  if _xcopy_db_twin "${1}" "${2}"; then
+    _XCOPY_DB_TWINS="${_XCOPY_DB_TWINS}${1} ${2} ${_XCOPY_DB_TWIN}"$'\n'
+  elif _xcopy_db_left "${1}"; then
+    _XCOPY_DB_LEFT="${_XCOPY_DB_LEFT} ${1}"
+  fi
+}
+### The command that removes the vhost and the alias file the site $1 has here,
+### under its name as it is now: the rename has changed one that carried the
+### sending server's host name. An alias set aside ($2 = undo) is in undo/.
+_xcopy_site_files_say() {
+  local _v="${_USR}/config/server_master/nginx/vhost.d" _n="${1}" _o _h
+  if [ ! -e "${_v}/${_n}" ] && [ ! -e "${_USR}/.drush/${_n}.alias.drushrc.php" ]; then
+    _o=$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
+    _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
+    [ -n "${_o}" ] && [ -n "${_h}" ] && _n="${_n//"${_o}"/${_h}}"
+  fi
+  [[ "${_n}" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+  echo "HINT:   rm -f ${_v}/${_n} ${_USR}/.drush/${_n}.alias.drushrc.php$([ "${2}" = "undo" ] && echo " ${_USR}/undo/${1}.alias.drushrc.php")"
+}
+### The sites no dump came for, when their database here is empty too. No step
+### of a move deletes a site's files on the server it goes to, so one deleted or
+### renamed on the sending server after a live pretransfer is met by every
+### import, and fails it, until its files are gone.
+_XCOPY_NO_DUMP=""
+_xcopy_no_dump_say() {
+  local _s
+  [ -n "${_XCOPY_NO_DUMP}" ] || return 0
+  echo "HINT: no dump came for${_XCOPY_NO_DUMP}. When a site was deleted or renamed on the sending server since the last live"
+  echo "HINT: pretransfer, only its files are left here: remove those of that site (its vhost and its alias file), then go on"
+  echo "HINT: with the recovery below:"
+  for _s in ${_XCOPY_NO_DUMP}; do
+    _xcopy_site_files_say "${_s}"
+  done
+}
+_xcopy_db_twins_say() {
+  local _d _s _t _k
+  while read -r _d _s _t _k; do
+    [ -n "${_t}" ] || continue
+    if [ "${_k}" = "panel" ]; then
+      echo "HINT: ${_d} is the database of the account's own control panel ${_t}: db_name in the drushrc.php of site ${_s} needs a look"
+      continue
+    fi
+    echo "HINT: ${_d}, refused to ${_s}, is also what ${_t} of this account names here (BOA takes the name from the first 16 letters"
+    echo "HINT: of the site name, without www.), so it may hold that site's data: do not delete it. When one of the two was deleted"
+    echo "HINT: or renamed on the sending server since the last live pretransfer, only its files are left here: remove those of that"
+    echo "HINT: one, then go on with the recovery below; the import names the next step, if there is one:"
+    _xcopy_site_files_say "${_t}" "${_k}"
+    _xcopy_site_files_say "${_s}"
+    echo "HINT: when both are needed, ${_s} needs a new database: on the sending server run post-mig, move it to another platform of"
+    echo "HINT: its account with its Migrate task, then 'xcopy reset-state ${_oct}', pre-mig, a dry pretransfer, a new export and transfer"
+  done <<< "${_XCOPY_DB_TWINS}"
+}
 _xcopy_db_left_say() {
   local _d
+  _xcopy_db_twins_say
   [ -n "${_XCOPY_DB_LEFT}" ] || return 0
-  echo "HINT: no other account, control panel or registry entry here names${_XCOPY_DB_LEFT}: that is what a purged account left"
-  echo "HINT: (sqlclean does not offer it any more, since the site that came names it). When that data is not needed,"
+  echo "HINT: no site, control panel or registry entry of anybody else here names${_XCOPY_DB_LEFT}: that is what a purged account, or a site"
+  echo "HINT: removed here, left (sqlclean does not offer it any more, since the site that came names it). When that data is not needed,"
   echo "HINT: delete it for good, then go on with the recovery below:"
   for _d in ${_XCOPY_DB_LEFT}; do
     echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
   done
-}
-### Whether the site $1 that moves and the site $2 here are one site: the names
-### are equal, or equal once the sending server's host name $3 in $1 is
-### replaced by this server's $4, as renameaegirhost replaces it.
-_xcopy_same_site() {
-  [ "${1}" = "${2}" ] && return 0
-  [ -n "${3}" ] && [ -n "${4}" ] || return 1
-  if [ "${4}" != "${4//"${3}"/}" ] && [ "${1}" != "${1//"${4}"/}" ]; then
-    return 1
-  fi
-  [ "${1//"${3}"/${4}}" = "${2}" ]
 }
 # The account proves it owns a database by logging in as its own user and
 # using it (BOA sets db_user == db_name). It proves that the site carries the
@@ -3181,7 +3261,7 @@ EOFMYSQL
             _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
             _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}:not-owned"
             echo "ALRT: site ${_Dom} db ${_DBN} exists but the account cannot prove it owns it -- NOT loaded"
-            _xcopy_db_left "${_DBN}" && _XCOPY_DB_LEFT="${_XCOPY_DB_LEFT} ${_DBN}"
+            _xcopy_db_refused "${_DBN}" "${_Dom}"
           elif [ -e "${_USR}/src/${_DBN}" ]; then
             [ -e "/root/.my.cluster_root_pwd.txt" ] && echo "SQL4 -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp"
             if [ -x "/usr/local/bin/mydumper" ]; then
@@ -3257,6 +3337,7 @@ EOFMYSQL
               _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
               _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}"
               echo "ALRT: site ${_Dom} db failure: no dump in ${_USR}/src/${_DBN} AND local db ${_DBN} is empty/absent"
+              _XCOPY_NO_DUMP="${_XCOPY_NO_DUMP} ${_Dom}"
             fi
           fi
           if [ "${_DB_REG}" = "FAIL" ] && [ "${_XCOPY_SITE_IMPORT_OK}" = "YES" ]; then
@@ -6520,6 +6601,7 @@ _migrate_prepare() {
       echo "ALRT: import for ${_oct}: ${_XCOPY_IMPORT_FAIL} site database import(s) FAILED or SKIPPED:${_XCOPY_IMPORT_FAILED_DBS}"
       echo "ERROR: their verifies were NOT scheduled; sites with clean loads were imported normally"
       [ -n "${_XCOPY_DB_GUARD}" ] && _xcopy_db_guard_say
+      _xcopy_no_dump_say
       _xcopy_db_left_say
       echo "ERROR: recovery -- fix the cause (re-export/re-transfer the failed dumps if hollow), then:"
       echo "ERROR:   rm ${_USR}/log/imported.pid"
