@@ -323,10 +323,21 @@ _php_pool_newrelic_fix() {
 # name as an untrusted host. Those files stay out of the opcache (a compile
 # costs a fraction of a millisecond); a double star crosses directories,
 # so one line covers a platform at any depth.
+#
+# Grav's saved file lists (cache/compiled/<type>/filelist-*.php) stay out
+# too. A list carries the checksum Grav judges its compiled settings and
+# translations by, and Grav trusts it unchecked for two seconds after the
+# file's own time. opcache.restrict_api refuses a hosted site the call that
+# drops a rewritten file from the opcache, so after a change the old list,
+# under the new file's time, kept vouching for the old compiled settings,
+# also still cached: most requests got those for up to a minute. Read from
+# disk, the new list refuses them. The compiled files themselves stay in
+# the opcache.
 _fix_php_opcache_blacklist_file() {
   local _f="/opt/etc/fpm/opcache-blacklist.txt" _want
   _want="/data/disk/**/sites/sites.php"$'\n'"/data/disk/**/sites/*/settings.php"
   _want="${_want}"$'\n'"/var/aegir/**/sites/sites.php"$'\n'"/var/aegir/**/sites/*/settings.php"
+  _want="${_want}"$'\n'"/data/disk/**/cache/compiled/*/filelist-*.php"
   mkdir -p /opt/etc/fpm
   if [ "$(cat "${_f}" 2> /dev/null)" != "${_want}" ]; then
     printf '%s\n' "${_want}" > "${_f}.new" \
