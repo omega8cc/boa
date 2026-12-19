@@ -2608,19 +2608,24 @@ _xoct_create_marker() {   # 1 = account on the target
 }
 ### True when log/imported.pid of the account in _USR is older than the
 ### account itself on this server, so it travelled here with a transfer, and a
-### dump newer than it waits in src/ (_xoct_dump_state). With an older dump
-### the account came with its whole server, its import done there: another one
-### would load that dump over the live account. Only under root's create
+### dump newer than the account itself waits in src/: a move makes the account
+### first and takes the dump after. With an older dump the account came with its
+### whole server, its import done there, whether that dump is the one it loaded
+### or an export left there later: another import would load it over the live
+### account. Only under root's create
 ### marker for this very account (its inode and birth time, as the create gate
 ### compares them): a directory restored or moved to another disk is born
 ### later than its own import.
 _xoct_import_stamp_carried() {
-  local _m _i _t
+  local _m _i _t _d
   [ "$(_xoct_dump_state)" = "pending" ] || return 1
   _m="$(_xoct_create_marker "${_USR##*/}")"
   _i="$(stat -c %i:%W -- "${_USR}" 2> /dev/null)"
   _t="$(stat -c %Y -- "${_USR}/log/imported.pid" 2> /dev/null)"
-  [[ "${_i}" =~ ^[0-9]+:[1-9][0-9]*$ ]] && [[ "${_t}" =~ ^[0-9]+$ ]] || return 1
+  _d="$(stat -c %Y -- "${_USR}/src/prev_hostmaster.sql" 2> /dev/null)"
+  [[ "${_i}" =~ ^[0-9]+:[1-9][0-9]*$ ]] && [[ "${_t}" =~ ^[0-9]+$ ]] \
+    && [[ "${_d}" =~ ^[0-9]+$ ]] || return 1
+  [ "${_d}" -gt "${_i##*:}" ] || return 1
   [ -f "${_m}" ] && [ ! -L "${_m}" ] \
     && grep -qxF -- "_MIG_CREATE_TGT_INODE=${_i}" "${_m}" || return 1
   [ "${_t}" -lt "${_i##*:}" ]
