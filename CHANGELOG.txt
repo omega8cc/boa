@@ -374,6 +374,16 @@
       serving the old lists. These lists are now in the OPcache blacklist
       file, with Drupal's sites.php and settings.php.
 
+    * A task no longer drops or copies a site's database when the login the
+      site records cannot open it. The tasks work with the account's login,
+      which opens every database of the server, so deleting a site that an
+      account's move had brought without its database, because the name was
+      taken by another site, dropped that other site's database. Delete,
+      Migrate, Restore and a forced reinstall now keep it and say so; a
+      Backup holds the files alone and says so; a Clone, a Migrate and a
+      Restore, which need the database, stop before they change anything
+      and say how to go on when the database is the site's own.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
