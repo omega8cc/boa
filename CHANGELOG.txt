@@ -470,6 +470,8 @@
       the name confirmed. xoct and xcopy ask before a vhost reaches the
       target and again before the import changes anything, for the names
       the import would make too, and print the commands that free a name.
+      After a transfer those commands ask for a new export, and an import
+      names the two files a site deleted on the sending server has left.
       renameaegirhost makes no such name, and confirms none.
 
     * An account that came to a server by a move can be moved on with xoct
@@ -480,6 +482,16 @@
       not. The next server no longer takes the account for one it imported
       already, and the moved control panel never arrives in maintenance
       mode.
+
+    * An import by xoct no longer takes the record of an account's earlier
+      move for leave to load the dumps of that move over the live account,
+      which an account that then came along with its whole server still
+      has: such a record counts only beside a dump newer than itself. An
+      xcopy import that stops part way says that it is not finished until
+      one ends well, so a later export keeps the dump it needs. An import
+      that meets a database a purged account left says how to drop it. An
+      account moved again to a server it had been on before tells its
+      owner again.
 
 @=> Changes and Upgrades
 
