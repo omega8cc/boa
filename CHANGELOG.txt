@@ -271,7 +271,9 @@
       that does not lead to /data/disk/all, or a real /data/disk/all that
       is not the store, on either box, is refused before anything is
       sent, in the dry run too, and a store copy that fails stops the run
-      with an error.
+      with an error. For a wrong link on the target, xmass no longer says
+      to re-point it by hand, which would leave the platforms there on an
+      empty store: Octopus stops on it there too and names the repair.
 
 @=> Changes and Upgrades
 
