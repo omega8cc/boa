@@ -417,6 +417,28 @@
       Restore, which need the database, stop before they change anything
       and say how to go on when the database is the site's own.
 
+    * An account moved or copied to a server never loads a site over the
+      database of another account there. BOA names a database after the
+      first 16 letters of the domain, and a copy carries the original's
+      login, so an account that came back to the server it was copied from
+      overwrote the original's live sites. xoct and xcopy ask the target
+      first, at create, pretransfer and transfer, while the sites still
+      serve on the sending server; the import asks again and refuses the
+      whole account before it changes anything. Each clash is named, with
+      the commands of the way out. The name is read from the site's vhost
+      when its drushrc.php is gone.
+
+    * xtrim shrink refuses to drop the databases of an account while a site
+      of another account on the server uses one of them, and names both.
+
+    * pre-mig of xoct, xcopy and xmass lets a running pass of the limited
+      shell worker finish, for up to three minutes. It used to kill the
+      pass, whose lock then kept the worker off for up to an hour after
+      the move, and a login the pass was making could stay without its
+      groups and password. A pass that overruns is stopped, with the logins
+      it left unfinished named, and the worker now takes over the lock of a
+      pass that is gone.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
