@@ -5473,6 +5473,32 @@ _xoct_db_holders() {   # 1 account here 2 database 3 whether it is switched
 _xoct_db_switched() {
   [ -e "/data/conf/${1}_db_broker.txt" ] || [ -L "/data/conf/${1}_db_broker.txt" ]
 }
+### Whether the database $1, refused at the import as not the site's own, is one
+### nobody here has: what a purged account left. An alias that could not be read
+### may name it, and a database server elsewhere holds other servers' too, so
+### neither counts as nobody.
+_xoct_db_left() {
+  local _sw=NO
+  [ "${_THIS_DB_HOST}" != "PROXYSQL" ] || return 1
+  case "${_SQL_CONNECT}" in
+    localhost|127.0.0.1) ;;
+    *) return 1 ;;
+  esac
+  _xoct_db_switched "${_USR##*/}" && _sw=YES
+  _xoct_db_holders "${_USR##*/}" "${1}" "${_sw}" && return 1
+  ! grep -qE "^[?] " <<< "${_XOCT_DBS_NAMED}"
+}
+_XOCT_DB_LEFT=""
+_xoct_db_left_say() {
+  local _d
+  [ -n "${_XOCT_DB_LEFT}" ] || return 0
+  echo "HINT: no other account, control panel or registry entry here names${_XOCT_DB_LEFT}: that is what a purged account left"
+  echo "HINT: (sqlclean does not offer it any more, since the site that came names it). When that data is not needed,"
+  echo "HINT: delete it for good, then go on with the recovery below:"
+  for _d in ${_XOCT_DB_LEFT}; do
+    echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
+  done
+}
 ### Whether the site $1 that moves and the site $2 here are one site: the names
 ### are equal, or equal once the sending server's host name $3 in $1 is
 ### replaced by this server's $4, as renameaegirhost replaces it.
@@ -6013,6 +6039,7 @@ EOFMYSQL
             _XOCT_IMPORT_FAIL=$(( ${_XOCT_IMPORT_FAIL:-0} + 1 ))
             _XOCT_IMPORT_FAILED_DBS="${_XOCT_IMPORT_FAILED_DBS} ${_DBN}:not-owned"
             echo "ALRT: site ${_Dom} db ${_DBN} exists but the account cannot prove it owns it -- NOT loaded"
+            _xoct_db_left "${_DBN}" && _XOCT_DB_LEFT="${_XOCT_DB_LEFT} ${_DBN}"
           elif [ -e "${_USR}/src/${_DBN}" ]; then
             [ -e "/root/.my.cluster_root_pwd.txt" ] && echo "SQL4 -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp"
             if [ -x "/usr/local/bin/mydumper" ]; then
@@ -10864,6 +10891,7 @@ _migrate_prepare() {
       echo "ALRT: import for ${_oct}: ${_XOCT_IMPORT_FAIL} site database import(s) FAILED or SKIPPED:${_XOCT_IMPORT_FAILED_DBS}"
       echo "ERROR: their verifies were NOT scheduled; sites with clean loads were imported normally"
       [ -n "${_XOCT_DB_GUARD}" ] && _xoct_db_guard_say
+      _xoct_db_left_say
       echo "ERROR: recovery -- fix the cause (re-export/re-transfer the failed dumps if hollow), then:"
       echo "ERROR:   rm ${_USR}/log/imported.pid"
       echo "ERROR:   xoct import ${_oct} ${_tgt:-<target-ip>}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}"

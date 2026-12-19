@@ -2383,6 +2383,32 @@ _xcopy_db_holders() {   # 1 account here 2 database 3 whether it is switched
 _xcopy_db_switched() {
   [ -e "/data/conf/${1}_db_broker.txt" ] || [ -L "/data/conf/${1}_db_broker.txt" ]
 }
+### Whether the database $1, refused at the import as not the site's own, is one
+### nobody here has: what a purged account left. An alias that could not be read
+### may name it, and a database server elsewhere holds other servers' too, so
+### neither counts as nobody.
+_xcopy_db_left() {
+  local _sw=NO
+  [ "${_THIS_DB_HOST}" != "PROXYSQL" ] || return 1
+  case "${_SQL_CONNECT}" in
+    localhost|127.0.0.1) ;;
+    *) return 1 ;;
+  esac
+  _xcopy_db_switched "${_USR##*/}" && _sw=YES
+  _xcopy_db_holders "${_USR##*/}" "${1}" "${_sw}" && return 1
+  ! grep -qE "^[?] " <<< "${_XCOPY_DBS_NAMED}"
+}
+_XCOPY_DB_LEFT=""
+_xcopy_db_left_say() {
+  local _d
+  [ -n "${_XCOPY_DB_LEFT}" ] || return 0
+  echo "HINT: no other account, control panel or registry entry here names${_XCOPY_DB_LEFT}: that is what a purged account left"
+  echo "HINT: (sqlclean does not offer it any more, since the site that came names it). When that data is not needed,"
+  echo "HINT: delete it for good, then go on with the recovery below:"
+  for _d in ${_XCOPY_DB_LEFT}; do
+    echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
+  done
+}
 ### Whether the site $1 that moves and the site $2 here are one site: the names
 ### are equal, or equal once the sending server's host name $3 in $1 is
 ### replaced by this server's $4, as renameaegirhost replaces it.
@@ -3155,6 +3181,7 @@ EOFMYSQL
             _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
             _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}:not-owned"
             echo "ALRT: site ${_Dom} db ${_DBN} exists but the account cannot prove it owns it -- NOT loaded"
+            _xcopy_db_left "${_DBN}" && _XCOPY_DB_LEFT="${_XCOPY_DB_LEFT} ${_DBN}"
           elif [ -e "${_USR}/src/${_DBN}" ]; then
             [ -e "/root/.my.cluster_root_pwd.txt" ] && echo "SQL4 -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp"
             if [ -x "/usr/local/bin/mydumper" ]; then
@@ -5671,10 +5698,27 @@ _xcopy_db_guard_say() {
   _xcopy_db_clash_hints "" "${_USR##*/}" \
     "$(_xcopy_db_switched "${_USR##*/}" && echo YES || echo NO)"
 }
+### The stamp of an import, put when the panel's dump is in, is on disk long
+### before the import ends. log/import_failed.pid says so from then on, whatever
+### ends the run, until a clean end takes it away: without it the account reads
+### as a finished arrival, and an export of it removes the dump that the import
+### run again needs. $1 = the record of a 503 gate still up (_xcopy_db_guard_say).
+_xcopy_import_open() {
+  {
+    [ -z "${1}" ] || echo "${1}"
+    echo "stopped=before the import's end"
+    echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here import_failed.pid
+}
+_xcopy_import_stamp() {
+  _xcopy_import_open "$(_xcopy_read_in "${_USR}/log" import_failed.pid | grep -m1 -x 'gate=xcopy')"
+  _xcopy_in_real_dir "${_USR}/log" _xcopy_touch_here imported.pid
+}
 _xcopy_db_gate_down() {
   _xcopy_read_in "${_USR}/log" import_failed.pid | grep -qx 'gate=xcopy' || return 0
   _xcopy_in_real_dir "${_USR}/static/control" rm -f -- ./http-off.pid \
-    && echo "INFO: account ${_THIS_HM_USER} 503 gate of the import before this one lifted"
+    && echo "INFO: account ${_THIS_HM_USER} 503 gate of the import before this one lifted" \
+    && _xcopy_import_open ""
 }
 _migrate_prepare() {
   # The watchdog stands down for the database verbs (_xcopy_sql_maint_hold);
@@ -6048,7 +6092,7 @@ _migrate_prepare() {
         ### log/ is oN's: removed and stamped inside the real directory.
         _xcopy_in_real_dir "${_USR}/log" rm -f -- ./exported.pid ./transferred.pid \
           ./export_failed.pid ./proxy-failed.pid
-        _xcopy_in_real_dir "${_USR}/log" _xcopy_touch_here imported.pid
+        _xcopy_import_stamp
       fi
     else
       [ -e "/root/.my.cluster_root_pwd.txt" ] && echo "SQL6 -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp"
@@ -6068,7 +6112,7 @@ _migrate_prepare() {
       ### log/ is oN's: removed and stamped inside the real directory.
       _xcopy_in_real_dir "${_USR}/log" rm -f -- ./exported.pid ./transferred.pid \
         ./export_failed.pid ./proxy-failed.pid
-      _xcopy_in_real_dir "${_USR}/log" _xcopy_touch_here imported.pid
+      _xcopy_import_stamp
     fi
     ### Both branches above pour the same-name dump (xcopy refuses any other
     ### name before it gets here), so both reach the steps below.
@@ -6451,6 +6495,7 @@ _migrate_prepare() {
       echo "ALRT: import for ${_oct}: ${_XCOPY_IMPORT_FAIL} site database import(s) FAILED or SKIPPED:${_XCOPY_IMPORT_FAILED_DBS}"
       echo "ERROR: their verifies were NOT scheduled; sites with clean loads were imported normally"
       [ -n "${_XCOPY_DB_GUARD}" ] && _xcopy_db_guard_say
+      _xcopy_db_left_say
       echo "ERROR: recovery -- fix the cause (re-export/re-transfer the failed dumps if hollow), then:"
       echo "ERROR:   rm ${_USR}/log/imported.pid"
       echo "ERROR:   xcopy import ${_oct} ${_tgt:-<target-ip>}${_dst:+ ${_dst}}"
