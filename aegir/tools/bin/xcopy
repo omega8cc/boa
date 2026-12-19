@@ -6345,14 +6345,14 @@ _xcopy_sync_store() {   # 1 = target
       ;;
   esac
   if [ "${_sd}" = "YES" ] && [ "${_sk}" != "L" ]; then
-    echo "DENY: /data/disk/all on this box is a real directory that is not its shared store (the store is $(_xcopy_store_kind_says "${_sk}")): the store is not sent. Make /data/all root's link to /data/disk/all when that is the store, or move /data/disk/all aside, then run again."
+    echo "DENY: /data/disk/all on this box is a real directory that is not its shared store (the store is $(_xcopy_store_kind_says "${_sk}")): the store is not sent. Make /data/all root's link to /data/disk/all when that is the store, or move /data/disk/all aside, only once no platform on this box links into /data/disk/all, then run again."
     return 1
   fi
   case "${_tk}" in
     R|N) _tp=/data/all ;;
     L) _tp=/data/disk/all ;;
     X)
-      echo "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is not sent there. Point it at /data/disk/all (or make it a real directory) on the target and run again."
+      echo "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is not sent there. Octopus stops on it there too and names the repair; run again after it."
       return 1
       ;;
     *)
@@ -6361,7 +6361,7 @@ _xcopy_sync_store() {   # 1 = target
       ;;
   esac
   if [ "${_td}" = "YES" ] && [ "${_tk}" != "L" ]; then
-    echo "DENY: /data/disk/all on ${_tgt} is a real directory that is not its shared store (the store there is $(_xcopy_store_kind_says "${_tk}")): the store is not sent there. Make /data/all root's link to /data/disk/all on the target when that is its store, or move /data/disk/all aside there, then run again."
+    echo "DENY: /data/disk/all on ${_tgt} is a real directory that is not its shared store (the store there is $(_xcopy_store_kind_says "${_tk}")): the store is not sent there. Make /data/all root's link to /data/disk/all on the target when that is its store, or move /data/disk/all aside there, only once no platform on the target links into /data/disk/all, then run again."
     return 1
   fi
   echo "INFO: the shared store: $(_xcopy_store_kind_says "${_sk}") here; $(_xcopy_store_kind_says "${_tk}") on ${_tgt}"
