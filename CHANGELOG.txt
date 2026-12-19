@@ -199,6 +199,11 @@
       pool, the socket and the version that serves it; the worker's notice
       and php.incident.log give that reason too.
 
+    * The OpenVZ memory profile gives OPcache 256 MB, as the smallest tier
+      gets, instead of 64 MB, which is less than the interned strings buffer
+      of PHP 8.1 and newer. BOA's OpenVZ test matches no known guest, so no
+      server is tuned differently.
+
     * Adminer answers again on a server whose control panel was converted
       to its own web group (the web group conversion, off by default): the
       tools under /var/www took the master pool's own group, so nginx could

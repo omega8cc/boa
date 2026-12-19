@@ -2169,8 +2169,10 @@ _tune_memory_limits() {
       _LBF_SQL=64M
     fi
   fi
+  # Never below 256 MB: from PHP 8.1 on the interned strings buffer alone takes
+  # 128 MB of it (_fix_php_ini_opcache)
   if [ "${_VMFAMILY}" = "VZ" ]; then
-    _USE_OPC=64
+    _USE_OPC=256
   fi
   # read_buffer_size follows read_rnd_buffer_size's tier (caps included) but
   # never above 8M: it is allocated per session for sequential scans, so a
