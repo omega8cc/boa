@@ -2215,26 +2215,40 @@ _xcopy_dbreg() {   # 1 account here 2 database
   return 1
 }
 ### The site_path of each alias file in the current (pinned) directory that
-### has one, a line "<alias file><tab><site_path>" each; a link is no alias.
+### has one, a line "<alias file><tab><site_path>" each, the control panel's
+### own files first; a link is no alias.
 _xcopy_site_paths_here() {
   local _f _t _re="(^|"$'\n'")[[:space:]]*'site_path'[[:space:]]*=>[[:space:]]*'([^']+)'"
-  for _f in ./*.alias.drushrc.php; do
+  for _f in ./hostmaster.alias.drushrc.php ./hm.alias.drushrc.php ./*.alias.drushrc.php; do
     [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
     _t=$(_xcopy_read_here "${_f#./}")
     [[ "${_t}" =~ ${_re} ]] && printf '%s\t%s\n' "${_f#./}" "${BASH_REMATCH[2]}"
   done
   return 0
 }
+### The databases the vhost $1 in the current (pinned) directory hands to PHP,
+### by its $boa_db_name or its db_name parameter; "none" stands for no database.
+_xcopy_vhost_dbs_here() {
+  _xcopy_read_here "${1}" \
+    | sed -n -e 's/^[[:space:]]*set[[:space:]]*\$boa_db_name[[:space:]]*"\([A-Za-z0-9_][A-Za-z0-9_]*\)";.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*db_name[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+    | grep -vx none \
+    | sort -u
+}
 ### The databases the sites and the control panel under the home $1 name, a
 ### line "<database> $2 <site> <kind>" each: the db_name of the drushrc.php in
-### the site_path of each alias in .drush (kind site, or panel for the panel's
-### own aliases, hostmaster and hm) and in undo/ (kind undo: the nightly sets
-### an alias aside there and keeps its database). Everything is read inside its
-### real directory, and a site_path counts only inside the home. A site whose
-### directory is gone names none; one that is there and cannot be read so is a
-### line "? $2 <alias> unread".
+### each site_path of the aliases in .drush (kind site, or panel for the
+### panel's own aliases, hostmaster and hm) and in undo/ (kind undo: the
+### nightly sets an alias aside there and keeps its database). A site whose
+### drushrc.php gives none is served by its vhost all the same, so the name is
+### taken from there. <site> is the last part of the site_path: an account's
+### own extra alias of a site has another file name. Everything is read inside
+### its real directory, and a site_path counts only inside the home. A site
+### whose directory is gone names none; one that is there and whose drushrc.php
+### cannot be read so, with no name in its vhost either, is a line
+### "? $2 <site> unread".
 _xcopy_dbs_in() {   # 1 home 2 the account it is listed under
-  local _q _f _sp _t _k _n _d
+  local _q _f _sp _t _k _n _d _read _seen=$'\n'
   for _q in .drush undo; do
     [ -d "${1}/${_q}" ] || continue
     if ! _xcopy_in_real_dir "${1}/${_q}" true; then
@@ -2242,29 +2256,30 @@ _xcopy_dbs_in() {   # 1 home 2 the account it is listed under
       continue
     fi
     while IFS=$'\t' read -r _f _sp; do
-      _n="${_f%.alias.drushrc.php}"
+      _sp="${_sp%/}"
+      [ -e "${_sp}" ] && [[ "${_seen}" != *$'\n'"${_sp}"$'\n'* ]] || continue
+      _seen="${_seen}${_sp}"$'\n'
       _k=site
       [ "${_q}" = "undo" ] && _k=undo
-      case "${_n}" in
-        hostmaster|hm)
-          _k=panel
-          _n="${_sp%/}"
-          _n="${_n##*/}"
+      case "${_f}" in
+        hostmaster.alias.drushrc.php|hm.alias.drushrc.php) _k=panel ;;
+      esac
+      _n="${_sp##*/}"
+      _n="${_n//[^A-Za-z0-9._-]/_}"
+      _read=NO
+      _t=""
+      case "${_sp}/" in
+        */../*) ;;
+        "${1}"/?*)
+          _t=$(set -o pipefail
+            _xcopy_read_in "${_sp}" drushrc.php \
+              | sed -n "s/^[[:space:]]*\$options\['db_name'\][[:space:]]*=[[:space:]]*'\([A-Za-z0-9_]*\)'.*/\1/p") \
+            && _read=YES
           ;;
       esac
-      _n="${_n//[^A-Za-z0-9._-]/_}"
-      [ -n "${_n}" ] && [ -e "${_sp}" ] || continue
-      case "${_sp%/}/" in
-        */../*) echo "? ${2} ${_n} unread"; continue ;;
-        "${1}"/?*) ;;
-        *) echo "? ${2} ${_n} unread"; continue ;;
-      esac
-      if ! _t=$(set -o pipefail
-        _xcopy_read_in "${_sp%/}" drushrc.php \
-          | sed -n "s/^[[:space:]]*\$options\['db_name'\][[:space:]]*=[[:space:]]*'\([A-Za-z0-9_]*\)'.*/\1/p"); then
-        { [ -e "${_sp%/}/drushrc.php" ] || [ -L "${_sp%/}/drushrc.php" ]; } \
-          && echo "? ${2} ${_n} unread"
-        continue
+      if [ -z "${_t}" ]; then
+        _t=$(_xcopy_in_real_dir "${1}/config/server_master/nginx/vhost.d" _xcopy_vhost_dbs_here "${_n}")
+        [ -z "${_t}" ] && [ "${_read}" = "NO" ] && echo "? ${2} ${_n} unread"
       fi
       for _d in ${_t}; do
         echo "${_d} ${2} ${_n} ${_k}"
@@ -2386,8 +2401,8 @@ _xcopy_db_copy() {   # 1 account here 2 database
     <<< "${_XCOPY_DBS_NAMED}")
   [ -n "${_s}" ] || { echo none; return 0; }
   _sp=$(_xcopy_in_real_dir "/data/disk/${1}/.drush" _xcopy_site_paths_here \
-    | awk -F'\t' -v f="${_s}.alias.drushrc.php" '$1 == f { print $2; exit }')
-  _t=$(_xcopy_read_in "${_sp%/}" drushrc.php)
+    | awk -F'\t' -v s="${_s}" '{ p = $2; sub(/\/$/, "", p); n = p; sub(/.*\//, "", n) } n == s { print p; exit }')
+  _t=$(_xcopy_read_in "${_sp}" drushrc.php)
   _p=$(sed -n 's/^[[:space:]]*\$options\[\x27db_passwd\x27\][[:space:]]*=[[:space:]]*\x27\(.*\)\x27;[[:space:]]*$/\1/p' <<< "${_t}" \
     | head -1 | sed -e 's/\\\x27/\x27/g' -e 's/\\\\/\\/g')
   if grep -q "^[[:space:]]*\$options\['db_user'\][[:space:]]*=[[:space:]]*'${2}'" <<< "${_t}" \
