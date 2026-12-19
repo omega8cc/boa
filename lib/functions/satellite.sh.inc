@@ -1936,29 +1936,59 @@ _satellite_fpm_test() {
     -c "/opt/php${1}/etc/php${1}.ini" >> "${_LOG_INFO:-/dev/null}" 2>&1
 }
 
-# What version $1's init script would refuse a reload for although that test
-# passes, its lines in the pass's log; true when there is none. The account's
-# single pool's own socket does not count (as _ltd_fpm_init_test in
-# manage_ltd_users.sh).
+# The pools in version $1's pool.d, any account's, whose socket another version's
+# master serves, a line each (as _ltd_fpm_socks_held in manage_ltd_users.sh).
+_satellite_fpm_socks_held() {
+  local _p _w
+  for _p in "/opt/php${1}/etc/pool.d/"*.conf; do
+    _p="${_p##*/}"
+    _p="${_p%.conf}"
+    # a pool named after its version has a socket no other version uses
+    case "${_p}" in *".${1}"|"www${1}") continue ;; esac
+    [ -S "/run/${_p}.fpm.socket" ] || continue
+    _w=$(_satellite_fpm_sock_ver "/run/${_p}.fpm.socket")
+    [ -n "${_w}" ] && [ "${_w}" != "${1}" ] \
+      && echo "ERROR: [pool ${_p}] /opt/php${_w}/sbin/php-fpm still serves /run/${_p}.fpm.socket"
+  done
+  return 0
+}
+
+# What version $1's reload would be refused for although that test passes, once
+# version $2 has let the account's single pool go, in the pass's log; true when
+# there is nothing (as _ltd_fpm_init_test in manage_ltd_users.sh).
 _satellite_fpm_init_test() {
-  local _l
-  [ -e "/etc/init.d/php${1}-fpm" ] || return 0
-  _l=$(service "php${1}-fpm" configtest 2>&1 \
-    | grep -E '^ERROR: \[pool .*( does not exist \(| still serves )' \
-    | grep -vF " still serves /run/${_USER}.fpm.socket")
-  [ -z "${_l}" ] && return 0
-  printf '%s\n' "${_l}" >> "${_LOG_INFO:-/dev/null}"
-  return 1
+  local _l _s _r=0
+  while IFS= read -r _l; do
+    case "${_l}" in
+      "ERROR: [pool "*"/opt/php${2}/sbin/php-fpm still serves /run/"*".fpm.socket")
+        _s="${_l##* /run/}"
+        _s="${_s%.fpm.socket}"
+        [ "${_s}" = "${_USER}" ] && continue
+        [ -e "/opt/php${1}/etc/pool.d/${_s}.conf" ] \
+          && [ ! -e "/opt/php${2}/etc/pool.d/${_s}.conf" ] && continue
+        ;;
+      "ERROR: [pool "*" still serves "*|"ERROR: [pool "*" does not exist ("*) ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "${_l}" >> "${_LOG_INFO:-/dev/null}"
+    _r=1
+  done < <(_satellite_fpm_socks_held "${1}"
+    [ -e "/etc/init.d/php${1}-fpm" ] && service "php${1}-fpm" configtest 2>&1)
+  return "${_r}"
 }
 
 # PHP version $1 reloaded. A config that fails its test would end the running
-# master, so such a reload is not sent, or the init script refuses it: it is
-# owed to the ltd worker then, and this returns 1. A master that is not running
-# reads every pool file when it starts.
+# master, and so would a pool's socket another version serves: such a reload is
+# not sent, or the init script refuses it. It is owed to the ltd worker then,
+# and this returns 1. A master that is not running reads every pool file when it
+# starts.
 _satellite_fpm_reload() {
   local _p
   [ -e "/etc/init.d/php${1}-fpm" ] || return 0
-  if _satellite_fpm_test "${1}"; then
+  _p=$(_satellite_fpm_socks_held "${1}")
+  if [ -n "${_p}" ]; then
+    printf '%s\n' "${_p}" >> "${_LOG_INFO:-/dev/null}"
+  elif _satellite_fpm_test "${1}"; then
     service "php${1}-fpm" reload >> "${_LOG_INFO:-/dev/null}" 2>&1 && return 0
     _p=$( { tr -dc '0-9' < "/run/php${1}-fpm.pid"; } 2> /dev/null )
     [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null || return 0
@@ -1974,14 +2004,14 @@ _satellite_fpm_reload() {
 # once its workers end (process_control_timeout, 5 s): waited for, 10 s at
 # most. One that keeps it goes on serving the pool with its file back in place,
 # and the ltd worker makes the move later; nor is it asked to let go when the
-# new version's own config fails, by PHP-FPM's test or by its init script's.
+# new version's config fails its test or its reload would be refused.
 _satellite_fpm_let_go() {
   local _w _d _wt=0 _s="/run/${_USER}.fpm.socket"
   _w=$(_satellite_fpm_sock_ver "${_s}")
   [ -n "${_w}" ] && [ "${_w}" != "${1}" ] || return 0
   _d="/opt/php${_w}/etc/pool.d"
   _satellite_fpm_note fpm-move
-  if _satellite_fpm_test "${1}" && _satellite_fpm_init_test "${1}"; then
+  if _satellite_fpm_test "${1}" && _satellite_fpm_init_test "${1}" "${_w}"; then
     [ -e "${_d}/${_USER}.conf" ] \
       && mv -f -- "${_d}/${_USER}.conf" "${_d}/.${_USER}.conf.moving"
     if _satellite_fpm_reload "${_w}"; then

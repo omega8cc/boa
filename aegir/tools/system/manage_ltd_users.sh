@@ -6172,21 +6172,53 @@ _ltd_fpm_test() {
   "/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
     -c "/opt/php${1}/etc/php${1}.ini" 2>&1 9>&-
 }
-# What the init script of PHP version $1 would refuse a reload for although
-# PHP-FPM's own test passes (a user or group a pool names that does not exist,
-# which that test sees only from PHP 8.3 on; a pool's socket another version
-# serves), its lines printed; true when there is none. Read by those lines, as
-# an older script's configtest fails for reasons of its own. The socket of pool
-# $2, which is about to be let go, does not count.
+# The pools in PHP version $1's pool.d, any account's, whose socket another
+# version's master serves, a line each as the init script's configtest prints
+# them (an older script does not look): version $1's master would end on a
+# reload.
+_ltd_fpm_socks_held() {
+  local _p _w _ss
+  _ss=$(ss -xlpn 2> /dev/null)
+  [ -n "${_ss}" ] || return 0
+  for _p in "/opt/php${1}/etc/pool.d/"*.conf; do
+    _p="${_p##*/}"
+    _p="${_p%.conf}"
+    # a pool named after its version has a socket no other version uses
+    case "${_p}" in *".${1}"|"www${1}") continue ;; esac
+    [ -S "/run/${_p}.fpm.socket" ] || continue
+    _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket" "${_ss}")
+    [ -n "${_w}" ] && [ "${_w}" != "${1}" ] \
+      && echo "ERROR: [pool ${_p}] /opt/php${_w}/sbin/php-fpm still serves /run/${_p}.fpm.socket"
+  done
+  return 0
+}
+# What PHP version $1's reload would be refused for although PHP-FPM's own test
+# passes, once version $3 has let pool $2 go, a line each; true when there is
+# nothing: a pool's socket another version serves, and a user or group a pool
+# names that does not exist, which that test sees only from PHP 8.3 on (the init
+# script's configtest; only such lines of it count, as an older script's fails
+# for reasons of its own). The socket of pool $2 does not count, nor that of a
+# pool whose file went from version $3 to version $1 before: the same reload of
+# version $3 lets it go.
 _ltd_fpm_init_test() {
-  local _l
-  [ -e "/etc/init.d/php${1}-fpm" ] || return 0
-  _l=$(service "php${1}-fpm" configtest 2>&1 9>&- \
-    | grep -E '^ERROR: \[pool .*( does not exist \(| still serves )' \
-    | grep -vF " still serves /run/${2}.fpm.socket")
-  [ -z "${_l}" ] && return 0
-  printf '%s\n' "${_l}"
-  return 1
+  local _l _s _r=0
+  while IFS= read -r _l; do
+    case "${_l}" in
+      "ERROR: [pool "*"/opt/php${3}/sbin/php-fpm still serves /run/"*".fpm.socket")
+        _s="${_l##* /run/}"
+        _s="${_s%.fpm.socket}"
+        [ "${_s}" = "${2}" ] && continue
+        [ -e "/opt/php${1}/etc/pool.d/${_s}.conf" ] \
+          && [ ! -e "/opt/php${3}/etc/pool.d/${_s}.conf" ] && continue
+        ;;
+      "ERROR: [pool "*" still serves "*|"ERROR: [pool "*" does not exist ("*) ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "${_l}"
+    _r=1
+  done < <(_ltd_fpm_socks_held "${1}"
+    [ -e "/etc/init.d/php${1}-fpm" ] && service "php${1}-fpm" configtest 2>&1 9>&-)
+  return "${_r}"
 }
 # PHP version $1 reloaded for the account's pool files: the init script sends
 # the reload whenever the master's pid file is there, and a master that is not
@@ -6199,22 +6231,10 @@ _ltd_fpm_init_test() {
 # sees to that first (_ltd_fpm_let_go); a pass cut off in one can leave such a
 # file. A lock the caller holds on fd 9 is never handed to the master.
 _ltd_fpm_reload() {
-  local _out _p _w _ss
+  local _out _p
   if [ -e "/etc/init.d/php${1}-fpm" ]; then
-    _ss=$(ss -xlpn 2> /dev/null)
-    for _p in "/opt/php${1}/etc/pool.d/"*.conf; do
-      _p="${_p##*/}"
-      _p="${_p%.conf}"
-      # a pool named after its version has a socket no other version uses
-      case "${_p}" in *".${1}"|"www${1}") continue ;; esac
-      [ -n "${_ss}" ] && [ -S "/run/${_p}.fpm.socket" ] || continue
-      _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket" "${_ss}")
-      if [ -n "${_w}" ] && [ "${_w}" != "${1}" ]; then
-        _ltd_fpm_refused "${1}" "ERROR: [pool ${_p}] /opt/php${_w}/sbin/php-fpm still serves /run/${_p}.fpm.socket"
-        return 0
-      fi
-    done
-    if ! _out=$(_ltd_fpm_test "${1}"); then
+    _out=$(_ltd_fpm_socks_held "${1}")
+    if [ -n "${_out}" ] || ! _out=$(_ltd_fpm_test "${1}"); then
       _ltd_fpm_refused "${1}" "${_out}"
       return 0
     fi
@@ -6245,9 +6265,9 @@ _ltd_fpm_reload() {
 # back: the file leaves the new version, the single pool's returns to the old
 # one, and a later pass makes the move (the .fpm-move record, as the version
 # asked for is already written down as the one in use; the panel pool is set up
-# on every pass). A new version whose own config fails, by PHP-FPM's test or by
-# its init script's, would not take the pool up, so the old one is not asked to
-# let go of it.
+# on every pass). A new version that would not take the pool up, as its config
+# fails PHP-FPM's test or its reload would be refused (_ltd_fpm_init_test), does
+# not get it: the old one is not asked to let go.
 _ltd_fpm_let_go() {
   local _w _d _o _out _mv=NO _wt=0 _rec="/var/backups/ltd/fpmcore/${_USER}.fpm-move"
   _w=$(_ltd_fpm_sock_ver "/run/${1}.fpm.socket")
@@ -6258,7 +6278,7 @@ _ltd_fpm_let_go() {
     mkdir -p "${_rec%/*}" && chmod 700 "${_rec%/*}"
     : > "${_rec}"
   fi
-  if ! _out=$(_ltd_fpm_test "${2}") || ! _out=$(_ltd_fpm_init_test "${2}" "${1}"); then
+  if ! _out=$(_ltd_fpm_test "${2}") || ! _out=$(_ltd_fpm_init_test "${2}" "${1}" "${_w}"); then
     _ltd_fpm_refused "${2}" "${_out}"
   else
     if [ -e "${_d}/${1}.conf" ] || [ -L "${_d}/${1}.conf" ]; then
