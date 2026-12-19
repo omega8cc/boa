@@ -165,13 +165,10 @@ Platform symbols:
   Drupal 11.4
     DE4 — Drupal 11.4 prod/stage/dev
     CK3 — Commerce v.3
+    FOS — farmOS
     OCS — OpenCulturas
     THR — Thunder
     VBX — Varbase 11
-
-  Held out until farmOS releases on Drupal 11.4 (not built; platforms
-  already on a server keep their sites)
-    FOS — farmOS (Drupal 11.3)
 
   Retired, no longer built (platforms already on a server keep their sites):
     DE3 DE2 DE1 — Drupal 11.3 to 11.1
