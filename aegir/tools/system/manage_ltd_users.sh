@@ -6125,12 +6125,12 @@ _ltd_fpm_owe() {
   mkdir -p /var/backups/ltd/fpmcore && chmod 700 /var/backups/ltd/fpmcore
   : > "/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${1}"
 }
-# A reload of PHP version $1 not made: its FPM config fails the test ($2 = what
-# the test printed). The reload stays owed, so the next
-# pass tries it again, and each version is reported once a pass, by its first
-# error line.
+# A reload of PHP version $1 not made: its FPM config fails the test, or another
+# version still serves a socket of its pools ($2 = what the test printed). The
+# reload stays owed, so the next pass tries it again, and each version is
+# reported once a pass, by its first error line.
 _ltd_fpm_refused() {
-  local _l
+  local _l _w="its config test fails"
   _ltd_fpm_owe "${1}"
   case " ${_ltdFpmRefused:-} " in
     *" ${1} "*) return 0 ;;
@@ -6138,9 +6138,39 @@ _ltd_fpm_refused() {
   _ltdFpmRefused="${_ltdFpmRefused:-}${1} "
   _l=$(printf '%s\n' "${2}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//')
   [ -n "${_l}" ] || _l=$(printf '%s\n' "${2}" | grep -m1 '[^[:space:]]')
+  case "${_l}" in
+    *" still serves "*) _w="another PHP version still serves a pool's socket" ;;
+  esac
   _ltd_notice "fpm-reload-refused-${1}" \
-    "PHP ${1:0:1}.${1:1:1} FPM was not reloaded: its config test fails" \
+    "PHP ${1:0:1}.${1:1:1} FPM was not reloaded: ${_w}" \
     "${_l:-the test printed nothing}; its running master keeps the config it read, the reload is owed to the next pass"
+}
+# The PHP version (its digits) whose PHP-FPM master serves the unix socket
+# $1, read from the listening process's binary, also one a rebuild replaced
+# ("(deleted)"); nothing when none does. /var/run is /run; $2 = what ss printed,
+# when the caller has it.
+_ltd_fpm_sock_ver() {
+  local _pid _exe
+  for _pid in $(printf '%s\n' "${2:-$(ss -xlpn 2> /dev/null)}" \
+    | awk -v s="${1}" '{ sub(/^\/var\/run\//, "/run/", $5) } $5 == s' \
+    | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
+    _exe=$(readlink "/proc/${_pid}/exe" 2> /dev/null)
+    _exe="${_exe% (deleted)}"
+    case "${_exe}" in
+      /opt/php[0-9][0-9]/sbin/php-fpm)
+        _exe="${_exe#/opt/php}"
+        echo "${_exe%%/*}"
+        return 0
+        ;;
+    esac
+  done
+  return 0
+}
+# PHP-FPM's own test of version $1's config; what it prints is the output.
+_ltd_fpm_test() {
+  [ -x "/opt/php${1}/sbin/php-fpm" ] || return 0
+  "/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
+    -c "/opt/php${1}/etc/php${1}.ini" 2>&1 9>&-
 }
 # PHP version $1 reloaded for the account's pool files: the init script sends
 # the reload whenever the master's pid file is there, and a master that is not
@@ -6148,14 +6178,27 @@ _ltd_fpm_refused() {
 # reload makes the master read every pool file again, and a config that fails
 # its test ends it: such a reload is never sent, or is refused by the init
 # script, and the running master keeps serving on what it read
-# (_ltd_fpm_refused). A lock the caller holds on fd 9 is never handed to the
-# master.
+# (_ltd_fpm_refused). Nor is it sent while another version serves the socket of
+# a pool in this one's pool.d, any account's: it would end the master. A move
+# sees to that first (_ltd_fpm_let_go); a pass cut off in one can leave such a
+# file. A lock the caller holds on fd 9 is never handed to the master.
 _ltd_fpm_reload() {
-  local _out _p
+  local _out _p _w _ss
   if [ -e "/etc/init.d/php${1}-fpm" ]; then
-    if [ -x "/opt/php${1}/sbin/php-fpm" ] \
-      && ! _out=$("/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
-        -c "/opt/php${1}/etc/php${1}.ini" 2>&1 9>&-); then
+    _ss=$(ss -xlpn 2> /dev/null)
+    for _p in "/opt/php${1}/etc/pool.d/"*.conf; do
+      _p="${_p##*/}"
+      _p="${_p%.conf}"
+      # a pool named after its version has a socket no other version uses
+      case "${_p}" in *".${1}"|"www${1}") continue ;; esac
+      [ -n "${_ss}" ] && [ -S "/run/${_p}.fpm.socket" ] || continue
+      _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket" "${_ss}")
+      if [ -n "${_w}" ] && [ "${_w}" != "${1}" ]; then
+        _ltd_fpm_refused "${1}" "ERROR: [pool ${_p}] /opt/php${_w}/sbin/php-fpm still serves /run/${_p}.fpm.socket"
+        return 0
+      fi
+    done
+    if ! _out=$(_ltd_fpm_test "${1}"); then
       _ltd_fpm_refused "${1}" "${_out}"
       return 0
     fi
@@ -6174,6 +6217,65 @@ _ltd_fpm_reload() {
     fi
   fi
   rm -f -- "/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${1}"
+}
+# True once PHP version $2 may take the account's pool $1 (its single pool or
+# its panel pool): no other version's master serves the pool's socket. Both keep
+# one socket on every version, and a master that finds another one answering on
+# a socket of its pools ends with all of them, so the pool's file goes into the
+# new version's pool.d only after this. The version that serves the socket is
+# reloaded without the pool's file and lets go once its workers end
+# (process_control_timeout, 5 s): waited for, 10 s at most. One whose reload is
+# refused even without that file goes on serving the pool, and the move is taken
+# back: the file leaves the new version, the single pool's returns to the old
+# one, and a later pass makes the move (the .fpm-move record, as the version
+# asked for is already written down as the one in use; the panel pool is set up
+# on every pass). A new version whose own config fails would not take the pool
+# up, so the old one is not asked to let go of it.
+_ltd_fpm_let_go() {
+  local _w _d _o _out _mv=NO _wt=0 _rec="/var/backups/ltd/fpmcore/${_USER}.fpm-move"
+  _w=$(_ltd_fpm_sock_ver "/run/${1}.fpm.socket")
+  [ -n "${_w}" ] && [ "${_w}" != "${2}" ] || return 0
+  _d="/opt/php${_w}/etc/pool.d"
+  _o="/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${_w}"
+  if [ "${1}" = "${_USER}" ]; then
+    mkdir -p "${_rec%/*}" && chmod 700 "${_rec%/*}"
+    : > "${_rec}"
+  fi
+  if ! _out=$(_ltd_fpm_test "${2}"); then
+    _ltd_fpm_refused "${2}" "${_out}"
+  else
+    if [ -e "${_d}/${1}.conf" ] || [ -L "${_d}/${1}.conf" ]; then
+      _ltd_fpm_owe "${_w}"
+      mv -f -- "${_d}/${1}.conf" "${_d}/.${1}.conf.moving"
+      _mv=YES
+    fi
+    if [ -e "${_o}" ]; then
+      # refused in this pass, with nothing changed since: not asked again
+      case "${_mv} ${_ltdFpmRefused:-} " in
+        "NO "*" ${_w} "*|"NO ${_w} "*) ;;
+        *) _ltd_fpm_reload "${_w}" ;;
+      esac
+    fi
+    while [ ! -e "${_o}" ] && [ "${_wt}" -lt 20 ] \
+      && [ "$(_ltd_fpm_sock_ver "/run/${1}.fpm.socket")" = "${_w}" ]; do
+      sleep 0.5
+      _wt=$(( _wt + 1 ))
+    done
+    if [ "$(_ltd_fpm_sock_ver "/run/${1}.fpm.socket")" != "${_w}" ]; then
+      rm -f -- "${_d}/.${1}.conf.moving"
+      return 0
+    fi
+    # reloaded again with the files its folder holds from here on
+    _ltd_fpm_owe "${_w}"
+  fi
+  if [ "${1}" = "${_USER}" ] && [ -e "${_d}/.${1}.conf.moving" ]; then
+    mv -f -- "${_d}/.${1}.conf.moving" "${_d}/${1}.conf"
+  else
+    rm -f -- "${_d}/.${1}.conf.moving"
+  fi
+  rm -f -- "/opt/php${2}/etc/pool.d/${1}.conf"
+  echo "NOTE: ${_USER}: the pool ${1} stays on PHP ${_w}, which serves /run/${1}.fpm.socket; a later pass moves it to PHP ${2}"
+  return 1
 }
 #
 # PHP $1 does not load New Relic: the pool's newrelic.* lines go (arguments as
@@ -6616,32 +6718,11 @@ _ltd_pool_deny_heal_skipped() {
   exec 9>&-
   return 0
 }
-# The PHP version (its digits) whose PHP-FPM master serves the unix socket
-# $1, read from the listening process's binary; nothing when none does.
-_ltd_fpm_sock_ver() {
-  local _pid _exe
-  for _pid in $(ss -xlpn 2> /dev/null | awk -v s="${1}" '$5 == s' \
-    | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
-    _exe=$(readlink "/proc/${_pid}/exe" 2> /dev/null)
-    case "${_exe}" in
-      /opt/php[0-9][0-9]/sbin/php-fpm)
-        _exe="${_exe#/opt/php}"
-        echo "${_exe%%/*}"
-        return 0
-        ;;
-    esac
-  done
-  return 0
-}
-# The reloads a cut-off pass owed the account's pool files, made now. The
-# account's single pool and its panel pool listen on one socket whatever
-# their version, and a master refuses a socket another one still serves,
-# failing every pool it has: as the setup does, the version that still
-# serves such a socket for a pool it no longer has is reloaded first, and
-# the one that took the pool over only once that socket is free (otherwise
-# its reload stays owed to the next pass).
+# The reloads a cut-off pass owed the account's pool files, made now. A pool
+# whose file such a pass left in a version that does not serve its socket yet
+# goes through the move's own order first (_ltd_fpm_let_go).
 _ltd_fpm_owed_reload() {
-  local _f _v _p _w _wt _owed="" _first=""
+  local _f _v _p _w _owed=""
   for _f in /var/backups/ltd/fpmcore/"${_USER}".fpm-owed.*; do
     [ -f "${_f}" ] || continue
     _v="${_f##*.}"
@@ -6652,38 +6733,26 @@ _ltd_fpm_owed_reload() {
     fi
   done
   [ -n "${_owed}" ] || return 0
-  for _v in ${_owed}; do
-    for _p in "${_USER}" "${_USER}.hm"; do
-      [ -e "/opt/php${_v}/etc/pool.d/${_p}.conf" ] || continue
-      _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket")
-      [ -n "${_w}" ] && [ "${_w}" != "${_v}" ] || continue
-      [ -e "/opt/php${_w}/etc/pool.d/${_p}.conf" ] && continue
-      case " ${_first} " in
-        *" ${_w} "*) ;;
-        *) _first="${_first}${_w} " ;;
-      esac
-    done
-  done
-  for _w in ${_first}; do
-    _ltd_fpm_reload "${_w}"
-  done
-  for _v in ${_owed}; do
-    case " ${_first} " in *" ${_v} "*) continue ;; esac
-    for _p in "${_USER}" "${_USER}.hm"; do
-      [ -e "/opt/php${_v}/etc/pool.d/${_p}.conf" ] || continue
-      _wt=0
-      while _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket"); \
-        [ -n "${_w}" ] && [ "${_w}" != "${_v}" ] && [ "${_wt}" -lt 20 ]; do
-        sleep 0.5
-        _wt=$(( _wt + 1 ))
-      done
-      if [ -n "${_w}" ] && [ "${_w}" != "${_v}" ]; then
-        echo "NOTE: ${_USER}: the PHP ${_v} reload a cut-off pass owed waits: PHP ${_w} still serves /run/${_p}.fpm.socket"
-        continue 2
+  for _p in "${_USER}" "${_USER}.hm"; do
+    _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket")
+    for _f in /opt/php*/etc/pool.d/"${_p}".conf; do
+      [ -e "${_f}" ] || continue
+      _v="${_f#/opt/php}"
+      _v="${_v%%/*}"
+      if [ -n "${_w}" ]; then
+        [ -e "/opt/php${_w}/etc/pool.d/${_p}.conf" ] && continue
+        _ltd_fpm_let_go "${_p}" "${_v}" || continue
+        _ltd_fpm_owe "${_v}"
+        case " ${_owed}" in *" ${_v} "*) ;; *) _owed="${_owed}${_v} " ;; esac
+      elif [ -e "/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${_v}" ] \
+        && command -v ss > /dev/null 2>&1; then
+        # a socket file nothing serves is removed, as the panel pool's move does
+        rm -f -- "/run/${_p}.fpm.socket"
       fi
-      # a socket file nothing serves is removed, as the panel pool's move does
-      [ -z "${_w}" ] && rm -f -- "/run/${_p}.fpm.socket"
     done
+  done
+  for _v in ${_owed}; do
+    [ -e "/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${_v}" ] || continue
     _ltd_fpm_reload "${_v}"
   done
 }
@@ -7803,8 +7872,10 @@ _ltd_hm_pool() {
   # one another master still answers on, so the move runs in order: the
   # include goes and nginx reloads without it (the panel is served by the
   # account's own pool meanwhile), the old version reloads without the pool
-  # and stops answering on the socket, then the new version reloads onto
-  # it; a socket file nothing answers on is removed
+  # and stops answering on the socket, then the new version gets the pool's
+  # file and reloads onto it; a socket file nothing answers on is removed. An
+  # old version that keeps the socket ends the move there (_ltd_fpm_let_go):
+  # the panel stays with the account's own pool until a later pass makes it
   for _old in /opt/php*/etc/pool.d/"${_pool}".conf; do
     [ -e "${_old}" ] || [ -L "${_old}" ] || continue
     _e="${_old#/opt/php}"
@@ -7822,6 +7893,18 @@ _ltd_hm_pool() {
     rm -f -- "/opt/php${_e}/etc/pool.d/${_pool}.conf"
     _chg=YES
   done
+  for _e in $(printf '%s\n' ${_rldOld} | sort -u); do
+    _ltd_fpm_reload "${_e}"
+  done
+  if ! _ltd_fpm_let_go "${_pool}" "${_hv}"; then
+    rm -f -- "${_pNew}"
+    if [ -e "${_inc}/fpm_include_panel.inc" ]; then
+      _ltd_rm_in "${_inc}" fpm_include_panel.inc
+      _chg=YES
+    fi
+    [ "${_chg}" = "YES" ] && _ltd_hm_pool_apply
+    return 0
+  fi
   if [ -f "${_pFile}" ] && [ ! -L "${_pFile}" ] && cmp -s -- "${_pNew}" "${_pFile}"; then
     rm -f -- "${_pNew}"
   else
@@ -7831,9 +7914,6 @@ _ltd_hm_pool() {
     _chg=YES
   fi
   if [ "${_rldOld}" != " " ]; then
-    for _e in $(printf '%s\n' ${_rldOld} | sort -u); do
-      _ltd_fpm_reload "${_e}"
-    done
     _pWt=0
     while _ltd_hm_sock_ok "${_pool}" "${_hv}" && [ "${_pWt}" -lt 20 ]; do
       sleep 0.5
@@ -7921,6 +8001,9 @@ _switch_php() {
     fi
     # a changed pool template between two releases sets the pools up too
     _ltd_pool_tpl_new && _FORCE_FPM_SETUP=YES
+    # so does a move of the single pool an earlier pass could not finish
+    # (_ltd_fpm_let_go)
+    [ -e "/var/backups/ltd/fpmcore/${_USER}.fpm-move" ] && _FORCE_FPM_SETUP=YES
 
     # Convert shorthand versions (e.g. "83" to "8.3")
     fix_version_format() {
@@ -8300,16 +8383,23 @@ _switch_php() {
             fi
           done
           # the single pool of the version in use is replaced in place below;
-          # one of another version listens on the same socket, so it goes
-          # now and its version is reloaded before the one in use
+          # one of another version listens on the same socket, so it goes: the
+          # one whose master serves the socket in the loop below, when the new
+          # file is made (_ltd_fpm_let_go), any other now
           _pkeep=""
-          [ -x "/opt/php${_PHP_SV}/bin/php" ] && _pkeep="${_PHP_SV}"
+          _pSrv=""
+          if [ -x "/opt/php${_PHP_SV}/bin/php" ]; then
+            _pkeep="${_PHP_SV}"
+            _pSrv=$(_ltd_fpm_sock_ver "/run/${_USER}.fpm.socket")
+          fi
           for _pf in /opt/php*/etc/pool.d/"${_USER}".conf; do
+            [ -n "${_pSrv}" ] && [ "${_pf}" = "/opt/php${_pSrv}/etc/pool.d/${_USER}.conf" ] && continue
             _ltd_pool_drop "${_pf}" "${_pkeep}"
           done
         fi
 
         _ltdNrIn=" "
+        _pHeld=NO
         for m in ${_PHP_M_V}; do
           if [ -x "/opt/php${m}/bin/php" ]; then
             if [ "${_PHP_FPM_MULTI}" = "YES" ]; then
@@ -8381,6 +8471,16 @@ _switch_php() {
             _switch_newrelic ${m} ${_POOL} 0 "${_pNew}"
             _ltd_valkey_login_inc "${_pNew}"
 
+            # the version that serves the single pool's socket lets it go
+            # first; one that cannot keeps the pool, and a later pass tries again
+            if [ "${_PHP_FPM_MULTI}" != "YES" ]; then
+              if ! _ltd_fpm_let_go "${_POOL}" "${m}"; then
+                rm -f -- "${_pNew}"
+                _pHeld=YES
+                continue
+              fi
+            fi
+
             if [ -f "${_pFile}" ] && [ ! -L "${_pFile}" ] \
               && cmp -s -- "${_pNew}" "${_pFile}"; then
               rm -f -- "${_pNew}"
@@ -8405,12 +8505,21 @@ _switch_php() {
           fi
         done
         _perhost_anon_cap_write "${_USER}"
+        # a version that loses the single pool goes before the one that takes it
+        if [ "${_PHP_FPM_MULTI}" != "YES" ]; then
+          case "${_FPM_RLD}" in
+            *" ${_PHP_SV} "*) _FPM_RLD="${_FPM_RLD/ ${_PHP_SV} / }${_PHP_SV} " ;;
+          esac
+        fi
         for m in ${_FPM_RLD}; do
           _ltd_fpm_reload "${m}"
           # a pool built with the account's own new New Relic key went in (a
           # version reloaded only for a pool dropped from it took no key)
           [ "${_ltdNrOwn:-}" = "YES" ] && [[ "${_ltdNrIn:-}" == *" ${m} "* ]] && _ltdOwnFpm=YES
         done
+        if [ "${_pHeld}" = "NO" ]; then
+          rm -f -- "/var/backups/ltd/fpmcore/${_USER}.fpm-move" /opt/php*/etc/pool.d/".${_USER}.conf.moving"
+        fi
         # After a switch between single- and multi-FPM mode: nginx sends the
         # account's sites to the other mode's pools until it reloads, so they
         # go only after a reload that sends it to the pools set up above

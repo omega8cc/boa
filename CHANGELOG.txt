@@ -107,6 +107,23 @@
       and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
       script gains the configtest action.
 
+    * A PHP version no longer goes down when an account's pool moves to it.
+      The pool of an account in single-FPM mode and the pool of a control
+      panel keep one socket on every PHP version, and PHP-FPM ends on a
+      reload while another version still serves a socket of its pools: every
+      site on the version the pool moved to then answered 502 until it was
+      started again. A healthy old version, busy with a request that took a
+      few seconds to finish, was enough, in earlier releases too; so was an
+      old version whose reload is refused for a failing config. The ltd
+      worker and the octopus upgrade now reload the version that loses the
+      pool first, wait until it lets the socket go, and only then reload the
+      one that takes it. A version that cannot let go keeps the pool, with
+      its sites served as before, and a later worker pass makes the move.
+      The PHP-FPM init scripts wait up to 10 seconds for such a socket, then
+      refuse the reload, or the restart of a running master, and name the
+      pool, the socket and the version that serves it; the worker's notice
+      and php.incident.log give that reason too.
+
     * Adminer answers again on a server whose control panel was converted
       to its own web group (the web group conversion, off by default): the
       tools under /var/www took the master pool's own group, so nginx could
