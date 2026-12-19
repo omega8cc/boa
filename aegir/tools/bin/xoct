@@ -9400,6 +9400,11 @@ _xoct_dbs_left_there() {   # 1 target 2 account here 3 sites asked about 4 the a
   echo "HINT: when that data is not needed, delete it on ${1} for good:"
   echo "HINT:   sqlclean; touch /root/.sqlclean.protect.cnf; sqlclean LIVE"
   echo "HINT:   and at its questions type the name of${_no}, and NO for every other database, then run this step again"
+  echo "HINT: when it says HOLD for a name instead, as it does while an account there has the purged one's old name, it never asks"
+  echo "HINT: about it: look at what it holds, and when that data is not needed, delete it on ${1} for good with:"
+  for _d in ${_no}; do
+    echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
+  done
   return 1
 }
 ### The same question asked of the server $3 while the sites still serve here,
