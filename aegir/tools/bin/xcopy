@@ -6272,7 +6272,7 @@ _xcopy_toolchain_leg() {   # 1 = target  2 = rsync error option  3 = tree here  
 # change where it leads or what is in it; nothing otherwise (exit 1). The
 # shared store /data/all may be such a link. With a second argument "last"
 # the last directory may be anyone's and open to others (the Octopus store
-# check takes /data/disk/all back); none is given here.
+# check takes /data/disk/all back); the store probe below gives it.
 _ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d _ ? 0 : 1); } my ($c, $n, @s) = ("", 0, stat("/")); exit 1 unless $p =~ m{^/} && @s && $s[4] == 0 && !($s[2] & 022); my @w = grep { length && $_ ne "." } split(m{/}, $p); while (@w) { my $e = shift(@w); if ($e eq "..") { $c =~ s{/[^/]*$}{}; next; } my @l = lstat("$c/$e") or exit 1; if (-l _) { exit 1 if $l[4] != 0 || ++$n > 40; my $t = readlink("$c/$e"); exit 1 unless defined $t; $c = "" if $t =~ m{^/}; unshift(@w, grep { length && $_ ne "." } split(m{/}, $t)); next; } exit 1 unless -d _ && (($l[4] == 0 && !($l[2] & 022)) || (defined $k && $k eq "last" && !@w)); $c .= "/$e"; } print($c eq "" ? "/" : $c); exit 0'
 # $1, the real directory a link of root's at /data/all leads to
 # (_ROOT_REAL_PATH_PL's answer), is the one the store may be kept in
@@ -6285,6 +6285,104 @@ _ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d
 # (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, xmass, manage_solr_config.sh,
 # night.inc.sh, codebasecheck).
 _SAT_STORE_TARGET_PL='my @t = lstat(defined $ARGV[0] ? $ARGV[0] : ""); my @a = lstat("/data/disk/all"); exit((@t && @a && -d _ && $t[0] == $a[0] && $t[1] == $a[1]) ? 0 : 1)'
+# Where a box keeps the shared store, by the rule the Octopus store check
+# uses, as a shell text run here and on the target alike. One line
+# "XMSTORE <kind>":
+#   R  /data/all is a real directory: the store is /data/all
+#   L  /data/all is a link of root's that leads to /data/disk/all
+#      (_ROOT_REAL_PATH_PL with "last", _SAT_STORE_TARGET_PL): the store
+#      is /data/disk/all
+#   N  nothing at /data/all
+#   X  any other link, or anything but a directory, at /data/all: BOA's
+#      writers leave it alone, and Octopus stops on it and names its repair
+# and "XMSTORE D" as well when /data/disk/all is a real directory. Same
+# text in xmass (_xmass_store_probe_sh), xoct (_xoct_store_probe_sh) and
+# xcopy.
+_xcopy_store_probe_sh() {
+  case "${_ROOT_REAL_PATH_PL}${_SAT_STORE_TARGET_PL}" in
+    *\'*) printf '%s' "echo XMSTORE X; exit 0"; return 0 ;;
+  esac
+  printf '%s' "if [ -L /data/all ]; then _r=\$(perl -e '${_ROOT_REAL_PATH_PL}' -- /data/all last 2>/dev/null) && perl -e '${_SAT_STORE_TARGET_PL}' -- \"\${_r}\" 2>/dev/null && echo 'XMSTORE L' || echo 'XMSTORE X'; elif [ -d /data/all ]; then echo 'XMSTORE R'; elif [ -e /data/all ]; then echo 'XMSTORE X'; else echo 'XMSTORE N'; fi; if [ -d /data/disk/all ] && [ ! -L /data/disk/all ]; then echo 'XMSTORE D'; fi; exit 0"
+}
+# A store layout as _xcopy_store_probe_sh names it, in words.
+_xcopy_store_kind_says() {   # 1 = R|L|N
+  case "${1}" in
+    R) printf '%s' "/data/all, a real directory" ;;
+    L) printf '%s' "/data/disk/all, behind root's link /data/all" ;;
+    N) printf '%s' "none, nothing at /data/all" ;;
+  esac
+}
+# The shared store's leg of the shared run. The platforms built on shared
+# code link into /data/all/<serial>/..., which reaches the store on either
+# layout the Octopus store check accepts (a real /data/all, or root's link
+# to /data/disk/all), so the store goes from where this box keeps it into
+# where the target keeps it, each read by _xcopy_store_probe_sh: into
+# /data/disk/all when the target keeps it behind the link, which is never
+# replaced, followed or re-pointed; into /data/all when the target keeps
+# it there or has nothing there. The copy adds to the target's store and
+# replaces nothing newer there (-u): the target's own serials and cores
+# stay as they are. Refused before anything travels, each a DENY: any
+# other link, or anything but a directory, at /data/all on either box; a
+# real /data/disk/all on either box that is not its store (beside a real
+# /data/all, or with nothing at /data/all), a layout BOA does not build;
+# and a target whose layout cannot be read. A copy that fails is an
+# ERROR. Status 1 after a DENY or a failed copy.
+_xcopy_sync_store() {   # 1 = target
+  local _tgt="${1}" _out _sk _tk _sd="" _td="" _sp="" _tp="" _rc _XCOPY_RSYNC_ERR=""
+  _out="$(bash -c "$(_xcopy_store_probe_sh)" 2> /dev/null)"
+  _sk="$(printf '%s\n' "${_out}" | grep -m1 '^XMSTORE [RLNX]$' | cut -d' ' -f2)"
+  printf '%s\n' "${_out}" | grep -qx 'XMSTORE D' && _sd=YES
+  _out="$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes root@"${_tgt}" "$(_xcopy_store_probe_sh)" 2> /dev/null)"
+  _tk="$(printf '%s\n' "${_out}" | grep -m1 '^XMSTORE [RLNX]$' | cut -d' ' -f2)"
+  printf '%s\n' "${_out}" | grep -qx 'XMSTORE D' && _td=YES
+  case "${_sk}" in
+    R) _sp=/data/all ;;
+    L) _sp=/data/disk/all ;;
+    N) ;;
+    *)
+      echo "DENY: /data/all on this box is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is not sent. Octopus stops on it too and names the repair."
+      return 1
+      ;;
+  esac
+  if [ "${_sd}" = "YES" ] && [ "${_sk}" != "L" ]; then
+    echo "DENY: /data/disk/all on this box is a real directory that is not its shared store (the store is $(_xcopy_store_kind_says "${_sk}")): the store is not sent. Make /data/all root's link to /data/disk/all when that is the store, or move /data/disk/all aside, only once no platform on this box links into /data/disk/all, then run again."
+    return 1
+  fi
+  case "${_tk}" in
+    R|N) _tp=/data/all ;;
+    L) _tp=/data/disk/all ;;
+    X)
+      echo "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is not sent there. Octopus stops on it there too and names the repair; run again after it."
+      return 1
+      ;;
+    *)
+      echo "DENY: could not read where ${_tgt} keeps the shared store (ssh failed?): the store is not sent; run again"
+      return 1
+      ;;
+  esac
+  if [ "${_td}" = "YES" ] && [ "${_tk}" != "L" ]; then
+    echo "DENY: /data/disk/all on ${_tgt} is a real directory that is not its shared store (the store there is $(_xcopy_store_kind_says "${_tk}")): the store is not sent there. Make /data/all root's link to /data/disk/all on the target when that is its store, or move /data/disk/all aside there, only once no platform on the target links into /data/disk/all, then run again."
+    return 1
+  fi
+  echo "INFO: the shared store: $(_xcopy_store_kind_says "${_sk}") here; $(_xcopy_store_kind_says "${_tk}") on ${_tgt}"
+  if [ -z "${_sp}" ]; then
+    echo "INFO: nothing at /data/all on this box: no shared store to send"
+    return 0
+  fi
+  echo "INFO: the shared store goes from ${_sp} here into ${_tp} on ${_tgt}"
+  [ "${_MODE}" = "LIVE" ] && _XCOPY_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
+  # shellcheck disable=SC2086
+  _xcopy_rsync -aEAXqu ${_ieni} -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
+  _rc="$(_xcopy_leg_rc "$?")"
+  [ "${_MODE}" = "LIVE" ] || return 0
+  # 24, or a 23 only vanished files caused: files gone while the copy ran
+  if [ "${_rc}" != "0" ] && [ "${_rc}" != "24" ]; then
+    echo "ERROR: the copy of the shared store ${_sp} into ${_tp} on ${_tgt} failed (rc ${_rc})"
+    return 1
+  fi
+  echo "INFO: ${_cmd} for ${_oct} ${_sp} into ${_tp} on ${_tgt} complete"
+  return 0
+}
 # The dumps in the current (pinned) src/ directory removed, whatever stands at
 # each name: the glob expands here, never in a directory a link put in its
 # place names, and rm -r removes a link as a link.
@@ -7237,13 +7335,17 @@ _migrate_init() {
     # --live requires a prior CLEAN dry run for this shared+target.
     [ "${_MODE}" = "LIVE" ] && _xcopy_require_clean_dry "${_oct}" "${_tgt}"
     _XCOPY_STORE_RC=0
-    if [ -d "/data/all" ] && [ ! -L "/data/all" ]; then
-      _xcopy_rsync -aEAXqu ${_ieni} -e ssh /data/all  root@${_tgt}:/data/
-      echo "INFO: ${_cmd} for ${_oct} /data/all complete"
-    fi
-    if [ -d "/data/disk/all" ]; then
-      _xcopy_rsync -aEAXqu ${_ieni} -e ssh /data/disk/all  root@${_tgt}:/data/
-      echo "INFO: ${_cmd} for ${_oct} /data/disk/all complete"
+    # The shared store first, from this box's layout into the target's: a
+    # layout it refuses stops the run before anything travels, and a dry run
+    # that meets one is recorded NOT CLEAN
+    if ! _xcopy_sync_store "${_tgt}"; then
+      _XCOPY_NOT_CLEAN=YES
+      if [ "${_MODE}" = "DRY" ]; then
+        _xcopy_finalize_dry "${_oct}" "${_tgt}"
+      else
+        echo "ERROR: ${_cmd} for ${_oct} to ${_tgt} stopped at the shared store, as said above: not complete"
+      fi
+      exit 1
     fi
     # arch: storage-aware -- mirror onto the target mount, or de-reference to root,
     # per the target's disk reality (canonical layout <mount>/files/system/arch).
