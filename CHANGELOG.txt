@@ -30,17 +30,16 @@
     * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
       SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
 
-    * farmOS (FOS) is held out of the catalogue until it releases on Drupal
-      11.4: its release pins Drupal 11.3, which gets no fix for
-      SA-CORE-2026-020, and its API module requires JSON:API. No new farmOS
-      platform is built, and platforms already on a server keep their sites.
+    * farmOS (FOS) moves from 4.0.13 on Drupal core 11.3.23 to 4.1.1 on
+      11.4.15, with the JSON:API fix of SA-CORE-2026-020, which Drupal 11.3
+      does not get; farmOS's API module requires JSON:API. A site gets the
+      fix with a Migrate to the new platform.
 
     * New Drupal platforms are built on Drupal 11.4.15, 11.5.1 and 12.0.1,
       with the JSON:API fix of SA-CORE-2026-020, and so are Drupal CMS 2.3.1,
-      LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas 3.1.13 on
-      11.4.15. A site gets the fix with a Migrate to the new platform. Thunder
-      stays on core 11.4.14 until its build takes the fixed core; its profile
-      does not turn JSON:API on.
+      LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas 3.1.13 and
+      Thunder 8.4.7 on 11.4.15. A site gets the fix with a Migrate to the new
+      platform.
 
     * Commerce v.3 goes back from Drupal core 11.5.0 to 11.4.15, with the
       JSON:API fix of SA-CORE-2026-020: Commerce Kickstart 5.1.0 cannot
@@ -360,8 +359,8 @@
       not apply when another package declares a different patch under the
       same description. The failed one is dropped and the other takes its
       place, kept only when it applies whole; the .advisories file names
-      both. Thunder's build failed that way over two patches for one Inline
-      Entity Form issue, so its platform stayed on Drupal 11.4.14.
+      both. Thunder's build on Drupal 11.4.15 failed that way over two
+      patches for one Inline Entity Form issue.
 
     * staticbuild gives a good patch a second try when one failed download
       kept it out while it reinstalled the package for another patch. Such
@@ -390,8 +389,8 @@
       Pre-upgrade backup listed on the site restores it whole, and the
       disk space check asks for the room of a Clone.
 
-    * staticbuild builds farmOS again in a run that names no target: farmOS
-      4.1 is on Drupal 11.4, with the JSON:API fix of SA-CORE-2026-020.
+    * The CiviCRM platforms for Drupal 11 and for Backdrop are built on
+      CiviCRM 6.21.3, a bug-fix release.
 
     * The usage report and its notices follow the published Ultra and
       Monster plans: Ultra allows 50 GB of live databases, 100 GB of
