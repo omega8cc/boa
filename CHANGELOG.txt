@@ -501,7 +501,8 @@
       wrote into databases that had moved. xoct proxy with --repair
       converts it for an account that moved before. The 503 is lifted only
       when every vhost of the account relays, is the control panel's or is
-      held back on purpose; any other is named. xmass uses the same step.
+      held back on purpose; any other is named, with what to do about it.
+      xmass uses the same step.
 
     * create, pretransfer and transfer of xoct and xcopy ask the target
       for databases a purged account left there under the name of a site

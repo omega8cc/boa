@@ -5858,18 +5858,42 @@ _xoct_sql_maint_hold() {
   fi
   echo "$$" > "${_mf}"
 }
+### The names the relay of the vhost $2 of $1 takes over ($3 = its saved
+### dot-file); status 1 when it has none a server_name line can carry. On a
+### repair $2 is already a proxy vhost, whose name list a previous repair could
+### have narrowed: the saved real vhost is the authoritative source, so it is
+### preferred whenever it exists. vhost.d is oN's: the names are read inside the
+### real directory, and only host-name words come out.
+_xoct_relay_names() {
+  local _src="${2}" _n
+  if _xoct_vh_has "${2%/*}" "${1}" "Plain HTTP proxy (START)" && [ -e "${3}" ]; then
+    _src="${3}"
+  fi
+  _n=$(_xoct_read_in "${_src%/*}" "${_src##*/}" | grep "server_name" \
+    | sed "s/server_name//g; s/;//g" | sort | uniq | tr "\n" " ")
+  _n=$(_xoct_host_words "${_n}")
+  [ -n "${_n}" ] && printf '%s' "${_n}"
+}
 ### The account's 503 gate is lifted after a conversion, so by then every vhost
 ### nginx loads for it has to relay, be the control panel's or be held by the
-### per-host gate (_XOCT_PROXY_LOCAL names those two). Any other would serve the
-### old copy again, on the local database that has moved: it is counted as a
-### failed one, and the conversion stops with the gate up.
+### per-host gate (_XOCT_PROXY_LOCAL names those two, and what the loop has
+### already counted as failed). Any other would serve the old copy again, on the
+### local database that has moved: it is counted as a failed one, and the
+### conversion stops with the gate up.
 _xoct_proxy_still_local() {
   local _f _v="${_USR}/config/server_master/nginx/vhost.d"
   while IFS= read -r _f; do
     [[ -z "${_f}" || "${_XOCT_PROXY_LOCAL}" == *" ${_f} "* ]] && continue
     _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
     echo "ALRT: $(_xoct_shown "${_f}") on ${_oct} still serves from this box and could not be made a relay"
-    echo "ALRT:   when nothing needs it, move it out of ${_v}; otherwise put its site's alias back in ${_USR}/.drush"
+    if [ -L "${_v}/${_f}" ]; then
+      echo "ALRT:   it is a link, and a link is not converted: put a regular file in its place, or move it out of ${_v}"
+    elif ! _xoct_relay_names "${_f}" "${_v}/${_f}" "${_v}/.${_f}" > /dev/null; then
+      echo "ALRT:   it names no plain host name, only what a relay cannot carry (a regular expression, _ or a name that starts with"
+      echo "ALRT:   a dot): when nothing needs it, move it out of ${_v}; otherwise give it the full names it serves"
+    else
+      echo "ALRT:   when nothing needs it, move it out of ${_v}; otherwise put its site's alias back in ${_USR}/.drush"
+    fi
   done < <(_xoct_in_real_dir "${_v}" _xoct_vhosts_local_here)
 }
 ### The subdirectory sites whose config files are in the current directory.
@@ -5915,7 +5939,8 @@ _migrate_sites() {
   _HM_PANEL_FQDN=$(basename "${_HM_PANEL_FQDN}" 2>/dev/null)
   _HM_PANEL_FQDN=${_HM_PANEL_FQDN//[^a-zA-Z0-9.\-]/}
   _XOCT_PANEL_RESTORED=NO
-  ### The vhosts the proxy step leaves local for a reason it has named.
+  ### The vhosts the proxy step leaves local for a reason it has named, those
+  ### it has counted as failed included.
   _XOCT_PROXY_LOCAL=" ${_HM_PANEL_FQDN} https.${_HM_PANEL_FQDN} "
   for _Site in `find ${_USR}/config/server_master/nginx/vhost.d -maxdepth 1 -mindepth 1 -type f | sort`
   do
@@ -6518,20 +6543,14 @@ ENGINE NOT IN ('InnoDB')" 2> /dev/null)
             ### server block at all and was still counted as converted. A
             ### renamed site's redirect is written inline and needs no template.
             _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+            _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
             echo "ALRT: site ${_Dom} proxy conversion on ${_oct} failed: /var/xdrago/conf/proxy.conf is missing or empty"
+          elif [ -e "${_Vht}" ] && ! _NMS=$(_xoct_relay_names "${_Dom}" "${_Vht}" "${_Vhd}"); then
+            ### An empty server_name fails the configtest, and with it the
+            ### conversion of every site here. The file stays as it is;
+            ### _xoct_proxy_still_local counts it and says what to do.
+            echo "INFO: ${_Dom} on ${_oct}: left as it is, no name in it is one a relay can carry"
           elif [ -e "${_Vht}" ]; then
-            ### On a repair ${_Vht} is already a proxy vhost, whose name list a
-            ### previous repair could have narrowed. The saved real vhost is the
-            ### authoritative source, so prefer it whenever it exists.
-            _NMS_SRC="${_Vht}"
-            if _xoct_vh_has "${_Vht%/*}" "${_Dom}" "Plain HTTP proxy (START)" \
-              && [ -e "${_Vhd}" ]; then
-              _NMS_SRC="${_Vhd}"
-            fi
-            ### vhost.d is oN's: the names are read inside the real directory,
-            ### and only host-name words reach the server_name line built below.
-            _NMS=`_xoct_read_in "${_NMS_SRC%/*}" "${_NMS_SRC##*/}" | grep "server_name" | sed "s/server_name//g; s/;//g" | sort | uniq | tr -d "\n" | sed "s/  / /g; s/  / /g; s/  / /g" | sort | uniq`
-            _NMS="$(_xoct_host_words "${_NMS}")"
             ### B2: the template references THREE cert files unconditionally
             ### (openssl.key, openssl_chain.crt and the LE chain.pem), so every
             ### one of them must exist before it is written. nginx refuses to
@@ -6697,10 +6716,12 @@ REDIR
             ### Counted, not just echoed: the caller must never mail "migration
             ### complete" nor stamp proxied.pid over a failed conversion.
             _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+            _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
             echo "ALRT: site ${_Dom} proxy conversion on ${_oct} failed due to missing ${_Vht}"
           fi
         else
           _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+          _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
           echo "ALRT: site ${_Dom} proxy conversion on ${_oct} failed: missing log/exported.pid or empty tgt/${_tgt}"
           if [ -e "${_USR}/log/export_failed.pid" ]; then
             echo "ALRT: export_failed.pid is present -- re-run a clean 'xoct export${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}', or convert"
