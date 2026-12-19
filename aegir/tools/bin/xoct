@@ -14547,6 +14547,82 @@ _post_mig() {
   fi
 }
 
+### A pass of the limited-shell worker runs here: its lock names a live process
+### of root's, the worker's own test of that lock.
+_mig_ltd_pass_live() {
+  local _p
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null \
+    && [ "$(awk '/^Uid:/ { print $2; exit }' "/proc/${_p}/status" 2> /dev/null)" = "0" ]
+}
+### The lock a killed pass of the worker left would keep the worker off, and the
+### pool rebuild of an import with it. Removed while it names no such process,
+### read and judged under the lock the worker's own start takes for that.
+_mig_drop_ltd_lock() {
+  (
+    flock -w 5 9 || exit 0
+    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+    [ -n "${_p}" ] || exit 0
+    _mig_ltd_pass_live && exit 0
+    rm -f /run/manage_ltd_users.pid
+    echo "INFO: removed the lock a stopped pass of the limited-shell worker left (pid ${_p})"
+  ) 9> /run/manage_ltd_users.reap
+  return 0
+}
+### The accounts' logins a killed pass left half made, one a line: made, with
+### the limited shell, but not yet in ltd-shell, the group the worker knows its
+### own logins by. No later pass updates or removes one. An account's own .ftp
+### login is never in that group.
+_mig_ltd_half_made() {
+  local _u _x _sh
+  while IFS=: read -r _u _x _x _x _x _x _sh; do
+    case "${_u}:${_sh##*/}" in
+      *.ftp:*) continue ;;
+      *.*:lshell|*.*:mysecureshell) ;;
+      *) continue ;;
+    esac
+    [ -d "/data/disk/${_u%%.*}" ] || continue
+    [[ " $(id -nG "${_u}" 2> /dev/null) " == *" ltd-shell "* ]] || echo "${_u}"
+  done < <(getent passwd)
+}
+### Park the limited-shell worker. Its script moves away first, so no new pass
+### starts; one already running is let finish, for 180 seconds at most (the
+### bound the nightly and instgrp give it): killed half way, it can leave a
+### login it was making without its groups or its password, which no later pass
+### repairs. One that overruns is stopped. The lock a stopped pass left goes
+### too, on a re-run as well.
+_mig_park_ltd_worker() {
+  local _p _l _w=0 _i=0 _over=NO
+  if [ -e "/var/xdrago/manage_ltd_users.sh" ]; then
+    mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
+    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+    if _mig_ltd_pass_live; then
+      echo "INFO: a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
+      while _mig_ltd_pass_live && [ "${_w}" -lt 180 ]; do
+        sleep 5
+        _w=$(( _w + 5 ))
+      done
+      _mig_ltd_pass_live && _over=YES
+    fi
+    pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
+    while _mig_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+      sleep 1
+      _i=$(( _i + 1 ))
+    done
+    if [ "${_over}" = "YES" ] && _mig_ltd_pass_live; then
+      echo "ALRT: pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
+      echo "ALRT: not stopped: the worker stays off here until it ends"
+    elif [ "${_over}" = "YES" ]; then
+      echo "ALRT: the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
+      for _l in $(_mig_ltd_half_made); do
+        echo "ALRT: the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
+        echo "ALRT: and the worker makes it again after post-mig"
+      done
+    fi
+  fi
+  _mig_drop_ltd_lock
+}
+
 _pre_mig() {
   if [ -e "/vservers" ]; then
     echo You can not run _pre_mig on the parent system
@@ -14591,10 +14667,7 @@ _pre_mig() {
       mv -f /var/xdrago/graceful.sh /var/xdrago/.graceful.sh.off
       pkill -9 -f '(^|(^| )[^ ]*bash )/var/xdrago/graceful\.sh( |$)'
     fi
-    if [ -e "/var/xdrago/manage_ltd_users.sh" ]; then
-      mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
-      pkill -9 -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
-    fi
+    _mig_park_ltd_worker
     if [ "${_hName}" = "${_hst}" ]; then
       echo Preparing source ${_hName} for outgoing migration...
       if [ ! -e "/root/.ssh/id_ed25519.pub" ]; then

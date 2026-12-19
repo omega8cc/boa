@@ -14983,6 +14983,82 @@ _xmass_restore_hint() {
   return 0
 }
 
+### A pass of the limited-shell worker runs here: its lock names a live process
+### of root's, the worker's own test of that lock.
+_xmass_ltd_pass_live() {
+  local _p
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null \
+    && [ "$(awk '/^Uid:/ { print $2; exit }' "/proc/${_p}/status" 2> /dev/null)" = "0" ]
+}
+### The lock a killed pass of the worker left would keep the worker off, and the
+### pool rebuild of an import with it. Removed while it names no such process,
+### read and judged under the lock the worker's own start takes for that.
+_xmass_drop_ltd_lock() {
+  (
+    flock -w 5 9 || exit 0
+    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+    [ -n "${_p}" ] || exit 0
+    _xmass_ltd_pass_live && exit 0
+    rm -f /run/manage_ltd_users.pid
+    _info "removed the lock a stopped pass of the limited-shell worker left (pid ${_p})"
+  ) 9> /run/manage_ltd_users.reap
+  return 0
+}
+### The accounts' logins a killed pass left half made, one a line: made, with
+### the limited shell, but not yet in ltd-shell, the group the worker knows its
+### own logins by. No later pass updates or removes one. An account's own .ftp
+### login is never in that group.
+_xmass_ltd_half_made() {
+  local _u _x _sh
+  while IFS=: read -r _u _x _x _x _x _x _sh; do
+    case "${_u}:${_sh##*/}" in
+      *.ftp:*) continue ;;
+      *.*:lshell|*.*:mysecureshell) ;;
+      *) continue ;;
+    esac
+    [ -d "/data/disk/${_u%%.*}" ] || continue
+    [[ " $(id -nG "${_u}" 2> /dev/null) " == *" ltd-shell "* ]] || echo "${_u}"
+  done < <(getent passwd)
+}
+### Park the limited-shell worker. Its script moves away first, so no new pass
+### starts; one already running is let finish, for 180 seconds at most (the
+### bound the nightly and instgrp give it): killed half way, it can leave a
+### login it was making without its groups or its password, which no later pass
+### repairs. One that overruns is stopped. The lock a stopped pass left goes
+### too, on a re-run as well.
+_xmass_park_ltd_worker() {
+  local _p _l _w=0 _i=0 _over=NO
+  if [ -e "/var/xdrago/manage_ltd_users.sh" ]; then
+    mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
+    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+    if _xmass_ltd_pass_live; then
+      _info "a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
+      while _xmass_ltd_pass_live && [ "${_w}" -lt 180 ]; do
+        sleep 5
+        _w=$(( _w + 5 ))
+      done
+      _xmass_ltd_pass_live && _over=YES
+    fi
+    pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
+    while _xmass_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+      sleep 1
+      _i=$(( _i + 1 ))
+    done
+    if [ "${_over}" = "YES" ] && _xmass_ltd_pass_live; then
+      _alrt "pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
+      _alrt "not stopped: the worker stays off here until it ends"
+    elif [ "${_over}" = "YES" ]; then
+      _alrt "the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
+      for _l in $(_xmass_ltd_half_made); do
+        _alrt "the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
+        _alrt "and the worker makes it again after post-mig"
+      done
+    fi
+  fi
+  _xmass_drop_ltd_lock
+}
+
 ### Devuan-safe cron stop + runner park, shared by the cutover LIVE path and
 ### the resume path: the box's own cron restores parked runners within
 ### minutes, so a park done at pre-mig time never survives until cutover --
@@ -15014,6 +15090,8 @@ _xmass_park_runners_and_cron() {
       pkill -9 -f "(^|(^| )[^ ]*bash )/var/xdrago/${_p%.sh}\.sh( |$)" &> /dev/null
     fi
   done
+  # no wait for a running pass here: on a resume the source answers 503
+  _xmass_drop_ltd_lock
   if pgrep -x cron &> /dev/null; then
     # The loop above already parked all five runners, so this refusal is
     # NOT free: if the operator abandons the cutover here, the box stays
@@ -22222,13 +22300,16 @@ _xmass_pre_mig() {
   _xmass_pre_mig_panel_sanity master
   [ "${_hName}" = "${_hst}" ] || _xmass_pre_mig_trust_source
   _xmass_pre_mig_panel_sanity accounts
-  for _script in runner.sh owl.sh usage.sh graceful.sh manage_ltd_users.sh; do
+  for _script in runner.sh owl.sh usage.sh graceful.sh; do
     if [ -e "/var/xdrago/${_script}" ]; then
       mv -f "/var/xdrago/${_script}" "/var/xdrago/.${_script}.off"
       pkill -9 -f "(^|(^| )[^ ]*bash )/var/xdrago/${_script%.sh}\.sh( |$)" &>/dev/null || true
       _info "  Stopped and disabled ${_script}"
     fi
   done
+  [ -e "/var/xdrago/manage_ltd_users.sh" ] \
+    && _info "  Stopping and disabling manage_ltd_users.sh"
+  _xmass_park_ltd_worker
   if [ "${_hName}" = "${_hst}" ]; then
     _info "Source mode: publishing SSH pub key for target to fetch ..."
     if [ ! -e "/root/.ssh/id_ed25519.pub" ]; then
