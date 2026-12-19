@@ -52,6 +52,15 @@
     * The new distribution platforms carry composer/installers 2.4.0, which
       fixes a path traversal through a package's install name.
 
+    * staticbuild's advisory fix step takes a fixed release of an older
+      line when its updates reach no newer one. A library that still
+      carries an advisory after them steps down to the newest older release
+      outside every advisory, as symfony/cache 8.0.15 does to 7.4.27 in
+      Drupal CMS on Drupal 11.5. Drupal core and its companion
+      packages, the packages a build holds, and Drupal modules, themes and
+      profiles never step down. The platform's row and its .advisories file
+      name the move.
+
     * New Grav platforms are built on Grav 2.2.47. Since 2.2.46 Twig in page
       content no longer prints an unpublished page, or one with access rules,
       through yaml_encode, json_encode and the other serializing filters, and
@@ -330,6 +339,13 @@
       to re-point it by hand, which would leave the platforms there on an
       empty store: Octopus stops on it there too and names the repair.
 
+    * staticbuild no longer fails a build over a declared patch that does
+      not apply when another package declares a different patch under the
+      same description. The failed one is dropped and the other takes its
+      place, kept only when it applies whole; the .advisories file names
+      both. Thunder's build failed that way over two patches for one Inline
+      Entity Form issue, so its platform stayed on Drupal 11.4.14.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
@@ -346,6 +362,9 @@
       Textpattern their own content folders are looked at. The task stops
       before it changes anything and says what to do. A Backup of such
       a site succeeds and names the folder in its log (BACKUP/FOLDER).
+
+    * staticbuild builds farmOS again in a run that names no target: farmOS
+      4.1 is on Drupal 11.4, with the JSON:API fix of SA-CORE-2026-020.
 
     * The usage report and its notices follow the published Ultra and
       Monster plans: Ultra allows 50 GB of live databases, 100 GB of
