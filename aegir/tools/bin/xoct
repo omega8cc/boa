@@ -2523,7 +2523,8 @@ _xoct_export_fqdn() {
 ### one word: "none" no dump there (a link in place of src/ counts as none,
 ### export replaces it with a directory); "done" an earlier move's, its import here
 ### finished; "stopped" an earlier move's, its import here stamped but not
-### finished (log/import_failed.pid, or the 503 gate it lifts last still up);
+### finished (log/import_failed.pid, which goes at a clean end, or the 503 gate
+### still up after an import by an older version);
 ### "own" this server's own export; "pending" anything else: a move received
 ### here and not imported, or this server renamed since its own export. The
 ### times decide first: an import stamps
@@ -2667,6 +2668,17 @@ _xoct_imported_hint() {
       echo "INFO: no newer transfer waits here: nothing is left to import"
       ;;
   esac
+}
+### The stamp of an import, put when the panel's dump is in, is on disk long
+### before the import ends, and the 503 gate comes down before the rename: a run
+### cut there would read as a finished import to the sending server's proxy, to
+### the next import and to an export here. log/import_failed.pid says otherwise
+### from before the stamp on, until a clean end takes it away.
+_xoct_import_open() {
+  {
+    echo "stopped=before the import's end"
+    echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  } | _xoct_in_real_dir "${_USR}/log" _xoct_write_here import_failed.pid 022
 }
 ### An older sender's pretransfer or transfer brought its own import's records
 ### along (log/imported.pid, import_failed.pid and panel_db.txt): they say
@@ -10404,6 +10416,7 @@ _migrate_prepare() {
     ### serves the account now, and the marker would park its dispatcher.
     _xoct_in_real_dir "${_USR}/log" rm -f -- ./exported.pid ./transferred.pid \
       ./export_failed.pid ./proxy-failed.pid
+    _xoct_import_open
     _xoct_in_real_dir "${_USR}/log" _xoct_touch_here imported.pid
     ### The panel database the dump went into is the account's in the
     ### database broker's registry once the account is switched: its next
