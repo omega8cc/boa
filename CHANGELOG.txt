@@ -326,6 +326,14 @@
       by name, and the backup succeeds. The disk space check of Clone,
       Migrate and Restore counts the same folders.
 
+    * Clone refuses a site whose files or private folder is a symlink to a
+      place outside the account's own files store, or to none, because the
+      copy would work in the same folder as its original. The upgrades that
+      make an upgraded copy of a site refuse it too, and for Grav and
+      Textpattern their own content folders are looked at. The task stops
+      before it changes anything and says what to do. A Backup of such
+      a site succeeds and names the folder in its log (BACKUP/FOLDER).
+
     * The usage report and its notices follow the published Ultra and
       Monster plans: Ultra allows 50 GB of live databases, 100 GB of
       development databases and 400 GB of files, Monster 100 GB, 200 GB and
