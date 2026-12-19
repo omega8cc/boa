@@ -176,6 +176,15 @@
       /data/disk/all too, read-only. A server takes it with its next
       barracuda upgrade.
 
+    * AppArmor no longer fills the audit log with rsyslog's own reads: for
+      every local line rsyslog reads the sender's name, program and command
+      line, because BOA has it take the sender's uid from the kernel, and
+      its profile refused that thousands of times an hour in enforce mode
+      and logged it as allowed in complain mode, so a refusal that matters
+      was lost among them. The profile now lets it read those three and
+      nothing else of a process. Logging itself worked before and is
+      unchanged. A server takes it with its next barracuda upgrade.
+
     * codebasecheck reads the core version of the Drupal 6 and 7 platforms
       BOA builds in an account again: their core files and profiles are
       links into the shared store, which the check would not read through,
