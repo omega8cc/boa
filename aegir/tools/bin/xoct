@@ -2606,12 +2606,16 @@ _xoct_create_marker() {   # 1 = account on the target
   printf '/root/.%s.migration-create.txt' "${1}"
 }
 ### True when log/imported.pid of the account in _USR is older than the
-### account itself on this server, so it travelled here with a transfer. Only
-### under root's create marker for this very account (its inode and birth
-### time, as the create gate compares them): a directory restored or moved to
-### another disk is born later than its own import.
+### account itself on this server, so it travelled here with a transfer, and a
+### dump newer than it waits in src/ (_xoct_dump_state). With an older dump
+### the account came with its whole server, its import done there: another one
+### would load that dump over the live account. Only under root's create
+### marker for this very account (its inode and birth time, as the create gate
+### compares them): a directory restored or moved to another disk is born
+### later than its own import.
 _xoct_import_stamp_carried() {
   local _m _i _t
+  [ "$(_xoct_dump_state)" = "pending" ] || return 1
   _m="$(_xoct_create_marker "${_USR##*/}")"
   _i="$(stat -c %i:%W -- "${_USR}" 2> /dev/null)"
   _t="$(stat -c %Y -- "${_USR}/log/imported.pid" 2> /dev/null)"
@@ -2619,6 +2623,17 @@ _xoct_import_stamp_carried() {
   [ -f "${_m}" ] && [ ! -L "${_m}" ] \
     && grep -qxF -- "_MIG_CREATE_TGT_INODE=${_i}" "${_m}" || return 1
   [ "${_t}" -lt "${_i##*:}" ]
+}
+### The time since which the account $1 is here as it is now, in UTC as the
+### history writes it: its import, or, where reset-state took that stamp, the
+### making of its directory, which came before that import.
+_xoct_here_since() {
+  local _b _i
+  _b="$(stat -c %W -- "${1}" 2> /dev/null)"
+  _i="$(stat -c %Y -- "${1}/log/imported.pid" 2> /dev/null)"
+  [[ "${_b}" =~ ^[0-9]+$ ]] || _b=0
+  [[ "${_i}" =~ ^[0-9]+$ ]] && [ "${_i}" -gt "${_b}" ] && _b="${_i}"
+  date -u -d "@${_b}" '+%Y-%m-%dT%H:%M:%S'
 }
 ### What to do at an import stopped by log/imported.pid. Running it again
 ### loads the dumps in src/ over the control panel and every site, so it is
@@ -9871,11 +9886,13 @@ _migrate_prepare() {
     ### One notice per account+target: withholding exported.pid made re-running
     ### export the documented recovery, and every retry entered this block --
     ### dedupe on the recorded mail line (field 7 = peer), so a later migration
-    ### to a DIFFERENT target still notifies. reset-state clears nothing here
+    ### to a DIFFERENT target still notifies, and so does a later one to the
+    ### same target: a line older than the account's arrival here tells of the
+    ### move before it came back. reset-state clears nothing here
     ### by design: the log is the audit trail of what the client was told.
     _XOCT_START_MAILED=$(_mig_hist_text "${_USR}" \
-      | awk -F'|' -v t="${_tgt}" \
-      '$3=="mail" && $4=="start" && $7==t { c++ } END { print c+0 }')
+      | awk -F'|' -v t="${_tgt}" -v s="$(_xoct_here_since "${_USR}")" \
+      '$3=="mail" && $4=="start" && $7==t && $1 > s { c++ } END { print c+0 }')
     if [ "${_XOCT_START_MAILED:-0}" != "0" ]; then
       echo "INFO: migration start notice already sent for ${_oct} to ${_tgt}; not re-mailing"
     else
