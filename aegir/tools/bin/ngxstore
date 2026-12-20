@@ -3484,7 +3484,7 @@ _ngxs_hup() {
 # is a day old. Its own lock: a run that finds it held leaves the change to
 # the next run, which still finds it newer than the last map.
 _ngxs_map() {
-  local _force=NO _quiet=NO _a _st _wl _ml _chg _rc _out _p
+  local _force=NO _quiet=NO _a _st _wl _ml _nd _chg _rc _out _p
   for _a in "$@"; do
     case "${_a}" in
       --force) _force=YES ;;
@@ -3501,7 +3501,9 @@ _ngxs_map() {
   if [ "${_force}" = "NO" ] && [ -f "${_st}" ] && [ -s "${_wl}" ] && [ -f "${_ml}" ] \
     && [ -z "$(find "${_st}" -mmin +1440 2> /dev/null)" ]; then
     mapfile -t _p < "${_wl}"
-    _chg=$(find -P "${_p[@]}" -maxdepth 1 -newer "${_st}" -print -quit 2> /dev/null)
+    # the maps' own folder changes with every map written: not an input
+    _nd=$(sed -n '1s|/[^/]*$||p' "${_ml}")
+    _chg=$(find -P "${_p[@]}" -maxdepth 1 ! -path "${_nd:-/nonexistent}" -newer "${_st}" -print -quit 2> /dev/null)
     _rc=$?
     # a map removed since is made again
     mapfile -t _p < "${_ml}"
