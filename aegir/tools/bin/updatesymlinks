@@ -80,8 +80,9 @@ autosymlink.verbose.archive.log; emails go to _MY_EMAIL from /root/.barracuda.cn
                                   without acting, and what it does when it acts
   -h, --help, help                this text; any other argument is refused
 
-Nothing runs before the install has completed, on a replication standby, or
-while another instance holds the lock. Docs: https://docs.boa.io/operating/files-symlinking
+Nothing runs before the install has completed, on a replication standby, on
+a finalized proxy (/root/.proxy.cnf), or while another instance holds the
+lock. Docs: https://docs.boa.io/operating/files-symlinking
 HELP
 }
 
@@ -139,6 +140,16 @@ fi
 # whole window -- the two would fight over the same links. The report leg
 # is harmless but pointless mid-sync; skip both.
 [ -e "/root/.standby.cnf" ] && exit 0
+
+# A finalized proxy: its accounts' sites are served on their new server and
+# xtrim removed their site directories, while their drush aliases stay, so
+# every dry pass read NOT CLEAN and mailed it each night. The task queue the
+# apply leg pauses does not run here either (runner.sh parks it on the same
+# marker).
+if [ -e "/root/.proxy.cnf" ]; then
+  _why "finalized proxy (/root/.proxy.cnf): no local sites to convert or report"
+  exit 0
+fi
 
 # Opt-in gates default OFF on already-installed boxes whose /root/.barracuda.cnf
 # predates these vars (the template only seeds them for fresh installs).

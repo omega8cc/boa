@@ -192,19 +192,23 @@ _master_web_group_conv() {
   esac
   return 0
 }
-# The group of the web tools under /var/www (Adminer, Chive, SQL Buddy,
-# Collectd Graph Panel): www-data, as always, until the master is converted
-# to its own web group (wg-aegir, _master_web_group_conv). Then the
-# per-version group of the master pool that owns and serves them (_PHP_CN),
-# or, when that is not known, wg-aegir, which every master pool holds: a
-# master pool that has left www-data still reads Adminer's index.php (0440)
-# through its group.
+# The group of a web tool under /var/www (Adminer, Chive, SQL Buddy,
+# Collectd Graph Panel), given the owner it is handed to. Two parties open
+# the tool's PHP: the master pool that serves it and nginx (www-data), which
+# opens the entry file itself for index and try_files (Adminer's index.php is
+# 0440). The group serves whichever of them the owner is not:
+#   - owned by the master pool (_PHP_CN): www-data, at every level, as at
+#     none, so a revert needs nothing;
+#   - owned by www-data (no _PHP_CN known): the pool reads through the
+#     group, www-data until the master is converted to its own web group
+#     (_master_web_group_conv), then wg-aegir, which every master pool holds.
 _xtra_tool_group() {
-  [ -n "$(_master_web_group_conv)" ] || { echo "www-data"; return 0; }
-  if [ -n "${_PHP_CN}" ] && getent group "${_PHP_CN}" > /dev/null 2>&1; then
-    echo "${_PHP_CN}"
-  else
+  if [ "${1}" != "www-data" ]; then
+    echo "www-data"
+  elif [ -n "$(_master_web_group_conv)" ]; then
     echo "wg-aegir"
+  else
+    echo "www-data"
   fi
 }
 
@@ -364,17 +368,17 @@ _if_install_adminer() {
     \( -name '.adminer.new.*' -o -name '.adminer.old.*' \) \
     -exec rm -rf -- {} + &> /dev/null
   if [ -d "/var/www/adminer" ]; then
-    local _admGrp _admOwn _admU _admG _acc="/var/www/adminer/access" _ret
-    _admGrp=$(_xtra_tool_group)
-    _admOwn="www-data:${_admGrp}"
+    local _admUsr=www-data _admGrp _admOwn _admU _admG _acc="/var/www/adminer/access" _ret
     if [ ! -z "${_PHP_CN}" ]; then
       if [ "${_DEBUG_MODE}" = "YES" ]; then
         _msg "INFO: _PHP_CN set to ${_PHP_CN} for Adminer Manager"
       fi
-      _admOwn="${_PHP_CN}:${_admGrp}"
+      _admUsr="${_PHP_CN}"
     else
       _msg "NOTE: _PHP_CN not set for Adminer Manager"
     fi
+    _admGrp=$(_xtra_tool_group "${_admUsr}")
+    _admOwn="${_admUsr}:${_admGrp}"
     # The Adminer app files are the master pool's to serve (its owner), like
     # the sibling web apps. access/ is NOT the app -- goaccess writes it as
     # root every night -- so access/, and the tree top, stay root's: the pool
@@ -463,10 +467,10 @@ _if_install_chive() {
       if [ "${_DEBUG_MODE}" = "YES" ]; then
         _msg "INFO: _PHP_CN set to ${_PHP_CN} for Chive Manager"
       fi
-      chown -R ${_PHP_CN}:"$(_xtra_tool_group)" /var/www/chive
+      chown -R ${_PHP_CN}:"$(_xtra_tool_group "${_PHP_CN}")" /var/www/chive
     else
       _msg "NOTE: _PHP_CN not set for Chive Manager"
-      chown -R www-data:"$(_xtra_tool_group)" /var/www/chive
+      chown -R www-data:"$(_xtra_tool_group www-data)" /var/www/chive
     fi
     _xtra_app_modes /var/www/chive
   fi
@@ -509,10 +513,10 @@ _if_install_sqlbuddy() {
       if [ "${_DEBUG_MODE}" = "YES" ]; then
         _msg "INFO: _PHP_CN set to ${_PHP_CN} for SQL Buddy Manager"
       fi
-      chown -R ${_PHP_CN}:"$(_xtra_tool_group)" /var/www/sqlbuddy
+      chown -R ${_PHP_CN}:"$(_xtra_tool_group "${_PHP_CN}")" /var/www/sqlbuddy
     else
       _msg "NOTE: _PHP_CN not set for SQL Buddy Manager"
-      chown -R www-data:"$(_xtra_tool_group)" /var/www/sqlbuddy
+      chown -R www-data:"$(_xtra_tool_group www-data)" /var/www/sqlbuddy
     fi
     _xtra_app_modes /var/www/sqlbuddy
   fi
@@ -620,10 +624,10 @@ _if_install_collectd() {
       if [ "${_DEBUG_MODE}" = "YES" ]; then
         _msg "INFO: _PHP_CN set to ${_PHP_CN} for Collectd Graph Panel"
       fi
-      chown -R ${_PHP_CN}:"$(_xtra_tool_group)" /var/www/cgp
+      chown -R ${_PHP_CN}:"$(_xtra_tool_group "${_PHP_CN}")" /var/www/cgp
     else
       _msg "NOTE: _PHP_CN not set for Collectd Graph Panel"
-      chown -R www-data:"$(_xtra_tool_group)" /var/www/cgp
+      chown -R www-data:"$(_xtra_tool_group www-data)" /var/www/cgp
     fi
     _xtra_app_modes /var/www/cgp
     _fix_collectd_rrd_syslog_flood

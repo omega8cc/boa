@@ -7175,10 +7175,17 @@ _v_scope_status() {
   _info "scope status ${_ACCT} switched=${_sw} server=${_srv} rows=${_rows} created=${_c%%|*} reserved=$(printf '%s' "${_c}" | cut -d'|' -f2) purged=${_c##*|} global=${_g}"
 }
 
-# True while a backend task of the account runs.
+# True while a backend task of the account runs. Its task dispatch counts
+# too: one started before the queue pause can still start a task after the
+# hold reads idle. The dispatcher (an account's aegir.sh) forks the queue
+# runner (hosting-tasks), which forks the task, each detached and before it
+# exits, so a name match follows the chain. runner.sh runs an account's
+# run-<account> as root until its su, which starts the dispatcher.
 _acct_busy() {
   pgrep -u "${_ACCT}" -f '(^| )provision-[a-z0-9-]+( |$)' > /dev/null 2>&1 && return 0
   pgrep -u "${_ACCT}" -f 'hosting-task( |$)' > /dev/null 2>&1 && return 0
+  pgrep -u "${_ACCT}" -f 'hosting-(dispatch|tasks)( |$)' > /dev/null 2>&1 && return 0
+  pgrep -u root -f "^bash /var/xdrago/run-${_ACCT}( |$)" > /dev/null 2>&1 && return 0
   return 1
 }
 

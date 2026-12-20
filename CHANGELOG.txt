@@ -1,8 +1,560 @@
 ###
+### In development - changes since BOA-5.88.911
+###
+
+@=> Security
+
+    * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, upstream's security
+      releases of 17 December 2026, replace 8.2.36, 8.3.37, 8.4.28, 8.5.13
+      and 8.6.0 wherever those versions are installed. A box takes them
+      with its next barracuda upgrade.
+
+    * PHP 8.1.34 builds with backports of four fixes from those releases:
+      mysqlnd no longer reads past the end of a packet sent by the server
+      (CVE-2026-151083); OPcache publishes a new entry in its shared cache
+      only once it is complete, so a concurrent request never reads a
+      half-written one (CVE-2026-150690); a request that ends abnormally, on
+      running out of memory while its body is read, a client abort or the
+      hard timeout, no longer leaves its uploaded files and buffered body in
+      the temporary directory (CVE-2024-8928); and the files session handler
+      no longer looks up or deletes a file outside save_path for a session
+      ID that carries a path (CVE-2026-150728). A box rebuilds 8.1.34 with
+      them at its next barracuda upgrade.
+
+    * PHP 8.1.34 also builds with upstream's fix that keeps the built-in web
+      server (php -S) from freeing a request's list of uploaded files twice
+      when the request fails to start after a file was uploaded. A box
+      rebuilds 8.1.34 with it at its next barracuda upgrade.
+
+    * PHP 5.6 to 8.0 build with backports of the same four fixes, and PHP 5.6
+      to 8.1 with the other fixes of those releases that concern them:
+      escapeshellarg() and escapeshellcmd() keep their quoting in every
+      multibyte locale (CVE-2026-128988, CVE-2026-150185); MySQL string
+      escaping holds on a gb18030 connection (CVE-2026-151070); a SOAP
+      schema whose attribute, group or attributeGroup refers to itself is
+      refused (CVE-2026-151055, CVE-2026-151056); PHP-FPM's sample status
+      page shows every value as text (CVE-2026-150387); and on 8.1.34
+      DateTimeZone::getTransitions() ends whatever bounds it is given
+      (CVE-2026-150739). PHP 5.6 to 7.2 also check every length in a packet
+      sent by the MySQL server (CVE-2025-1218). A box rebuilds these
+      versions with them at its next barracuda upgrade. The PHP security
+      floor brings every box running one of them to the patched build.
+
+    * On PHP 5.6 to 8.0 built with OpenSSL 3, openssl_csr_get_public_key()
+      returns the public key only. It returned the key pair, so code that
+      exported the result could write out the private key.
+
+    * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, and 8.1.34 with the four
+      backports above, are brought to every box through the PHP security
+      floor: a box running an older build of an installed version starts
+      the barracuda system pass that installs them, also with
+      _SKYNET_MODE=OFF, under the floor's usual rules.
+
+    * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
+      SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
+
+    * farmOS (FOS) moves from 4.0.13 on Drupal core 11.3.23 to 4.1.1 on
+      11.4.15, with the JSON:API fix of SA-CORE-2026-020, which Drupal 11.3
+      does not get; farmOS's API module requires JSON:API. A site gets the
+      fix with a Migrate to the new platform.
+
+    * New Drupal platforms are built on Drupal 11.4.15, 11.5.1 and 12.0.1,
+      with the JSON:API fix of SA-CORE-2026-020, and so are Drupal CMS 2.3.1,
+      LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas 3.1.13 and
+      Thunder 8.4.7 on 11.4.15. A site gets the fix with a Migrate to the
+      new platform.
+
+    * Commerce v.3 goes back from Drupal core 11.5.0 to 11.4.15, with the
+      JSON:API fix of SA-CORE-2026-020: Commerce Kickstart 5.1.0 cannot
+      install on Drupal 11.5, whose installer reads the profile's recipes
+      list in a form the profile does not use. A site on an 11.4 platform
+      gets the fix with a Migrate to the new one; a site already on the
+      11.5.0 platform cannot move down to it.
+
+    * The new distribution platforms carry composer/installers 2.4.0, which
+      fixes a path traversal through a package's install name.
+
+    * staticbuild's advisory fix step takes a fixed release of an older
+      line when its updates reach no newer one. A library that still
+      carries an advisory after them steps down to the newest older release
+      outside every advisory, as symfony/cache 8.0.15 does to 7.4.27 in
+      Drupal CMS on Drupal 11.5. Drupal core and its companion packages,
+      the packages a build holds, and Drupal modules, themes and profiles
+      never step down. The platform's row and its .advisories file name
+      the move.
+
+    * New Grav platforms are built on Grav 2.2.47. Since 2.2.46 Twig in page
+      content no longer prints an unpublished page, or one with access rules,
+      through yaml_encode, json_encode and the other serializing filters, and
+      theme_var(), header_var() and body_class() skip such a page. In 2.2.47
+      Flex collections can keep their content and their labels in several
+      languages, and the permission editor offers every action for a Flex
+      collection group, not List alone. An existing site gets both releases
+      with Upgrade Grav.
+
+    * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
+      PHP version. From PHP 8.4 the setting off still sets up the JIT's
+      64 MB buffer and lets a request switch the JIT on, and with the
+      ionCube loader the master printed a JIT warning at every start;
+      disable sets up nothing and refuses the switch. The system agent
+      changes an existing ini on its next run and reloads the master after
+      its config test.
+
+@=> New Features
+
+    * Static copies of retired sites, off by default on every system. With
+      _STATIC_COPIES=YES beside _GRAV_SUPPORT=YES in an account's
+      /root/.oN.octopus.cnf, its next upgrade adds two tasks to its control
+      panel. "Make static copy" saves the public pages of a site, with their
+      images, stylesheets and scripts, as plain files that nginx serves at a
+      name of their own. "Replace with static copy" takes a last full backup
+      of the site, deletes the site and gives its name, aliases and
+      certificate to the copy, which needs no database and runs no PHP. The
+      nightly maintenance, an account move, a host rename, a mirror and the
+      off-site backups all know the copies. NO set later leaves the copies,
+      their tasks and their platform as they are.
+
+@=> Important Fixes
+
+    * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
+      imagettfbbox() and the other functions that draw text with a font
+      file. Their configure looks for FreeType with the freetype-config
+      program only, which current systems no longer have, so these versions
+      were built without it. A box gets it when it next rebuilds them.
+
+    * PHP 5.6 to 8.1 read a WSDL or an XML schema whose DOCTYPE has the name
+      of its root element again, the W3C XMLDSIG schema among them. Since
+      the backports of November such a WSDL ended the PHP process, and
+      importing such a schema failed with "can't import schema".
+
+    * PHP 5.6 to 7.4 remove a request's uploaded files also when the
+      visitor leaves before the script ends. On 7.4.33 a DatePeriod call
+      with wrong arguments no longer turns every later warning of the
+      request into an exception.
+
+    * A site backup that was cut short no longer makes later backups hold
+      some folders empty. A backup marks each folder it leaves out with a
+      small file, exclude.tag, and each backup mode leaves out folders of
+      its own, so a later backup of another mode met the leftovers and
+      reported success without those folders' content. Every backup now
+      clears the old ones of every mode first, for Drupal, Backdrop, Grav
+      and Textpattern sites, and names one it cannot remove in a warning.
+
+    * edgetest checks hosted sites again: it looked for a site's bare name
+      in the running nginx configuration, where a hosted account's names
+      are printed in double quotes, so it skipped the AI bot checks of every
+      hosted site as one this server does not serve.
+
+    * edgetest tells nginx's own 403 from a site's own: a 403 that is
+      nginx's error page (an ip_access or other deny) is still inconclusive,
+      while a site's own 403, which a new Drupal 11.5 or 12 site gives at
+      its front page until it has a public one, counts as a served answer,
+      so the AI bot and rate-limit checks run for such a site too.
+
+    * A PHP-FPM reload no longer takes a PHP version down on a broken
+      config: a reload makes the master read every config file again, and
+      a config that failed its test ended it, so every site on that version
+      answered 502 until the file was repaired; a pool naming a group that
+      no longer exists was enough. The init scripts now run the config test
+      before a reload, and before a restart of a running master, and refuse
+      with status 1 and the test's output when it fails, also when a pool's
+      user, group, or socket owner or group does not exist (PHP-FPM's own
+      test checks those only from PHP 8.3 on); the running master keeps the
+      config it read, and configtest runs the same test. The ltd worker and
+      the php monitor test the config before they reload: the worker keeps
+      the reload due to its next pass, logs the version once a pass with
+      the test's first error line and mails that notice at most once a day,
+      and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
+      script gains the configtest action.
+
+    * A PHP version no longer goes down when an account's pool moves to it.
+      The pool of an account in single-FPM mode and the pool of a control
+      panel keep one socket on every PHP version, and PHP-FPM ends on a
+      reload while another version still serves a socket of its pools: every
+      site on the version the pool moved to then answered 502 until it was
+      started again. A healthy old version, busy with a request that took a
+      few seconds to finish, was enough, in earlier releases too; so was an
+      old version whose reload is refused for a failing config. The ltd
+      worker and the octopus upgrade now reload the version that loses the
+      pool first, wait until it lets the socket go, and only then reload the
+      one that takes it. A version that cannot let go keeps the pool, with
+      its sites served as before, and a later worker pass makes the move.
+      The PHP-FPM init scripts wait up to 10 seconds for such a socket, then
+      refuse the reload, or the restart of a running master, and name the
+      pool, the socket and the version that serves it; the worker's notice
+      and php.incident.log give that reason too.
+
+    * Adminer answers again on a server whose control panel was converted
+      to its own web group (the web group conversion, off by default): the
+      tools under /var/www took the master pool's own group, so nginx could
+      no longer read Adminer's index.php, and both the Adminer vhost and
+      the /sqladmin alias answered 404. A tool the master pool owns now
+      keeps www-data as its group, and Chive, SQL Buddy and Collectd Graph
+      Panel follow the same rule.
+
+    * The web group conversion (instgrp, off by default) waits for a task
+      dispatch already under way before it changes an account's groups:
+      its queue hold saw only running tasks, so a dispatch started just
+      before the pause (the master's cron line, an account's own dispatch
+      and the queue runner it starts) could start a task inside the hold.
+      The hold now waits for the dispatch too, and logs once when it waits.
+
+    * The database broker's account switch (boa-dbctl scope on and off)
+      waits for a task dispatch already under way too: its queue hold saw
+      only running tasks, so a dispatch started just before the pause could
+      start a task while the switch changed the account's database grants.
+
+    * PHP-FPM starts after the database and Valkey at boot: it started
+      first, and a Drupal 10 or 11 request served before the database
+      answered could compile a service container with no modules and leave
+      it in Valkey, so the site answered 500 until its caches were cleared.
+      The mysql init script now returns once the server answers, at most
+      120 seconds after the start, and the PHP-FPM init scripts start after
+      mysql and valkey-server and stop before them. A barracuda upgrade
+      brings the new order to a running server.
+
+    * A server with ClamAV off no longer recomputes its boot order every
+      five minutes: autoupboa removed ClamAV's boot links on each run, also
+      when none was there, and each removal makes insserv work out the order
+      of every service again and rewrite its files in /etc/init.d. It
+      removes them now only while one is there, as after an update of the
+      ClamAV packages.
+
+    * php-idle enable brings back only a PHP version that is not installed:
+      it tested the php binary of no version at all, so every version
+      passed, and a parked init script that an older pass had left beside
+      an installed version was moved over the live one and the service
+      started again.
+
+    * Folders Drupal makes in a site's files keep the files' web group:
+      Drupal sets each folder it makes to 0775, which clears the group bit
+      the files folder hands down, so the folders made below that one, by a
+      task, a Drush command or a shell login, took the maker's own group,
+      the web server could not write in them, and a module that writes
+      there failed. BOA's global settings now give Drupal 7 and later, and
+      Backdrop, 02775 as the folder mode: the same access, with the group
+      bit kept. A value set in a site's local.settings.php still wins. A
+      server takes it with its next barracuda upgrade.
+
+    * The Verify that ends a Migrate, Clone or Restore sets the
+      ownership and permissions of the site's files again, also when the
+      site was verified earlier that day: the two fixers walk a site's
+      files only on the day's first Verify, so folders the task made
+      there as the account's backend user stayed closed to the web
+      server until the next day. The task now removes both day markers
+      from the site's files before its Verify. An account takes it with
+      its next Octopus upgrade.
+
+    * The nightly hands to the web group what an account's own users made
+      in a site's files under the account's own group or the users group:
+      its walk of the files set their modes only, so such a folder stayed
+      closed to the web server until a Verify walked the files again. Only
+      what the account's users own is handed over, never root's or another
+      account's, nothing outside the files is followed, and on an account
+      with its own web group the private folders keep their modes.
+
+    * AppArmor in enforce mode no longer stops the sites of a server whose
+      shared code store is kept at /data/disk/all, behind the /data/all
+      link: AppArmor judges the path a link leads to, and the PHP-FPM and
+      nginx profiles allowed only /data/all, so every site on a platform
+      that links its core into the store failed on the web, while Drush and
+      the panel's tasks still worked. Both now read the store at
+      /data/disk/all too, read-only. A server takes it with its next
+      barracuda upgrade.
+
+    * AppArmor no longer fills the audit log with rsyslog's own reads: for
+      every local line rsyslog reads the sender's name, program and command
+      line, because BOA has it take the sender's uid from the kernel, and
+      its profile refused that thousands of times an hour in enforce mode
+      and logged it as allowed in complain mode, so a refusal that matters
+      was lost among them. The profile now lets it read those three and
+      nothing else of a process. Logging itself worked before and is
+      unchanged. A server takes it with its next barracuda upgrade.
+
+    * codebasecheck reads the core version of the Drupal 6 and 7 platforms
+      BOA builds in an account again: their core files and profiles are
+      links into the shared store, which the check would not read through,
+      so every such platform read UNKNOWN and the box BLOCKED. A version
+      file is now read in the account's own real directory, as before, or
+      in the store BOA keeps (root's real /data/all, or /data/disk/all
+      behind root's link at /data/all) when a link's absolute target leads
+      there and the store and every directory down to the file are root's
+      and writable by no one else; a relative link, a link leading anywhere
+      else, a link on the way that is not root's and any further link past
+      the first one's target in the store still read UNKNOWN.
+
+    * codebasecheck reads a Grav 2 platform's version, which Grav 2 writes
+      in double quotes; it printed an empty one.
+
+    * codebasecheck --deep also searches the modules of a platform's install
+      profiles, where a distribution keeps its contrib, behind the profiles
+      link into the store on a platform BOA builds; a tree many platforms
+      share is searched once and named by its path in the store.
+
+    * codebasecheck --deep names the code it did not read: a modules folder,
+      a sites or profiles directory, or module folders inside one, linked in
+      from outside the shared store, was passed over without a word, so a
+      box could read READY over it. Each now prints a REVIEW line with its
+      path and counts in the verdict. What root follows is unchanged, and
+      BOA's own links into the store are not named.
+
+    * codebasecheck --deep searches the whole modules directory of a Drupal 8
+      or newer platform, or a Backdrop one: a module put straight into it,
+      beside contrib and custom, was never searched and nothing said so.
+
+    * codebasecheck --deep also scans a platform whose path holds a space;
+      it was passed over.
+
+    * codebasecheck calls a core older than Drupal 6, or newer than it
+      knows, UNKNOWN, as its documentation says; it printed OK.
+
+    * codebasecheck --deep knows the four words Percona 8.4 reserves beyond
+      its list: qualify, tablesample, clustering and percona_sequence_table.
+
+    * A Drupal 8 or newer site never saves a service container with no
+      modules: a request whose kernel read its module list while the
+      database did not answer compiles one, and when the database answered
+      again before the compile ended, the container was saved and every
+      later request of the site failed. Such a container is now not saved,
+      in Valkey or in the database, and where the site keeps its caches in
+      Valkey its next request clears them, so nothing that request cached
+      under the empty container stays. The system log names the site
+      through the container check (below): a PHP-FPM pool can write neither
+      the system log nor a log file of its own on a BOA server.
+
+    * A Drupal 8 or newer request that started before the database was
+      ready and ended after it clears its site's cache in Valkey as it
+      ends: it may have cached a page or a route built from what was cached
+      while the database did not answer (a page kept as 404 for an hour).
+      The mysql init script stamps the moment the server was ready in
+      /var/tmp/fpm/mysql.ready, and each request reads that stamp once as
+      it ends; a request that started later never clears anything. Such a
+      request, like one that refused an empty container, leaves a one-line
+      note beside its site's cache window for the container check to relay.
+      One that finds its site's cache still being cleared 30 s after it
+      ended leaves the site to the next clearing instead, which the one
+      under way starts as it finishes.
+
+    * The container check (container_guard.sh) heals a site whose saved
+      service container has no modules: it reads each newly written
+      container once, opens the site's own cache window so its next request
+      clears its keys in Valkey, writes an incident line and mails at the
+      MINI and ALL levels. After each database start it also clears, once,
+      every Drupal 8+ site whose container or entity types were written in
+      the ten seconds after the database was ready, and runs within the
+      minute after the start. Once every request that was running at the
+      start has ended (the longest request the site's pools allow, plus ten
+      seconds), each site whose cache was cleared since the start is
+      cleared once more, once. It stamps a start that the mysql init
+      script did not make. A site found empty again within the hour of its
+      heal is reported, not healed again. A heal joins a cache window
+      already pending, and waits for one whose clearing is under way;
+      it opens none where the site's requests could not clear it, and it
+      writes no file through a link. Each check heals at most fifty empty
+      containers, fifty sites due again and five hundred sites written
+      after a start, taken by account in turn, so no account's sites hold
+      back another's; the rest are counted by account in its incident log,
+      and the sites written after a start past the first check's five
+      hundred are named there and healed by the next checks, within the
+      minute. All of a check's waits for a cache window being cleared take
+      at most 30 s together. A server whose Valkey it cannot read keeps to
+      one check every ten minutes after a database start too, once ten
+      minutes of checks have failed to read it.
+
+    * The container check relays the notes the sites' requests leave
+      beside their cache windows (a container with no modules not saved, a
+      request that ran across a database start) to the system log, at
+      user.warning under the ident boa-container, and to its incident log:
+      within a minute after a database start, within ten minutes otherwise,
+      each window's note once. A site's PHP can write its folder, so only a
+      note of the exact shape a request writes, naming a site by the name
+      nginx gives its requests (a redirected site's redirect target), the
+      name its file is for, written by root or a user of an account that
+      serves the site, is relayed; any other is said once in the incident
+      log and relayed nowhere.
+
+      A note is looked up at its site's own name, so nothing else in a
+      folder can hide it. While a check runs it relays every 20 s, at most
+      fifty notes of one account each time, the oldest first. The accounts'
+      vhosts are read without following a link or waiting on a pipe they
+      put there, files of up to 1 MB, here and in the access log scanner.
+
+    * The access log scanner (scan_nginx.sh) heals a site that answered
+      only 500 within half a second, at least five times over five
+      minutes on all the names its vhost serves together, while the
+      database and Valkey answered: once, by opening the cache window
+      of the site its requests name, or joining one already pending
+      there, so its next request clears its cache in Valkey, with an
+      incident line and a mail at the MINI and ALL levels. A site whose
+      cache BOA's window cannot clear (its INI sets
+      redis_cache_disable, its requests cannot use Valkey, its pool
+      having no login or no phpredis or its own connection failing, it
+      runs on Backdrop, whose cache keys the window does not name, or
+      it is not a Drupal site of the panel) gets no window: it is
+      reported with the cache rebuild it needs, the panel's Flush all
+      caches task or drush cr on Drupal 8 and later, drush cc all on
+      Drupal 6, 7 and Backdrop. A healed site still answering only 500
+      ten minutes later is reported at the ALERT level, saying whether
+      its cache was cleared, and is not healed again within the hour.
+      Requests that reach a site through Cloudflare and the server's
+      SSL front are counted once. No service is restarted and no other
+      site's cache is touched.
+
+    * xoct and xcopy send the shared code store into the store the target
+      keeps: their shared run copied /data/all into the target's /data/,
+      so on a target that keeps its store behind root's link /data/all to
+      /data/disk/all the copy replaced that link with a directory, the
+      target's own Drupal 6 and 7 platforms lost the core they link to,
+      and the run still said complete. The run now reads where each box
+      keeps the store, by the rule the Octopus store check uses, as xmass
+      does, and adds the source's store to the target's where it is; the
+      target's link is never replaced or followed. A link at /data/all
+      that does not lead to /data/disk/all, or a real /data/disk/all that
+      is not the store, on either box, is refused before anything is
+      sent, in the dry run too, and a store copy that fails stops the run
+      with an error. For a wrong link on the target, xmass no longer says
+      to re-point it by hand, which would leave the platforms there on an
+      empty store: Octopus stops on it there too and names the repair.
+
+    * staticbuild no longer fails a build over a declared patch that does
+      not apply when another package declares a different patch under the
+      same description. The failed one is dropped and the other takes its
+      place, kept only when it applies whole; the .advisories file names
+      both. Thunder's build on Drupal 11.4.15 failed that way over two
+      patches for one Inline Entity Form issue.
+
+    * staticbuild gives a good patch a second try when one failed download
+      kept it out while it reinstalled the package for another patch. Such
+      a patch was left out of the platform, named in its row as skipped.
+
+    * A setting or a plugin's translation changed on a Grav site takes
+      effect within two seconds, Grav's own check interval. For up to a
+      minute after the change most requests could still get the old one,
+      also after bin/grav cache: Grav keeps saved lists of its settings
+      and language files next to the compiled ones, and OPcache went on
+      serving the old lists. These lists are now in the OPcache blacklist
+      file, with Drupal's sites.php and settings.php.
+
+    * A task no longer drops or copies a site's database when the login the
+      site records cannot open it. The tasks work with the account's login,
+      which opens every database of the server, so deleting a site that an
+      account's move had brought without its database, because the name was
+      taken by another site, dropped that other site's database. Delete,
+      Migrate, Restore and a forced reinstall now keep it and say so; a
+      Backup holds the files alone and says so; a Clone, a Migrate and a
+      Restore, which need the database, stop before they change anything
+      and say how to go on when the database is the site's own.
+
+    * An account moved or copied to a server never loads a site over the
+      database of another account there. BOA names a database after the
+      first 16 letters of the domain, and a copy carries the original's
+      login, so an account that came back to the server it was copied from
+      overwrote the original's live sites. xoct and xcopy ask the target
+      first, at create, pretransfer and transfer, while the sites still
+      serve on the sending server; the import asks again and refuses the
+      whole account before it changes anything. Each clash is named, with
+      the commands of the way out. The name is read from the site's vhost
+      when its drushrc.php is gone.
+
+    * xtrim shrink refuses to drop the databases of an account while a site
+      of another account on the server uses one of them, and names both.
+
+    * pre-mig of xoct, xcopy and xmass lets a running pass of the limited
+      shell worker finish, for up to three minutes. It used to kill the
+      pass, whose lock then kept the worker off for up to an hour after
+      the move, and a login the pass was making could stay without its
+      groups and password. A pass that overruns is stopped, with the logins
+      it left unfinished named, and the worker now takes over the lock of a
+      pass that is gone.
+
+    * An account moved or copied to a server is refused while another
+      account there, or the server's own nginx config, serves one of its
+      site names or aliases. nginx gives a name to the first vhost it
+      loads, so such a move left two sites under one name, could take a
+      live site of the target offline before the import, and still called
+      the name confirmed. xoct and xcopy ask before a vhost reaches the
+      target and again before the import changes anything, for the names
+      the import would make too, and print the commands that free a name.
+      After a transfer those commands ask for a new export, and an import
+      names the two files a site deleted on the sending server has left.
+      renameaegirhost makes no such name, and confirms none.
+
+    * An account that came to a server by a move can be moved on with xoct
+      as it is. Its export kept the control panel's dump of the earlier
+      move, and the transfer then refused, after the sites had gone to
+      503. The export now takes a new dump once the earlier import has
+      finished here, and refuses before it closes the account when it has
+      not. The next server no longer takes the account for one it imported
+      already, and the moved control panel never arrives in maintenance mode.
+
+    * An import by xoct no longer takes the record of an account's earlier
+      move for leave to load the dumps of that move over the live account,
+      which an account that then came along with its whole server still
+      has: such a record counts only beside a dump made after the account's
+      folder on this server. An import by xoct or xcopy that stops part way
+      says that it is not finished until one ends well: a later export
+      keeps the dump it needs, and the sending server's proxy step waits.
+      An import that meets a database a purged account left says how to
+      drop it. When another site of the same account has that database, it
+      names both sites instead, and the files of the one that is gone from
+      the sending server; a site no dump came for gets the same. An account
+      moved again to a server it had been on before tells its owner again.
+
+    * After an account has moved, its old server relays a domain that only
+      carries subdirectory sites (example.com/shop) too. It served them
+      from its old copy again once the proxy step had lifted the 503, and
+      wrote into databases that had moved. xoct proxy with --repair
+      converts it for an account that moved before. The 503 is lifted only
+      when every vhost of the account relays, is the control panel's or is
+      held back on purpose; any other is named, with what to do about it.
+      xmass uses the same step.
+
+    * create, pretransfer and transfer of xoct and xcopy ask the target
+      for databases a purged account left there under the name of a site
+      that moves, and refuse with the way to delete them. Only the import
+      refused them, when the sites were on 503 already.
+
+@=> Changes and Upgrades
+
+    * A site backup that carries files holds the content of the site's own
+      files and private folders, as before, and keeps every other symlink
+      in the site as a symlink. The task log names each symlink whose
+      target is not in the archive (BACKUP/LINKS, a warning), the first 20
+      by name, and the backup succeeds. The disk space check of Clone,
+      Migrate and Restore counts the same folders.
+
+    * Clone refuses a site whose files or private folder is a symlink to a
+      place outside the account's own files store, or to none, because the
+      copy would work in the same folder as its original. The upgrades that
+      make an upgraded copy of a site refuse it too, and for Grav and
+      Textpattern their own content folders are looked at. The task stops
+      before it changes anything and says what to do. A Backup of such
+      a site succeeds and names the folder in its log (BACKUP/FOLDER).
+
+    * The upgrades of a Drupal 6 or 7 site towards Backdrop start from a
+      backup that holds the site's files and its database, as a Clone
+      does. The upgraded copy has files of its own from the start, the
+      Pre-upgrade backup listed on the site restores it whole, and the
+      disk space check asks for the room of a Clone.
+
+    * The CiviCRM platforms for Drupal 11 and for Backdrop are built on
+      CiviCRM 6.21.3, a bug-fix release.
+
+    * The usage report and its notices follow the published Ultra and
+      Monster plans: Ultra allows 50 GB of live databases, 100 GB of
+      development databases and 400 GB of files, Monster 100 GB, 200 GB and
+      400 GB, per engine. An account is no longer told it is over its limits
+      at half of what its plan includes.
+
+    * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
+      update hook updates number components safely, where 4.26.7's could
+      corrupt their configuration, and warns of a component already corrupted.
+
+###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
 ### Enjoy travelling light
-### 146 commits since BOA-5.88.900
+### 148 commits since BOA-5.88.900
 ###
 
 @=> Pegasus Edition
@@ -345,6 +897,14 @@
       distro update overwriting BOA's build.
 
 @=> Important Fixes
+
+    * A finalized proxy no longer mails a nightly "AutoSymlink ... NOT
+      CLEAN (manual review required)" report: updatesymlinks now stands
+      down on /root/.proxy.cnf, as it does on a replication standby. Its
+      accounts' sites are served on their new server and their site
+      directories were removed when the box was shrunk, so every pass
+      found sites with no directory, and it also paused a task queue that
+      does not run on a proxy.
 
     * Solr 9 and Solr 7 stop in seconds again, where every stop waited out
       its whole stop timeout and ended in a forced kill: BOA gave Solr's own

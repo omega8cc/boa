@@ -595,6 +595,9 @@
   /data/disk/*/static/ rw,
   /data/disk/*/static/* rw,
   /data/disk/*/static/** rwk,
+  /data/disk/*/static-copies/ rw,
+  /data/disk/*/static-copies/* rw,
+  /data/disk/*/static-copies/** rwk,
 
   /data/disk/*/distro/ rw,
   /data/disk/*/distro/* rw,
