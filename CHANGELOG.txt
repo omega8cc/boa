@@ -162,6 +162,14 @@
       its front page until it has a public one, counts as a served answer,
       so the AI bot and rate-limit checks run for such a site too.
 
+    * Core's dr on a platform whose local Drush is locked no longer ends
+      without a word. It cannot load the Symfony Console that a locked
+      platform keeps for the control panel's Drush 8, and exited with
+      status 255 and no message. The shell of an account's logins now
+      stops it, says it runs only while the platform is unlocked and how
+      to unlock it (the platform's Unlock Local Drush task, or the Drush
+      window of a platform developer account), and exits with status 1.
+
     * A PHP-FPM reload no longer takes a PHP version down on a broken
       config: a reload makes the master read every config file again, and
       a config that failed its test ended it, so every site on that version
