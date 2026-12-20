@@ -1440,8 +1440,8 @@ _CRAWL_ALL="${_CRAWL_AI} bing apple"
 _crlCrawl="-L --max-redirs 3 -s --fail --proto =https --proto-redir =https --connect-timeout 10 --max-time 40 --max-filesize 1048576 -A iCab"
 
 # Each vendor's own lists, from its crawler documentation. Google's
-# user-triggered-fetchers.json is left out on purpose: it carries other
-# parties' traffic, so an address on it says nothing about who sent a request.
+# user-triggered-fetchers.json carries other parties' traffic, so it is kept
+# apart as googleshared and never confirms who sent a request.
 _crawl_urls() {
   case "${1}" in
     openai)

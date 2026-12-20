@@ -648,12 +648,24 @@ _ai_report() {
       if (s ~ /^duck(duckbot|assistbot)/) return "duckduckgo"
       return ""
     }
-    # The names Google gives its user-triggered fetchers. Their requests can
-    # come from addresses its cloud lends to its users (the shared list),
-    # which confirm nothing: from there such a name reads "not checked".
+    # The user-triggered fetchers Google lists on its page, by the token each
+    # sends (read in December 2026):
+    # https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers
+    # Their requests can come from addresses its cloud lends to its users
+    # (the shared list), which confirm nothing: from there such a name reads
+    # "not checked". Only the names the agent maps classify ever reach it.
     function gshared(s) {
       s = tolower(s)
-      return (s ~ /^(google-(cws|gemininotebook|notebooklm|agent|apps-script|cloud-tasks|lens|pinpoint|read-aloud|site-verification)|google-speakr|googleimageproxy|googlemessages|googleproducer|google web preview)/)
+      return (s ~ /^(apis-google|google-cws|feedfetcher-google|google-gemininotebook|google-notebooklm|google-agent|appengine-google|google-apps-script|google-cloud-tasks|googleimageproxy|google-lens|googlemessages|google-pinpoint|googleproducer|google-read-aloud|google-speakr|google-site-verification|google web preview|chrome-lighthouse)/)
+    }
+    # The probes the server runs on itself: a request from loopback that no
+    # proxy forwarded, or one from a documentation address, which only its
+    # own tests send. Never "claimed". Only the address that connected is
+    # read here: a forwarded header naming such an address changes nothing.
+    function ownprobe(a, f) {
+      if (a ~ /^(192\.0\.2|198\.51\.100|203\.0\.113)\./) return 1
+      if (tolower(a) ~ /^2001:0?db8:/) return 1
+      return (f == "" && (a ~ /^127\./ || a == "::1"))
     }
     # Who forwards: a proxy passes on many visitors with many agents, one
     # scanner sending a forwarded header of its own does not. Kept small:
@@ -809,14 +821,16 @@ _ai_report() {
         # Only the address that connected can confirm. A forwarded header
         # never does: when its last hop is on the list, the request reads
         # "not checked" if the address that connected is a proxy and
-        # "claimed" if not, which is known only at the end of the log.
+        # "claimed" if not, which is known only at the end of the log. The
+        # probes the server runs on itself come first and are never claimed.
         if (!(agent in avn)) {
           avn[agent] = vendor(agent)
           avs[agent] = (avn[agent] == "google" && gshared(agent))
         }
         vv = avn[agent]
         gs = vst["googleshared"]
-        if (vv == "") vno[ak]++
+        if (anyok && ownprobe(ad, fwd)) { vnc[ak]++; ncr["local"]++ }
+        else if (vv == "") vno[ak]++
         else if (vst[vv] != "ok") { vnc[ak]++; ncr[vst[vv]]++; ncv[vst[vv], vv] = 1 }
         else if (onlist(vv, ad)) vcf[ak]++
         else if (!okaddr(ad)) { vnc[ak]++; ncr["addr"]++ }
@@ -931,6 +945,7 @@ _ai_report() {
         else if (wr[i] == "old") s = s "the list for " vnames(wv[i]) " is more than a week old."
         else if (wr[i] == "proxy") s = s "sent through a proxy, so the address in the log is not the visitor'\''s own."
         else if (wr[i] == "addr") s = s "the address in the log could not be read."
+        else if (wr[i] == "local") s = s "from the server itself or from a documentation address, which only its own tests send: the server'\''s own probes."
         else if (wr[i] == "shared") s = s "from the addresses Google publishes for the fetchers its users start, which other people'\''s tools on Google'\''s cloud use too, so they do not show that Google sent them."
         else continue
         wrap(s)
