@@ -191,6 +191,18 @@
       its front page until it has a public one, counts as a served answer,
       so the AI bot and rate-limit checks run for such a site too.
 
+    * edgetest --full proves the realip rewrite and the web ban again. It
+      wrote its localhost trust to a file nginx no longer includes, so the
+      banned address it sends in a CF-Connecting-IP header reached the site
+      and the proof failed on a healthy server. It now trusts localhost for
+      the run through the migration proxy trust file and its writer, checks
+      that nginx loaded that trust, skips the proof where the file holds a
+      migration proxy's entries, and takes its own line back afterwards.
+
+    * edgetest --full removes the control files and folders, the generator
+      markers and the request stamps it made in the account under test,
+      where it used to leave empty root-owned control files behind.
+
     * Core's dr on a platform whose local Drush is locked no longer ends
       without a word. It cannot load the Symfony Console that a locked
       platform keeps for the control panel's Drush 8, and exited with
