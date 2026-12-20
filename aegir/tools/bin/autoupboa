@@ -770,12 +770,13 @@ _LOCK_DOS_PID="/var/log/boa/.sync_scan_nginx.ctrl.${_DOS_SUM}.${_tRee}.${_xSrl}.
 
 # A box still carrying a marker of the old serial scheme was reset to the
 # values below, which are the current ones: it keeps its own values, and a
-# later change of any default still reaches it.
+# later change of any default still reaches it. The old marker stays beside
+# the new one, so an older autoupboa run after a move to a tree without this
+# code finds it and resets nothing; the next real reset removes it.
 if [ ! -e "${_LOCK_CPU_CONFIG}" ] \
   && [ -e "/root/.lock.cpu.update.f97.cnf" ] \
   && [ "${_CPU_STATE}" = "$(printf '%s\n' _CPU_CRIT_RATIO=8.1 \
     _CPU_MAX_RATIO=6.1 _CPU_TASK_RATIO=3.1 _CPU_SPIDER_RATIO=2.1)" ]; then
-  rm -f /root/.lock.cpu.update.*.cnf
   printf '%s\n' "${_CPU_STATE}" > "${_LOCK_CPU_CONFIG}"
 fi
 if [ ! -e "${_LOCK_DOS_CONFIG}" ] \
@@ -783,7 +784,6 @@ if [ ! -e "${_LOCK_DOS_CONFIG}" ] \
   && [ "${_DOS_STATE}" = "$(printf '%s\n' _NGINX_DOS_LINES=1999 \
     _NGINX_DOS_LIMIT=399 _NGINX_DOS_MODE=2 _NGINX_DOS_DIV_INC_NR=40 \
     _NGINX_DOS_INC_MIN=3 _NGINX_DOS_IGNORE=doccomment)" ]; then
-  rm -f /root/.lock.dos.update.*.cnf
   printf '%s\n' "${_DOS_STATE}" > "${_LOCK_DOS_CONFIG}"
 fi
 
