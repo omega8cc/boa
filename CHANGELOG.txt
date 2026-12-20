@@ -176,8 +176,9 @@
       the reload due to its next pass, logs the version once a pass with
       the test's first error line and mails that notice at most once a day,
       and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
-      script gains the configtest action. A barracuda pass prints a refused
-      reload in one ALRT line with the version and the test's error line.
+      script gains the configtest action. A barracuda pass prints a version
+      it could not reload in one ALRT line, once a pass, with the version and
+      the test's error line.
       Where the monitor finds a version's error log missing and its reload
       is refused, the running master reopens its logs, so the log is there
       to read.
