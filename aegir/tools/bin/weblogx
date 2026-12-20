@@ -391,16 +391,55 @@ _if_install() {
 ###
 _AI_REPORT=ai-visibility.txt
 _AI_MAPS=/etc/nginx/conf.d/aegir.conf
+### The vendors' published crawler ranges, downloaded once a day by
+### guest-water.sh, and the proxies this server already trusts (csf.allow):
+### with them the report tells an agent's own address from a borrowed name.
+_AI_RANGES=/var/lib/boa/crawler-ranges
+_AI_VENDORS="openai anthropic perplexity commoncrawl amazon mistral google duckduckgo"
+_AI_PROXIES=/etc/csf/csf.allow
 
 _ai_report() {
   local _log="${1}"
   local _site="${2}"
   local _maps="${_AI_MAPS}"
   local _tab
+  local _rdir=""
+  local _rno="nodir"
+  local _rst=""
+  local _pxf="${_AI_PROXIES}"
+  local _v
+  local _f
   _tab="$(printf '\t')"
   [ -r "${_log}" ] || return 1
   [ -r "${_maps}" ] || _maps=/dev/null
-  LC_ALL=C awk -v site="${_site}" -v mapf="${_maps}" '
+  # A vendor's list is used only from a folder that belongs to the user
+  # running the report and nobody else may write to, and only when it is
+  # there and under a week old (the awk below checks every line of it). Any
+  # other state reads "not checked", never "claimed".
+  if [ -d "${_AI_RANGES}" ] && [ ! -L "${_AI_RANGES}" ]; then
+    _rno="unsafe"
+    if [ -n "$(find "${_AI_RANGES}" -maxdepth 0 -user "$(id -u)" \
+      ! -perm -020 ! -perm -002 2> /dev/null)" ]; then
+      _rdir="${_AI_RANGES}"
+    fi
+  fi
+  for _v in ${_AI_VENDORS}; do
+    _f="${_rdir}/${_v}.txt"
+    if [ -z "${_rdir}" ]; then
+      _rst="${_rst} ${_v}=${_rno}"
+    elif [ -L "${_f}" ] || [ ! -f "${_f}" ]; then
+      _rst="${_rst} ${_v}=missing"
+    elif [ ! -s "${_f}" ]; then
+      _rst="${_rst} ${_v}=broken"
+    elif [ -z "$(find "${_f}" -mmin -10080 2> /dev/null)" ]; then
+      _rst="${_rst} ${_v}=old"
+    else
+      _rst="${_rst} ${_v}=ok"
+    fi
+  done
+  [ -r "${_pxf}" ] || _pxf=""
+  LC_ALL=C awk -v site="${_site}" -v mapf="${_maps}" -v rdir="${_rdir}" \
+    -v rst="${_rst}" -v pxf="${_pxf}" '
     function classify(lua,   k, c, i) {
       agent = ""
       for (k = 1; k <= nchk; k++) {
@@ -450,6 +489,175 @@ _ai_report() {
       if (i) s = substr(s, 1, i - 1)
       return substr(s, 1, 60)
     }
+    # Address ranges are kept as keys: the prefix length and the address with
+    # every bit past it cleared, so a lookup is one key per length on the list.
+    # Built from octets and hex digits, never from a 32-bit number, which
+    # mawk may print in a rounded form.
+    function isv4(a,   o, i) {
+      if (a !~ /^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$/) return 0
+      split(a, o, ".")
+      for (i = 1; i <= 4; i++)
+        if (o[i] + 0 > 255 || (length(o[i]) > 1 && substr(o[i], 1, 1) == "0")) return 0
+      return 1
+    }
+    function key4(a, p,   o, i, b, k) {
+      split(a, o, ".")
+      k = p "|"
+      for (i = 1; i <= 4; i++) {
+        b = p - (i - 1) * 8
+        if (b >= 8) k = k (o[i] + 0)
+        else if (b <= 0) k = k "0"
+        else k = k (o[i] - o[i] % 2 ^ (8 - b))
+        if (i < 4) k = k "."
+      }
+      return k
+    }
+    function hex4(x) {
+      return (x ~ /^[0-9a-f]+$/ && length(x) <= 4)
+    }
+    # An IPv6 address as its 32 hex digits, or "" when it is not one.
+    function exp6(a,   n, g, l, r, nl, nr, L, R, s, i, t, o) {
+      a = tolower(a)
+      if (a !~ /^[0-9a-f:.]+$/ || !index(a, ":")) return ""
+      if (index(a, ".")) {
+        if (!match(a, /:[0-9.]+$/)) return ""
+        t = substr(a, RSTART + 1)
+        if (!isv4(t)) return ""
+        split(t, o, ".")
+        a = substr(a, 1, RSTART) hx(o[1] * 256 + o[2]) ":" hx(o[3] * 256 + o[4])
+      }
+      n = split(a, g, "::")
+      if (n > 2) return ""
+      if (n == 2) { l = g[1]; r = g[2] } else { l = a; r = "" }
+      nl = (l == "") ? 0 : split(l, L, ":")
+      nr = (r == "") ? 0 : split(r, R, ":")
+      if (n == 2 && nl + nr > 7) return ""
+      if (n == 1 && nl != 8) return ""
+      s = ""
+      for (i = 1; i <= nl; i++) {
+        if (!hex4(L[i])) return ""
+        s = s substr("0000" L[i], length(L[i]) + 1)
+      }
+      if (n == 2) for (i = nl + nr; i < 8; i++) s = s "0000"
+      for (i = 1; i <= nr; i++) {
+        if (!hex4(R[i])) return ""
+        s = s substr("0000" R[i], length(R[i]) + 1)
+      }
+      return s
+    }
+    function hx(v,   s) {
+      s = ""
+      do { s = substr(hexd, v % 16 + 1, 1) s; v = int(v / 16) } while (v > 0)
+      return s
+    }
+    function key6(x, p,   f, r, d, k) {
+      f = int(p / 4)
+      r = p % 4
+      k = p "|" substr(x, 1, f)
+      if (r) {
+        d = index(hexd, substr(x, f + 1, 1)) - 1
+        k = k substr(hexd, d - d % 2 ^ (4 - r) + 1, 1)
+      }
+      return k
+    }
+    # One range per line, IPv4 no wider than /8 and IPv6 no wider than /19,
+    # as guest-water.sh writes them: one line that fails makes the whole list
+    # unusable, never a shorter one.
+    function addrange(v, line,   j, a, p, x) {
+      j = index(line, "/")
+      if (j) {
+        a = substr(line, 1, j - 1)
+        p = substr(line, j + 1)
+        if (p !~ /^[0-9]+$/ || length(p) > 3) return 0
+        p = p + 0
+      } else {
+        a = line
+        p = -1
+      }
+      if (index(a, ":")) {
+        if (p < 0) p = 128
+        x = exp6(a)
+        if (x == "" || p < 19 || p > 128) return 0
+        r6[v, key6(x, p)] = 1
+        if (!((v, p) in l6)) { l6[v, p] = 1; ll6[v] = ll6[v] " " p }
+        return 1
+      }
+      if (p < 0) p = 32
+      if (!isv4(a) || p < 8 || p > 32) return 0
+      r4[v, key4(a, p)] = 1
+      if (!((v, p) in l4)) { l4[v, p] = 1; ll4[v] = ll4[v] " " p }
+      return 1
+    }
+    function loadranges(v, file,   line, n, ok) {
+      n = 0
+      ok = 1
+      while ((getline line < file) > 0) {
+        n++
+        if (!addrange(v, line)) { ok = 0; break }
+      }
+      close(file)
+      return (ok && n > 0)
+    }
+    # The proxies this server already trusts: the csf.allow lines its own
+    # refresh writes for Cloudflare, Imperva, Sucuri and the migration proxy.
+    function loadproxies(file,   line, i, s) {
+      while ((getline line < file) > 0) {
+        if (line !~ / # (cloudflare ips|imperva ips|sucuri ips|migration proxy)$/) continue
+        i = index(line, "|s=")
+        if (!i) continue
+        s = substr(line, i + 3)
+        sub(/[ |].*/, "", s)
+        addrange("|px", s)
+      }
+      close(file)
+    }
+    function onlist(v, a,   k, x, n, i, pl, m) {
+      k = v SUBSEP a
+      if (k in memo) return memo[k]
+      m = 0
+      if (index(a, ":")) {
+        x = exp6(a)
+        if (x != "") {
+          n = split(ll6[v], pl, " ")
+          for (i = 1; i <= n; i++) if ((v, key6(x, pl[i])) in r6) { m = 1; break }
+        }
+      } else if (isv4(a)) {
+        n = split(ll4[v], pl, " ")
+        for (i = 1; i <= n; i++) if ((v, key4(a, pl[i])) in r4) { m = 1; break }
+      }
+      memo[k] = m
+      return m
+    }
+    # Whether a logged address is one at all, once per address.
+    function okaddr(a) {
+      if (!(a in okad)) okad[a] = (isv4(a) || exp6(a) != "")
+      return okad[a]
+    }
+    # The vendor whose list covers an agent name, by the names the vendors
+    # give for their crawlers; "" for one that publishes no list.
+    function vendor(s) {
+      s = tolower(s)
+      if (s ~ /^(gptbot|oai-|chatgpt-)/) return "openai"
+      if (s ~ /^(claude|anthropic)/) return "anthropic"
+      if (s ~ /^perplexity/) return "perplexity"
+      if (s ~ /^ccbot/) return "commoncrawl"
+      if (s ~ /^(amazonbot|amzn-)/) return "amazon"
+      if (s ~ /^mistralai/) return "mistral"
+      if (s ~ /^google/) return "google"
+      if (s ~ /^duck(duckbot|assistbot)/) return "duckduckgo"
+      return ""
+    }
+    # Who forwards: a proxy passes on many visitors with many agents, one
+    # scanner sending a forwarded header of its own does not. Kept small:
+    # counting stops at the thresholds.
+    function pxstat(a, h, u) {
+      if (pxh[a] < 20 && !((a, h) in pxs)) { pxs[a, h] = 1; pxh[a]++ }
+      u = substr(u, 1, 80)
+      if (pxu[a] < 10 && !((a, u) in pxt)) { pxt[a, u] = 1; pxu[a]++ }
+    }
+    function isproxy(a) {
+      return (onlist("|px", a) || (pxh[a] >= 20 && pxu[a] >= 10))
+    }
     BEGIN {
       split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " ")
       for (i = 1; i <= 12; i++) mon[mn[i]] = sprintf("%02d", i)
@@ -465,6 +673,17 @@ _ai_report() {
       aiutm = "^(chatgpt([.]com)?|openai|perplexity([.]ai)?|claude([.]ai)?|copilot([.]microsoft[.]com)?|gemini([.]google[.]com)?|mistral([.]ai)?)$"
       botre = "bot[-/;.) ]|robot|crawl|spider|slurp|preview|scan|probe|monitor|fetch|feed|reader|curl|wget|python|go-http|libwww|httpclient|java/|okhttp|headless|lighthouse|pingdom|uptime|validator|archive|facebookexternalhit|whatsapp|mastodon|http[.]rb|axios|guzzle|faraday|dalvik|node([.]js|js|/)|rss-parser|barkrowler|research|auditor|on-behalf-of|drupal [(]"
       assetre = "[.](css|js|mjs|map|jpe?g|png|gif|ico|svg|webp|avif|bmp|tiff?|woff2?|ttf|otf|eot|mp3|mp4|m4a|webm|ogg|wav)$"
+      hexd = "0123456789abcdef"
+      nvd = split(rst, rsv, " ")
+      for (i = 1; i <= nvd; i++) {
+        j = index(rsv[i], "=")
+        vnm[i] = substr(rsv[i], 1, j - 1)
+        vst[vnm[i]] = substr(rsv[i], j + 1)
+        if (vst[vnm[i]] == "ok" && !loadranges(vnm[i], rdir "/" vnm[i] ".txt"))
+          vst[vnm[i]] = "broken"
+        if (vst[vnm[i]] == "ok") anyok = 1
+      }
+      if (anyok && pxf != "") loadproxies(pxf)
     }
     FILENAME == mapf {
       if ($1 == "map" && $2 == "$http_user_agent" \
@@ -533,6 +752,33 @@ _ai_report() {
       split(f[5], st, " ")
       status = st[1]
       loop = (f[2] == "127.0.0.1" || f[2] == "::1")
+      # The address that connected, and the last hop a forwarded header
+      # names when it is not that address; read only while some vendor list
+      # is in use. The log format before mid-2026 wrote the forwarded chain
+      # in the first field with the address that connected last, and had no
+      # xff= field.
+      ad = f[2]
+      fwd = ""
+      x = ""
+      if (anyok && !loop) {
+        if (index(ad, ",")) {
+          x = ad
+        } else if ((i = index($0, " xff=\""))) {
+          x = substr($0, i + 6)
+          x = substr(x, 1, index(x, "\"") - 1)
+        }
+        if (index(x, ",")) {
+          nx = split(x, xa, ",")
+          if (index(ad, ",")) {
+            ad = xa[nx]
+            gsub(/ /, "", ad)
+          }
+          fwd = xa[nx - 1]
+          gsub(/ /, "", fwd)
+          if (fwd == ad) fwd = ""
+          else pxstat(ad, fwd, ua)
+        }
+      }
       lua = tolower(ua)
       cls = ""
       if (anyre != "" && lua ~ anyre) cls = classify(lua)
@@ -552,6 +798,18 @@ _ai_report() {
         an[ak]++
         av[ak, v]++
         pg[cls, page(rq[2])]++
+        # Only the address that connected can confirm. A forwarded header
+        # never does: when its last hop is on the list, the request reads
+        # "not checked" if the address that connected is a proxy and
+        # "claimed" if not, which is known only at the end of the log.
+        if (!(agent in avn)) avn[agent] = vendor(agent)
+        vv = avn[agent]
+        if (vv == "") vno[ak]++
+        else if (vst[vv] != "ok") { vnc[ak]++; ncr[vst[vv]]++; ncv[vst[vv], vv] = 1 }
+        else if (onlist(vv, ad)) vcf[ak]++
+        else if (!okaddr(ad)) { vnc[ak]++; ncr["addr"]++ }
+        else if (fwd != "" && onlist(vv, fwd)) amb[ak, ad]++
+        else vcl[ak]++
         next
       }
       if (loop) next
@@ -596,6 +854,23 @@ _ai_report() {
         printf "3agt\t%d\t%s\t%s\t%d\t%d\t%d\n", an[x], a[1], a[2], \
           av[x, "served"], av[x, "refused"], av[x, "other"]
       }
+      for (x in amb) {
+        split(x, a, SUBSEP)
+        k = a[1] SUBSEP a[2]
+        if (isproxy(a[3])) { vnc[k] += amb[x]; ncr["proxy"] += amb[x] }
+        else vcl[k] += amb[x]
+      }
+      for (x in an) {
+        split(x, a, SUBSEP)
+        printf "3agv\t%d\t%s\t%s\t%d\t%d\t%d\t%d\n", an[x], a[1], a[2], \
+          vcf[x], vcl[x], vno[x], vnc[x]
+      }
+      for (r in ncr) {
+        s = ""
+        for (i = 1; i <= nvd; i++)
+          if ((r, vnm[i]) in ncv) s = s (s == "" ? "" : ",") vnm[i]
+        printf "3agw\t%d\t%s\t%s\n", ncr[r], r, s
+      }
       for (x in pg) {
         split(x, a, SUBSEP)
         printf "4p%d\t%d\t%s\n", rank[a[1]], pg[x], a[2]
@@ -610,7 +885,51 @@ _ai_report() {
     function day(d) {
       return substr(d, 1, 4) "-" substr(d, 5, 2) "-" substr(d, 7, 2)
     }
+    function wrap(s,   i) {
+      while (length(s) > 79) {
+        i = 80
+        while (i > 1 && substr(s, i, 1) != " ") i--
+        if (i <= 1) break
+        print substr(s, 1, i - 1)
+        s = substr(s, i + 1)
+      }
+      print s
+    }
+    function vnames(s,   n, p, i, o) {
+      n = split(s, p, ",")
+      o = ""
+      for (i = 1; i <= n; i++)
+        o = o (i == 1 ? "" : (i == n ? " and " : ", ")) ((p[i] in vlab) ? vlab[p[i]] : p[i])
+      return o
+    }
+    # What the words mean and why anything was not checked, right under the
+    # block, before the next one starts.
+    function vfoot(   i, s) {
+      vf = 1
+      print ""
+      wrap("Confirmed: from an address the agent'\''s vendor publishes. Claimed: the vendor'\''s list is fresh and the address is not on it. No list: the vendor publishes none. The lists are under a week old and the log goes back to " lfirst ", so an address a vendor has since given up reads as claimed.")
+      for (i = 1; i <= nw; i++) {
+        s = "Not checked, " wn[i] ": "
+        if (wr[i] == "nodir") s = s "no address lists are downloaded on this server."
+        else if (wr[i] == "unsafe") s = s "the folder of address lists is open to other users, so it is not used."
+        else if (wr[i] == "missing") s = s "no list is downloaded for " vnames(wv[i]) "."
+        else if (wr[i] == "broken") s = s "the list for " vnames(wv[i]) " could not be read."
+        else if (wr[i] == "old") s = s "the list for " vnames(wv[i]) " is more than a week old."
+        else if (wr[i] == "proxy") s = s "sent through a proxy, so the address in the log is not the visitor'\''s own."
+        else if (wr[i] == "addr") s = s "the address in the log could not be read."
+        else continue
+        wrap(s)
+      }
+    }
     BEGIN {
+      vlab["openai"] = "OpenAI"
+      vlab["anthropic"] = "Anthropic"
+      vlab["perplexity"] = "Perplexity"
+      vlab["commoncrawl"] = "Common Crawl"
+      vlab["amazon"] = "Amazon"
+      vlab["mistral"] = "Mistral"
+      vlab["google"] = "Google"
+      vlab["duckduckgo"] = "DuckDuckGo"
       lab["search"] = "Search / index"
       lab["user"] = "Assistant"
       lab["evasive"] = "Evasive assistant"
@@ -621,6 +940,7 @@ _ai_report() {
     }
     $1 == "0hdr" {
       hdr = 1
+      lfirst = day($3)
       printf "AI agents and AI-referred visits: %s\n", (all ? "all sites on this server" : site)
       if ($3 == "") {
         printf "Built %s. The access logs hold no requests for it.\n", built
@@ -681,6 +1001,26 @@ _ai_report() {
       printf "%-26s %-18s %9d %9d %9d %9d\n", substr($3, 1, 26), lab[$4], $2, $5, $6, $7
       next
     }
+    $1 == "3agv" {
+      if (!vh) {
+        print "\nAgents by address"
+        printf "%-26s %9s %9s %9s %9s %11s\n", "Agent", "Requests", "Confirmed", "Claimed", \
+          "No list", "Not checked"
+        vh = 1
+      }
+      printf "%-26s %9d %9d %9d %9d %11d\n", substr($3, 1, 26), $2, $5, $6, $7, $8
+      next
+    }
+    $1 == "3agw" {
+      nw++
+      wn[nw] = $2
+      wr[nw] = $3
+      wv[nw] = $4
+      next
+    }
+    vh && !vf {
+      vfoot()
+    }
     $1 ~ /^4p[1-5]$/ {
       k = substr($1, 3)
       if (k != pk) {
@@ -702,6 +1042,7 @@ _ai_report() {
       next
     }
     END {
+      if (vh && !vf) vfoot()
       if (!hdr) exit 1
     }
   '

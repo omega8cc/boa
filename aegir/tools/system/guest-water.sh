@@ -1420,6 +1420,219 @@ _whitelist_ip_dns() {
   sed -i "/^$/d" /etc/csf/csf.allow
 }
 
+###
+### Published crawler ranges, for two reports only: the AI report (weblogx)
+### and the harvest detector's EXEMPT line (scan_nginx.sh) tell a request from
+### a vendor's own address from one that only gives the vendor's name. One
+### file per vendor, one range per line, in a root-only folder no cleanup
+### touches; a file's time is its last good download. Nothing here is written
+### to csf, the IPv6 allow store or any nginx map: what the server serves and
+### refuses stays exactly as it is.
+###
+_CRAWL_DIR="/var/lib/boa/crawler-ranges"
+_CRAWL_SCAN="/var/xdrago/monitor/check/scan_nginx.sh"
+# The AI report's vendors, then the ones only the harvest detector names.
+_CRAWL_AI="openai anthropic perplexity commoncrawl amazon mistral google duckduckgo"
+_CRAWL_ALL="${_CRAWL_AI} bing apple"
+# Not _crlGet: nine retries nine seconds apart would hold the step for minutes
+# on a dead endpoint. One try each, all at once, bounded twice (curl's own
+# limits and timeout), so the step ends within about a minute.
+_crlCrawl="-L --max-redirs 3 -s --fail --proto =https --proto-redir =https --connect-timeout 10 --max-time 40 --max-filesize 1048576 -A iCab"
+
+# Each vendor's own lists, from its crawler documentation. Google's
+# user-triggered-fetchers.json is left out on purpose: it carries other
+# parties' traffic, so an address on it says nothing about who sent a request.
+_crawl_urls() {
+  case "${1}" in
+    openai)
+      echo "https://openai.com/gptbot.json"
+      echo "https://openai.com/searchbot.json"
+      echo "https://openai.com/chatgpt-user.json"
+      echo "https://openai.com/adsbot.json"
+      ;;
+    anthropic)
+      echo "https://claude.com/crawling/bots.json"
+      ;;
+    perplexity)
+      echo "https://www.perplexity.ai/perplexitybot.json"
+      echo "https://www.perplexity.ai/perplexity-user.json"
+      ;;
+    commoncrawl)
+      echo "https://index.commoncrawl.org/ccbot.json"
+      ;;
+    amazon)
+      echo "https://amzndevresources.com/amazonbot/amazonbot-ip-addresses.json"
+      echo "https://amzndevresources.com/amazonbot/searchbot-ip-addresses.json"
+      echo "https://amzndevresources.com/amazonbot/amznuser-ip-addresses.json"
+      ;;
+    mistral)
+      echo "https://mistral.ai/mistralai-user-ips.json"
+      echo "https://mistral.ai/mistralai-index-ips.json"
+      ;;
+    google)
+      echo "https://developers.google.com/static/crawling/ipranges/common-crawlers.json"
+      echo "https://developers.google.com/static/crawling/ipranges/special-crawlers.json"
+      echo "https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json"
+      echo "https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json"
+      ;;
+    duckduckgo)
+      echo "https://duckduckgo.com/duckduckbot.json"
+      echo "https://duckduckgo.com/duckassistbot.json"
+      ;;
+    bing)
+      echo "https://www.bing.com/toolbox/bingbot.json"
+      ;;
+    apple)
+      echo "https://search.developer.apple.com/applebot.json"
+      ;;
+  esac
+}
+
+# Names each vendor's crawlers give, tried against the harvest detector's
+# exemption pattern to learn whose lists its EXEMPT line will read.
+_crawl_names() {
+  case "${1}" in
+    openai) echo "GPTBot|OAI-SearchBot|OAI-AdsBot|ChatGPT-User" ;;
+    anthropic) echo "ClaudeBot|Claude-User|Claude-SearchBot|anthropic-ai" ;;
+    perplexity) echo "PerplexityBot|Perplexity-User" ;;
+    commoncrawl) echo "CCBot" ;;
+    amazon) echo "Amazonbot|Amzn-SearchBot|Amzn-User" ;;
+    mistral) echo "MistralAI-User|MistralAI-Index" ;;
+    google) echo "Googlebot|Googlebot-Image|GoogleOther|Google Favicon|Mediapartners-Google|AdsBot-Google|Storebot-Google|Google-InspectionTool|Google-CloudVertexBot|Google-Agent" ;;
+    duckduckgo) echo "DuckDuckBot|DuckAssistBot" ;;
+    bing) echo "bingbot|adidxbot|MicrosoftPreview" ;;
+    apple) echo "Applebot" ;;
+  esac
+}
+
+# The vendors whose lists something on this server reads: the AI report's
+# when GoAccess and the report are both on, and the ones the harvest
+# detector's exemption covers when the detector is installed and on. The
+# settings are read the way those scripts read them; the detector's shipped
+# exemption comes from its installed copy, so the two never drift apart.
+_crawl_wanted() {
+  local _shipped=""
+  if [[ -r "${_CRAWL_SCAN}" ]]; then
+    _shipped="$(sed -n 's/^_NGINX_HARVEST_UA_EXEMPT="\(.*\)"$/\1/p' "${_CRAWL_SCAN}" | head -n 1)"
+  fi
+  (
+    _ENABLE_GOACCESS=""
+    _GOACCESS_AI_REPORT=""
+    _NGINX_HARVEST_DETECT="YES"
+    _NGINX_HARVEST_UA_EXEMPT="${_shipped}"
+    # shellcheck disable=SC1090
+    [[ -e "${_BOA_CNF}" ]] && source "${_BOA_CNF}" > /dev/null 2>&1
+    _crAi=0
+    _crHrv=0
+    _crEre="${_NGINX_HARVEST_UA_EXEMPT}"
+    [[ "${_ENABLE_GOACCESS}" = "YES" && "${_GOACCESS_AI_REPORT}" = "YES" ]] && _crAi=1
+    if [[ -n "${_shipped}" && "${_NGINX_HARVEST_DETECT}" = "YES" && -n "${_crEre}" ]]; then
+      # An invalid override falls back to the shipped list, as in the detector.
+      [[ "probe" =~ ${_crEre} ]] 2> /dev/null
+      (( $? > 1 )) && _crEre="${_shipped}"
+      _crHrv=1
+    fi
+    for _crV in ${_CRAWL_ALL}; do
+      if (( _crAi )) && [[ " ${_CRAWL_AI} " == *" ${_crV} "* ]]; then
+        echo "${_crV}"
+        continue
+      fi
+      (( _crHrv )) || continue
+      IFS='|' read -ra _crNames <<< "$(_crawl_names "${_crV}")"
+      for _crN in "${_crNames[@]}"; do
+        if [[ "${_crN}" =~ ${_crEre} ]]; then
+          echo "${_crV}"
+          break
+        fi
+      done
+    done
+  )
+}
+
+# One downloaded list, printed one range per line, or nothing and non-zero.
+# Good only whole: a complete JSON document in the vendors' shared shape (a
+# "prefixes" array of ipv4Prefix / ipv6Prefix strings), every value passing
+# the validators above, none wider than /8 for IPv4 (the validator's floor)
+# or /19 for IPv6. A list with one bad value is refused, never filtered.
+_crawl_parse() {
+  local _f="${1}" _n _m _fam _x
+  [[ -s "${_f}" ]] || return 1
+  [[ "$(tr -d '[:space:]' < "${_f}" | tail -c 1)" = "}" ]] || return 1
+  grep -q '"prefixes"[[:space:]]*:' "${_f}" || return 1
+  _n=$(grep -o '"ipv[46]Prefix"' "${_f}" | wc -l)
+  _m=$(grep -o '"ipv[46]Prefix"[[:space:]]*:[[:space:]]*"[^"]*"' "${_f}" | wc -l)
+  (( _n > 0 && _n == _m )) || return 1
+  while read -r _fam _x; do
+    if [[ "${_fam}" = "4" ]]; then
+      _is_ipv4_or_cidr "${_x}" || return 1
+    else
+      _is_ipv6_or_cidr "${_x}" || return 1
+      [[ "${_x}" != */* ]] || (( ${_x##*/} >= 19 )) || return 1
+    fi
+    echo "${_x}"
+  done < <(grep -o '"ipv[46]Prefix"[[:space:]]*:[[:space:]]*"[^"]*"' "${_f}" \
+    | sed 's/^"ipv\([46]\)Prefix"[[:space:]]*:[[:space:]]*"\(.*\)"$/\1 \2/')
+}
+
+# A vendor's file is replaced only when every one of its lists came down
+# good; otherwise the last good file stays, ageing, and the readers stop
+# trusting it after a week. A server that reads none of them asks nobody.
+_crawl_ranges_refresh() {
+  local _vendors _v _u _i=0 _j _tmp _ok
+  local -a _pids=()
+  local -A _idx=()
+  _vendors="$(_crawl_wanted)"
+  if [[ -z "${_vendors}" ]]; then
+    echo "crawler ranges: no report on this server reads them, nothing fetched"
+    return 0
+  fi
+  if [[ -L "${_CRAWL_DIR}" || -L "${_CRAWL_DIR%/*}" ]]; then
+    echo "crawler ranges: ${_CRAWL_DIR} is a link, nothing fetched"
+    return 0
+  fi
+  mkdir -p "${_CRAWL_DIR}" \
+    && chown root:root "${_CRAWL_DIR}" \
+    && chmod 0700 "${_CRAWL_DIR}" || return 0
+  # A run killed half way leaves its download folder; the next one clears it.
+  find "${_CRAWL_DIR}" -mindepth 1 -maxdepth 1 -type d -name '.fetch.*' -mmin +60 \
+    -exec rm -rf {} + 2> /dev/null
+  _tmp="$(mktemp -d "${_CRAWL_DIR}/.fetch.XXXXXX")" || return 0
+  for _v in ${_vendors}; do
+    while IFS= read -r _u; do
+      [[ -n "${_u}" ]] || continue
+      _i=$((_i + 1))
+      _idx["${_v}"]="${_idx["${_v}"]:-} ${_i}"
+      # shellcheck disable=SC2086
+      ( timeout -k 5 45 curl ${_crlCrawl} "${_u}" > "${_tmp}/${_i}.json" 2> /dev/null
+        echo "$?" > "${_tmp}/${_i}.rc" ) &
+      _pids+=("$!")
+    done < <(_crawl_urls "${_v}")
+  done
+  (( ${#_pids[@]} )) && wait "${_pids[@]}"
+  for _v in ${_vendors}; do
+    _ok=1
+    : > "${_tmp}/${_v}.all"
+    for _j in ${_idx["${_v}"]:-}; do
+      if [[ "$(cat "${_tmp}/${_j}.rc" 2> /dev/null)" != "0" ]] \
+        || ! _crawl_parse "${_tmp}/${_j}.json" >> "${_tmp}/${_v}.all"; then
+        _ok=0
+        break
+      fi
+    done
+    [[ -n "${_idx["${_v}"]:-}" ]] || _ok=0
+    if (( _ok )) \
+      && LC_ALL=C sort -u "${_tmp}/${_v}.all" > "${_tmp}/${_v}.txt" \
+      && [[ -s "${_tmp}/${_v}.txt" ]] \
+      && chmod 0600 "${_tmp}/${_v}.txt" \
+      && mv -f "${_tmp}/${_v}.txt" "${_CRAWL_DIR}/${_v}.txt"; then
+      echo "crawler ranges: ${_v} refreshed, $(grep -c . "${_CRAWL_DIR}/${_v}.txt") ranges"
+    else
+      echo "crawler ranges: ${_v} not refreshed (a download failed or was not a valid list), the last good list stays"
+    fi
+  done
+  rm -rf "${_tmp}"
+}
+
 if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
   if [ -e "/root/.local.IP.list" ]; then
     echo local dr/tr start $(date)
@@ -1604,4 +1817,7 @@ if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
   echo guard fin $(date)
   ntpdate pool.ntp.org > /dev/null 2>&1 &
 fi
+### After the water.pid window, never inside it: the downloads cannot
+### lengthen the time the minute checks stand aside.
+_crawl_ranges_refresh
 exit 0
