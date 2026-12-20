@@ -406,7 +406,8 @@ _ai_report() {
   local _rdir=""
   local _rno="nodir"
   local _rst=""
-  local _pxf="${_AI_PROXIES}"
+  local _pxf="${_AI_PROXIES:-}"
+  local _rng="${_AI_RANGES:-}"
   local _v
   local _f
   _tab="$(printf '\t')"
@@ -416,14 +417,14 @@ _ai_report() {
   # running the report and nobody else may write to, and only when it is
   # there and under a week old (the awk below checks every line of it). Any
   # other state reads "not checked", never "claimed".
-  if [ -d "${_AI_RANGES}" ] && [ ! -L "${_AI_RANGES}" ]; then
+  if [ -n "${_rng}" ] && [ -d "${_rng}" ] && [ ! -L "${_rng}" ]; then
     _rno="unsafe"
-    if [ -n "$(find "${_AI_RANGES}" -maxdepth 0 -user "$(id -u)" \
+    if [ -n "$(find "${_rng}" -maxdepth 0 -user "$(id -u)" \
       ! -perm -020 ! -perm -002 2> /dev/null)" ]; then
-      _rdir="${_AI_RANGES}"
+      _rdir="${_rng}"
     fi
   fi
-  for _v in ${_AI_VENDORS}; do
+  for _v in ${_AI_VENDORS:-}; do
     _f="${_rdir}/${_v}.txt"
     if [ -z "${_rdir}" ]; then
       _rst="${_rst} ${_v}=${_rno}"
