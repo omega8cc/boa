@@ -1844,6 +1844,153 @@ _harvest_show() {
   printf '%s' "${_b}" | base64 -d 2> /dev/null | tr -cd '[:print:]' | cut -c1-160
 }
 
+### Published crawler ranges (guest-water.sh downloads them once a day, one
+### file per vendor, into a folder only root can write): the EXEMPT line says
+### how many of a passed-over group's addresses the vendor whose name it gives
+### publishes. A report only: the group is passed over exactly as before, and
+### nothing here is ever read as an allow list.
+_CRAWL_DIR="/var/lib/boa/crawler-ranges"
+_CRAWL_MAX_AGE=604800
+# The user-triggered fetchers Google lists on its page, by the token each
+# sends (read in December 2026):
+# https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers
+_CRAWL_GSHARED="APIs-Google|Google-CWS|FeedFetcher-Google|Google-GeminiNotebook|Google-NotebookLM|Google-Agent|AppEngine-Google|Google-Apps-Script|Google-Cloud-Tasks|GoogleImageProxy|Google-Lens|GoogleMessages|Google-Pinpoint|GoogleProducer|Google-Read-Aloud|google-speakr|Google-Site-Verification|Google Web Preview|Chrome-Lighthouse"
+_CRAWL_O4="(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+declare -A _CRV_STATE=() _CRV_NETS=()
+_CRV_NOTE=""
+
+# The vendor whose name a user agent gives, among those that publish ranges;
+# nothing and non-zero when no vendor's list covers the name.
+_crawl_vendor() {
+  local _u="$1" _e
+  for _e in \
+    "openai=GPTBot|OAI-SearchBot|OAI-AdsBot|ChatGPT-User" \
+    "anthropic=ClaudeBot|Claude-User|Claude-SearchBot|Claude-Web|anthropic-ai" \
+    "perplexity=PerplexityBot|Perplexity-User" \
+    "commoncrawl=CCBot" \
+    "amazon=Amazonbot|Amzn-SearchBot|Amzn-User" \
+    "mistral=MistralAI-User|MistralAI-Index" \
+    "google=Googlebot|Google-|GoogleOther|Google Favicon|Mediapartners-Google|AdsBot-Google|Storebot-Google|FeedFetcher-Google" \
+    "duckduckgo=DuckDuckBot|DuckAssistBot" \
+    "bing=bingbot|adidxbot|MicrosoftPreview" \
+    "apple=Applebot"; do
+    if [[ "${_u}" =~ ${_e#*=} ]]; then
+      echo "${_e%%=*}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Reads one vendor's file once a run. It is used only when the folder belongs
+# to the user running this and nobody else may write to it, and the file is
+# there, under a week old and valid on every line; anything else leaves the
+# vendor "unchecked", never read as an empty list.
+_crawl_load() {
+  local _v="$1" _f _st _m _now _line _a _p _o1 _o2 _o3 _o4 _ipi _mask _k
+  [[ -n "${_CRV_STATE["${_v}"]:-}" ]] && return 0
+  _CRV_STATE["${_v}"]="unchecked"
+  _f="${_CRAWL_DIR}/${_v}.txt"
+  [[ -d "${_CRAWL_DIR}" && ! -L "${_CRAWL_DIR}" ]] || return 0
+  [[ -f "${_f}" && ! -L "${_f}" && -s "${_f}" ]] || return 0
+  _st=$(stat -c '%u %a' "${_CRAWL_DIR}" 2> /dev/null)
+  [[ "${_st}" =~ ^([0-9]+)\ ([0-7]+)$ ]] || return 0
+  [[ "${BASH_REMATCH[1]}" = "${EUID}" ]] || return 0
+  (( (8#${BASH_REMATCH[2]} & 8#022) == 0 )) || return 0
+  _m=$(stat -c %Y "${_f}" 2> /dev/null)
+  _now=$(date +%s 2> /dev/null)
+  [[ "${_m}" =~ ^[0-9]+$ && "${_now}" =~ ^[0-9]+$ ]] || return 0
+  (( _now - _m <= _CRAWL_MAX_AGE )) || return 0
+  local -A _nets=()
+  while IFS= read -r _line || [[ -n "${_line}" ]]; do
+    _a="${_line%/*}"
+    _p=""
+    [[ "${_line}" == */* ]] && _p="${_line##*/}"
+    if [[ "${_a}" == *:* ]]; then
+      # IPv6 lines are checked, not kept: the detector groups IPv4 only.
+      _validate_ip6 "${_a}" || return 0
+      [[ -z "${_p}" ]] && continue
+      [[ "${_p}" =~ ^(12[0-8]|1[01][0-9]|[1-9][0-9])$ ]] && (( _p >= 19 )) || return 0
+      continue
+    fi
+    [[ "${_a}" =~ ^${_CRAWL_O4}\.${_CRAWL_O4}\.${_CRAWL_O4}\.${_CRAWL_O4}$ ]] || return 0
+    _o1="${BASH_REMATCH[1]}"
+    _o2="${BASH_REMATCH[2]}"
+    _o3="${BASH_REMATCH[3]}"
+    _o4="${BASH_REMATCH[4]}"
+    [[ -z "${_p}" ]] && _p=32
+    [[ "${_p}" =~ ^(3[0-2]|[12][0-9]|[89])$ ]] || return 0
+    _ipi=$(( (_o1 << 24) + (_o2 << 16) + (_o3 << 8) + _o4 ))
+    _mask=$(( (0xFFFFFFFF << (32 - _p)) & 0xFFFFFFFF ))
+    _nets["${_o1}"]+="$(( _ipi & _mask )):${_mask} "
+  done < "${_f}"
+  for _k in "${!_nets[@]}"; do
+    _CRV_NETS["${_v}|${_k}"]="${_nets["${_k}"]}"
+  done
+  _CRV_STATE["${_v}"]="ok"
+}
+
+# Sets _CRV_NOTE to the words the EXEMPT line adds: "37/40 in google list",
+# with CLAIMED when fewer than half of the group's addresses are on it; "no
+# list" when no vendor's list covers the name; "google list unchecked" when
+# that list cannot be trusted today. Set, not printed: the cache of loaded
+# lists must outlive the call.
+# _crawl_in <vendor> <address as a number> <first octet>: on that list or not
+_crawl_in() {
+  local _e
+  for _e in ${_CRV_NETS["${1}|${3}"]:-}; do
+    (( (${2} & ${_e#*:}) == ${_e%%:*} )) && return 0
+  done
+  return 1
+}
+_crawl_note() {
+  local _ua="$1" _recs="$2" _v _rec _o1 _o2 _o3 _o4 _ipi _net _n=0 _in=0 _sh=0 _gs=0 _lc=0
+  local IFS=$' \t\n'
+  if ! _v=$(_crawl_vendor "${_ua}"); then
+    _CRV_NOTE="no list"
+    return 0
+  fi
+  _crawl_load "${_v}"
+  if [[ "${_CRV_STATE["${_v}"]}" != "ok" ]]; then
+    _CRV_NOTE="${_v} list unchecked"
+    return 0
+  fi
+  # Google's user-triggered fetchers can come from addresses its cloud lends
+  # to its users; those confirm nothing and leave the count.
+  if [[ "${_v}" == "google" && "${_ua}" =~ ${_CRAWL_GSHARED} ]]; then
+    _crawl_load googleshared
+    if [[ "${_CRV_STATE["googleshared"]}" != "ok" ]]; then
+      _CRV_NOTE="google shared list unchecked"
+      return 0
+    fi
+    _gs=1
+  fi
+  for _rec in ${_recs}; do
+    IFS=. read -r _o1 _o2 _o3 _o4 <<< "${_rec%%:*}"
+    [[ "${_o1}.${_o2}.${_o3}.${_o4}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    _ipi=$(( (10#${_o1} << 24) + (10#${_o2} << 16) + (10#${_o3} << 8) + 10#${_o4} ))
+    # The probes the server runs on itself (loopback, and the documentation
+    # addresses only its own tests send) never count against a vendor.
+    _net=$(( _ipi >> 8 ))
+    if (( (_ipi >> 24) == 127 || _net == (192 << 16 | 2) || _net == (198 << 16 | 51 << 8 | 100) || _net == (203 << 16 | 113) )); then
+      _lc=$((_lc + 1))
+      continue
+    fi
+    if _crawl_in "${_v}" "${_ipi}" "$((10#${_o1}))"; then
+      _in=$((_in + 1))
+    elif (( _gs )) && _crawl_in googleshared "${_ipi}" "$((10#${_o1}))"; then
+      _sh=$((_sh + 1))
+      continue
+    fi
+    _n=$((_n + 1))
+  done
+  _CRV_NOTE="${_in}/${_n} in ${_v} list"
+  (( _sh )) && _CRV_NOTE="${_CRV_NOTE}, ${_sh} shared"
+  (( _lc )) && _CRV_NOTE="${_CRV_NOTE}, ${_lc} local"
+  (( _in * 2 < _n )) && _CRV_NOTE="${_CRV_NOTE} CLAIMED"
+  return 0
+}
+
 _handle_harvest_blocking() {
   (( _HRV_ON )) || return 0
   local _now
@@ -1925,7 +2072,10 @@ _handle_harvest_blocking() {
       && [[ "${_ua}" =~ ${_NGINX_HARVEST_UA_EXEMPT} ]]; then
       ### Log the exemption: it outranks even BAN_NAMED, and a silent continue
       ### leaves the operator unable to tell "no cohort" from "exempted".
-      _harvest_log "EXEMPT ${_host} [${_C_HV["${_id}"]} IPs] ua=${_ua}"
+      ### The note after [N IPs] says how many of them the named vendor
+      ### publishes; the group is passed over whatever it says.
+      _crawl_note "${_ua}" "${_C_IPS["${_id}"]:-}"
+      _harvest_log "EXEMPT ${_host} [${_C_HV["${_id}"]} IPs] ${_CRV_NOTE} ua=${_ua}"
       continue
     fi
     ### Collapsed realip: if much of the cohort is inside csf.allow we are

@@ -250,6 +250,35 @@ _mrun() {
   return 0
 }
 
+#
+# Reload PHP-FPM version $1 (its digits), and say so in one line when its init
+# script refuses: it sends no reload on a config that would end the master, nor
+# while another version still serves a socket of its pools once its wait is
+# over, and the master keeps serving on what it read. _mrun keeps a command's
+# output off the console and always returns 0, so a pass would end without a
+# word about it. A reload that waited for a socket and then went through says
+# nothing. The output goes to the info log as _mrun's does. A pass reloads every
+# version in its PHP step and again in its init step, so a version is said once
+# a pass (_PHP_FPM_REFUSED_SAID); each refusal is still in the info log.
+_php_fpm_reload_say() {
+  local _out _l _r
+  _out=$(service "php${1}-fpm" reload 2>&1)
+  [ -n "${_LOG_INFO}" ] && printf '%s\n' "${_out}" >> "${_LOG_INFO}"
+  case "${_out}" in
+    *" refused: "*) ;;
+    *) return 0 ;;
+  esac
+  case " ${_PHP_FPM_REFUSED_SAID} " in
+    *" ${1} "*) return 1 ;;
+  esac
+  _PHP_FPM_REFUSED_SAID="${_PHP_FPM_REFUSED_SAID} ${1}"
+  _r="${_out#* refused: }"
+  _r="${_r%%, the running master*}"
+  _l=$(printf '%s\n' "${_out}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//' | cut -c1-300)
+  _msg "ALRT: PHP ${1:0:1}.${1:1:1} FPM was not reloaded, its running master keeps the config it read: ${_l:-${_r}}"
+  return 1
+}
+
 # Devuan's merged <suite>-security hands the Debian-built packages to
 # deb.debian.org, which stops serving a pool once the matching Debian LTS ends
 # while the index still lists the files; apt then aborts the whole upgrade on
