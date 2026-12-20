@@ -1475,6 +1475,12 @@ _crawl_urls() {
       echo "https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json"
       echo "https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json"
       ;;
+    googleshared)
+      # Addresses Google's cloud lends to fetchers its users run: never a
+      # confirmation, only so those fetchers' names from there read "not
+      # checked" rather than "claimed".
+      echo "https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers.json"
+      ;;
     duckduckgo)
       echo "https://duckduckgo.com/duckduckbot.json"
       echo "https://duckduckgo.com/duckassistbot.json"
@@ -1510,6 +1516,12 @@ _crawl_names() {
 # detector's exemption covers when the detector is installed and on. The
 # settings are read the way those scripts read them; the detector's shipped
 # exemption comes from its installed copy, so the two never drift apart.
+# Google's shared list goes wherever Google's own lists go.
+_crawl_emit() {
+  echo "${1}"
+  [[ "${1}" == "google" ]] && echo "googleshared"
+  return 0
+}
 _crawl_wanted() {
   local _shipped=""
   if [[ -r "${_CRAWL_SCAN}" ]]; then
@@ -1534,14 +1546,14 @@ _crawl_wanted() {
     fi
     for _crV in ${_CRAWL_ALL}; do
       if (( _crAi )) && [[ " ${_CRAWL_AI} " == *" ${_crV} "* ]]; then
-        echo "${_crV}"
+        _crawl_emit "${_crV}"
         continue
       fi
       (( _crHrv )) || continue
       IFS='|' read -ra _crNames <<< "$(_crawl_names "${_crV}")"
       for _crN in "${_crNames[@]}"; do
         if [[ "${_crN}" =~ ${_crEre} ]]; then
-          echo "${_crV}"
+          _crawl_emit "${_crV}"
           break
         fi
       done

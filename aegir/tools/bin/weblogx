@@ -395,7 +395,7 @@ _AI_MAPS=/etc/nginx/conf.d/aegir.conf
 ### guest-water.sh, and the proxies this server already trusts (csf.allow):
 ### with them the report tells an agent's own address from a borrowed name.
 _AI_RANGES=/var/lib/boa/crawler-ranges
-_AI_VENDORS="openai anthropic perplexity commoncrawl amazon mistral google duckduckgo"
+_AI_VENDORS="openai anthropic perplexity commoncrawl amazon mistral google googleshared duckduckgo"
 _AI_PROXIES=/etc/csf/csf.allow
 
 _ai_report() {
@@ -647,6 +647,13 @@ _ai_report() {
       if (s ~ /^duck(duckbot|assistbot)/) return "duckduckgo"
       return ""
     }
+    # The names Google gives its user-triggered fetchers. Their requests can
+    # come from addresses its cloud lends to its users (the shared list),
+    # which confirm nothing: from there such a name reads "not checked".
+    function gshared(s) {
+      s = tolower(s)
+      return (s ~ /^(google-(cws|gemininotebook|notebooklm|agent|apps-script|cloud-tasks|lens|pinpoint|read-aloud|site-verification)|google-speakr|googleimageproxy|googlemessages|googleproducer|google web preview)/)
+    }
     # Who forwards: a proxy passes on many visitors with many agents, one
     # scanner sending a forwarded header of its own does not. Kept small:
     # counting stops at the thresholds.
@@ -802,12 +809,18 @@ _ai_report() {
         # never does: when its last hop is on the list, the request reads
         # "not checked" if the address that connected is a proxy and
         # "claimed" if not, which is known only at the end of the log.
-        if (!(agent in avn)) avn[agent] = vendor(agent)
+        if (!(agent in avn)) {
+          avn[agent] = vendor(agent)
+          avs[agent] = (avn[agent] == "google" && gshared(agent))
+        }
         vv = avn[agent]
+        gs = vst["googleshared"]
         if (vv == "") vno[ak]++
         else if (vst[vv] != "ok") { vnc[ak]++; ncr[vst[vv]]++; ncv[vst[vv], vv] = 1 }
         else if (onlist(vv, ad)) vcf[ak]++
         else if (!okaddr(ad)) { vnc[ak]++; ncr["addr"]++ }
+        else if (avs[agent] && gs != "ok") { vnc[ak]++; ncr[gs]++; ncv[gs, "googleshared"] = 1 }
+        else if (avs[agent] && onlist("googleshared", ad)) { vnc[ak]++; ncr["shared"]++ }
         else if (fwd != "" && onlist(vv, fwd)) amb[ak, ad]++
         else vcl[ak]++
         next
@@ -917,6 +930,7 @@ _ai_report() {
         else if (wr[i] == "old") s = s "the list for " vnames(wv[i]) " is more than a week old."
         else if (wr[i] == "proxy") s = s "sent through a proxy, so the address in the log is not the visitor'\''s own."
         else if (wr[i] == "addr") s = s "the address in the log could not be read."
+        else if (wr[i] == "shared") s = s "from the addresses Google publishes for the fetchers its users start, which other people'\''s tools on Google'\''s cloud use too, so they do not show that Google sent them."
         else continue
         wrap(s)
       }
@@ -929,6 +943,7 @@ _ai_report() {
       vlab["amazon"] = "Amazon"
       vlab["mistral"] = "Mistral"
       vlab["google"] = "Google"
+      vlab["googleshared"] = "Google'\''s shared addresses"
       vlab["duckduckgo"] = "DuckDuckGo"
       lab["search"] = "Search / index"
       lab["user"] = "Assistant"

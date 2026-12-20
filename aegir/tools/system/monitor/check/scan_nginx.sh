@@ -1851,6 +1851,8 @@ _harvest_show() {
 ### nothing here is ever read as an allow list.
 _CRAWL_DIR="/var/lib/boa/crawler-ranges"
 _CRAWL_MAX_AGE=604800
+# The names Google gives its user-triggered fetchers.
+_CRAWL_GSHARED="Google-(CWS|GeminiNotebook|NotebookLM|Agent|Apps-Script|Cloud-Tasks|Lens|Pinpoint|Read-Aloud|Site-Verification)|google-speakr|GoogleImageProxy|GoogleMessages|GoogleProducer|Google Web Preview"
 _CRAWL_O4="(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
 declare -A _CRV_STATE=() _CRV_NETS=()
 _CRV_NOTE=""
@@ -1931,8 +1933,16 @@ _crawl_load() {
 # list" when no vendor's list covers the name; "google list unchecked" when
 # that list cannot be trusted today. Set, not printed: the cache of loaded
 # lists must outlive the call.
+# _crawl_in <vendor> <address as a number> <first octet>: on that list or not
+_crawl_in() {
+  local _e
+  for _e in ${_CRV_NETS["${1}|${3}"]:-}; do
+    (( (${2} & ${_e#*:}) == ${_e%%:*} )) && return 0
+  done
+  return 1
+}
 _crawl_note() {
-  local _ua="$1" _recs="$2" _v _rec _o1 _o2 _o3 _o4 _ipi _e _n=0 _in=0
+  local _ua="$1" _recs="$2" _v _rec _o1 _o2 _o3 _o4 _ipi _n=0 _in=0 _sh=0 _gs=0
   local IFS=$' \t\n'
   if ! _v=$(_crawl_vendor "${_ua}"); then
     _CRV_NOTE="no list"
@@ -1943,19 +1953,30 @@ _crawl_note() {
     _CRV_NOTE="${_v} list unchecked"
     return 0
   fi
+  # Google's user-triggered fetchers can come from addresses its cloud lends
+  # to its users; those confirm nothing and leave the count.
+  if [[ "${_v}" == "google" && "${_ua}" =~ ${_CRAWL_GSHARED} ]]; then
+    _crawl_load googleshared
+    if [[ "${_CRV_STATE["googleshared"]}" != "ok" ]]; then
+      _CRV_NOTE="google shared list unchecked"
+      return 0
+    fi
+    _gs=1
+  fi
   for _rec in ${_recs}; do
     IFS=. read -r _o1 _o2 _o3 _o4 <<< "${_rec%%:*}"
     [[ "${_o1}.${_o2}.${_o3}.${_o4}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
-    _n=$((_n + 1))
     _ipi=$(( (10#${_o1} << 24) + (10#${_o2} << 16) + (10#${_o3} << 8) + 10#${_o4} ))
-    for _e in ${_CRV_NETS["${_v}|$((10#${_o1}))"]:-}; do
-      if (( (_ipi & ${_e#*:}) == ${_e%%:*} )); then
-        _in=$((_in + 1))
-        break
-      fi
-    done
+    if _crawl_in "${_v}" "${_ipi}" "$((10#${_o1}))"; then
+      _in=$((_in + 1))
+    elif (( _gs )) && _crawl_in googleshared "${_ipi}" "$((10#${_o1}))"; then
+      _sh=$((_sh + 1))
+      continue
+    fi
+    _n=$((_n + 1))
   done
   _CRV_NOTE="${_in}/${_n} in ${_v} list"
+  (( _sh )) && _CRV_NOTE="${_CRV_NOTE}, ${_sh} shared"
   (( _in * 2 < _n )) && _CRV_NOTE="${_CRV_NOTE} CLAIMED"
   return 0
 }
