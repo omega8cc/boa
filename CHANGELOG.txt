@@ -119,6 +119,11 @@
       sites. A line of that list with the plain path of the account, of its
       static-copies folder or of something below it holds for the copies too.
 
+    * An account import by xoct names a static copy that came over with the
+      account's files while the control panel has no such site. It stays on
+      the disk as it is, and neither the import nor the host rename inside it
+      queues a Verify for it any more.
+
 @=> Important Fixes
 
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
