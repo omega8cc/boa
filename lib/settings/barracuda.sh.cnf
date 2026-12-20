@@ -1741,9 +1741,7 @@ _NGINX_DOS_MODE=2
 ### file exists the upgrade pass ensures NORMAL here (an explicit NORMAL or
 ### VERBOSE wins). Off = remove the marker *and* set SILENT. This key is
 ### seed-only on retunes -- a value set here survives fleet DOS retunes,
-### unlike the other _NGINX_DOS_* keys, which retunes reset to defaults.
-### A retune runs once on every box whenever BOA changes any of these
-### defaults.
+### which reset the other _NGINX_DOS_* keys whenever a default changes.
 ###
 _NGINX_DOS_LOG=SILENT
 
@@ -1755,13 +1753,9 @@ _NGINX_DOS_LOG=SILENT
 _NGINX_DOS_IGNORE="doccomment"
 
 ###
-### Adds the full _NGINX_DOS_LIMIT to the IP counter (an immediate
-### ban) when a request line matches this regex in the access.log.
-### BOA's built-in pattern, shown here, catches blind-timing and encoded
-### SQL-injection probes and is always scored, whatever this key holds;
-### a regex added after it with | is scored together with it. Empty,
-### foobar or the built-in pattern alone add nothing, and an invalid
-### regex is ignored.
+### Adds the full _NGINX_DOS_LIMIT to the IP counter when a log line
+### matches. BOA's built-in SQL-injection pattern (below) is always scored;
+### a regex added here is scored with it, while empty or foobar add nothing.
 ###
 _NGINX_DOS_STOP="WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}"
 
