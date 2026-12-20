@@ -2156,10 +2156,11 @@ _tune_memory_limits() {
         fi
       fi
     elif [ "${_VMFAMILY}" != "XEN" ] && [ "${_VMFAMILY}" != "AWS" ]; then
-      # Legacy OpenVZ (and any unknown virtualisation): keep the PHP budget
-      # pinned low regardless of installed RAM. OpenVZ OOM killing is aggressive
-      # and this path is untested here, so the low ceiling is deliberate, not
-      # just preserved legacy behaviour. Do not raise it without OpenVZ testing.
+      # Legacy OpenVZ (VZ; an unknown virtualisation counts as XEN above): keep
+      # the PHP budget pinned low regardless of installed RAM. OpenVZ OOM
+      # killing is aggressive and this path is untested here, so the low
+      # ceiling is deliberate, not just preserved legacy behaviour. Do not
+      # raise it without OpenVZ testing.
       _USE_PHP=512
       _USE_OPC=512
       _USE_CLI=512
