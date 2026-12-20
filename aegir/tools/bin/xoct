@@ -2674,16 +2674,35 @@ _xoct_imported_hint() {
       ;;
   esac
 }
+### An import cut by INT, TERM or HUP after its stamp (_xoct_import_open): the
+### run again it names loads a site whose load was cut from the start. Until
+### then the sending server's proxy refuses the account, and a cut while the
+### sites load leaves them behind the 503 gate the transfer brought.
+_xoct_import_cut_say() {
+  echo "ERROR: import for ${_oct} was cut before its end -- this import is INCOMPLETE (log/import_failed.pid)"
+  _xoct_imported_hint
+}
+### The end of a run cut by INT, TERM or HUP, status 130: an import cut after
+### its stamp says first how it runs again. Signals are ignored from here on.
+_XOCT_IMPORT_OPEN=""
+_xoct_sig_end() {
+  trap '' INT TERM HUP
+  [ "${_XOCT_IMPORT_OPEN:-}" = "YES" ] && _xoct_import_cut_say
+  exit 130
+}
 ### The stamp of an import, put when the panel's dump is in, is on disk long
 ### before the import ends, and the 503 gate comes down before the rename: a run
 ### cut there would read as a finished import to the sending server's proxy, to
 ### the next import and to an export here. log/import_failed.pid says otherwise
-### from before the stamp on, until a clean end takes it away.
+### from before the stamp on, until a clean end takes it away; a signal from then
+### on ends the run with the way to run it again (_xoct_sig_end).
 _xoct_import_open() {
   {
     echo "stopped=before the import's end"
     echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
   } | _xoct_in_real_dir "${_USR}/log" _xoct_write_here import_failed.pid 022
+  _XOCT_IMPORT_OPEN=YES
+  trap '_xoct_sig_end' INT TERM HUP
 }
 ### An older sender's pretransfer or transfer brought its own import's records
 ### along (log/imported.pid, import_failed.pid and panel_db.txt): they say
@@ -4328,6 +4347,43 @@ _mydumper_session() {
   trap - INT TERM HUP
   [ -n "${_old}" ] && eval "${_old}"
   return "${_rc}"
+}
+### A site's myloader command line ($3 on), run as _mydumper_session runs
+### mydumper: myloader 1.0 stops its threads at a SIGTERM and then never ends,
+### and in the foreground it kept the import waiting on it for good. In a
+### session of its own a Ctrl-C at the terminal or a dropped login never
+### reaches it; this script's own INT, TERM or HUP ends it at once by SIGKILL
+### and ends the import with the way to run it again (_xoct_sig_end). In the
+### real directory $1, which must resolve to exactly $2; stdin is /dev/null.
+### Returns myloader's status, or 1 when the directory check fails.
+_xoct_load_session() {
+  local _d="${1}" _want="${2}" _old _rc
+  shift 2
+  _old="$(trap -p INT TERM HUP)"
+  _XOCT_LOAD_PID=""
+  _XOCT_LOAD_PREV="$!"
+  trap '_p="${_XOCT_LOAD_PID}"; [ -z "${_p}" ] && [ "$!" != "${_XOCT_LOAD_PREV}" ] && _p="$!"; [ -n "${_p}" ] && kill -9 "${_p}" 2> /dev/null; _xoct_sig_end' INT TERM HUP
+  ( cd -P -- "${_d}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] \
+    && exec setsid -w "$@" ) < /dev/null &
+  _XOCT_LOAD_PID=$!
+  wait "${_XOCT_LOAD_PID}"
+  _rc=$?
+  _XOCT_LOAD_PID=""
+  trap - INT TERM HUP
+  [ -n "${_old}" ] && eval "${_old}"
+  return "${_rc}"
+}
+### myloader 1.0 keeps a file named resume in the directory it loads and
+### removes it at a clean end; a load cut short leaves it, and the next
+### myloader refuses that directory without --resume. A cut load is loaded
+### from the start, every table dropped and made again, so the file goes
+### first. Run inside the site's real dump directory; status 1 when it is
+### there and could not be removed.
+_xoct_resume_drop_here() {
+  [ -e ./resume ] || [ -L ./resume ] || return 0
+  rm -f -- ./resume 2> /dev/null
+  { [ ! -e ./resume ] && [ ! -L ./resume ]; } || return 1
+  echo "INFO: site ${_Dom}: the load of ${_DBN} before this one was cut (src/${_DBN}/resume): it is loaded again from the start"
 }
 ### On Percona 5.7 mydumper's default lock mode syncs its threads with FLUSH
 ### TABLES WITH READ LOCK (FTWRL) and also takes Percona's backup lock (LOCK
@@ -6296,13 +6352,19 @@ EOFMYSQL
             ### loading it would silently restore an incomplete database.
             ### The load is binlogged, so a replica of this box gets it too.
             ### A 5.7 dump's utf8mb4 tables keep utf8mb4_general_ci on 8.x.
+            ### A load cut before this one is loaded from the start, in a
+            ### session of its own that a signal to this run ends at once.
             _myloader_binlog_opts
             _myloader_utf8mb4_opts
             if ! _xoct_in_real_dir "${_USR}/src/${_DBN}" test -e ./metadata; then
               _XOCT_IMPORT_FAIL=$(( ${_XOCT_IMPORT_FAIL:-0} + 1 ))
               _XOCT_IMPORT_FAILED_DBS="${_XOCT_IMPORT_FAILED_DBS} ${_DBN}"
               echo "ALRT: site ${_Dom} db import SKIPPED on ${_oct}: no restorable dump (metadata missing in src/${_DBN})"
-            elif _xoct_in_real_dir "${_USR}/src/${_DBN}" myloader \
+            elif ! _xoct_in_real_dir "${_USR}/src/${_DBN}" _xoct_resume_drop_here; then
+              _XOCT_IMPORT_FAIL=$(( ${_XOCT_IMPORT_FAIL:-0} + 1 ))
+              _XOCT_IMPORT_FAILED_DBS="${_XOCT_IMPORT_FAILED_DBS} ${_DBN}"
+              echo "ALRT: site ${_Dom} db import FAILED on ${_oct}: src/${_DBN}/resume, left by a cut load, could not be removed"
+            elif _xoct_load_session "${_USR}/src/${_DBN}" "$(_xoct_real_want "${_USR}/src/${_DBN}")" myloader \
               --database=${_DBN} \
               --host=localhost \
               --defaults-file=/root/.my.cnf \
@@ -11223,6 +11285,7 @@ _migrate_prepare() {
       _XOCT_RUN_FAIL=YES
     else
       _xoct_in_real_dir "${_USR}/log" rm -f -- ./import_failed.pid
+      _XOCT_IMPORT_OPEN=""
     fi
   fi
   _xoct_sql_maint_release
