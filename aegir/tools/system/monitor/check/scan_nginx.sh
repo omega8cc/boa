@@ -3196,6 +3196,616 @@ if [[ -f "${_log_file}" ]]; then
 fi
 
 # ==============================
+# Sites Answering Only 500
+# ==============================
+
+# A site whose PHP answers over five minutes number at least five and are
+# all 500 within half a second, while the database and Valkey answer, holds
+# something in its cache that makes every request fail at once (a request
+# served while the database was down cached it; container_guard.sh heals the
+# one case it can see, a service container with no modules). A site is the
+# one its requests name, MAIN_SITE_NAME (the site's own name, which every
+# server block of its vhost file passes to PHP, whatever names the block
+# serves), and every name its vhost file serves: the scope its window is made
+# of, judged, healed and watched as one, its names' answers added up. A name
+# two vhost files list is the first one's, as nginx serves it. Such a site
+# gets BOA's own outage window of its site opened in its flag folder, as a
+# request opens one (global-if-valkey.inc): its next request clears the
+# site's keys in Valkey. Nothing is restarted and no other site's keys are
+# touched. A site whose requests never act on such a window gets none, and is
+# reported with the cache rebuild it needs: one whose INI sets
+# redis_cache_disable, one whose requests could not use Valkey in those five
+# minutes (its window's seen file, stamped by a pool with no Valkey login or
+# no phpredis), a Backdrop site (a window nobody named a prefix for clears
+# only md5(name)_, which Backdrop's module never uses), and a site that is
+# not a Drupal site of the panel (no site name passed, or no settings.php of
+# it in its root: Grav, Textpattern, a tool's own vhost). If ten
+# minutes after a heal the site still answers only 500, that is reported
+# once at the ALERT level, with what became of its window: cleared by its next
+# request (healing did not help: its own code fails), or not cleared. No
+# site is healed or reported twice within the hour. This scanner already
+# reads every new line of the access log within seconds, and the log is read
+# here, in the same pass, by the same byte range: each pass adds its lines to
+# per-name counts by minute, and the first pass of each minute judges the
+# last five minutes.
+#
+# PHP's answer is a line whose upstream answered: a static file, a redirect
+# and a cached page have none. The SSL front logs its own copy of a request
+# after the site's line (the same host, path and status, in the same second
+# or the next), with the site's whole answer as its upstream, so that copy is
+# left out. The site's line of a request the front relayed is the one whose
+# connection came from the front (peer, the address that opened it, is
+# loopback), whatever a CDN's real-IP headers made of the visitor; a log
+# without the peer field names the front, loopback, as its last forwarder and
+# its address. The last two seconds of such lines are carried to the next
+# pass, for a copy that lands in it, by a time that runs on across midnight
+# (the log's own, with its offset).
+_S500_DIR="/var/log/boa/site500"
+_S500_LOG="/var/log/boa/site500.incident.log"
+_S500_AWK='
+function jdn(y, m, d,   a) {
+  a = int((14 - m) / 12)
+  y = y + 4800 - a
+  m = m + 12 * a - 3
+  return d + int((153 * m + 2) / 5) + 365 * y + int(y / 4) - int(y / 100) + int(y / 400) - 32045
+}
+BEGIN {
+  split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " ")
+  for (i = 1; i <= 12; i++) mo[mn[i]] = sprintf("%02d", i)
+  while ((getline l < bf) > 0) {
+    j = split(l, w, " ")
+    if (j == 4 && w[4] ~ /^[0-9]+$/ && w[4] + 0 > 86400) { bk[w[1] " " w[2] " " w[3]] = w[4] + 0; if (w[4] + 0 > ms) ms = w[4] + 0 }
+  }
+}
+{
+  h = $2
+  if (h !~ /^[A-Za-z0-9][A-Za-z0-9.-]*$/) next
+  t = $3
+  if (t !~ /^\[[0-9][0-9]\/[A-Z][a-z][a-z]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) next
+  if (!(substr(t, 5, 3) in mo)) next
+  mk = substr(t, 9, 4) mo[substr(t, 5, 3)] substr(t, 2, 2) substr(t, 14, 2) substr(t, 17, 2)
+  sd = jdn(substr(t, 9, 4) + 0, mo[substr(t, 5, 3)] + 0, substr(t, 2, 2) + 0) * 86400 \
+    + substr(t, 14, 2) * 3600 + substr(t, 17, 2) * 60 + substr(t, 20, 2)
+  if ($4 ~ /^[+-][0-9][0-9][0-9][0-9]\]$/) {
+    z = substr($4, 2, 2) * 3600 + substr($4, 4, 2) * 60
+    if (substr($4, 1, 1) == "+") sd -= z
+    else sd += z
+  }
+  if (sd > ms) ms = sd
+  u = ""; if (match($0, / ups="[^"]*"/)) u = substr($0, RSTART + 6, RLENGTH - 7)
+  ut = ""; if (match($0, / ut="[^"]*"/)) ut = substr($0, RSTART + 5, RLENGTH - 6)
+  r = $1; gsub(/"/, "", r)
+  if (match($0, / peer="[^"]*"/)) {
+    p = substr($0, RSTART + 7, RLENGTH - 8)
+    own = (p == "127.0.0.1" || p == "::1")
+  }
+  else {
+    x = ""; if (match($0, / xff="[^"]*"/)) x = substr($0, RSTART + 6, RLENGTH - 7)
+    c = split(x, xs, /, */)
+    own = (c > 1 && xs[c] == r && (r == "127.0.0.1" || r == "::1"))
+  }
+  k = h " " $6 " " $8
+  if (own) bk[k] = sd
+  else if ((k in bk) && sd - bk[k] >= 0 && sd - bk[k] <= 1) next
+  if (u !~ /[0-9][0-9][0-9]/) next
+  q = mk " " h
+  n[q]++
+  if (u == "500") {
+    e[q]++
+    if (ut ~ /^[0-9]+(\.[0-9]+)?$/ && ut + 0 < 0.5) f[q]++
+  }
+}
+END {
+  for (q in n) print q, n[q], f[q] + 0, e[q] + 0
+  printf "" > bo
+  for (k in bk) if (bk[k] >= ms - 1 && k !~ /[^ -~]/) printf "%s %.0f\n", k, bk[k] > bo
+}'
+
+# The database and Valkey answer (any reply from the database, a refusal
+# included, as BOA's database watchdog reads it; PONG from Valkey).
+_s500_services_up() {
+  local _pass _r
+  case "$(timeout 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
+    *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) ;;
+    *) return 1 ;;
+  esac
+  [[ -x /usr/bin/valkey-cli ]] || return 1
+  _pass="$(head -n 1 /root/.valkey.pass.txt 2> /dev/null | tr -d '\r\n')"
+  if [[ -n "${_pass}" ]]; then
+    _r="$(REDISCLI_AUTH="${_pass}" timeout 5 /usr/bin/valkey-cli -s /run/valkey/valkey.sock --no-auth-warning ping 2> /dev/null)"
+  else
+    _r="$(timeout 5 /usr/bin/valkey-cli -s /run/valkey/valkey.sock ping 2> /dev/null)"
+  fi
+  [[ "${_r}" = "PONG" ]]
+}
+
+# The sites the hosts given belong to, one line each: the scope (md5 of the
+# site's name without www.: the MAIN_SITE_NAME its vhost file passes to PHP,
+# which global-main.inc makes SERVER_NAME for every server block of the
+# file, whatever names the block serves; the block's first name where the
+# file passes none), that name, the account, whether its requests can act on
+# a window of that scope (valkey: a Drupal site of that name in its root;
+# ini: its platform's or its own INI sets redis_cache_disable, as
+# global-ini-parse.inc merges them; backdrop: a Backdrop platform; other:
+# anything else), its core (d8 for Drupal 8 and later, d7 for Drupal 6 and
+# 7, bd, or -), then every name its vhost file serves. A name is the first
+# vhost's that lists it, in the order nginx reads them, as nginx serves it
+# from that one only. The
+# account writes its vhosts and its platforms, so they are read the way root
+# reads its flag folders: each vhost folder on the path entered as the
+# folder it was found to be, never a link, each file opened first
+# (O_NOFOLLOW, O_NONBLOCK) and read only when it turned out a regular file of
+# at most 1 MB, at most 20000 entries a folder and 32 MB an account.
+_S500_SITES_PL='
+use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG S_ISDIR);
+use Digest::MD5 qw(md5_hex);
+my %want;
+for (@ARGV) { $want{lc($_)} = 1 if length($_) <= 253 && /\A[A-Za-z0-9][A-Za-z0-9.-]*\z/; }
+exit 1 unless %want;
+sub rd {
+  my ($p, $max) = @_;
+  my $f;
+  sysopen($f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+  my @s = stat($f);
+  unless (@s && S_ISREG($s[2]) && $s[7] <= $max) { close($f); return; }
+  my $b = "";
+  sysread($f, $b, $max);
+  close($f);
+  return $b;
+}
+sub into {
+  my ($n) = @_;
+  my @l = lstat($n);
+  return 0 unless @l && S_ISDIR($l[2]) && chdir($n);
+  my @s = stat(".");
+  return (@s && $s[0] == $l[0] && $s[1] == $l[1]) ? 1 : 0;
+}
+# redis_cache_disable as parse_ini_file reads it: 1 set, 0 unset, undef
+# when the file does not name it
+sub ini_off {
+  my ($b) = @_;
+  return unless defined $b;
+  my $v;
+  for my $l (split(/\n/, $b)) {
+    next unless $l =~ /\A[ \t]*redis_cache_disable[ \t]*=[ \t]*(.*?)[ \t\r]*\z/;
+    my $x = $1;
+    if ($x =~ /\A"([^"]*)"/ || $x =~ /\A\x27([^\x27]*)\x27/) { $x = $1; }
+    else { $x =~ s/[ \t]*;.*\z//; }
+    $v = lc($x);
+  }
+  return unless defined $v;
+  $v =~ s/\A\s+|\s+\z//g;
+  return ($v eq "" || $v eq "0" || $v eq "false" || $v eq "off" || $v eq "no"
+    || $v eq "none" || $v eq "null") ? 0 : 1;
+}
+my @v = (["/var", "aegir"]);
+if (opendir(my $dd, "/data/disk")) {
+  push @v, map { ["/data/disk", $_] } sort grep { /\A[A-Za-z0-9_-][A-Za-z0-9._-]*\z/ } readdir($dd);
+  closedir($dd);
+}
+my (%claimed, %site, @order);
+for my $x (@v) {
+  my ($top, $a) = @$x;
+  next unless chdir($top) && into($a) && into("config") && into("server_master")
+    && into("nginx") && into("vhost.d");
+  my $vh;
+  next unless opendir($vh, ".");
+  my @n;
+  my $k = 0;
+  while (defined(my $n = readdir($vh))) {
+    last if ++$k > 20000;
+    next if $n =~ /\A\./;
+    push @n, $n;
+  }
+  closedir($vh);
+  my $sz = 0;
+  for my $n (sort @n) {
+    last if $sz > 33554432;
+    my $b = rd($n, 1048576);
+    next unless defined $b;
+    $sz += length($b);
+    my ($main) = ($b =~ /^[ \t]*fastcgi_param[ \t]+MAIN_SITE_NAME[ \t]+([^\s;]+)/m);
+    $main = undef unless defined $main && $main =~ /\A[A-Za-z0-9][A-Za-z0-9._-]*\z/;
+    my ($root) = ($b =~ /^[ \t]*root[ \t]+([^\s;]+)/m);
+    while ($b =~ /^[ \t]*server_name[ \t]+([^\n]*)/mg) {
+      my @t = map { lc } split(" ", $1);
+      s/;\z// for @t;
+      @t = grep { /\A[a-z0-9][a-z0-9.-]*\z/ } @t;
+      next unless @t;
+      my $nm = defined $main ? $main : $t[0];
+      (my $sc = $nm) =~ s/\Awww\.//;
+      $sc = md5_hex($sc);
+      for my $t (@t) {
+        next if $claimed{$t}++;
+        unless ($site{$sc}) {
+          $site{$sc} = [$nm, $a, $root, defined $main ? 1 : 0, [], 0];
+          push @order, $sc;
+        }
+        push @{$site{$sc}[4]}, $t;
+        $site{$sc}[5] = 1 if $want{$t};
+      }
+    }
+  }
+}
+for my $sc (@order) {
+  my ($nm, $a, $root, $isMain, $names, $hit) = @{$site{$sc}};
+  next unless $hit;
+  my ($can, $core) = ("other", "-");
+  if ($isMain && defined $root && $root =~ m{\A/}) {
+    if (-f "$root/core/misc/backdrop.js") {
+      ($can, $core) = ("backdrop", "bd");
+    }
+    elsif (-f "$root/sites/$nm/settings.php") {
+      $can = "valkey";
+      $core = (-f "$root/core/lib/Drupal.php") ? "d8" : "d7";
+      my $off = ini_off(rd("$root/sites/all/modules/boa_platform_control.ini", 1048576));
+      my $o = ini_off(rd("$root/sites/$nm/modules/boa_site_control.ini", 1048576));
+      $off = $o if defined $o;
+      $can = "ini" if $off;
+    }
+  }
+  print join(" ", $sc, $nm, $a, $can, $core, @$names), "\n";
+}
+'
+
+# Root's read of a flag folder the way the sites' requests read it
+# (global-if-valkey.inc), never following a link and never waiting on a
+# pipe: each file is opened first (O_NOFOLLOW, O_NONBLOCK) and judged by what
+# it turned out to be: a regular file, small, of an owner that counts there
+# (root, or in an account's own folder one of the users its owners file
+# lists, the account's name first). Prints the window open, the one closed,
+# the recovering marker's id, state and age in seconds, the age of the
+# closed window's file and of the site's seen file (stamped by a request of
+# the site that could not use Valkey) of scope $2 in folder $1, "-" for each
+# one missing.
+_S500_WIN_PL='
+use strict;
+use Fcntl qw(O_RDONLY O_NOFOLLOW O_NONBLOCK S_ISREG);
+my ($d, $sc) = @ARGV;
+exit 1 unless defined $sc && $sc =~ /\A[0-9a-f]{32}\z/;
+sub rd {
+  my ($p, $max) = @_;
+  my $f;
+  sysopen($f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+  my @s = stat($f);
+  unless (@s && S_ISREG($s[2]) && $s[7] <= $max) { close($f); return; }
+  my $b = "";
+  sysread($f, $b, $max);
+  close($f);
+  return ($s[4], $s[9], $b);
+}
+my $acct = ($d =~ m{/valkey\.([^/]+)\z}) ? $1 : "";
+my %ok = (0 => 1);
+if ($acct ne "") {
+  my ($u, $m, $b) = rd("$d/owners", 4096);
+  if (defined $u && $u == 0) {
+    my @t = split(" ", $b);
+    if (@t && shift(@t) eq $acct) {
+      for (@t) { $ok{$_ + 0} = 1 if /\A[0-9]{1,10}\z/; }
+    }
+  }
+}
+sub win {
+  my ($p, $max) = @_;
+  my ($u, $m, $b) = rd($p, $max);
+  return unless defined $u;
+  return if $acct ne "" && !$ok{$u};
+  return unless $b =~ /\A([0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32})(?: (deciding|selective|full|failed))?\s*\z/;
+  return ($1, defined $2 ? $2 : "", time() - $m);
+}
+my ($o, $os) = win("$d/win.$sc.open", 64);
+my ($c, $cs, $ca) = win("$d/win.$sc.closed", 64);
+my ($r, $rs, $ra) = win("$d/win.$sc.recovering", 128);
+my @l = lstat("$d/win.$sc.seen");
+my $sa = (@l && S_ISREG($l[2]) && ($acct eq "" || $ok{$l[4]})) ? time() - $l[9] : "-";
+$o = "-" unless defined $o && $os eq "";
+($c, $ca) = ("-", "-") unless defined $c && $cs eq "";
+print join(" ", $o, $c, (defined $r && $rs ne "") ? ($r, $rs, $ra) : ("-", "-", "-"), $ca, $sa), "\n";
+'
+
+# The flag folder of an account's sites, as their requests choose it: the
+# account's own where account logins are armed, else the shared one. It
+# must be root's own directory inside root's sticky /var/tmp/fpm; else the
+# sites' requests use the fallback folder, where no request can clear a
+# window, and there is no heal (2, the folder still printed).
+_s500_flag_dir() {
+  local _sub="valkey"
+  if [[ -e "/data/conf/valkey/acct/armed" ]]; then
+    [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    _sub="valkey.$1"
+  fi
+  echo "/var/tmp/fpm/${_sub}"
+  if [[ -d /var/tmp/fpm ]] && [[ ! -L /var/tmp/fpm ]] \
+    && [[ "$(stat -c '%u %A' /var/tmp/fpm 2> /dev/null)" =~ ^0\ d........[tT]$ ]] \
+    && [[ -d "/var/tmp/fpm/${_sub}" ]] && [[ ! -L "/var/tmp/fpm/${_sub}" ]] \
+    && [[ "$(stat -c %u "/var/tmp/fpm/${_sub}" 2> /dev/null)" = "0" ]]; then
+    return 0
+  fi
+  return 2
+}
+
+# Opens a window of the site's scope in its flag folder, or joins the one
+# pending, the way a request does (global-if-valkey.inc). A site window's
+# pass always clears the site's own prefix, so a pending window whose pass
+# has not begun (deciding, failed, or its marker silent for 20 s, longer
+# than its 15 s lease and the seconds a renewal takes to rewrite it, when the
+# next request scans again from the start) is joined; one whose pass is
+# under way is waited for, and the site's next window opened after it. The
+# waits of one judgement share 30 s: a marker that stays fresh past them, or
+# whose time is in the future, counts as silent, so no folder can hold the
+# scanner. A new window is a new id in win.<scope>.open and in .selective,
+# each written to a new file of a random name and renamed over the name
+# (mv -T: a link there is replaced, never followed; a folder there makes it
+# fail). Only in a flag folder in /var/tmp/fpm. Sets _S500_WIN_ID, and
+# _S500_WIN_HOW to opened or joined.
+_s500_open_window() {
+  local _scope="$1" _dir="$2" _id _k _t _o _c _r _rs _ra _x
+  _S500_WIN_ID=""
+  _S500_WIN_HOW=""
+  [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || return 1
+  [[ "${_dir}" =~ ^/var/tmp/fpm/valkey(\.[A-Za-z0-9._-]+)?$ ]] || return 1
+  [[ -d "${_dir}" ]] && [[ ! -L "${_dir}" ]] || return 1
+  while :; do
+    _o=""
+    read -r _o _c _r _rs _ra _x < <(perl -e "${_S500_WIN_PL}" "${_dir}" "${_scope}" 2> /dev/null)
+    [[ -n "${_o}" ]] || return 1
+    [[ "${_o}" != "-" ]] && [[ "${_o}" != "${_c}" ]] || break
+    if [[ "${_r}" != "${_o}" ]] || [[ "${_rs}" = "deciding" ]] || [[ "${_rs}" = "failed" ]] \
+      || ! [[ "${_ra}" =~ ^[0-9]+$ ]] || (( _ra > 20 )) || (( SECONDS >= _S500_WAIT_END )); then
+      _S500_WIN_ID="${_o}"
+      _S500_WIN_HOW="joined"
+      return 0
+    fi
+    sleep 0.2
+  done
+  _id="$(date +%s.%6N)-$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
+  [[ "${_id}" =~ ^[0-9]{9,11}\.[0-9]{6}-[0-9a-f]{32}$ ]] || return 1
+  for _k in open selective; do
+    _t="${_dir}/win.${_scope}.${_k}.$(head -c 32 /dev/urandom | md5sum | cut -c1-32)"
+    if ! ( umask 022; set -o noclobber; printf '%s\n' "${_id}" > "${_t}" ) 2> /dev/null \
+      || ! mv -fT -- "${_t}" "${_dir}/win.${_scope}.${_k}" 2> /dev/null; then
+      rm -f -- "${_t}" 2> /dev/null
+      return 1
+    fi
+  done
+  _S500_WIN_ID="${_id}"
+  _S500_WIN_HOW="opened"
+  return 0
+}
+
+# How this judgement's mail of level $1 goes: send, held (a fresh boot, a BOA
+# pass, the cooldown of key $2: tried again at the next judgement) or off
+# (never at this reporting level, or on this box: the waiting lines are
+# dropped). MINI mails at the MINI and ALL levels, ALERT at CRIT too. It runs
+# in a subshell: the grace check turns the reporting level off for the rest
+# of a run it holds, and that must not reach the next mail's level.
+_s500_way() {
+  local _lvl="$1" _key="$2" _ir="${_S500_IR}"
+  _ir="${_ir^^}"
+  _ir="${_ir//[^A-Z]/}"
+  case "${_ir}" in
+    NO) _ir="OFF" ;;
+    YES) _ir="MINI" ;;
+    OFF|ALL|MINI|CRIT) : ;;
+    *) _ir="MINI" ;;
+  esac
+  if [[ -z "${_MY_EMAIL}" ]] || [[ "${_ir}" = "OFF" ]] \
+    || { [[ "${_lvl}" != "ALERT" ]] && [[ "${_ir}" = "CRIT" ]]; }; then
+    echo off
+    return
+  fi
+  if command -v _check_uptime_grace_period > /dev/null 2>&1 \
+    && ! _check_uptime_grace_period > /dev/null; then
+    if [[ ! -x "/usr/sbin/csf" ]] || [[ ! -e "/var/aegir/.drush/hm.alias.drushrc.php" ]]; then
+      echo off
+    else
+      echo held
+    fi
+    return
+  fi
+  if command -v _incident_email_ratelimit > /dev/null 2>&1 \
+    && ! _incident_email_ratelimit "${_key}"; then
+    echo held
+    return
+  fi
+  echo send
+}
+
+# One mail for the lines waiting in file $1.
+_s500_mail() {
+  local _pend="$1" _lvl="$2" _key="$3" _subj="$4" _lead="$5" _tail="$6" _host _way
+  [[ -s "${_pend}" ]] || return 0
+  _way="$(_s500_way "${_lvl}" "${_key}")"
+  case "${_way}" in
+    off) : > "${_pend}"; return 0 ;;
+    held) return 0 ;;
+  esac
+  _host="$(tr -d '\n' 2> /dev/null < /etc/hostname)"
+  [[ -n "${_host}" ]] || _host="$(hostname -f 2> /dev/null)"
+  echo "Sending Incident Report Email on $(date)" >> "${_S500_LOG}"
+  if { echo "${_lead}"; echo; cat "${_pend}"; echo; echo "${_tail}"; } \
+    | s-nail -s "${_subj} on ${_host} at $(date)" ${_MY_EMAIL}; then
+    : > "${_pend}"
+  else
+    echo "$(date) INFO: the alert mail failed; the next judgement tries again" >> "${_S500_LOG}"
+  fi
+}
+
+# What a site needs when BOA cannot clear its cache, said in its lines: $1
+# is its core, d8 (Drupal 8 and later), d7 (Drupal 6 and 7), bd (Backdrop)
+# or - (not a Drupal site of the panel). Drush's cache-rebuild is Drupal 8
+# and later only.
+_s500_rebuild() {
+  case "$1" in
+    d8) echo "run the panel's Flush all caches task on it, or drush cr in it" ;;
+    d7|bd) echo "run the panel's Flush all caches task on it, or drush cc all in it" ;;
+    *) echo "clear its cache the way its own software does" ;;
+  esac
+}
+
+_site500_watch() {
+  local IFS=$' \t\n'
+  local _d="${_S500_DIR}" _now _cur _from _fromS _rows _need _sites _sums _t _st _n _f _e _scope _name
+  local _acct _can _core _names _dir _fdRc _id _how _o _c _r _rs _ra _ca _sa _why _what _up=""
+  local _S500_IR="${_INCIDENT_REPORT:-MINI}" _S500_WAIT_END
+  mkdir -p "${_d}" 2> /dev/null && chmod 0700 "${_d}" 2> /dev/null || return 0
+  touch "${_d}/minutes" "${_d}/healed" "${_d}/pending" "${_d}/report" "${_d}/alerts" "${_d}/carry"
+  # this pass's lines, by minute and name, added to the last fifteen minutes'
+  { if (( _last_offset == 0 )); then
+      tail -n "${_NGINX_DOS_LINES}" "${_log_file}"
+    else
+      tail -c +$(( _last_offset + 1 )) "${_log_file}" | head -c $(( _current_size - _last_offset ))
+    fi; } 2> /dev/null \
+    | LC_ALL=C awk -v bf="${_d}/carry" -v bo="${_d}/carry.new" "${_S500_AWK}" > "${_d}/.pass"
+  [[ -f "${_d}/carry.new" ]] && mv -f "${_d}/carry.new" "${_d}/carry"
+  LC_ALL=C awk -v o="$(date -d '-15 min' +%Y%m%d%H%M)" '
+    $1 >= o && NF == 5 { k = $1 " " $2; n[k] += $3; f[k] += $4; e[k] += $5 }
+    END { for (k in n) print k, n[k], f[k], e[k] }' \
+    "${_d}/minutes" "${_d}/.pass" > "${_d}/minutes.new" && mv -f "${_d}/minutes.new" "${_d}/minutes"
+  rm -f "${_d}/.pass"
+  # the first pass of each minute judges the five whole minutes before it
+  _now="$(date +%s)"
+  _cur="$(date -d "@${_now}" +%Y%m%d%H%M)"
+  [[ "$(cat "${_d}/.judged" 2> /dev/null)" != "${_cur}" ]] || return 0
+  echo "${_cur}" > "${_d}/.judged"
+  _S500_WAIT_END=$(( SECONDS + 30 ))
+  _fromS=$(( (_now - 300) / 60 * 60 ))
+  _from="$(date -d "@${_fromS}" +%Y%m%d%H%M)"
+  _rows="$(LC_ALL=C awk -v a="${_from}" -v c="${_cur}" '$1 >= a && $1 < c { n[$2] += $3; f[$2] += $4; e[$2] += $5 }
+    END { for (h in n) print h, n[h], f[h], e[h] }' "${_d}/minutes")"
+
+  # The sites wanted: those of a name with a fast 500 in the five minutes,
+  # and those whose heal is due to be judged (a heal line names the site by
+  # its name). Each site's answers are its names' answers added up.
+  _need="$( { LC_ALL=C awk '$3 > 0 { print $1 }' <<< "${_rows}"
+    LC_ALL=C awk '$1 ~ /^[0-9a-f]+$/ && length($1) == 32 && $3 == "healed" && $4 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $4 }
+      NF == 3 && $1 !~ /^[0-9a-f]+$/ && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1 }' \
+      "${_d}/healed"; } | LC_ALL=C sort -u | head -n 5000)"
+  _sites=""
+  _sums=""
+  if [[ -n "${_need}" ]]; then
+    # shellcheck disable=SC2086 # names checked by the awk above: one word each
+    _sites="$(perl -e "${_S500_SITES_PL}" ${_need} 2> /dev/null)"
+    _sums="$(LC_ALL=C awk 'FNR == NR { n[$1] = $2; f[$1] = $3; e[$1] = $4; next }
+      NF >= 6 { a = b = c = 0; for (i = 6; i <= NF; i++) { a += n[$i]; b += f[$i]; c += e[$i] }
+        print $1, $2, $3, $4, $5, a, b, c }' <(echo "${_rows}") <(echo "${_sites}"))"
+  fi
+
+  # Ten minutes after a heal: a site with answers, every one a 500, was not
+  # helped; one with any other answer was. An hour without answers ends the
+  # watch. A site stays in the list a day, so it is never healed or reported
+  # twice within the hour. Lines: scope, time, state, site name, account,
+  # window id and folder (- for none).
+  : > "${_d}/healed.new"
+  while read -r _scope _t _st _name _acct _id _dir; do
+    [[ "${_t}" =~ ^[0-9]+$ ]] || continue
+    # a line written before sites were judged as one names the host it
+    # healed: it keeps its hour, under the scope of the site that serves
+    # that name (its ten-minute look is not taken: it named no window)
+    if [[ ! "${_scope}" =~ ^[0-9a-f]{32}$ ]] && [[ "${_scope}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] \
+      && [[ -z "${_name}" ]]; then
+      _name="${_scope}"
+      _scope="$(LC_ALL=C awk -v h="${_name}" '{ for (i = 6; i <= NF; i++) if ($i == h) { print $1; exit } }' <<< "${_sites}")"
+      [[ -n "${_scope}" ]] || _scope="$(printf '%s' "${_name#www.}" | md5sum | cut -c1-32)"
+      _st="ok"; _acct="-"; _id="-"; _dir="-"
+    fi
+    [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] || continue
+    if [[ "${_st}" = "healed" ]] && (( _now - _t >= 600 )); then
+      _n=""; _e=""; _core=""
+      read -r _core _n _f _e <<< "$(awk -v s="${_scope}" '$1 == s { print $5, $6, $7, $8 }' <<< "${_sums}")"
+      if [[ "${_n:-0}" -ge 1 ]] && [[ "${_e:-0}" -eq "${_n}" ]]; then
+        _st="alerted"
+        _o=""; _c="-"; _ca="-"
+        [[ "${_dir}" =~ ^/var/tmp/fpm/valkey(\.[A-Za-z0-9._-]+)?$ ]] \
+          && read -r _o _c _r _rs _ra _ca _sa < <(perl -e "${_S500_WIN_PL}" "${_dir}" "${_scope}" 2> /dev/null)
+        if [[ "${_c}" =~ ^([0-9]+\.[0-9]+)- ]] && [[ "${_id}" =~ ^([0-9]+\.[0-9]+)- ]] \
+          && awk -v a="${_c%%-*}" -v b="${_id%%-*}" 'BEGIN { exit !(a + 0 >= b + 0) }' \
+          && [[ "${_ca}" =~ ^[0-9]+$ ]]; then
+          _what="its next request cleared its cache in Valkey at $(date -d "@$(( _now - _ca ))" '+%F %T'), and it still fails: healing did not help, its own code or data fails"
+        else
+          _what="no request of it has cleared its outage window, so its cache was not cleared: $(_s500_rebuild "${_core}")"
+        fi
+        echo "$(date) ALERT: ${_name} (account ${_acct}) still answers only 500 ten minutes after BOA set its cache to be cleared (its outage window is in ${_dir}; ${_n} answers in five minutes): ${_what}; not healed again within the hour" >> "${_S500_LOG}"
+        echo "  ${_name} (account ${_acct}): ${_n} answers in the last five minutes, all 500; BOA set its cache to be cleared at $(date -d "@${_t}" '+%F %T'), and ${_what}" >> "${_d}/alerts"
+      elif [[ "${_n:-0}" -ge 1 ]] || (( _now - _t >= 3600 )); then
+        _st="ok"
+      fi
+    fi
+    (( _now - _t < 86400 )) && echo "${_scope} ${_t} ${_st} ${_name:--} ${_acct:--} ${_id:--} ${_dir:--}" >> "${_d}/healed.new"
+  done < "${_d}/healed"
+  mv -f "${_d}/healed.new" "${_d}/healed"
+
+  # The sites to heal: five answers or more, every one a 500 within half a
+  # second, from a site of this box. One whose requests do not act on its
+  # window is reported instead, with the rebuild it needs.
+  while read -r _scope _name _acct _can _core _n _f _e; do
+    [[ "${_scope}" =~ ^[0-9a-f]{32}$ ]] && [[ "${_n}" =~ ^[0-9]+$ ]] && [[ "${_n}" -ge 5 ]] && [[ "${_f}" -eq "${_n}" ]] || continue
+    _t="$(awk -v s="${_scope}" '$1 == s { t = $2 } END { print t }' "${_d}/healed")"
+    [[ "${_t}" =~ ^[0-9]+$ ]] && (( _now - _t < 3600 )) && continue
+    if [[ -z "${_up}" ]]; then
+      _up="no"
+      _s500_services_up && _up="yes"
+    fi
+    [[ "${_up}" = "yes" ]] || break
+    _what="answered only 500 within half a second (${_n} answers in five minutes) while the database and Valkey answered"
+    _why=""
+    case "${_can}" in
+      ini) _why="it does not keep its cache in Valkey: its INI sets redis_cache_disable" ;;
+      backdrop) _why="it is a Backdrop site, whose cache keys a window BOA opens does not name" ;;
+      valkey) : ;;
+      *) _why="it is not a Drupal site of the control panel, so no request of it acts on such a window" ;;
+    esac
+    _dir=""
+    _fdRc=0
+    if [[ -z "${_why}" ]]; then
+      _dir="$(_s500_flag_dir "${_acct}")"
+      _fdRc=$?
+      (( _fdRc == 1 )) && continue
+      if (( _fdRc == 2 )); then
+        _why="its flag folder ${_dir} is missing or not root's own, so no request of it can clear a window"
+      else
+        _sa=""
+        read -r _o _c _r _rs _ra _ca _sa < <(perl -e "${_S500_WIN_PL}" "${_dir}" "${_scope}" 2> /dev/null)
+        # seen alone is no lasting state: a request whose own connection failed
+        # once stamps it too, and the next one that can use Valkey closes the window
+        if [[ "${_sa}" =~ ^-?[0-9]+$ ]] && (( _sa <= _now - _fromS )) \
+          && [[ "${_o}" != "-" ]] && [[ "${_o}" != "${_c}" ]]; then
+          _why="its requests could not use Valkey in those five minutes (its pool has no Valkey login of its own, no phpredis, or its own connection to Valkey fails), so they keep its cache in its database"
+        fi
+      fi
+    fi
+    if [[ -n "${_why}" ]]; then
+      echo "${_scope} ${_now} reported ${_name} ${_acct} - -" >> "${_d}/healed"
+      echo "$(date) REPORT: ${_name} (account ${_acct}) ${_what}, but BOA cannot clear its cache: ${_why}. Nothing was changed; $(_s500_rebuild "${_core}")" >> "${_S500_LOG}"
+      echo "  ${_name} (account ${_acct}): ${_n} answers in five minutes, all 500 within half a second; ${_why}; $(_s500_rebuild "${_core}")" >> "${_d}/report"
+    elif _s500_open_window "${_scope}" "${_dir}"; then
+      echo "${_scope} ${_now} healed ${_name} ${_acct} ${_S500_WIN_ID} ${_dir}" >> "${_d}/healed"
+      if [[ "${_S500_WIN_HOW}" = "joined" ]]; then
+        echo "$(date) HEAL: ${_name} (account ${_acct}) ${_what}: the outage window pending in ${_dir} was joined, so its next request clears its cache in Valkey" >> "${_S500_LOG}"
+      else
+        echo "$(date) HEAL: ${_name} (account ${_acct}) ${_what}: its outage window was opened in ${_dir}, so its next request clears its cache in Valkey" >> "${_S500_LOG}"
+      fi
+      echo "  ${_name} (account ${_acct}): ${_n} answers in five minutes, all 500 within half a second; its outage window is open, so its next request clears its cache in Valkey" >> "${_d}/pending"
+    else
+      echo "${_scope} ${_now} ok ${_name} ${_acct} - -" >> "${_d}/healed"
+      echo "$(date) HEAL: ${_name} (account ${_acct}) ${_what}, but its outage window could not be opened in ${_dir}: not healed; $(_s500_rebuild "${_core}")" >> "${_S500_LOG}"
+    fi
+  done <<< "${_sums}"
+
+  _s500_mail "${_d}/pending" MINI site500-mini "Incident Report: site cache set to be cleared after only 500 answers" \
+    "BOA set the cache of these sites to be cleared, so the next request of each clears it in Valkey: every PHP answer each gave over five minutes was a 500 within half a second, while the database and Valkey answered." \
+    "Such a site holds in its cache something that makes each request fail at once, most often written by a request served while the database was down (a restart, the first seconds after a boot). Its outage window is the one a request opens when it finds Valkey down: the site's next request clears its keys in Valkey, and they are built again. Nothing else was changed: no service was restarted and no other site's cache was touched. Ten minutes later BOA looks at the site again: one that still answers only 500 is reported at the ALERT level, and it is not cleared again within the hour. Each site's line is also in ${_S500_LOG}."
+  _s500_mail "${_d}/report" MINI site500-report "Incident Report: sites answer only 500 and need a cache rebuild" \
+    "These sites gave only 500 answers within half a second over five minutes, while the database and Valkey answered, and BOA cannot clear their cache:" \
+    "Such a site often holds in its cache something that makes each request fail at once, written by a request served while the database was down (a restart, the first seconds after a boot), and a cache rebuild clears it, as each site's line says. If it still answers only 500 after that, the fault is in its own code (an error every request meets) or in data it keeps outside its cache: look at its own log (Reports, Recent log messages, where its Database Logging module is on) and at its recent changes. BOA changed nothing: no service was restarted and no cache was touched. A site is reported again at most once an hour. Each site's line is also in ${_S500_LOG}."
+  _s500_mail "${_d}/alerts" ALERT site500-alert "Incident Report: ALERT: sites still answer only 500 after their cache was set to be cleared" \
+    "These sites still answer only 500 ten minutes after BOA set their cache to be cleared:" \
+    "Where the site's next request cleared its cache, healing did not help: the fault is most likely in the site's own code (an error every request meets) or in data it keeps outside its cache. Look at its own log (Reports, Recent log messages, where its Database Logging module is on) and at its recent changes. Where no request cleared it, its cache was not cleared: rebuild it as the site's line says. BOA does not clear them again within the hour. Each site's line is also in ${_S500_LOG}."
+  return 0
+}
+
+# ==============================
 # Execute Blocking Logic
 # ==============================
 
@@ -3236,6 +3846,11 @@ _handle_harvest_blocking
 # snapshot only -- the inline Tier-A guardrail does the real-time capping.
 _handle_i18n_flood
 _check_fpm_saturation
+
+# Sites answering only 500: healed once through their outage window, or
+# reported with the cache rebuild they need where BOA cannot clear their
+# cache, and reported again if a heal did not help.
+_site500_watch
 
 echo "CONTROL complete for ${_MYIP}"
 exit 0

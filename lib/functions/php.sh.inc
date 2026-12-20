@@ -323,10 +323,21 @@ _php_pool_newrelic_fix() {
 # name as an untrusted host. Those files stay out of the opcache (a compile
 # costs a fraction of a millisecond); a double star crosses directories,
 # so one line covers a platform at any depth.
+#
+# Grav's saved file lists (cache/compiled/<type>/filelist-*.php) stay out
+# too. A list carries the checksum Grav judges its compiled settings and
+# translations by, and Grav trusts it unchecked for two seconds after the
+# file's own time. opcache.restrict_api refuses a hosted site the call that
+# drops a rewritten file from the opcache, so after a change the old list,
+# under the new file's time, kept vouching for the old compiled settings,
+# also still cached: most requests got those for up to a minute. Read from
+# disk, the new list refuses them. The compiled files themselves stay in
+# the opcache.
 _fix_php_opcache_blacklist_file() {
   local _f="/opt/etc/fpm/opcache-blacklist.txt" _want
   _want="/data/disk/**/sites/sites.php"$'\n'"/data/disk/**/sites/*/settings.php"
   _want="${_want}"$'\n'"/var/aegir/**/sites/sites.php"$'\n'"/var/aegir/**/sites/*/settings.php"
+  _want="${_want}"$'\n'"/data/disk/**/cache/compiled/*/filelist-*.php"
   mkdir -p /opt/etc/fpm
   if [ "$(cat "${_f}" 2> /dev/null)" != "${_want}" ]; then
     printf '%s\n' "${_want}" > "${_f}.new" \
@@ -371,7 +382,7 @@ _fix_php_ini_opcache() {
             fi
             ;;
         esac
-        echo "opcache.jit=off"
+        echo "opcache.jit=disable"
         echo "opcache.lockfile_path=/var/tmp/fpm"
         echo "opcache.max_accelerated_files=200000"
         echo "opcache.restrict_api=/var/www"
@@ -2584,6 +2595,29 @@ _get_php_conf_extra() {
 }
 
 #
+# The configure of PHP 7.3 and older finds FreeType by freetype-config only,
+# and current systems have just the pkg-config file. Without the program, and
+# with FreeType known to pkg-config, give the source tree in the current folder
+# a freetype-config of its own that asks pkg-config, and print the option that
+# makes configure use it. Print nothing otherwise: named without a working
+# freetype-config, FreeType stops configure.
+_php_freetype_extra() {
+  local _ftDir
+  _ftDir="$(pwd)/boa-freetype"
+  [ -x "/usr/bin/freetype-config" ] && return 0
+  PKG_CONFIG_PATH="${_PKG_CONFIG_PATH}" \
+    pkg-config --exists freetype2 2> /dev/null || return 0
+  mkdir -p "${_ftDir}/bin"
+  printf '%s\n' '#!/bin/sh' 'exec pkg-config "$@" freetype2' \
+    > "${_ftDir}/bin/freetype-config"
+  chmod 755 "${_ftDir}/bin/freetype-config"
+  if PKG_CONFIG_PATH="${_PKG_CONFIG_PATH}" \
+    "${_ftDir}/bin/freetype-config" --libs > /dev/null 2>&1; then
+    echo "--with-freetype-dir=${_ftDir}"
+  fi
+}
+
+#
 # Build PHP /opt/phpNN from sources.
 _install_php_multi_src() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -2765,6 +2799,9 @@ _install_php_multi_src() {
         patch -p1 &> /dev/null < ${_bldPth}/aegir/patches/${_patchFile}
       fi
     fi
+  fi
+  if [ "$1" -lt 74 ]; then
+    _PHP_EXTRA="${_PHP_EXTRA} $(_php_freetype_extra)"
   fi
   _PHP_NO_AVIF=NO
   if [ "$1" -gt 80 ]; then
@@ -3905,10 +3942,11 @@ _php_not_used_enable_again() {
   fi
   _PHP_V="5.6 7.0 7.1 7.2 7.3 7.4 8.0 8.1 8.2 8.3 8.4 8.5 8.6"
   for e in ${_PHP_V}; do
-    _re=
+    _re="${e}"
+    _re=${_re//[^0-9]/}
+    # only a version that is not installed: a parked copy of an installed
+    # one (left by an older pass) never replaces its live init script
     if [ ! -e "/opt/php${_re}/bin/php" ]; then
-      _re="${e}"
-      _re=${_re//[^0-9]/}
       if [ -e "${_vBs}/off-php${_re}-arch/bin/php" ] \
         && [ ! -e "/opt/php${_re}/bin/php" ]; then
         rm -f -r /opt/php${_re}
@@ -3917,6 +3955,12 @@ _php_not_used_enable_again() {
       fi
       if [ -e "${_vBs}/initd-php${_re}-fpm" ]; then
         mv -f ${_vBs}/initd-php${_re}-fpm /etc/init.d/php${_re}-fpm
+        # The parked copy may predate the boot order its header now gives
+        # (after the database and Valkey): the links are made from this one.
+        if [ -x "/opt/php${_re}/sbin/php-fpm" ] \
+          && [ -s "${_locCnf}/php/php${_re}-fpm" ]; then
+          cp -f "${_locCnf}/php/php${_re}-fpm" /etc/init.d/php${_re}-fpm
+        fi
         chmod 755 /etc/init.d/php${_re}-fpm
         _mrun "update-rc.d php${_re}-fpm defaults"
         _mrun "service php${_re}-fpm start"

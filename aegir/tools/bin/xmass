@@ -2981,6 +2981,25 @@ _acct_ctrl_own() {
 _mig_php_here() {
   [ -n "${1}" ] && [ -x "/opt/php${1//./}/bin/php" ]
 }
+### The account $1 (its directory) has static copies of retired sites: its
+### static-copies folder is a real one, holds provision's marker and no
+### codebase. The path counts as well as the marker, so no platform below
+### static/ is ever taken for it.
+_xmass_static_here() {
+  [ -f ./boa-static-copies.info ] && [ ! -L ./boa-static-copies.info ] \
+    && [ ! -e ./index.php ] && [ ! -e ./core ]
+}
+_xmass_has_static() {
+  [ -d "${1}/static-copies" ] && [ ! -L "${1}/static-copies" ] || return 1
+  _xmass_in_real_dir "${1}/static-copies" _xmass_static_here
+}
+### True when the site name $2 is a static copy's in the account $1 (its
+### directory): a PHP version the account once chose for the site of that
+### name serves nothing now.
+_xmass_static_name() {
+  [[ "${2}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  [ -d "${1}/static-copies/sites/${2}/html" ] && _xmass_has_static "${1}"
+}
 _mig_php_versions_needed() {
   local _u="$1" _f _v _dom _rest _line _k _e _mk="" _txt _n _out=""
   for _k in _PHP_FPM_VERSION _PHP_CLI_VERSION; do
@@ -3005,6 +3024,7 @@ _mig_php_versions_needed() {
       ### site pin -- counting it would refuse migrations over a version no
       ### site actually uses.
       case "${_dom}" in \#*|""|place.holder.dont.remove) continue ;; esac
+      _xmass_static_name "${_u}" "${_dom}" && continue
       _v="$(_mig_php_norm "${_v}")"
       _mig_php_here "${_v}" && _out="${_out} ${_v}"
     done <<< "$(_xmass_read_in "${_u}/static/control" multi-fpm.info)"
@@ -3051,6 +3071,7 @@ _mig_php_inert_choices() {
   if [ -e "${_u}/static/control/multi-fpm.info" ]; then
     while read -r _dom _v _rest; do
       case "${_dom}" in \#*|""|place.holder.dont.remove) continue ;; esac
+      _xmass_static_name "${_u}" "${_dom}" && continue
       _v="$(_mig_php_norm "${_v}")"
       [ -n "${_v}" ] && [ ! -x "/opt/php${_v//./}/bin/php" ] || continue
       _dom="${_dom//[^A-Za-z0-9._~\/-]/?}"
@@ -3606,7 +3627,8 @@ _xmass_autosync_disarm() {
     "${_XMASS_AUTOSYNC_STATUS}" \
     /var/log/boa/xmass_autosync/.last_duration \
     /var/log/boa/xmass_autosync/.last_run \
-    /var/log/boa/xmass_autosync/.warned_*
+    /var/log/boa/xmass_autosync/.warned_* \
+    /var/log/boa/xmass_autosync/.asked_static_*
   _info "autosync disarmed: ${1:-marker removed}"
 }
 
@@ -5037,7 +5059,7 @@ _xmass_push_account_cnf() {
     _GHOST_PLATFORMS_CLEANUP _GHOST_VHOSTS_CLEANUP _GHOST_SITES_CLEANUP \
     _GHOST_SITE_FILES_CLEANUP _GHOST_ALIASES_CLEANUP _SEND_UPGRADE_EMAIL \
     _DEL_OLD_BACKUPS _DEL_OLD_TMP _DEL_OLD_EMPTY_PLATFORMS \
-    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _HOT_SAUCE \
+    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _HOT_SAUCE \
     _USE_CURRENT _PLATFORMS_LIST \
     _AUTOPILOT _DNS_SETUP_TEST _DB_COUNT_MAX"
   echo "_USER=\"${_acct}\"" > "${_lTmp}"
@@ -5729,6 +5751,9 @@ for _f in "${_H}"/.drush/platform_*.alias.drushrc.php; do
 done
 _D=$(find "${_H}/distro" "${_H}/static" "${_H}/platforms" "${_H}/aegir" -maxdepth 8 -xtype d \
   -regextype posix-egrep -regex '.*/sites/[^/]+\.[^/]+' ! -name "${_PB:-/}" 2>/dev/null | wc -l | tr -d ' ')
+# a static copy of a retired site is one too; what its pages hold below is not
+_n=$(find "${_H}/static-copies/sites" -mindepth 1 -maxdepth 1 -xtype d -name '*.*' 2>/dev/null | wc -l | tr -d ' ')
+_D=$((${_D:-0} + ${_n:-0}))
 echo "SITES=${_A}/${_R}/${_D}"
 INVSH
 }
@@ -12316,6 +12341,12 @@ EOF
   return 0
 }
 
+### Their folder as one more tree with a leg of its own, for the list the link
+### sweep takes: printed only for an account ($1, its directory) that has them.
+_xmass_static_cov() {
+  _xmass_has_static "${1}" && printf ' static-copies'
+  return 0
+}
 # Advisory discovery report (pre-mig on the source; init): the full link map of
 # every synced root with sizes, plus one aggregate space probe when the target
 # is already reachable. Modelled on _xmass_check_le_health: report, never a
@@ -12363,7 +12394,7 @@ _xmass_report_out_links() {
         continue ;;
     esac
     _xmass_scan_out_links "${_d}" "${_d}/static/files" \
-      "distro static log .drush config clients backups undo tools" "${_d##*/}" legs
+      "distro static log .drush config clients backups undo tools$(_xmass_static_cov "${_d}")" "${_d##*/}" legs
     case "${_XMASS_LNK_RPT}" in
       *"materialise=0 chain=0 indirect=0 dangling=0 skipped=0") : ;;
       *) _info "  ${_d}: ${_XMASS_LNK_RPT}" ;;
@@ -13569,6 +13600,55 @@ _xmass_wg_alias_reset() {
   esac
   return 0
 }
+### The static copies of account $1 ($2 its directory here, $3 on the
+### target): a data tree of their own, pages nothing can build again and the
+### last backup of each retired site, carried on every pass that carries
+### distro/, pruned as it is and held to the space check of the backups.
+### A run's unfinished pages (html.next, and the position in record/state,
+### which is of no use without them) stay here. With the folder gone from
+### here a pass that prunes names what the target still holds and removes
+### nothing: asked once a day by the unattended passes, so an account without
+### static copies costs one question a day and prints nothing. Copies that do
+### not fit stop what a store that does not fit stops: the target must not go
+### live with their vhosts and without their pages, which nothing builds again.
+_xmass_static_leg() {
+  local _oct="$1" _u="$2" _d="$3" _ans _ask="/var/log/boa/xmass_autosync/.asked_static_$1"
+  if _xmass_has_static "${_u}"; then
+    if ! _xmass_solr_check "${_u}/static-copies" "${_d}/static-copies" \
+      "static copies (${_oct})" "${_d}/static-copies"; then
+      _XMASS_STORE_RC=3
+      return 0
+    fi
+    _xmass_pinned_leg "${_u}/static-copies" "${_d}/static-copies" "the static copies of ${_oct}" \
+      -aEAXqu $(_xmass_leg_args "${_u}/static-copies" "${_d}/static-copies" "" sites "${_u}/backups/rename-hostname") \
+      '--filter=H /sites/*/html.next' '--filter=H /sites/*/record/state'
+    return 0
+  fi
+  if [ -e "${_u}/static-copies/boa-static-copies.info" ] \
+    || [ -n "$(find "${_u}/static-copies/sites" -mindepth 3 -maxdepth 3 -path '*/record/meta.ini' 2> /dev/null | head -n 1)" ]; then
+    _alrt "DENY: ${_u}/static-copies is a link, has lost its file boa-static-copies.info, or holds a codebase beside it -- the static copies of ${_oct} do not travel until it is a plain folder of copies again"
+    _XMASS_RSYNC_RC=23
+    _XMASS_NOT_CLEAN=YES
+    return 0
+  fi
+  [ "${_MODE}" = "LIVE" ] && [ "${_XMASS_PRUNE}" = "YES" ] || return 0
+  if [ "${_XMASS_AUTO}" = "YES" ]; then
+    [ -z "$(find "${_ask}" -mmin -1440 2> /dev/null)" ] || return 0
+  fi
+  _ans="$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes root@"${_tgt}" \
+    "[ -f '${_d}/static-copies/boa-static-copies.info' ] && echo XMSTATIC || echo XMNONE" 2> /dev/null)"
+  # no answer is asked for again by the next pass
+  if [ "${_XMASS_AUTO}" = "YES" ] && [[ "${_ans}" =~ XMSTATIC|XMNONE ]]; then
+    mkdir -p "${_ask%/*}" 2> /dev/null
+    touch "${_ask}" 2> /dev/null
+  fi
+  case "${_ans}" in
+    *XMSTATIC*)
+      _alrt "  ${_oct}: it has no static copies here any more; ${_tgt} still holds ${_d}/static-copies, left as it is: remove it there once nothing in it is needed"
+      ;;
+  esac
+  return 0
+}
 _xmass_sync_account() {
   local _oct="$1"
   local _udir="/data/disk/${_oct}"
@@ -13626,6 +13706,9 @@ _xmass_sync_account() {
     _xmass_pinned_leg "${_udir}/src" "${_dst}/src" "src/ of ${_oct}" \
       -aEAXqu $(_xmass_leg_args "${_udir}/src")
   fi
+
+  # The static copies of the account's retired sites, when it has any.
+  _xmass_static_leg "${_oct}" "${_udir}" "${_dst}"
 
   # Log and control files (includes domain.txt, email.txt, etc.).
   # proxied.pid and migproxy.cnf never arrive from the source: the target's
@@ -13906,7 +13989,7 @@ _xmass_sync_account() {
   # content until the link is moved or its store relinked.
   _XMASS_OUT_NOT_OWN=0
   _xmass_scan_out_links "${_udir}" "${_udir}/static/files" \
-    "distro static log .drush config clients backups undo tools" "${_oct}" legs
+    "distro static log .drush config clients backups undo tools$(_xmass_static_cov "${_udir}")" "${_oct}" legs
   _info "  link sweep ${_oct}: ${_XMASS_LNK_RPT}"
   _xmass_materialise_out_links "${_udir}" "${_dst}" 1 "${_oct}"
   if [ "${_XMASS_OUT_NOT_OWN}" -gt 0 ]; then
@@ -13946,7 +14029,7 @@ _ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d
 ### with that name not followed, so a link put at it does not count; any
 ### other directory, or none, exit 1. One text wherever it is defined
 ### (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, xmass,
-### manage_solr_config.sh, night.inc.sh).
+### manage_solr_config.sh, night.inc.sh, codebasecheck).
 _SAT_STORE_TARGET_PL='my @t = lstat(defined $ARGV[0] ? $ARGV[0] : ""); my @a = lstat("/data/disk/all"); exit((@t && @a && -d _ && $t[0] == $a[0] && $t[1] == $a[1]) ? 0 : 1)'
 
 # Where a box keeps the shared store, by the rule the Octopus store check
@@ -14083,7 +14166,7 @@ _xmass_sync_store() {
     R|N) _tp=/data/all ;;
     L) _tp=/data/disk/all ;;
     X)
-      _alrt "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is NOT sent there. Point it at /data/disk/all (or make it a real directory) on the target and sync again."
+      _alrt "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is NOT sent there. Octopus stops on it there too and names the repair; sync again after it."
       _XMASS_NOT_CLEAN=YES
       _XMASS_STORE_RC=3
       return 0
@@ -14983,6 +15066,86 @@ _xmass_restore_hint() {
   return 0
 }
 
+### A pass of the limited-shell worker runs here: its lock names a live process
+### of root's, the worker's own test of that lock.
+_xmass_ltd_pass_live() {
+  local _p
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null \
+    && [ "$(awk '/^Uid:/ { print $2; exit }' "/proc/${_p}/status" 2> /dev/null)" = "0" ]
+}
+### The lock a killed pass of the worker left would keep the worker off, and the
+### pool rebuild of an import with it. Removed while it names no such process,
+### read and judged under the lock the worker's own start takes for that.
+_xmass_drop_ltd_lock() {
+  (
+    flock -w 5 9 || exit 0
+    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+    [ -n "${_p}" ] || exit 0
+    _xmass_ltd_pass_live && exit 0
+    rm -f /run/manage_ltd_users.pid
+    _info "removed the lock a stopped pass of the limited-shell worker left (pid ${_p})"
+  ) 9> /run/manage_ltd_users.reap
+  return 0
+}
+### The accounts' logins a killed pass left half made, one a line: made, with
+### the limited shell, but not yet in ltd-shell, the group the worker knows its
+### own logins by. No later pass updates or removes one. An account's own .ftp
+### login is never in that group.
+_xmass_ltd_half_made() {
+  local _u _x _sh
+  while IFS=: read -r _u _x _x _x _x _x _sh; do
+    case "${_u}:${_sh##*/}" in
+      *.ftp:*) continue ;;
+      *.*:lshell|*.*:mysecureshell) ;;
+      *) continue ;;
+    esac
+    [ -d "/data/disk/${_u%%.*}" ] || continue
+    [[ " $(id -nG "${_u}" 2> /dev/null) " == *" ltd-shell "* ]] || echo "${_u}"
+  done < <(getent passwd)
+}
+_xmass_ltd_half_made_say() {
+  local _l
+  for _l in $(_xmass_ltd_half_made); do
+    _alrt "the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
+    _alrt "and the worker makes it again on its next pass"
+  done
+}
+### Park the limited-shell worker. Its script moves away first, so no new pass
+### starts; one already running is let finish, for 180 seconds at most (the
+### bound the nightly and instgrp give it): killed half way, it can leave a
+### login it was making without its groups or its password, which no later pass
+### repairs. One that overruns is stopped. The lock a stopped pass left goes
+### too. All of it on a re-run as well: the first run may have been cut off in
+### its wait, its script moved and the pass still running.
+_xmass_park_ltd_worker() {
+  local _p _w=0 _i=0 _over=NO
+  [ -e "/var/xdrago/manage_ltd_users.sh" ] \
+    && mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  if _xmass_ltd_pass_live; then
+    _info "a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
+    while _xmass_ltd_pass_live && [ "${_w}" -lt 180 ]; do
+      sleep 5
+      _w=$(( _w + 5 ))
+    done
+    _xmass_ltd_pass_live && _over=YES
+  fi
+  pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
+  while _xmass_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
+  if [ "${_over}" = "YES" ] && _xmass_ltd_pass_live; then
+    _alrt "pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
+    _alrt "not stopped: the worker stays off here until it ends"
+  elif [ "${_over}" = "YES" ]; then
+    _alrt "the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
+    _xmass_ltd_half_made_say
+  fi
+  _xmass_drop_ltd_lock
+}
+
 ### Devuan-safe cron stop + runner park, shared by the cutover LIVE path and
 ### the resume path: the box's own cron restores parked runners within
 ### minutes, so a park done at pre-mig time never survives until cutover --
@@ -14990,7 +15153,7 @@ _xmass_restore_hint() {
 ### This park, unlike pre-mig's, writes the migration park marker, so it
 ### also holds through the relay window, when cron runs again.
 _xmass_park_runners_and_cron() {
-  local _p
+  local _p _i=0 _ltd=NO
   _info "Stopping cron and parking BOA runners for the cutover window ..."
   _XMASS_RUNNERS_PARKED=YES
   /etc/init.d/cron stop &> /dev/null || service cron stop &> /dev/null
@@ -15008,12 +15171,21 @@ _xmass_park_runners_and_cron() {
     > /run/boa_migration_park.pid; then
     _alrt "could not write /run/boa_migration_park.pid; a cron tick would fetch the parked runners back"
   fi
+  _xmass_ltd_pass_live && _ltd=YES
   for _p in runner.sh owl.sh usage.sh graceful.sh manage_ltd_users.sh; do
     if [ -e "/var/xdrago/${_p}" ]; then
       mv -f "/var/xdrago/${_p}" "/var/xdrago/.${_p}.off"
       pkill -9 -f "(^|(^| )[^ ]*bash )/var/xdrago/${_p%.sh}\.sh( |$)" &> /dev/null
     fi
   done
+  # no wait for a running pass here, as on a resume the source answers 503:
+  # only for the one just killed to be gone, or its lock would stay
+  while _xmass_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
+  _xmass_drop_ltd_lock
+  [ "${_ltd}" = "YES" ] && _xmass_ltd_half_made_say
   if pgrep -x cron &> /dev/null; then
     # The loop above already parked all five runners, so this refusal is
     # NOT free: if the operator abandons the cutover here, the box stays
@@ -19471,9 +19643,9 @@ _xmass_purge_target_only_accounts() {
   # 500, no sites, no DB user). A golden-master clone carries exactly such a
   # satellite. A site-less one is a leftover by definition and is purged
   # here with BOA's own verb (log/CANCELLED + boa cleanup purge, which
-  # removes the account's backups, distro, src, static and undo trees
-  # outright where a static tree exists, parks whatever else the home holds
-  # under /var/backups/zombie/purged/<oN>/ and proves nginx still loads);
+  # removes the account's backups, distro, src, static, static-copies and undo
+  # trees outright where a static tree exists, parks whatever else the home
+  # holds under /var/backups/zombie/purged/<oN>/ and proves nginx still loads);
   # one that carries sites is refused, it is not ours to decide. "Site-less"
   # is read from three independent sources on the target, all of which must
   # be empty: the registered site aliases (context_type site; the account's
@@ -19484,8 +19656,9 @@ _xmass_purge_target_only_accounts() {
   # directories under distro/, static/, platforms/ and aegir/ to the depth
   # BOA itself builds (a directory carrying a dot directly under a sites/
   # directory; the panel's own directory set aside by name, which also
-  # skips the copies left behind by earlier panel upgrades). An inventory
-  # that cannot be read is never treated as empty.
+  # skips the copies left behind by earlier panel upgrades) and, one level
+  # deep, for the static copies in static-copies/sites/. An inventory that
+  # cannot be read is never treated as empty.
   #
   # The target goes quiet first: a pass in flight on the account can read as
   # no sites, and writes the files the purge parks back behind it (a panel
@@ -19537,7 +19710,7 @@ _xmass_purge_target_only_accounts() {
       "_w=\"\$(cd -P /data/disk && /bin/pwd -P)/${_a}/log\"; ( cd -P -- /data/disk/${_a}/log && [ \"\$(/bin/pwd -P)\" = \"\${_w}\" ] && rm -f -- ./.CANCELLED.put && dd if=/dev/null of=./.CANCELLED.put conv=excl status=none && mv -f -T -- ./.CANCELLED.put ./CANCELLED ) && boa cleanup detect noscreen > /dev/null 2>&1; boa cleanup purge ${_a} noscreen 2>&1 | tail -4; [ ! -d /data/disk/${_a} ] && nginx -t > /dev/null 2>&1 && echo PURGE_OK" 2>/dev/null)
     case "${_out}" in
       *PURGE_OK*)
-        _info "  ${_a}: purged on ${_t} (backups, distro, src, static and undo trees removed; the rest of the home parked under /var/backups/zombie/purged/${_a}/), nginx configtest OK"
+        _info "  ${_a}: purged on ${_t} (backups, distro, src, static, static-copies and undo trees removed; the rest of the home parked under /var/backups/zombie/purged/${_a}/), nginx configtest OK"
       ;;
       *)
         _die "purging target-only account ${_a} on ${_t} did not complete:" \
@@ -19883,6 +20056,8 @@ fi
 for _r in distro static platforms aegir; do
   [ -L "/data/disk/${_A}/${_r}" ] && echo "LINKED=${_r}"
 done
+[ -L "/data/disk/${_A}/static-copies" ] && [ -e "/data/disk/${_A}/static-copies/boa-static-copies.info" ] \
+  && echo "LINKED=static-copies"
 _hp=$(_xmass_read_file "/data/disk/${_A}/.drush/hostmaster.alias.drushrc.php" | sed -n "s/.*'site_path' => '\([^']*\)'.*/\1/p" | head -1)
 _hpb=$(basename "${_hp:-/}")
 # every entry nginx's vhost.d/* include loads counts, a link or an https.*
@@ -20550,7 +20725,7 @@ _xmass_upgrade_skip_put_target() {
 # panel got: panel-begun before its first leg, panel-done once it names this box.
 _xmass_lay_account() {
   local _oct="$1" _t="$2" _sf="$3" _tf="$4" _r="/data/disk/$1" _sp _pl _pn _tn _out
-  local _tip="" _have _d _lay=NO _mk="/root/.$1.fix-accounts.txt" _run _rl
+  local _tip="" _have _d _lay=NO _mk="/root/.$1.fix-accounts.txt" _run _rl _stc=()
   [[ "${_t}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && _tip="${_t}"
   # read again: the shared legs before this took their time, the account can
   # write the alias, and its panel can have moved
@@ -20567,7 +20742,9 @@ _xmass_lay_account() {
     _alrt "  ${_oct}: its group and user maps could not be read: not laid"
     return 1
   fi
-  _xmass_pinned_leg "${_r}" "${_r}" "the tree of ${_oct}" -aEAXq --ignore-existing ${_ieni} \
+  # its static copies have a leg of their own, with its space check
+  _xmass_has_static "${_r}" && _stc+=('--exclude=/static-copies')
+  _xmass_pinned_leg "${_r}" "${_r}" "the tree of ${_oct}" -aEAXq --ignore-existing ${_ieni} "${_stc[@]}" \
     '--exclude=/aegir/distro/*' --exclude=/distro --exclude=/static --exclude=/log --exclude=/clients \
     --exclude=/backups --exclude=/backup-exports --exclude=/undo --exclude=/src --exclude=/.drush \
     '--exclude=/.tmp/*' '--exclude=/tmp/*' --exclude=/u --exclude=/tools/le --exclude=/config/ssl.d \
@@ -22222,13 +22399,16 @@ _xmass_pre_mig() {
   _xmass_pre_mig_panel_sanity master
   [ "${_hName}" = "${_hst}" ] || _xmass_pre_mig_trust_source
   _xmass_pre_mig_panel_sanity accounts
-  for _script in runner.sh owl.sh usage.sh graceful.sh manage_ltd_users.sh; do
+  for _script in runner.sh owl.sh usage.sh graceful.sh; do
     if [ -e "/var/xdrago/${_script}" ]; then
       mv -f "/var/xdrago/${_script}" "/var/xdrago/.${_script}.off"
       pkill -9 -f "(^|(^| )[^ ]*bash )/var/xdrago/${_script%.sh}\.sh( |$)" &>/dev/null || true
       _info "  Stopped and disabled ${_script}"
     fi
   done
+  [ -e "/var/xdrago/manage_ltd_users.sh" ] \
+    && _info "  Stopping and disabling manage_ltd_users.sh"
+  _xmass_park_ltd_worker
   if [ "${_hName}" = "${_hst}" ]; then
     _info "Source mode: publishing SSH pub key for target to fetch ..."
     if [ ! -e "/root/.ssh/id_ed25519.pub" ]; then
@@ -25453,6 +25633,7 @@ _xmass_heal_fpm_pins() {
     _missing=""
     while read -r _dom _ver; do
       case "${_dom}" in ''|place.holder*|\#*) continue ;; esac
+      _xmass_static_name "${_root}" "${_dom}" && continue
       [ -z "${_ver}" ] && continue
       _ver="${_ver//[^0-9]/}"
       [ -z "${_ver}" ] && continue

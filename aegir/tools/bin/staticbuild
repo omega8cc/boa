@@ -29,7 +29,8 @@
 # advisory-affected package moves to the newest release its constraints allow (never
 # drupal/core, whose newer release is a new platform name, and never a package the build
 # holds), and a module that holds a library below its fix moves with the library, unless
-# the distribution pins the module. Every distro and vanilla core is then audited
+# the distribution pins the module. A library that no move up fixes takes the newest
+# fixed release of an older line instead. Every distro and vanilla core is then audited
 # (composer audit --locked, never fatal); the result, with what the fix step moved and
 # what it could not, is recorded beside the tarball as <platform>.advisories and counted
 # in the run summary.
@@ -313,6 +314,13 @@ _CULTURAS_DISTPKG="openculturas/openculturas-distribution"
 _CULTURAS_PROJECT="openculturas"                 # drupal.org project (for the release-number pin)
 _COMMERCE_SPEC="centarro/commerce-kickstart-project"
 _COMMERCE_DISTPKG="centarro/commerce_kickstart"  # not on drupal.org; profile version is authoritative
+# Commerce Kickstart 5.1.0 installs no site on Drupal 11.5: core 11.5's installer reads
+# the profile's info "recipes" key as a list of recipe folders, and the profile fills it
+# with recipe_installer_kit's required and optional lists. Build it on this core until a
+# release installs on 11.5. The platform name carries the core: move this once a test
+# install AND clone pass, and _distros_drupal_cores["CK3"] in AegirSetupC only after the
+# new tarball is on the mirror. Empty builds on the newest core with the older-core retry.
+_COMMERCE_CORE="11.4.15"
 _LOCALGOV_SPEC="drupal/localgov_project:^4"
 _LOCALGOV_DISTPKG="drupal/localgov"
 _THUNDER_SPEC="thunder/thunder-project"
@@ -336,7 +344,7 @@ _VARBASE_SPEC="Vardot/varbase-project:11.0.10"
 # the core: move these once a test install AND clone pass, and _distros_drupal_cores["VBX"]
 # in AegirSetupC only after the new tarball is on the mirror. Drop both when a newer
 # template carries its own lock.
-_VARBASE_CORE="11.4.14"
+_VARBASE_CORE="11.4.15"
 _VARBASE_CORE_PATCHES="11.4.0.8"
 # The 11 line's committed lock pins drupal/ai_provider_amazeeio 1.4.2 (via
 # drupal/drupal_cms_ai), which declares ext-pdo_pgsql; BOA's PHP builds carry no
@@ -923,6 +931,16 @@ _commerce_build() {
   _run_as_o8 "cd '${_dir}' && composer install --no-dev" || return 1
 }
 
+_commerce_take_core() {
+  # Hold a fresh template tree to _COMMERCE_CORE: core and the core packages the
+  # template requires, each at that release, so no resolve moves them. $1 workdir.
+  local _wd="$1" _p _req=""
+  for _p in core core-recommended core-composer-scaffold core-project-message core-recipe-unpack; do
+    _req+=" 'drupal/${_p}:${_COMMERCE_CORE}'"
+  done
+  _run_as_o8 "cd '${_wd}' && rm -f composer.lock && composer require --no-update --no-scripts ${_req}"
+}
+
 _pin_core() {
   # Force the Drupal core minor. Pin BOTH drupal/core and drupal/core-recommended: a
   # distro may require drupal/core directly (e.g. openculturas "^11.3.12"), and pinning
@@ -1284,6 +1302,20 @@ _fix_why() {
   esac
 }
 
+_fix_lower() {
+  # 0 when version $1 is below version $2 by their numbers (a pre-release suffix is not
+  # compared, so 1.0.0 after 1.0.0-beta1 is no step down).
+  local _a="${1%%-*}" _b="${2%%-*}"
+  [[ "${_a}" != "${_b}" && "$(printf '%s\n%s\n' "${_a}" "${_b}" | sort -V | head -n 1)" == "${_a}" ]]
+}
+
+_fix_answered() {
+  # 0 when _fix_why's reason $1 is Composer's own answer, that nothing within the
+  # constraints resolves; 1 when the resolve ended without one (a refusal, a network
+  # error).
+  [[ "$1" == "no update resolves within the constraints" ]]
+}
+
 _fix_kept() {
   # $1 = the workdir. 0 when drupal/core and every held package are still at the
   # version the caller recorded in its _held map (bash's dynamic scope); otherwise 1,
@@ -1497,6 +1529,8 @@ _fix_holders() {
         ;;
     esac
   done < <(_fix_requirers "${_wd}" "${_p}")
+  # something requires every locked package: an empty list is a read that failed
+  [[ -n "${_own[*]}${_others[*]}" ]] || _FIX_UNREAD="its requirers (none listed)"
   for _l in "${_own[@]}" "${_others[@]}"; do
     IFS=$'\t' read -r _n _nv _c <<< "${_l}"
     _x="$(_fix_newest "${_wd}" "${_p}" "${_c}")"
@@ -1537,7 +1571,7 @@ _fix_holders() {
 
 _fix_dependents() {
   # $1 workdir, $2 label. The second half of _fix_advisories, on its locals (bash's
-  # dynamic scope: _was, _hold, _held, _why, _via, _up). Composer moves a listed
+  # dynamic scope: _was, _hold, _held, _why, _via, _open, _up). Composer moves a listed
   # package and what it requires, never a package that requires it, so a module whose
   # constraint allows nothing newer than a library's locked release keeps the library
   # below its fix however often the library alone is listed. For every package an
@@ -1546,7 +1580,10 @@ _fix_dependents() {
   # drupal/core and the held packages did not; the others are the package's reason.
   # A freed library can meet its next holder, so this repeats after a fresh audit,
   # three rounds at most, while a resolve moved something; a package is tried once
-  # per release it sits at.
+  # per release it sits at. _open[<package>] marks a move up without an answer:
+  # "resolve" (a resolve ended without Composer's own), until a later one has it, or
+  # "unread" (a requirer whose releases were not read), until the package is tried
+  # again. Returns 1 when the holders could not be checked.
   local _wd="$1" _label="$2" _round _rep _left _p _v0 _v1 _d _out _rc _any _with _names _moved
   local -A _tried=() _dv=()
   # The scratch projects go first: one left by a run that died before its cleanup
@@ -1554,13 +1591,13 @@ _fix_dependents() {
   if ! _fix_newest_php | _run_as_o8 "rm -rf '${_DAY_DIR}/.fix-show' && cat > '${_DAY_DIR}/.fix-newest.php'" \
     || ! _fix_show_php | _run_as_o8 "cat > '${_DAY_DIR}/.fix-show.php'"; then
     _FIX_LINES+=("# holders not checked: could not write the version helper")
-    return 0
+    return 1
   fi
   for _round in 1 2 3; do
     _rep="$(_audit_tree "${_wd}")"
     if [[ ! "$(sed -n '1s/^advisories: //p' <<< "${_rep}")" =~ ^[0-9]+$ ]]; then
       _FIX_LINES+=("# holders not checked: the audit after the resolve did not run")
-      break
+      return 1
     fi
     _left=""
     for _p in $(awk -F'\t' 'NR > 1 && !/^#/ && $2 ~ /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/ { print $2 }' <<< "${_rep}" | sort -u); do
@@ -1575,13 +1612,19 @@ _fix_dependents() {
       _v0="$(_lock_version "${_wd}" "${_p}")"
       _tried[${_p}]="${_v0}"
       _fix_holders "${_wd}" "${_p}" "${_v0}"
+      [[ "${_open[${_p}]:-}" != "unread" ]] || unset "_open[${_p}]"
       if [[ -n "${_FIX_HELD}" ]]; then
-        # A pinned holder caps the package whatever the other holders allow.
+        # A pinned holder caps the package whatever the other holders allow, so no
+        # resolve is left to wait for.
+        unset "_open[${_p}]"
         _why[${_p}]="${_FIX_HELD}${_FIX_FREE:+; also held by ${_FIX_FREE// /, }}"
         continue
       fi
       if [[ -z "${_FIX_FREE}" ]]; then
-        [[ -n "${_FIX_UNREAD}" ]] && _why[${_p}]="${_why[${_p}]:-no fixed release within the constraints}; the releases of ${_FIX_UNREAD} were not read"
+        if [[ -n "${_FIX_UNREAD}" ]]; then
+          _open[${_p}]="${_open[${_p}]:-unread}"
+          _why[${_p}]="${_why[${_p}]:-no fixed release within the constraints}; the releases of ${_FIX_UNREAD} were not read"
+        fi
         continue
       fi
       _with=""
@@ -1594,15 +1637,19 @@ _fix_dependents() {
       _msg "${_label}: ${_p} ${_v0} is held by ${_names}: one resolve with them"
       if ! _run_as_o8 "cp -f '${_wd}/composer.lock' '${_wd}/.lock.step'"; then
         _why[${_p}]="held by ${_names}; could not keep a copy of composer.lock"
+        _open[${_p}]=resolve
         continue
       fi
       _out="$(_run_as_o8 "cd '${_wd}' && ${_up} '${_p}'${_with} 2>&1")"
       _rc=$?
       printf '%s\n' "${_out}"
       _v1="$(_lock_version "${_wd}" "${_p}")"
+      unset "_open[${_p}]"
       if [[ "${_rc}" != "0" ]]; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
-        _why[${_p}]="$(_fix_why "${_out}"); with ${_names} listed"
+        _why[${_p}]="$(_fix_why "${_out}")"
+        _fix_answered "${_why[${_p}]}" || _open[${_p}]=resolve
+        _why[${_p}]+="; with ${_names} listed"
       elif ! _fix_kept "${_wd}"; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
         _why[${_p}]="held by ${_names}; a release of them allowing the fix needs ${_FIX_MOVED}"
@@ -1619,11 +1666,210 @@ _fix_dependents() {
         done
         _via[${_p}]="${_via[${_p}]:+${_via[${_p}]}, }${_moved:-${_names}}"
         unset "_why[${_p}]"
+        continue
+      fi
+      # a requirer Composer could not name a release of was not listed: it may be the
+      # one that holds the package
+      if [[ -n "${_FIX_UNREAD}" ]]; then
+        _open[${_p}]="${_open[${_p}]:-unread}"
+        _why[${_p}]+="; the releases of ${_FIX_UNREAD} were not read"
       fi
     done
     [[ "${_any}" == "1" ]] || break
   done
-  _run_as_o8 "rm -rf '${_DAY_DIR}/.fix-newest.php' '${_DAY_DIR}/.fix-show.php' '${_DAY_DIR}/.fix-show'"
+  return 0
+}
+
+_fix_older_php() {
+  # The PHP half of _fix_older_fixed: which older releases of a package no advisory
+  # covers. Arguments: the mode, the Composer phar (its Composer\Semver reads the
+  # constraints as the audit itself does), the scratch dir, the package.
+  #   lock   $5 its locked version, $6 the tree's composer.lock. Reads the dir's
+  #          .show.json (composer show --available) and .requirers (_fix_requirers) and
+  #          writes a composer.lock there that lists every stable release older than the
+  #          locked one which every requirer's constraint allows, one entry each, so a
+  #          single audit returns every advisory that covers any of them. Prints how
+  #          many: 0 as well for a Drupal module, theme or profile, whose database
+  #          updates cannot be undone (a site moved from a platform with the newer one
+  #          would carry a newer schema than its code), and for a locked branch. A
+  #          constraint that does not parse is left to the resolve.
+  #   pick   Reads the dir's .audit.json and prints those releases outside every
+  #          advisory's affected range, newest first, joined by " || " (the resolve
+  #          takes the newest that fits). Nothing when a range does not parse or a
+  #          filter list names the package. Exits 1 when the audit does not read.
+  cat <<'EOF'
+<?php
+$mode = $argv[1];
+$dir = $argv[3];
+$pkg = $argv[4];
+try { Phar::loadPhar($argv[2]); } catch (Exception $e) { fwrite(STDERR, "cannot load Composer from $argv[2]: " . $e->getMessage() . "\n"); exit(2); }
+require 'phar://composer.phar/vendor/autoload.php';
+function within($v, $c) {
+  try { return \Composer\Semver\Semver::satisfies($v, $c); } catch (Exception $e) { return null; }
+}
+if ($mode === 'lock') {
+  $at = $argv[5];
+  $tree = json_decode((string) @file_get_contents($argv[6]), true);
+  $show = json_decode((string) @file_get_contents($dir . '/.show.json'), true);
+  if (!is_array($tree) || !isset($show['versions']) || !is_array($show['versions'])) { exit(1); }
+  $type = null;
+  foreach (array('packages', 'packages-dev') as $s) {
+    foreach (isset($tree[$s]) && is_array($tree[$s]) ? $tree[$s] : array() as $p) {
+      if (isset($p['name']) && $p['name'] === $pkg) { $type = isset($p['type']) ? (string) $p['type'] : 'library'; }
+    }
+  }
+  if ($type === null) { exit(1); }
+  if (in_array($type, array('drupal-module', 'drupal-theme', 'drupal-profile'), true)
+    || !preg_match('/^\d/', $at) || substr($at, -4) === '-dev') { echo "0\n"; exit(0); }
+  $need = array('<' . $at);
+  foreach (explode("\n", (string) @file_get_contents($dir . '/.requirers')) as $l) {
+    $f = explode("\t", $l);
+    if (isset($f[2]) && $f[2] !== '') { $need[] = $f[2]; }
+  }
+  $o = array();
+  foreach ($show['versions'] as $v) {
+    $v = ltrim((string) $v, 'v');
+    if (!preg_match('/^\d+(?:\.\d+){0,3}(?:[._-]?(?:p|pl|patch)\.?\d*)?$/i', $v)) { continue; }
+    foreach ($need as $i => $c) {
+      $in = within($v, $c);
+      if ($in === false || ($in === null && $i === 0)) { continue 2; }
+    }
+    $o[$v] = array('name' => $pkg, 'version' => $v);
+  }
+  $l = array('packages' => array_values($o), 'packages-dev' => array(), 'aliases' => array(),
+    'minimum-stability' => 'stable', 'stability-flags' => new stdClass(), 'prefer-stable' => false,
+    'prefer-lowest' => false, 'platform' => new stdClass(), 'platform-dev' => new stdClass());
+  if (file_put_contents($dir . '/composer.lock', json_encode($l, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n") === false) { exit(1); }
+  echo count($o), "\n";
+  exit(0);
+}
+if ($mode !== 'pick') { fwrite(STDERR, "unknown mode $mode\n"); exit(2); }
+$a = json_decode((string) @file_get_contents($dir . '/.audit.json'), true);
+$l = json_decode((string) @file_get_contents($dir . '/composer.lock'), true);
+if (!is_array($a) || !isset($a['advisories']) || !is_array($a['advisories']) || !isset($l['packages'])) { exit(1); }
+if (!empty($a['filter'][$pkg])) { exit(0); }
+$range = array();
+foreach (isset($a['advisories'][$pkg]) && is_array($a['advisories'][$pkg]) ? $a['advisories'][$pkg] : array() as $x) {
+  if (!isset($x['affectedVersions'])) { exit(0); }
+  $range[] = (string) $x['affectedVersions'];
+}
+$o = array();
+foreach ($l['packages'] as $p) {
+  foreach ($range as $r) {
+    $in = within($p['version'], $r);
+    if ($in === null) { exit(0); }
+    if ($in) { continue 2; }
+  }
+  $o[] = $p['version'];
+}
+if (count($o) > 0) { echo implode(' || ', \Composer\Semver\Semver::rsort($o)), "\n"; }
+exit(0);
+EOF
+}
+
+_fix_older_fixed() {
+  # Prints the releases of package $2 older than its locked version $3 that no advisory
+  # covers and the requirers in workdir $1 allow, newest first, joined by " || " (see
+  # _fix_older_php), or nothing when there is none. Returns 1 when Composer could not
+  # say. The reads run in the scratch project of _fix_show_dir and in a scratch dir of
+  # their own, never in the tree.
+  local _wd="$1" _p="$2" _v="$3" _scr="${_DAY_DIR}/.fix-older" _d _n _rep
+  local _run="php '${_DAY_DIR}/.fix-older.php'" _c="\"\$(readlink -f \"\$(command -v composer)\")\""
+  [[ "${_v}" =~ ^[0-9A-Za-z.+-]+$ ]] || return 1
+  _d="$(_fix_show_dir "${_wd}")" || return 1
+  _fix_requirers "${_wd}" "${_p}" \
+    | _run_as_o8 "rm -rf '${_scr}' && mkdir -p '${_scr}' && cat > '${_scr}/.requirers'" || return 1
+  _run_as_o8 "cd '${_d}' && composer show --available '${_p}' --format=json 2>/dev/null > '${_scr}/.show.json'" || return 1
+  _n="$(_run_as_o8 "${_run} lock ${_c} '${_scr}' '${_p}' '${_v}' '${_wd}/composer.lock'")" || return 1
+  [[ "${_n}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${_n}" != "0" ]] || return 0
+  _rep="$(_audit_dir "${_scr}" _run_as_o8)"
+  [[ "$(sed -n '1s/^advisories: //p' <<< "${_rep}")" =~ ^[0-9]+$ ]] || return 1
+  _run_as_o8 "${_run} pick ${_c} '${_scr}' '${_p}'"
+}
+
+_fix_named() {
+  # Prints "<advisory><TAB><package>" per finding of the audit report $1, sorted.
+  awk -F'\t' 'NR > 1 && !/^#/ { print $1 "\t" $2 }' <<< "$1" | sort -u
+}
+
+_fix_older() {
+  # $1 workdir, $2 label. The last part of _fix_advisories, on its locals (bash's
+  # dynamic scope: _was, _held, _why, _open, _down, _up), run when the moves up are
+  # done. Composer never steps a package down by itself, so one whose newer fixed
+  # releases all ask for something this build holds (symfony/cache 8.1 for a newer
+  # symfony/var-exporter than core pins) keeps its advisory although an older line has
+  # the fix too. For every package an audit still names, the newest release older than
+  # the locked one that no advisory covers (_fix_older_fixed) is asked for by name, and
+  # kept only when drupal/core, every drupal/core-* package and every held package
+  # stayed where they were, the audit no longer names the package, and it names nothing
+  # it did not name before. drupal/core, its companions and the held packages are not
+  # in _was, so none of them steps down. A package whose move up went unanswered
+  # (_open, see _fix_dependents) waits for the next build, which may reach the newer
+  # release.
+  local _wd="$1" _label="$2" _rep _new _p _v0 _v1 _list _out _rc _because
+  _rep="$(_audit_tree "${_wd}")"
+  if [[ ! "$(sed -n '1s/^advisories: //p' <<< "${_rep}")" =~ ^[0-9]+$ ]]; then
+    _FIX_LINES+=("# older releases not checked: the audit before them did not run")
+    return 0
+  fi
+  [[ -n "$(_fix_named "${_rep}")" ]] || return 0
+  if ! _fix_older_php | _run_as_o8 "cat > '${_DAY_DIR}/.fix-older.php'"; then
+    _FIX_LINES+=("# older releases not checked: could not write the version helper")
+    return 0
+  fi
+  for _p in $(_run_as_o8 "grep -oE '\"name\": \"drupal/core-[a-z0-9_.-]+\"' '${_wd}/composer.lock'" | cut -d'"' -f4 | sort -u); do
+    _held[${_p}]="$(_lock_version "${_wd}" "${_p}")"
+  done
+  for _p in $(_fix_named "${_rep}" | cut -f2 | grep -E '^[a-z0-9_.-]+/[a-z0-9_.-]+$' | sort -u); do
+    [[ -n "${_was[${_p}]+x}" ]] || continue
+    # a step down before this one may have moved it
+    _fix_named "${_rep}" | cut -f2 | grep -qxF -- "${_p}" || continue
+    [[ -z "${_open[${_p}]+x}" ]] || continue
+    _because="${_why[${_p}]:-no fixed release within the constraints}"
+    _v0="$(_lock_version "${_wd}" "${_p}")"
+    if ! _list="$(_fix_older_fixed "${_wd}" "${_p}" "${_v0}")"; then
+      _why[${_p}]="${_because}; its older releases were not read"
+      continue
+    fi
+    [[ "${_list}" =~ ^[0-9][0-9A-Za-z.\ \|_-]*$ ]] || continue
+    _msg "${_label}: ${_p} ${_v0}: no update reached a newer fixed release; one resolve at an older one (${_list})"
+    if ! _run_as_o8 "cp -f '${_wd}/composer.lock' '${_wd}/.lock.step'"; then
+      _why[${_p}]="${_because}; could not keep a copy of composer.lock"
+      continue
+    fi
+    _out="$(_run_as_o8 "cd '${_wd}' && ${_up} --with '${_p}:${_list}' '${_p}' 2>&1")"
+    _rc=$?
+    printf '%s\n' "${_out}"
+    _v1="$(_lock_version "${_wd}" "${_p}")"
+    if [[ "${_rc}" != "0" ]]; then
+      case "$(_fix_why "${_out}")" in
+        "GitHub refused"*) _why[${_p}]="$(_fix_why "${_out}"); with an older fixed release asked for" ;;
+        *"see the run log") _why[${_p}]="${_because}; the resolve at an older fixed release failed, see the run log" ;;
+        *) _why[${_p}]="${_because}; the older fixed ${_list%% *} does not resolve either" ;;
+      esac
+    elif ! _fix_kept "${_wd}"; then
+      _why[${_p}]="${_because}; an older fixed release needs ${_FIX_MOVED}"
+    elif [[ " ${_list} " != *" ${_v1} "* ]]; then
+      _why[${_p}]="${_because}; the older fixed ${_list%% *} was not taken"
+    else
+      _new="$(_audit_tree "${_wd}")"
+      if [[ ! "$(sed -n '1s/^advisories: //p' <<< "${_new}")" =~ ^[0-9]+$ ]]; then
+        _why[${_p}]="${_because}; the audit of the older ${_v1} did not run"
+      elif _fix_named "${_new}" | cut -f2 | grep -qxF -- "${_p}" \
+        || _fix_named "${_new}" | grep -vxFf <(_fix_named "${_rep}") | grep -q .; then
+        _why[${_p}]="${_because}; the older ${_v1} leaves an advisory"
+      else
+        _down[${_p}]="${_v0}"
+        unset "_why[${_p}]"
+        _rep="${_new}"
+        _fix_note_add "${_p} stepped down to ${_v1}"
+        _msg "${_label}: ${_p} stepped down ${_v0} -> ${_v1}"
+        continue
+      fi
+    fi
+    _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
+  done
   return 0
 }
 
@@ -1648,13 +1894,15 @@ _fix_advisories() {
   # move of either is put back: a newer core or distribution is a new platform name,
   # which the catalogue takes with a BOA release. A package still at an affected
   # release after that is held there by what requires it: its holders join a resolve
-  # with it, unless the distribution or the project pins them (_fix_dependents). The
-  # result installs once. Sets _FIX_BEFORE (the count before), _FIX_LINES (the record
+  # with it, unless the distribution or the project pins them (_fix_dependents). A
+  # library that no move up fixed then steps down to the newest fixed release of an
+  # older line (_fix_older), which its row and its record name. The result installs
+  # once. Sets _FIX_BEFORE (the count before), _FIX_LINES (the record
   # for .advisories) and _FIX_NOTE (the row's notes). Returns 1 when the fixed lock
   # does not install.
   local _wd="$1" _label="$2" _hold=" ${3:-} " _rep _pkgs _p _v0 _v1 _moved=0
   local _todo="" _out _rc _keep _nodev=""
-  local -A _was=() _held=() _why=() _via=()
+  local -A _was=() _held=() _why=() _via=() _open=() _down=()
   local _env="${_ADV_BLOCK_OFF}"
   local _up="${_env} composer update --no-install --no-scripts --with-dependencies --minimal-changes ${_FIX_IGNORE_EXT}"
   _FIX_BEFORE=""
@@ -1718,20 +1966,27 @@ _fix_advisories() {
       if [[ "${_rc}" != "0" ]]; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
         _why[${_p}]="$(_fix_why "${_out}")"
+        _fix_answered "${_why[${_p}]}" || _open[${_p}]=resolve
       elif ! _fix_kept "${_wd}"; then
         _run_as_o8 "cp -f '${_wd}/.lock.step' '${_wd}/composer.lock'"
         _why[${_p}]="its fix needs ${_FIX_MOVED}"
       fi
     done
   fi
-  _fix_dependents "${_wd}" "${_label}"
+  _fix_dependents "${_wd}" "${_label}" && _fix_older "${_wd}" "${_label}"
+  _run_as_o8 "cd '${_DAY_DIR}' && rm -rf .fix-newest.php .fix-show.php .fix-show .fix-older.php .fix-older"
   # One line per package, read from the final lock: a package another fix moved as its
   # dependency counts as moved, whatever its own resolve did.
   for _p in ${_pkgs}; do
     [[ -n "${_was[${_p}]+x}" ]] || continue
     _v1="$(_lock_version "${_wd}" "${_p}")"
     if [[ "${_v1}" != "${_was[${_p}]}" ]]; then
-      _FIX_LINES+=("# updated: ${_p} ${_was[${_p}]} -> ${_v1}${_via[${_p}]:+ (with ${_via[${_p}]}, which held it)}")
+      # a package that went down with another one says so too
+      if [[ -z "${_down[${_p}]:-}" ]] && _fix_lower "${_v1}" "${_was[${_p}]}"; then
+        _down[${_p}]="${_was[${_p}]}"
+        _fix_note_add "${_p} stepped down to ${_v1}"
+      fi
+      _FIX_LINES+=("# updated: ${_p} ${_was[${_p}]} -> ${_v1}${_via[${_p}]:+ (with ${_via[${_p}]}, which held it)}${_down[${_p}]:+ (stepped down from ${_down[${_p}]}: no update reached a newer fixed release)}")
       _moved=1
     else
       _FIX_LINES+=("# not fixed: ${_p} ${_v1} (${_why[${_p}]:-no fixed release within the constraints})")
@@ -1829,22 +2084,30 @@ _patch_gap_php() {
   #             per applied URL declared more than once, "churn<TAB><package>" per
   #             package composer-patches processed with none applied (it removes and
   #             reinstalls such a package on every later Composer run),
+  #             "other<TAB><package><TAB><url><TAB><other url>" per gap whose place
+  #             another declared patch takes once the gap is ignored (see ignore),
   #             "applied<TAB><package><TAB><url>" per URL applied, and
   #             "patched<TAB><dir>" per package composer-patches patched. Exits 4 when
   #             reporting is off: there is no PATCHES.txt to compare then.
   #   dirs      the directory of every package with a gap, for a plain reinstall
-  #   ignore    a gap URL is ignored wherever composer-patches 1.7 reads it (dropped
-  #             from the root's own patches, else its patches-file, and added to
-  #             patches-ignore under every dependency that declares it); a duplicate
-  #             is declared once (the root's first entry, else that of a dependency
-  #             declaring it once, as patches-ignore goes by value); patching stays
-  #             enabled by composer-patches' own test, and the root's emptied patches
-  #             stay {}, so a patches-file it hid stays hidden. Prints the directories
-  #             to reinstall. Exits 3, changing nothing, on a declaration it cannot
-  #             repair: a description that two sources give different URLs where one
-  #             of them is to change (the merge would keep or bring back the wrong
-  #             one), or a package installed as a link (reinstalling it never makes it
-  #             pristine, and its source is not the build's to remove).
+  #   ignore    a gap URL its standard input lists ("<package><TAB><url>" lines) is
+  #             ignored wherever composer-patches 1.7 reads it (dropped from the root's
+  #             own patches, else its patches-file, and added to patches-ignore under
+  #             every dependency that declares it); a duplicate is declared once (the
+  #             root's first entry, else that of a dependency declaring it once, as
+  #             patches-ignore goes by value); patching stays enabled by
+  #             composer-patches' own test, and the root's emptied patches stay {}, so
+  #             a patches-file it hid stays hidden. A gap whose
+  #             description exactly one other URL carries too gives way to it: with the
+  #             gap ignored at every source, the merge yields the other one. Prints the
+  #             directories to reinstall. Exits 3, changing nothing, on a declaration
+  #             it cannot repair: a gap whose descriptions carry more than one other
+  #             URL, or one that is applied already or has a second description, where
+  #             it would apply twice or take two gaps' places; a duplicate
+  #             whose description two sources give different URLs (the merge
+  #             would keep or bring back the wrong one); or a package installed as a
+  #             link (reinstalling it never makes it pristine, and its source is not
+  #             the build's to remove).
   #   rehash    writes Composer's own content-hash of composer.json (Locker, loaded
   #             from the Composer phar given as $2) into composer.lock and moves no
   #             package: an ignore changes only extra, and a pinned build checks its
@@ -1907,6 +2170,7 @@ $dups = array();
 $churn = array();
 $patched = array();
 $applied = array();
+$doneBy = array();
 $checked = 0;
 if (preg_match('/^v?1\./', $cp)) {
   if (getenv('COMPOSER_PATCHES_SKIP_REPORTING') || !empty($rx['composer-patches-skip-reporting'])) {
@@ -1927,6 +2191,7 @@ if (preg_match('/^v?1\./', $cp)) {
     $count = array();
     foreach ($urls as $u) { $count[$u] = isset($count[$u]) ? $count[$u] + 1 : 1; }
     $done = is_array($p['extra']['patches_applied']) ? array_values($p['extra']['patches_applied']) : array();
+    $doneBy[$p['name']] = $done;
     foreach (array_unique($done) as $u) { $applied[] = $p['name'] . "\t" . $u; }
     foreach ($count as $u => $n) {
       if (!in_array($u, $done, true)) { $gaps[] = array($p['name'], $u, $real, $link); }
@@ -1936,27 +2201,6 @@ if (preg_match('/^v?1\./', $cp)) {
     if (count($done) === 0) { $churn[$p['name']] = true; }
   }
 }
-if ($mode === 'list') {
-  echo 'gaps: ', count($gaps), "\n", 'dups: ', count($dups), "\n", 'checked: ', $checked, "\n";
-  foreach ($gaps as $g) { echo "gap\t", $g[0], "\t", $g[1], "\n"; }
-  foreach ($dups as $g) { echo "dup\t", $g[0], "\t", $g[1], "\n"; }
-  foreach (array_keys($churn) as $c) { echo "churn\t", $c, "\n"; }
-  foreach ($applied as $a) { echo "applied\t", $a, "\n"; }
-  foreach (array_keys($patched) as $d) { echo "patched\t", $d, "\n"; }
-  exit(0);
-}
-// a package installed as a link: its source is patched in place and is not the
-// build's to remove
-foreach (array_merge($gaps, $dups) as $g) {
-  if ($g[3]) { fwrite(STDERR, $g[0] . " is installed as a link: it cannot be reinstalled pristine\n"); exit(3); }
-}
-if ($mode === 'dirs') {
-  $dirs = array();
-  foreach ($gaps as $g) { $dirs[$g[2]] = true; }
-  foreach (array_keys($dirs) as $d) { echo $d, "\n"; }
-  exit(0);
-}
-if ($mode !== 'ignore') { fwrite(STDERR, "unknown mode $mode\n"); exit(2); }
 // object view of a JSON container that may have been decoded as a list
 function obj($v) {
   if (is_object($v)) { return $v; }
@@ -1976,9 +2220,40 @@ $rs = null;
 if (isset($ex->patches)) { $ex->patches = obj($ex->patches); $rs = $ex->patches; }
 elseif ($pf !== '') {
   $pfj = json_decode((string) @file_get_contents($pf));
-  if (!is_object($pfj)) { fwrite(STDERR, "patches-file $pf unreadable\n"); exit(3); }
-  if (isset($pfj->patches)) { $pfj->patches = obj($pfj->patches); $rs = $pfj->patches; }
+  if (!is_object($pfj)) {
+    if ($mode === 'ignore') { fwrite(STDERR, "patches-file $pf unreadable\n"); exit(3); }
+    $pfj = null;
+  }
+  if ($pfj !== null && isset($pfj->patches)) { $pfj->patches = obj($pfj->patches); $rs = $pfj->patches; }
 }
+if ($mode === 'list') {
+  echo 'gaps: ', count($gaps), "\n", 'dups: ', count($dups), "\n", 'checked: ', $checked, "\n";
+  foreach ($gaps as $g) { echo "gap\t", $g[0], "\t", $g[1], "\n"; }
+  foreach ($dups as $g) { echo "dup\t", $g[0], "\t", $g[1], "\n"; }
+  $next = successors($gaps, $doneBy, $rs, $pkgs, $ex);
+  if (is_array($next)) { foreach ($next as $n) { echo "other\t", implode("\t", $n), "\n"; } }
+  foreach (array_keys($churn) as $c) { echo "churn\t", $c, "\n"; }
+  foreach ($applied as $a) { echo "applied\t", $a, "\n"; }
+  foreach (array_keys($patched) as $d) { echo "patched\t", $d, "\n"; }
+  exit(0);
+}
+if ($mode === 'ignore') {
+  // only the gaps asked for: a patch that fails beside one of them can apply without it
+  $ask = array_flip(explode("\n", (string) stream_get_contents(STDIN)));
+  foreach ($gaps as $i => $g) { if (!isset($ask[$g[0] . "\t" . $g[1]])) { unset($gaps[$i]); } }
+}
+// a package installed as a link: its source is patched in place and is not the
+// build's to remove
+foreach (array_merge($gaps, $dups) as $g) {
+  if ($g[3]) { fwrite(STDERR, $g[0] . " is installed as a link: it cannot be reinstalled pristine\n"); exit(3); }
+}
+if ($mode === 'dirs') {
+  $dirs = array();
+  foreach ($gaps as $g) { $dirs[$g[2]] = true; }
+  foreach (array_keys($dirs) as $d) { echo $d, "\n"; }
+  exit(0);
+}
+if ($mode !== 'ignore') { fwrite(STDERR, "unknown mode $mode\n"); exit(2); }
 $pfChanged = false;
 function rootKeys($rs, $pkg, $url) {
   $k = array();
@@ -2013,10 +2288,9 @@ function declaring($pkgs, $ex, $pkg, $url) {
   }
   return $out;
 }
-// A description that two sources give different URLs, one of them in $urls: the merge
-// keeps one of them, so dropping or keeping a copy there can lose the applied patch
-// or bring back a hidden one. False when there is none.
-function collision($rs, $pkgs, $ex, $pkg, $urls) {
+// The URLs each description carries for $pkg over every source composer-patches reads,
+// those a source's patches-ignore entry drops left out
+function byDescription($rs, $pkgs, $ex, $pkg) {
   $byKey = array();
   if (is_object($rs) && isset($rs->{$pkg})) {
     foreach (obj($rs->{$pkg}) as $d => $u) { $byKey[(string) $d][] = $u; }
@@ -2027,10 +2301,45 @@ function collision($rs, $pkgs, $ex, $pkg, $urls) {
       if (!ignored($ex, $q['name'], $pkg, $u)) { $byKey[(string) $d][] = $u; }
     }
   }
-  foreach ($byKey as $d => $us) {
+  return $byKey;
+}
+// A description that two sources give different URLs, one of them in $urls: the merge
+// keeps one of them, so keeping a copy there can lose the applied patch or bring back
+// a hidden one. False when there is none.
+function collision($rs, $pkgs, $ex, $pkg, $urls) {
+  foreach (byDescription($rs, $pkgs, $ex, $pkg) as $d => $us) {
     if (count(array_unique($us)) > 1 && count(array_intersect($us, $urls)) > 0) { return (string) $d; }
   }
   return false;
+}
+// What takes the gaps' places once they are ignored: [package, gap URL, other URL] for
+// every gap whose descriptions exactly one other URL carries too; none for a gap no
+// other URL shares a description with, or whose one other URL is a gap itself and goes
+// with it. A string instead, the reason, when a gap cannot give way safely: the merge
+// would yield one of several, or an applied patch a second time.
+function successors($gaps, $doneBy, $rs, $pkgs, $ex) {
+  $out = array();
+  $bad = array();
+  foreach ($gaps as $g) { $bad[$g[0]][$g[1]] = true; }
+  foreach ($gaps as $g) {
+    list($pkg, $url) = $g;
+    $o = array();
+    $by = byDescription($rs, $pkgs, $ex, $pkg);
+    foreach ($by as $us) {
+      if (!in_array($url, $us, true)) { continue; }
+      foreach ($us as $u) { if ($u !== $url) { $o[$u] = $u; } }
+    }
+    if (count($o) === 0) { continue; }
+    if (count($o) > 1) { return "$pkg: " . count($o) . " other patches are declared under a description of $url"; }
+    $u = reset($o);
+    if (isset($bad[$pkg][$u])) { continue; }
+    if (in_array($u, $doneBy[$pkg], true)) { return "$pkg: $u, declared under a description of $url, is applied already"; }
+    $n = 0;
+    foreach ($by as $us) { if (in_array($u, $us, true)) { $n++; } }
+    if ($n > 1) { return "$pkg: $u, declared under a description of $url, is declared under another one too"; }
+    $out[] = array($pkg, $url, $u);
+  }
+  return $out;
 }
 function ignoreUnder($ex, $dep, $pkg, $url, $desc) {
   $ex->{'patches-ignore'} = obj(isset($ex->{'patches-ignore'}) ? $ex->{'patches-ignore'} : null);
@@ -2044,9 +2353,11 @@ function ignoreUnder($ex, $dep, $pkg, $url, $desc) {
   while (isset($list->{$key})) { $key = $desc . ' (' . $n . ')'; $n++; }
   $list->{$key} = $url;
 }
-// every URL to change, per package, checked before anything changes
+// every URL to change, checked before anything changes
+$next = successors($gaps, $doneBy, $rs, $pkgs, $ex);
+if (!is_array($next)) { fwrite(STDERR, "$next: cannot repair it safely\n"); exit(3); }
 $touch = array();
-foreach (array_merge($gaps, $dups) as $g) { $touch[$g[0]][] = $g[1]; }
+foreach ($dups as $g) { $touch[$g[0]][] = $g[1]; }
 foreach ($touch as $pkg => $urls) {
   $d = collision($rs, $pkgs, $ex, $pkg, $urls);
   if ($d !== false) { fwrite(STDERR, "$pkg: two sources declare different patches as \"$d\": cannot repair it safely\n"); exit(3); }
@@ -2160,6 +2471,16 @@ _patch_gap_rehash() {
   _pending "$2" "lock hash stale" "the lock's content-hash could not follow composer.json"
 }
 
+_patch_gap_only() {
+  # 0 when the list output $1 holds no duplicate, and no gap but one of $2, the patches
+  # a repair brought in ("<package><TAB><url>" lines; empty: none), or one beside such a
+  # gap in its package: a patch that half applies can keep the next one out.
+  [[ "$(_patch_gap_count "$1" dups)" == "0" ]] || return 1
+  awk -F'\t' 'NR == FNR { new[$0] = 1; next }
+    $1 == "gap" { if (($2 FS $3) in new) failed[$2] = 1; else beside[$2] = 1 }
+    END { for (p in beside) if (!(p in failed)) exit 1 }' <(printf '%s\n' "$2") <(printf '%s\n' "$1")
+}
+
 _patch_gap_done() {
   rm -f "${_PATCHGAP_PHP}"
   _PATCHGAP_PHP=""
@@ -2174,11 +2495,18 @@ _patch_gap_guard() {
   # first reinstalled as declared (a patch that only failed to download applies
   # then); what still fails is ignored at its source, a patch declared twice is
   # declared once, those packages are reinstalled pristine, the lock's hash follows
-  # and the row says `patch skipped`. A gap or duplicate that survives or cannot be
-  # repaired safely, a check that cannot run (reporting off included), or any .rej
-  # file in a package composer-patches patched fails the build, and the published
-  # copy stays. $1 workdir, $2 label.
-  local _wd="$1" _label="$2" _out _dirs _kind _pkg _url _d _rej _rc _l _before _gap=0 _keep=()
+  # and the row says `patch skipped`. A failed patch whose description one other
+  # declared patch carries too gives way to it: composer-patches keeps one patch per
+  # description, and ignoring the one it kept brings the other in. That one stays
+  # only when it applies; when it fails as well, after the same second try, it is
+  # ignored like any other, and one it kept out that applied before applies again, so
+  # two rounds settle a package. The repair may change nothing else: the applied patches
+  # after it are those before it and the ones it brought in. A gap or duplicate that
+  # survives or cannot be repaired safely, a check that cannot run (reporting off
+  # included), or any .rej file in a package composer-patches patched fails the
+  # build, and the published copy stays. $1 workdir, $2 label.
+  local _wd="$1" _label="$2" _out _dirs _kind _pkg _url _other _d _rej _rc _l
+  local _round _next _in _drop _want _was _gap=0 _keep=()
   _PATCHGAP_PHP="$(mktemp /tmp/.staticbuild-patchgap.XXXXXX)" \
     && _patch_gap_php > "${_PATCHGAP_PHP}" && chmod 0644 "${_PATCHGAP_PHP}" \
     || { _record_fail "${_label} (patch check could not start)"; _patch_gap_done; return 1; }
@@ -2192,18 +2520,57 @@ _patch_gap_guard() {
   fi
   [[ "${_rc}" == "0" ]] || { _record_fail "${_label} (patch check)"; _patch_gap_done; return 1; }
   if [[ "$(_patch_gap_count "${_out}" gaps)" != "0" ]]; then
-    # one reinstall with the declarations unchanged first
-    _dirs="$(_patch_gap_run "${_wd}" dirs)" && _patch_gap_reinstall "${_wd}" "${_dirs}" \
-      && _out="$(_patch_gap_run "${_wd}" list)" \
-      || { _record_fail "${_label} (patch check: reinstall as declared failed)"; _patch_gap_done; return 1; }
+    # one reinstall with the declarations unchanged first, and a second one when a patch
+    # that had not failed before did in it: every patch gets two tries
+    _was="${_out}"
+    for _round in 1 2; do
+      _dirs="$(_patch_gap_run "${_wd}" dirs)" && _patch_gap_reinstall "${_wd}" "${_dirs}" \
+        && _out="$(_patch_gap_run "${_wd}" list)" \
+        || { _record_fail "${_label} (patch check: reinstall as declared failed)"; _patch_gap_done; return 1; }
+      grep $'^gap\t' <<< "${_out}" | grep -qvxF -- "$(grep $'^gap\t' <<< "${_was}")" || break
+    done
+    # composer-patches merges the installed packages' declarations in another order than
+    # those of packages being installed, so this reinstall can by itself bring in the
+    # other patch of a failed one's description: that is named too
+    while IFS=$'\t' read -r _kind _pkg _url _other; do
+      [[ "${_kind}" == "other" ]] || continue
+      grep -qxF -e $'gap\t'"${_pkg}"$'\t'"${_url}" -e $'applied\t'"${_pkg}"$'\t'"${_url}" <<< "${_out}" && continue
+      grep -qxF -- $'applied\t'"${_pkg}"$'\t'"${_other}" <<< "${_out}" || continue
+      _alrt "${_label}: ${_pkg}: a declared patch did not apply; the reinstall took the other one its description carries: ${_url} gave way to ${_other}"
+      _FIX_LINES+=("# patch replaced: ${_pkg} ${_url} (did not apply; still declared) by ${_other} (declared under the same description; applied)")
+    done <<< "${_was}"
   fi
-  if [[ "$(_patch_gap_count "${_out}" gaps)" != "0" || "$(_patch_gap_count "${_out}" dups)" != "0" ]]; then
+  for _round in 1 2; do
+    [[ "$(_patch_gap_count "${_out}" gaps)" != "0" || "$(_patch_gap_count "${_out}" dups)" != "0" ]] || break
+    # what is ignored, "<package><TAB><url>" lines: every failed patch, and in the second
+    # round only those the first one brought in (one that fails beside them applied
+    # before they came); and the patches that take a failed one's place,
+    # "<package><TAB><failed><TAB><other>" (a patch brought in has no other one left)
+    _drop="$(sed -n $'s/^gap\t//p' <<< "${_out}")"
+    if [[ "${_round}" == "1" ]]; then
+      _next="$(sed -n $'s/^other\t//p' <<< "${_out}")"
+    else
+      _drop="$(grep -xF -- "${_in}" <<< "${_drop}")"
+      _next=""
+    fi
+    _in="$(awk -F'\t' 'NF == 3 { print $1 "\t" $3 }' <<< "${_next}")"
+    # what has to apply afterwards: every declared patch but those ignored, and those
+    # brought in
+    _want="$({ sed -n $'s/^gap\t/applied\t/p; /^applied\t/p' <<< "${_out}" | grep -vxF -- "$(sed $'s/^/applied\t/' <<< "${_drop}")"; [[ -z "${_in}" ]] || sed $'s/^/applied\t/' <<< "${_in}"; } | sort -u)"
+    _dirs="$(_patch_gap_run "${_wd}" ignore <<< "${_drop}")" && [[ -n "${_dirs}" ]] && _patch_gap_reinstall "${_wd}" "${_dirs}" \
+      || { _record_fail "${_label} (a patch declaration could not be repaired)"; _patch_gap_done; return 1; }
     while IFS=$'\t' read -r _kind _pkg _url; do
       case "${_kind}" in
         gap)
-          _gap=1
-          _alrt "${_label}: ${_pkg}: a declared patch did not apply (twice), reinstalled without it: ${_url}"
-          _FIX_LINES+=("# patch skipped: ${_pkg} ${_url} (did not apply; reinstalled without it)")
+          grep -qxF -- "${_pkg}"$'\t'"${_url}" <<< "${_drop}" || continue
+          _other="$(awk -F'\t' -v p="${_pkg}" -v u="${_url}" '$1 == p && $2 == u { print $3 }' <<< "${_next}")"
+          if [[ -n "${_other}" ]]; then
+            _alrt "${_label}: ${_pkg}: a declared patch did not apply (twice), reinstalled with the other one its description carries: ${_url} gives way to ${_other}"
+          else
+            _gap=1
+            _alrt "${_label}: ${_pkg}: a declared patch did not apply (twice), reinstalled without it: ${_url}"
+            _FIX_LINES+=("# patch skipped: ${_pkg} ${_url} (did not apply; reinstalled without it)")
+          fi
           ;;
         dup)
           _msg "${_label}: ${_pkg}: a patch declared twice, now declared once and reinstalled: ${_url}"
@@ -2211,24 +2578,46 @@ _patch_gap_guard() {
           ;;
       esac
     done <<< "${_out}"
-    # what applies now: the repair may only drop gaps and duplicates, never change it
-    _before="$(grep $'^applied\t' <<< "${_out}" | sort -u)"
-    _dirs="$(_patch_gap_run "${_wd}" ignore)" && [[ -n "${_dirs}" ]] && _patch_gap_reinstall "${_wd}" "${_dirs}" \
-      || { _record_fail "${_label} (a patch declaration could not be repaired)"; _patch_gap_done; return 1; }
     _patch_gap_rehash "${_wd}" "${_label}"
-    if ! _out="$(_patch_gap_run "${_wd}" list)" \
-      || [[ "$(_patch_gap_count "${_out}" gaps)" != "0" || "$(_patch_gap_count "${_out}" dups)" != "0" ]]; then
+    if _out="$(_patch_gap_run "${_wd}" list)" && _patch_gap_only "${_out}" "${_in}"; then
+      if [[ "$(_patch_gap_count "${_out}" gaps)" != "0" ]]; then
+        # a patch brought in gets its second try, as the failed one did
+        _dirs="$(_patch_gap_run "${_wd}" dirs)" && _patch_gap_reinstall "${_wd}" "${_dirs}" \
+          && _out="$(_patch_gap_run "${_wd}" list)" \
+          || { _record_fail "${_label} (patch check: reinstall as declared failed)"; _patch_gap_done; return 1; }
+      fi
+    else
+      _out=""
+    fi
+    if [[ -z "${_out}" ]] || ! _patch_gap_only "${_out}" "${_in}"; then
       _alrt "${_label}: a declared patch is still not applied exactly once after the reinstall"
       _record_fail "${_label} (a declared patch still not applied)"
       _patch_gap_done
       return 1
     fi
-    if [[ "$(grep $'^applied\t' <<< "${_out}" | sort -u)" != "${_before}" ]]; then
+    # a patch brought in that failed is a gap the next round ignores, and one it kept
+    # out applies again then: both count here
+    if [[ "$(sed -n $'s/^gap\t/applied\t/p; /^applied\t/p' <<< "${_out}" | sort -u)" != "${_want}" ]]; then
       _alrt "${_label}: the patch repair changed which declared patches apply"
       _record_fail "${_label} (the patch repair changed what applies)"
       _patch_gap_done
       return 1
     fi
+    while IFS=$'\t' read -r _pkg _url _other; do
+      [[ -n "${_other}" ]] || continue
+      if grep -qxF -- $'applied\t'"${_pkg}"$'\t'"${_other}" <<< "${_out}"; then
+        _msg "${_label}: ${_pkg}: ${_other} applied in the place of ${_url}"
+        _FIX_LINES+=("# patch replaced: ${_pkg} ${_url} (did not apply; dropped) by ${_other} (declared under the same description; applied)")
+      else
+        _FIX_LINES+=("# patch skipped: ${_pkg} ${_url} (did not apply; reinstalled without it)")
+      fi
+    done <<< "${_next}"
+  done
+  if [[ "$(_patch_gap_count "${_out}" gaps)" != "0" || "$(_patch_gap_count "${_out}" dups)" != "0" ]]; then
+    _alrt "${_label}: a declared patch is still not applied exactly once after two repairs"
+    _record_fail "${_label} (a declared patch still not applied)"
+    _patch_gap_done
+    return 1
   fi
   _patch_gap_done
   # Once the check has read the tree it owns the word: an earlier step's "patch
@@ -2946,8 +3335,18 @@ build_commerce() {
   # (centarro/commerce_kickstart, e.g. 5.1.0) - the template alias (5.x-dev) is irrelevant.
   _dver="$(_create_project "${_wd}" "${_COMMERCE_SPEC}" "centarro/commerce-kickstart-project" "-s dev")" \
     || { _record_fail "commerce"; return 1; }
-  if ! { _composer_prepare "${_wd}" \
-         && _with_core_fallback "${_wd}" "commerce" _commerce_build; }; then
+  if [[ -n "${_COMMERCE_CORE}" ]]; then
+    # The held core or no platform: an older-core retry would build on a core the
+    # hold exists to avoid, or on one past its security support.
+    if ! { _composer_prepare "${_wd}" \
+           && _commerce_take_core "${_wd}" \
+           && _commerce_build "${_wd}" \
+           && [[ "$(_lock_version "${_wd}" drupal/core)" == "${_COMMERCE_CORE}" ]]; }; then
+      _record_fail "commerce"
+      return 1
+    fi
+  elif ! { _composer_prepare "${_wd}" \
+           && _with_core_fallback "${_wd}" "commerce" _commerce_build; }; then
     _record_fail "commerce"
     return 1
   fi

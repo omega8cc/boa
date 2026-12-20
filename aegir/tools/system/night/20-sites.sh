@@ -357,6 +357,21 @@ if ! declare -F _validate_ctrl_dir > /dev/null 2>&1; then
   }
 fi
 
+### The test for the platform of static copies: without it the ghost sweep below
+### would take that platform for a broken one. Mirrors night.inc.sh deliberately.
+if ! declare -F _is_static_copies_root > /dev/null 2>&1; then
+  _is_static_copies_root() {
+    local _r="${1%/}" _u
+    [ "${_r##*/}" = "static-copies" ] && [ -n "${_usEr}" ] || return 1
+    [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+    _u=$(_path_real "${_usEr}" 2>/dev/null) || return 1
+    [ -n "${_u}" ] \
+      && [ "$(_path_real "${_r}" 2>/dev/null)" = "${_u}/static-copies" ] || return 1
+    [ -f "${_r}/boa-static-copies.info" ] \
+      && [ ! -L "${_r}/boa-static-copies.info" ] || return 1
+    [ ! -e "${_r}/index.php" ] && [ ! -e "${_r}/core" ]
+  }
+fi
 ### The Grav/Textpattern root test and its heal ride the same skew: with an
 ### older library the test would read false everywhere (127) and every INI leg
 ### below would keep seeding foreign trees, while a missing heal would leave
@@ -366,6 +381,7 @@ if ! declare -F _is_foreign_cms_root > /dev/null 2>&1; then
   _is_foreign_cms_root() {
     local _r="${1%/}"
     [ -n "${_r}" ] && [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+    _is_static_copies_root "${_r}" && return 0
     [ -f "${_r}/index.php" ] || return 1
     [ -e "${_r}/core" ] && return 1
     [ -e "${_r}/modules/system/system.module" ] && return 1
@@ -836,6 +852,43 @@ for my $f (@ARGV) {
   close($h);
 }
 exit 0;'
+### As _SAT_CHMOD_OWN_PL, given after the mode a gid and a comma list of
+### gids: a name one of the listed uids but root's owns in one of those gids
+### is handed to that gid through its handle before its mode is set (a files
+### store's walk: what the account's identities made there in the account's
+### own group, or users, goes to the store's web group).
+_NIGHT_CHMOD_GRP_PL='use Fcntl;
+my ($o, $t, $ms, $to, $fl) = splice(@ARGV, 0, 5);
+my %own = map { $_ => 1 } grep { /^[0-9]+$/ } split(/,/, $o);
+my %ids = map { $_ => 1 } grep { /^[1-9][0-9]*$/ } split(/,/, $o);
+my %from = map { $_ => 1 } grep { /^[1-9][0-9]*$/ } split(/,/, $fl);
+%from = () unless $to =~ /^[1-9][0-9]*$/;
+sub own { my $u = shift; unless (exists $own{$u}) { local $! = 0; $own{$u} = defined(getpwuid($u)) ? 0 : ($! == 0 || $!{ENOENT} || $!{ESRCH} || $!{EBADF} || $!{EPERM}) ? 1 : 0; } return $own{$u}; }
+my ($p, $ok, @d, @x) = (".", 0);
+for (1 .. 256) {
+  @x = stat($p) or last;
+  last unless own($x[4]);
+  if (@d && $x[0] == $d[0] && $x[1] == $d[1]) { $ok = 1; last; }
+  @d = @x;
+  $p .= "/..";
+}
+unless ($ok) {
+  print "$x[0]:$x[1]\n" if @x && !own($x[4]) && grep { $_ eq "." } @ARGV;
+  exit 1;
+}
+my ($m, $k) = (oct($ms), length($ms) < 5 ? 06000 : 0);
+for my $f (@ARGV) {
+  sysopen(my $h, $f, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next;
+  my @s = stat($h);
+  if (@s && !own($s[4])) {
+    print "$s[0]:$s[1]\n";
+  } elsif (@s && (($t eq "f" && -f _ && $s[3] == 1) || ($t eq "d" && -d _))) {
+    chown(-1, $to, $h) if $ids{$s[4]} && $from{$s[5]};
+    chmod($t eq "d" ? $m | ($s[2] & $k) : $m, $h);
+  }
+  close($h);
+}
+exit 0;'
 ### As _ACCT_REOWN_PL, the same way: the uids, then the uid and gid to hand
 ### each name to. A gid given with a + first keeps the group write of what
 ### is handed over, as the ownership fixers' -W does; no caller here gives one.
@@ -1138,6 +1191,47 @@ _night_mode_own_here() {
   fi
   _x=$(find "$@" -type "${_t}" "${_off[@]}" \
     -execdir perl -e "${_SAT_CHMOD_OWN_PL}" -- "${_o}" "${_t}" "${_m}" {} + 2> /dev/null)
+  _perm_left_add "${_x}"
+  return 0
+}
+### As _night_mode_own_here, given after the uids ($1) the web group's gid
+### ($2) and the gids it takes over ($3, a comma list): the same walk also
+### hands to that gid each entry one of the uids but root's owns in one of
+### those gids (_NIGHT_CHMOD_GRP_PL), so find hands the walker such an entry
+### too. Without a plain gid in $2 and $3, the modes alone.
+_night_mode_grp_own_here() {
+  local _o="${1}" _to="${2}" _from="${3}" _t="${4}" _m="${5}" _x _i _l
+  local _at=() _in=() _ui=() _gi=() _off=()
+  shift 5
+  [ -n "${_o}" ] && [ "$#" -gt 0 ] || return 0
+  if ! [[ "${_to}" =~ ^[1-9][0-9]*$ ]] \
+    || ! [[ "${_from}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]]; then
+    _night_mode_own_here "${_o}" "${_t}" "${_m}" "$@"
+    return 0
+  fi
+  if [[ "${_t}" == [df] ]] && [[ "${_m}" =~ ^([0-7]{3,4}|0[0-7]{4})$ ]] \
+    && [[ "${_o}" =~ ^(0|[1-9][0-9]*)(,(0|[1-9][0-9]*))*$ ]]; then
+    _at=(-perm "${_m}")
+    if [[ "${_t}" == "d" ]] && [ "${#_m}" -lt 5 ]; then
+      for _i in 2000 4000 6000; do
+        _at+=(-o -perm "$(printf '%o' "$(( 8#${_m} | 8#${_i} ))")")
+      done
+    fi
+    IFS=, read -r -a _l <<< "${_o}"
+    for _i in "${_l[@]}"; do
+      _in+=(-uid "${_i}" -o)
+      [ "${_i}" = "0" ] || _ui+=(-uid "${_i}" -o)
+    done
+    IFS=, read -r -a _l <<< "${_from}"
+    for _i in "${_l[@]}"; do
+      _gi+=(-gid "${_i}" -o)
+    done
+    _off=(\( ! \( "${_at[@]}" \) -o ! \( "${_in[@]}" -nouser \) \
+      -o \( \( "${_gi[@]}" -false \) \( "${_ui[@]}" -false \) \) \))
+  fi
+  _x=$(find "$@" -type "${_t}" "${_off[@]}" \
+    -execdir perl -e "${_NIGHT_CHMOD_GRP_PL}" -- "${_o}" "${_t}" "${_m}" \
+    "${_to}" "${_from}" {} + 2> /dev/null)
   _perm_left_add "${_x}"
   return 0
 }
@@ -3533,20 +3627,42 @@ _site_perm_here() {
   _night_reown_own_tree_here "${_o}" "${_HM_U}${_wg:+:${_wg}}" ./files ./private
   return 0
 }
+### The web group's gid ($1, its name), then the gids a files store's walk
+### hands over to it: the account's own group and users, a comma list; empty
+### when a group does not resolve, and the walk then sets modes alone.
+_store_regroup_gids() {
+  local _w _a _u
+  [ -n "${1}" ] || return 0
+  _w=$(getent group "${1}" 2> /dev/null | cut -d: -f3)
+  _u=$(getent group users 2> /dev/null | cut -d: -f3)
+  _a=$(getent group "$(_acct_group "${_HM_U}")" 2> /dev/null | cut -d: -f3)
+  [[ "${_w}" =~ ^[1-9][0-9]*$ ]] && [[ "${_u}" =~ ^[1-9][0-9]*$ ]] || return 0
+  [ "${_w}" != "${_u}" ] || return 0
+  if [[ "${_a}" =~ ^[1-9][0-9]*$ ]] && [ "${_a}" != "${_u}" ] \
+    && [ "${_a}" != "${_w}" ]; then
+    printf '%s %s,%s\n' "${_w}" "${_a}" "${_u}"
+  else
+    printf '%s %s\n' "${_w}" "${_u}"
+  fi
+}
 ### Private files' modes in the current (real) directory: every directory
 ### 02770 and regular file 0660 once the account has its own web group
 ### ($1 wg-*), 02775 and 0664 otherwise, as always; only on what root or the
 ### account's own identities own, nothing below another user's directory.
+### With $2 ("<web gid> <gids>", _store_regroup_gids), a files store's
+### private subtree: the same walks hand those gids' entries of the
+### account's identities to the web group (_night_mode_grp_own_here).
 _private_modes_here() {
-  local _d=02775 _f=0664 _o
+  local _d=02775 _f=0664 _o _rg=()
   if [[ "${1}" == wg-* ]]; then
     _d=02770
     _f=0660
   fi
+  read -r -a _rg <<< "${2:-}"
   _o=$(_acct_walk_uids "${_HM_U}") || return 0
   _night_chmod_own_here "${_o}" d "${_d}" . || return 0
-  _night_mode_own_here "${_o}" d "${_d}" . -mindepth 1
-  _night_mode_own_here "${_o}" f "${_f}" . -mindepth 1
+  _night_mode_grp_own_here "${_o}" "${_rg[0]:-}" "${_rg[1]:-}" d "${_d}" . -mindepth 1
+  _night_mode_grp_own_here "${_o}" "${_rg[0]:-}" "${_rg[1]:-}" f "${_f}" . -mindepth 1
   return 0
 }
 ### The site's private store, the same way; config/ is walked as chown -h -R
@@ -3576,22 +3692,30 @@ _private_store_perm_here() {
 ### ones only inside their real parent; only what root or the account's own
 ### identities own, and nothing in a store below a directory another user
 ### owns (another account's store on a share is that account's pass's).
+### The same walks hand to the web group what the account's identities made
+### in the store under the account's own group or users (a nested tree a
+### task, Drush or a shell login made, which the web server cannot write),
+### as the Verify fixer's walk of the store does.
 _files_store_perm_here() {
   ### $1 = the web group; once the account has its own, a Drupal 7
   ### files/private takes the private store's modes (no world bits), and so
   ### does each subtree nginx denies (_NIGHT_DENIED_RE), inside its own real
   ### directory.
-  local _wg="${1}" _pr=() _dn _o
+  local _wg="${1}" _pr=() _dn _o _rgs _rg=()
   _o=$(_acct_walk_uids "${_HM_U}") || return 0
   _night_chmod_own_here "${_o}" d 02775 . || return 0
+  _rgs=$(_store_regroup_gids "${_wg}")
+  read -r -a _rg <<< "${_rgs}"
   [[ "${_wg}" == wg-* ]] && _pr=( -regextype posix-extended \
     \( -path ./private -o -iregex "${_NIGHT_DENIED_RE}" \) -prune -o )
-  _night_mode_own_here "${_o}" d 02775 . -mindepth 1 "${_pr[@]}"
-  _night_mode_own_here "${_o}" f 0664 . -mindepth 1 "${_pr[@]}"
+  _night_mode_grp_own_here "${_o}" "${_rg[0]:-}" "${_rg[1]:-}" d 02775 . \
+    -mindepth 1 "${_pr[@]}"
+  _night_mode_grp_own_here "${_o}" "${_rg[0]:-}" "${_rg[1]:-}" f 0664 . \
+    -mindepth 1 "${_pr[@]}"
   if [[ "${_wg}" == wg-* ]]; then
-    _in_real_sub private _private_modes_here "${_wg}"
+    _in_real_sub private _private_modes_here "${_wg}" "${_rgs}"
     while LC_ALL=C IFS= read -r -d '' _dn; do
-      _in_real_sub "${_dn#./}" _private_modes_here "${_wg}"
+      _in_real_sub "${_dn#./}" _private_modes_here "${_wg}" "${_rgs}"
     done < <(find . -mindepth 1 -regextype posix-extended -path ./private -prune \
       -o -type d -iregex "${_NIGHT_DENIED_RE}" -prune -print0 2> /dev/null)
   fi
@@ -3611,6 +3735,8 @@ _fix_permissions() {
   ### on an unconverted box), the account's own group only for a tree under
   ### /data/disk/<account>. Local, so nothing leaks across the per-site loop.
   local _grp _drTxt _wgP _wgS _wgF _own
+  ### Static copies keep the owners and modes provision gave them.
+  _is_static_copies_root "${_Plr}" && return 0
   _grp=$(_acct_group "$(_night_phys "${_Plr}")")
   ### The web group the same way: www-data on the shared stores and until
   ### the account is converted to its own.
@@ -4262,6 +4388,10 @@ _ghost_drushrc_heal() {
     _GH_HEAL_WHY="its alias names no plain platform context"
     return 1
   fi
+  if _is_static_copies_root "${_r}"; then
+    _GH_HEAL_WHY="a static copy"
+    return 1
+  fi
   if _is_foreign_cms_root "${_r}" \
     || { [ -f "${_r}/core/misc/backdrop.js" ] && [ ! -e "${_r}/autoload.php" ]; }; then
     _GH_HEAL_WHY="not a Drupal site"
@@ -4405,8 +4535,10 @@ _cleanup_ghost_drushrc() {
       elif [ -d "${_Plm}" ] && ! _validate_loop_dir "${_Plm}"; then
         echo "SKIP: platform root symlinked or outside ${_usEr}: ${_Plm}"
       elif [ -d "${_Plm}" ]; then
-        # Version-agnostic: a real docroot or a vendor/ tree = live platform.
-        if [ -n "$(_detect_real_docroot "${_Plm}")" ] || [ -e "${_Plm}/vendor" ]; then
+        # Version-agnostic: a real docroot or a vendor/ tree = live platform,
+        # and so is the platform of static copies, which has neither.
+        if [ -n "$(_detect_real_docroot "${_Plm}")" ] || [ -e "${_Plm}/vendor" ] \
+          || _is_static_copies_root "${_Plm}"; then
           _ghost_seen_reset_acct "${_gh_pmark}"
         elif _ghost_seen_enough_acct "${_gh_pmark}" \
           && { _cnf_flag_yes /root/.${_HM_U}.octopus.cnf _GHOST_PLATFORMS_CLEANUP \
@@ -4480,6 +4612,7 @@ _cleanup_ghost_drushrc() {
           # the static store whose target can be transiently absent (unmounted,
           # mid-repoint), so a present settings file alone keeps the site.
           if [ ! -e "${_T_SITE_FDIR}/modules" ] \
+            && ! _is_static_copies_root "${_T_SITE_FDIR%/sites/*}" \
             && ! _is_foreign_cms_root "${_T_SITE_FDIR%/sites/*}"; then
             _site_in_resolved_dir "${_T_SITE_FDIR}" mkdir ./modules
           fi
@@ -4594,6 +4727,8 @@ _cleanup_ghost_drushrc() {
               fi
             elif [ -n "${_GH_HEAL_PANEL}" ]; then
               echo "GHOST candidate ${_T_SITE_NAME} SKIPPED (drushrc-lost: its site dir is there without drushrc.php, nothing moved; not rebuilt: ${_GH_HEAL_WHY}; a Verify would follow the panel's platform, so settle which copy is the site first)"
+            elif [ "${_GH_HEAL_WHY}" = "a static copy" ]; then
+              echo "GHOST candidate ${_T_SITE_NAME} SKIPPED (drushrc-lost: a static copy without drushrc.php, nothing moved; put the file back from the box's own backup as ${_HM_U}, then run a Verify. An archive of that name in ${_usEr}/backups is the former site's, not the copy's)"
             else
               echo "GHOST candidate ${_T_SITE_NAME} SKIPPED (drushrc-lost: its site dir is there without drushrc.php, nothing moved; not rebuilt: ${_GH_HEAL_WHY}; put ./drushrc.php back from the site's newest archive in ${_usEr}/backups as ${_HM_U}, then run a Verify)"
             fi
@@ -5109,13 +5244,15 @@ _daily_process() {
         "${_Dir}/modules/default.boa_site_control.ini" \
         "${_PLR_CTRL_F}" \
         "${_Plr}/sites/all/modules/default.boa_platform_control.ini"
-      # Grav and Textpattern trees carry no BOA control INI: nothing reads one
-      # there. Decide once, from the platform
+      # Grav and Textpattern trees and static copies carry no BOA control INI:
+      # nothing reads one there. Decide once, from the platform
       # root, AFTER the gates above -- a planted modules link skips a foreign
       # site's iteration exactly as it skips a Drupal one, which keeps every
       # later leg off that path -- and clear what an earlier release seeded.
       _FOREIGN_CMS=NO
-      _is_foreign_cms_root "${_Plr}" && _FOREIGN_CMS=YES
+      # both are asked: an older library's second test knows no static copies
+      { _is_static_copies_root "${_Plr}" || _is_foreign_cms_root "${_Plr}"; } \
+        && _FOREIGN_CMS=YES
       if [ "${_FOREIGN_CMS}" = "YES" ]; then
         if [ -n "${_Dir}" ] && [ ! -f "${_Dir}/settings.php" ]; then
           _heal_foreign_cms_ctrl_ini "${_Dir}/modules" boa_site_control.ini

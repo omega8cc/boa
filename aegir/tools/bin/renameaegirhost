@@ -25,6 +25,10 @@
 ### What it does:
 ###   §1  Detect old hostname from <aegir-root>/.drush/server_master.alias.drushrc.php
 ###   §2  Detect new hostname from system FQDN (hostname -f)
+###   §1b An account alone: refuse, before anything changes, when a name this
+###       rename makes is in another account's vhosts or the server's own
+###       config already (ngxstore names and held); a box that is a standby
+###       is only told
 ###   §2c Move host-derived tenant site dirs onto the new hostname, together
 ###       with every surface keyed by site URI: per-site Drush alias file,
 ###       static files store, the site's files/private symlinks into that
@@ -84,13 +88,14 @@
 ###       before reporting success -- the dirs this run moved AND the ones
 ###       an earlier or parked run had already moved -- waiting out PHP's
 ###       per-worker realpath cache instead of leaving that judgement to an
-###       operator with curl
+###       operator with curl. A name another vhost on this box has too is
+###       never confirmed: the one nginx loaded first answers to it
 ###   §7  Flush Drush cache and run Aegir task queue (5 passes) to regenerate
 ###       all aliases, vhosts, and db-host entries from the updated database,
-###       plus one queued verify per Drupal/Backdrop site §2c renamed or whose
-###       certificate record §5 renamed, a second one in pass 2 for such a
-###       site that redirects to an alias (server verifies regenerate nothing
-###       per-site). Pass 2 also renames a record §5 kept for client aliases
+###       plus one queued verify per Drupal/Backdrop site or static copy §2c
+###       renamed or whose certificate record §5 renamed, a second one in pass 2
+###       for such a site that redirects to an alias (server verifies regenerate
+###       nothing per-site). Pass 2 also renames a record §5 kept for client aliases
 ###       once the site's verify in pass 1 issued its new name's certificate,
 ###       and verifies the site again; else it prints the --force-old line to
 ###       run and counts the site in the summary. The Grav and Textpattern
@@ -113,6 +118,7 @@ _NEW_ACCT=""
 _SITESPHP_N=0
 _TENANT_DIRS_N=0
 _CAPSULE_DIRS_N=0
+_STATIC_DIRS_N=0
 _CAPSULE_DONE_URIS=""
 _UNPARKED_N=0
 _STRAY_LEFT_N=0
@@ -128,6 +134,10 @@ _SERVE_SKIPPED_N=0
 _URI_SURFACES_CHANGED=NO
 _HOST_NAMES_DONE=""
 _SERVE_FAILED=""
+_SERVE_HELD=""
+_SERVE_UNASKED=NO
+_NAMES_HELD=""
+_NAMES_HELD_N=0
 _SERVE_WAIT="${_RENAME_SERVE_WAIT:-180}"
 
 ###-------------ARGUMENT PARSING----------###
@@ -936,6 +946,63 @@ _wait_db_writable() {
   _die "The database is still read-only after 90 s -- nothing was changed. On a box" \
        "promoted by hand the SQL watchdog releases it once /root/.standby.cnf is gone" \
        "and the box holds no replica config; re-run once it reads 0"
+}
+
+###-------------NAMES---------------------###
+
+# The names of this account's vhosts, as they read once the host name $1 is $2
+# (none given: as they stand), that another account or the server's own config
+# has too, from ngxstore's HELD lines, into _NAMES_HELD. nginx gives a name to
+# the first vhost it loads, so a site under such a name may not be the one that
+# answers. Status 1 when ngxstore did not read all of it.
+_names_held() {
+  local _nx=/opt/local/bin/ngxstore _n _rc _out _sent
+  _NAMES_HELD=""
+  _n=$(bash "${_nx}" names "${_AEGIR_ROOT##*/}" 2>/dev/null)
+  _rc=$?
+  [ "${_rc}" = "0" ] || [ "${_rc}" = "3" ] || return 1
+  _sent=$(grep -c . <<< "${_n}")
+  if [ "${_sent}" -gt 0 ]; then
+    _out=$(bash "${_nx}" held "${_AEGIR_ROOT##*/}" ${1:+"${1}" "${2}"} 2>/dev/null <<< "${_n}")
+    _NAMES_HELD=$(grep '^HELD ' <<< "${_out}")
+    grep -qx "ANSWERED ${_sent}" <<< "${_out}" || return 1
+    grep -q '^UNREAD ' <<< "${_out}" && return 1
+  fi
+  [ "${_rc}" = "0" ]
+}
+
+# A name this rename would give a site while another vhost here already has
+# it: refused before anything changes. A name the account carries already (an
+# earlier run renamed it, or it has no host name in it) is only told. So is
+# any on a standby: its accounts are the source's, whose duplicates came
+# along, and a cutover is never held up by one.
+_check_names_free() {
+  case "${_AEGIR_ROOT}" in
+    /data/disk/*) ;;
+    *) return 0 ;;
+  esac
+  local _k _f _x _how _kind _a _w _made=0
+  _info "§1b Checking that no other vhost here has a name this rename makes ..."
+  _names_held "${_OLD_HOST}" "${_NEW_HOST}" \
+    || _alrt "  /opt/local/bin/ngxstore did not read every vhost of this server: such a name may go unseen here, §9 asks again"
+  [ -n "${_NAMES_HELD}" ] || return 0
+  while read -r _k _f _x _how _kind _a _w; do
+    _alrt "  ${_x} (vhost ${_f}): ${_w}"
+    [ "${_how}" = "made" ] && _made=$((_made + 1))
+  done <<< "${_NAMES_HELD}"
+  if [ "${_made}" = "0" ]; then
+    _alrt "  going on: the rename makes none of these"
+  elif [ -e "/root/.standby.cnf" ]; then
+    _alrt "  going on: this box is a standby, whose accounts come from one server"
+  elif [ "${_DRY_RUN}" = "YES" ]; then
+    _alrt "(dry-run) the live run refuses here: ${_made} name(s) it makes are in use"
+  else
+    _die "${_made} name(s) this rename makes are in use on this server already (above)." \
+         "Nothing was changed. Free each in the account that has it (delete or rename" \
+         "its site there, take the alias off it, or retire an account that only relays)," \
+         "then re-run"
+  fi
+  return 0
 }
 
 ###-------------BACKUP--------------------###
@@ -1798,9 +1865,12 @@ _site_capsule_class() {
   # Which non-Drupal site class owns this sites/<uri> dir, decided by the
   # marker provision's own site finders glob for: provision-grav globs
   # 'sites/*/system/defines.php', provision-txp 'sites/*/private/config.php'.
-  # Prints grav, txp, or nothing when the dir is neither -- a Drupal or
-  # Backdrop site is the settings.php case, and a dir with none of the three
-  # markers is the stray case. $1 = the site dir.
+  # A static copy of a retired site holds its pages in html/ and the record
+  # its tasks write in record/meta.ini: decided from the folder alone, since a
+  # parked one has no platform above it.
+  # Prints grav, txp, static, or nothing when the dir is none of them -- a
+  # Drupal or Backdrop site is the settings.php case, and a dir with none of
+  # the markers is the stray case. $1 = the site dir.
   #
   # settings.php outranks both markers because a capsule never carries one:
   # without that test, a tenant who drops a config.php into a Drupal site's
@@ -1820,7 +1890,61 @@ _site_capsule_class() {
     echo "grav"
   elif [ -f "$1/private/config.php" ]; then
     echo "txp"
+  elif [ -d "$1/html" ] && [ ! -L "$1/html" ] && [ ! -L "$1/record" ] \
+    && [ -f "$1/record/meta.ini" ] && [ ! -L "$1/record/meta.ini" ]; then
+    echo "static"
   fi
+  return 0
+}
+
+_is_static_root() {
+  # The account's platform of static copies, $1: its own static-copies folder,
+  # a real one, with provision's marker and no codebase in it. The path counts
+  # as well as the marker.
+  [ "${1%/}" = "${_AEGIR_ROOT%/}/static-copies" ] || return 1
+  [ -d "${1%/}" ] && [ ! -L "${1%/}" ] || return 1
+  [ -f "${1%/}/boa-static-copies.info" ] \
+    && [ ! -L "${1%/}/boa-static-copies.info" ] || return 1
+  [ ! -e "${1%/}/index.php" ] && [ ! -e "${1%/}/core" ]
+}
+
+_rename_static_copy_records() {
+  # A static copy's record names the site it was made from, as the panel's row
+  # of the pair does (hosting_static_copy.source_title, §5). Both follow the
+  # rename, for every copy of the account: one whose own name does not hold the
+  # hostname too, or it could no longer be refreshed or take its site's name.
+  local _D _RD _RE _RN _EXPR _SEE="" _F _N=0
+  _is_static_root "${_AEGIR_ROOT%/}/static-copies" || return 0
+  _RE=$(printf '%s' "${_OLD_HOST}" | sed -e 's/[.]/\\./g')
+  _EXPR="s/${_RE}/${_NEW_HOST}/g"
+  if [ -n "${_SED_RENAME_GUARD}" ]; then
+    # The new name holds the old one. carry.json is one line with every name
+    # on it, so a name that is the new one already is set aside, not its line.
+    _RN=$(printf '%s' "${_NEW_HOST}" | sed -e 's/[.]/\\./g')
+    _SEE="s/${_RN}//g"
+    _EXPR="s/${_RN}/\\n/g; ${_EXPR}; s/\\n/${_NEW_HOST}/g"
+  fi
+  for _D in "${_AEGIR_ROOT%/}/static-copies/sites"/*/record; do
+    [ -d "${_D}" ] && [ ! -L "${_D}" ] || continue
+    _RD="$(_own_real_path "${_D}")" && _safe_name "${_RD}" "static copy record" \
+      || continue
+    # carry.json is there while a replacement waits for its second half: the
+    # domain names and the redirection the copy takes over from its site
+    for _F in meta.ini carry.json; do
+      [ -f "${_RD}/${_F}" ] && [ ! -L "${_RD}/${_F}" ] || continue
+      sed -e "${_SEE}" <<< "$(_read_own_file "${_RD}/${_F}")" \
+        | grep -qF "${_OLD_HOST}" || continue
+      _info "  record of a static copy: ${_RD}/${_F} -> ${_NEW_HOST}"
+      if _maybe_run _in_path_dir \'"${_RD}"\' _sed_here "${_F}" \
+        \'"${_EXPR}"\'; then
+        _N=$((_N + 1))
+      else
+        _alrt "  ${_RD}/${_F} could NOT be rewritten: the copy still names its site as before the rename"
+      fi
+    done
+  done
+  [ "${_N}" -gt 0 ] && [ "${_DRY_RUN}" != "YES" ] \
+    && _info "  ${_N} static copy record(s) name the new host"
   return 0
 }
 
@@ -2093,7 +2217,7 @@ _recover_parked_site_dirs() {
   # refusal rather than an overwrite when the destination is taken. The
   # platform root comes from the site's alias file (helper above), and the
   # capsule is reinstated only when that root sits UNDER ${_AEGIR_ROOT} and
-  # carries an index.php: this is the one destination in the tool chosen by
+  # carries an index.php (the platform of static copies, its marker): this is the one destination in the tool chosen by
   # file CONTENT rather than computed in place, so a stale or hand-edited
   # value must never move a tenant into another instance's platform, where
   # no later pass of this run could see it again while the summary still
@@ -2152,7 +2276,14 @@ _recover_parked_site_dirs() {
       _STRAY_LEFT_N=$((_STRAY_LEFT_N + 1))
       continue
     fi
-    if [ ! -d "${_ROOT}" ] || [ ! -f "${_ROOT}/index.php" ]; then
+    if [ "${_CLASS}" = "static" ] && ! _is_static_root "${_ROOT}"; then
+      _alrt "  parked static copy ${_OLDNAME}: ${_ROOT} is not the account's platform of static copies — left parked"
+      _LEFT="${_LEFT} ${_OLDNAME}"
+      _STRAY_LEFT_N=$((_STRAY_LEFT_N + 1))
+      continue
+    fi
+    if [ "${_CLASS}" != "static" ] \
+      && { [ ! -d "${_ROOT}" ] || [ ! -f "${_ROOT}/index.php" ]; }; then
       _alrt "  parked ${_CLASS} capsule ${_OLDNAME}: ${_ROOT} is not a platform root (no index.php) — left parked"
       _LEFT="${_LEFT} ${_OLDNAME}"
       _STRAY_LEFT_N=$((_STRAY_LEFT_N + 1))
@@ -2176,12 +2307,17 @@ _recover_parked_site_dirs() {
     fi
     # Reinstated, so it takes the same two passes and the same §9 gate as a
     # capsule the mover moves itself — and the same exclusion from
-    # _RENAMED_SITE_URIS, for the reason given there.
+    # _RENAMED_SITE_URIS, for the reason given there; a static copy joins it.
     _rename_site_uri_surfaces "${_OLDNAME}" "${_NEWNAME}" "${_P}" "${_NEWD}"
     _rename_capsule_uri_surfaces "${_CLASS}" "${_OLDNAME}" "${_NEWNAME}" "${_P}" "${_NEWD}"
     _SERVE_CHECK_URIS+=("${_NEWNAME}")
+    [ "${_CLASS}" = "static" ] && _RENAMED_SITE_URIS+=("${_NEWNAME}")
     _CAPSULE_DONE_URIS="${_CAPSULE_DONE_URIS} ${_NEWNAME}"
-    _CAPSULE_DIRS_N=$((_CAPSULE_DIRS_N + 1))
+    if [ "${_CLASS}" = "static" ]; then
+      _STATIC_DIRS_N=$((_STATIC_DIRS_N + 1))
+    else
+      _CAPSULE_DIRS_N=$((_CAPSULE_DIRS_N + 1))
+    fi
     _UNPARKED_N=$((_UNPARKED_N + 1))
   done
 
@@ -2261,9 +2397,12 @@ _converge_renamed_site_surfaces() {
       # call did not bring (the dir did not move here), so a correct capsule
       # matches nothing and issues no statement. It stays out of
       # _RENAMED_SITE_URIS for the reason given in the mover -- §7 must not
-      # queue a class verify for it.
+      # queue a class verify for it -- but for a static copy, as there.
       _rename_capsule_uri_surfaces "${_CLASS}" "${_OLDNAME}" "${_NAME}" "${_D}" "${_D}"
-      [ "${_URI_SURFACES_CHANGED}" = "YES" ] && _N=$((_N + 1))
+      if [ "${_URI_SURFACES_CHANGED}" = "YES" ]; then
+        _N=$((_N + 1))
+        [ "${_CLASS}" = "static" ] && _RENAMED_SITE_URIS+=("${_NAME}")
+      fi
       continue
     fi
     if [ "${_URI_SURFACES_CHANGED}" = "YES" ]; then
@@ -2346,10 +2485,16 @@ _rename_tenant_site_dirs() {
       # A capsule is gated by §9 like any other renamed name, but never joins
       # _RENAMED_SITE_URIS: that list is what §7 queues per-site verifies
       # from, and a capsule's verify is provision's own class-specific task,
-      # with its own PHP floor -- not this tool's to force from the queue.
+      # with its own PHP floor -- not this tool's to force from the queue. A
+      # static copy runs no PHP: its verify is queued as a Drupal site's is.
       _SERVE_CHECK_URIS+=("${_NEWNAME}")
+      [ "${_CLASS}" = "static" ] && _RENAMED_SITE_URIS+=("${_NEWNAME}")
       _CAPSULE_DONE_URIS="${_CAPSULE_DONE_URIS} ${_NEWNAME}"
-      _CAPSULE_DIRS_N=$((_CAPSULE_DIRS_N + 1))
+      if [ "${_CLASS}" = "static" ]; then
+        _STATIC_DIRS_N=$((_STATIC_DIRS_N + 1))
+      else
+        _CAPSULE_DIRS_N=$((_CAPSULE_DIRS_N + 1))
+      fi
     else
       _RENAMED_SITE_URIS+=("${_NEWNAME}")
     fi
@@ -2374,6 +2519,7 @@ _rename_tenant_site_dirs() {
   fi
 
   _converge_renamed_site_surfaces
+  _rename_static_copy_records
 }
 
 _assert_site_dirs_converged() {
@@ -3202,7 +3348,9 @@ _mysqldump_gtid_opts() {
   return 0
 }
 
-# A Drupal or Backdrop site: settings.php, as _site_capsule_class reads it,
+# A site whose verify this tool queues: a static copy (its record on the
+# account's platform of static copies), or a Drupal or Backdrop site:
+# settings.php, as _site_capsule_class reads it,
 # below the platform ($1, its publish path) or its docroot as provision finds
 # it, for the site $2. On an import under another account name the platform
 # path still names the old account in §5 (§5b re-paths it later).
@@ -3216,7 +3364,7 @@ _cert_site_has_settings() {
   for _dr in "" /docroot /html /web; do
     [ -f "${_pp}${_dr}/sites/${2}/settings.php" ] && return 0
   done
-  return 1
+  _is_static_root "${_pp}" && [ -f "${_pp}/sites/${2}/record/meta.ini" ]
 }
 
 # A renamed HTTPS site's certificate record kept its old name: each verify
@@ -3301,7 +3449,8 @@ _rename_site_certs() {
       _info "  ${_new}: it carries client aliases (${_client}) and no certificate for its new name yet: ${_old} kept until its verify has run"
     elif _sql "UPDATE hosting_ssl_cert SET ssl_key = '${_new}' WHERE cid = ${_cid} AND ssl_key = '${_old}'"; then
       _info "  ${_new}: its certificate record ${_old} renamed with it"
-      # A Drupal or Backdrop site joins the verifies §7 queues, which move it
+      # A static copy or a Drupal or Backdrop site joins the verifies §7
+      # queues, which move it
       # to the new name's certificate: on a box renamed before this rule,
       # nothing else queues one. A capsule switches at its own next verify.
       if _cert_site_has_settings "${_pub}" "${_new}"; then
@@ -3424,6 +3573,8 @@ _rename_in_database() {
   # a site's redirection kept apart from its alias rows (hosting_alias),
   # read back when a save wrote no alias row
   _sql_replace_col hosting_site_redirection redirection
+  # the site a static copy was made from (§2c rewrites the copy's own record)
+  _sql_replace_col hosting_static_copy source_title
   # the panel's path aliases of site nodes (hosting/c/<site>) name the site
   _sql_replace_col url_alias alias
   _sql_replace_col users mail
@@ -4219,6 +4370,22 @@ _verify_renamed_sites_serve() {
   local _U _code _deadline _md5 _bad="" _ALL
   _ALL=$(printf '%s\n' "${_RENAMED_SITE_URIS[@]}" "${_SERVE_CHECK_URIS[@]}" \
     | sed '/^$/d' | sort -u)
+  # An answer proves nothing for a name another vhost has too: whichever nginx
+  # loaded first gave it. Asked now that every vhost stands as it will serve,
+  # and of every site of the account, those that keep their own domain too.
+  local _k _f _x _how _kind _a _w _held=" "
+  if [ "${_DRY_RUN}" != "YES" ] && [[ "${_AEGIR_ROOT}" = /data/disk/* ]]; then
+    _names_held || {
+      _SERVE_UNASKED=YES
+      _alrt "§9 /opt/local/bin/ngxstore did not read every vhost of this server: an answer below may be another site's"
+    }
+    while read -r _k _f _x _how _kind _a _w; do
+      [ "${_k}" = "HELD" ] || continue
+      _NAMES_HELD_N=$((_NAMES_HELD_N + 1))
+      _held="${_held}${_x} "
+      _alrt "§9 another vhost has the name ${_x} (vhost ${_f}) too: ${_w}"
+    done <<< "${_NAMES_HELD}"
+  fi
   [ -z "${_ALL}" ] && return 0
 
   if [ "${_DRY_RUN}" = "YES" ]; then
@@ -4254,7 +4421,7 @@ _verify_renamed_sites_serve() {
     /data/disk/*) [ -e "/data/conf/suspended/${_AEGIR_ROOT##*/}.pid" ] && _susp=YES ;;
   esac
   _info "§9 Confirming each renamed site actually serves (up to ${_SERVE_WAIT}s each) ..."
-  local _VH
+  local _VH _SC
   _SERVE_N=0
   for _U in ${_ALL}; do
     if [ "${_susp}" = "YES" ]; then
@@ -4276,6 +4443,20 @@ _verify_renamed_sites_serve() {
     elif _in_real_dir "${_VHOSTD}" _read_here "${_U}" \
       | grep -qE 'Do not reveal Aegir front-end URL|root[[:space:]]+/var/www/nginx-default'; then
       _info "    ${_U}: disabled -- placeholder vhost by design, not probed"
+      _SERVE_SKIPPED_N=$((_SERVE_SKIPPED_N + 1))
+      continue
+    fi
+    if [[ "${_held}" == *" ${_U} "* ]]; then
+      _alrt "    ${_U} is NOT confirmed: another vhost has this name"
+      _SERVE_HELD="${_SERVE_HELD} ${_U}"
+      continue
+    fi
+    # A static copy whose first run has not ended yet holds no page: it answers
+    # 404 until the task is run again, renamed or not.
+    _SC="${_AEGIR_ROOT%/}/static-copies"
+    if _is_static_root "${_SC}" && [ -d "${_SC}/sites/${_U}/html" ] \
+      && [ -z "$(find "${_SC}/sites/${_U}/html" -type f 2> /dev/null | head -n 1)" ]; then
+      _info "    ${_U}: a static copy with no pages yet -- not probed"
       _SERVE_SKIPPED_N=$((_SERVE_SKIPPED_N + 1))
       continue
     fi
@@ -4323,7 +4504,7 @@ _verify_renamed_sites_serve() {
     _alrt "§9 sites still not serving:${_bad}"
     _alrt "    A 400 here is the trusted_host_patterns check: compare the site's"
     _alrt "    settings.php against its directory name before anything else."
-  else
+  elif [ -z "${_SERVE_HELD}" ] && [ "${_SERVE_UNASKED}" = "NO" ]; then
     _info "§9 every renamed site serves"
   fi
   return 0
@@ -4346,6 +4527,9 @@ _print_summary() {
   if [ "${_CAPSULE_DIRS_N}" -gt 0 ]; then
     echo "  Capsules     : ${_CAPSULE_DIRS_N} Grav/Textpattern site dir(s) among them, class surfaces re-pointed"
   fi
+  if [ "${_STATIC_DIRS_N}" -gt 0 ]; then
+    echo "  Static copies: ${_STATIC_DIRS_N} among them"
+  fi
   if [ "${_UNPARKED_N}" -gt 0 ]; then
     echo "  Un-parked    : ${_UNPARKED_N} capsule(s) reinstated from backups/rename-hostname/stray-sites/"
   fi
@@ -4361,10 +4545,25 @@ _print_summary() {
   if [ "${_PRX_LEFT_N}" -gt 0 ]; then
     echo "  ATTENTION    : ${_PRX_LEFT_N} old-name panel SSL proxy include(s) still live in the master's pre.d — see the ALRT lines above"
   fi
+  if [ "${_NAMES_HELD_N}" -gt 0 ]; then
+    echo "  ATTENTION    : ${_NAMES_HELD_N} name(s) of this account another vhost on this server has too — see §9"
+  fi
+  if [ "${_SERVE_UNASKED}" = "YES" ]; then
+    echo "  ATTENTION    : whether another vhost has a name of this account is not known in full — see §9"
+  fi
+  if [ -n "${_SERVE_HELD}" ]; then
+    echo "  NOT CONFIRMED:${_SERVE_HELD}"
+  fi
   if [ -n "${_SERVE_FAILED}" ]; then
     echo "  NOT SERVING  :${_SERVE_FAILED}"
   elif [ "${_SERVE_N}" -gt 0 ] && [ "${_DRY_RUN}" != "YES" ]; then
-    echo "  Sites        : all ${_SERVE_N} renamed site(s) confirmed serving"
+    if [ "${_SERVE_UNASKED}" = "YES" ]; then
+      echo "  Sites        : ${_SERVE_N} renamed site(s) answer"
+    elif [ -n "${_SERVE_HELD}" ]; then
+      echo "  Sites        : ${_SERVE_N} other renamed site(s) confirmed serving"
+    else
+      echo "  Sites        : all ${_SERVE_N} renamed site(s) confirmed serving"
+    fi
   fi
   if [ "${_SERVE_SKIPPED_N}" -gt 0 ] && [ "${_DRY_RUN}" != "YES" ]; then
     echo "  Not probed   : ${_SERVE_SKIPPED_N} site(s) -- suspended account, disabled placeholder or no vhost (see §9)"
@@ -4390,6 +4589,7 @@ _check_a2b_held
 _detect_old_hostname
 _detect_new_hostname
 _wait_db_writable
+_check_names_free
 _backup_files
 _rename_hostmaster_site_dir
 _rename_tenant_site_dirs
