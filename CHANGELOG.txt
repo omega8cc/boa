@@ -114,6 +114,11 @@
       off-site backups all know the copies. NO set later leaves the copies,
       their tasks and their platform as they are.
 
+    * multiback keeps an account's static copies whole, whatever the patterns
+      of its exclude list say about stylesheets, scripts or media of working
+      sites. A line of that list with the plain path of the account, of its
+      static-copies folder or of something below it holds for the copies too.
+
 @=> Important Fixes
 
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
