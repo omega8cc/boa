@@ -3318,8 +3318,8 @@ sub cmd_conflicts {
           next unless defined $t;
           (my $gd = $g) =~ s{/[^/]*$}{};
           $t = "$gd/$t" unless $t =~ m{^/};
-          $acct_in->($t, 1);
-          next;
+          # a link to root's own file (conf.d/aegir.conf) is walked as root's
+          next if $acct_in->($t, 1);
         }
         $walk->($g) if -f $g;
       }
