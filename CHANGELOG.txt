@@ -125,6 +125,35 @@
       the disk as it is, and neither the import nor the host rename inside it
       queues a Verify for it any more.
 
+    * guest-water.sh downloads, once a day, the address ranges AI vendors and
+      search engines publish for their crawlers, into
+      /var/lib/boa/crawler-ranges, readable by root alone. It fetches only
+      what something on the server reads: the AI vendors' lists while
+      _ENABLE_GOACCESS=YES and _GOACCESS_AI_REPORT=YES, and the lists of the
+      vendors whose crawlers _NGINX_HARVEST_UA_EXEMPT passes over while the
+      document-harvest detector is on. A server that uses neither contacts
+      nobody. Every list is tried once, all at once, after the firewall
+      refresh, so the step ends in about a minute when a vendor does not
+      answer. A download that is not a list of ranges, or holds one wider
+      than a /8 or a /19, never replaces the last good copy. The firewall
+      never reads these lists.
+
+    * The AI agents report has a new block, Agents by address, right after
+      Agents. It splits each agent's requests four ways: Confirmed, from an
+      address its vendor publishes; Claimed, the vendor's list is fresh and
+      the address is not on it; No list, the vendor publishes none; Not
+      checked, the list is missing or more than a week old, the request came
+      through a proxy, or a Google fetcher that people start came from the
+      addresses Google's cloud lends to such fetchers. Only the address that
+      connected can confirm, never a forwarded header. The block shows no
+      visitor's address, and every other block of the report is as before.
+
+    * The document-harvest detector's EXEMPT line says how many of the
+      group's addresses are on the list of the vendor whose name the group
+      gives, as "M/N in <vendor> list", with CLAIMED when fewer than half
+      are, or "no list" or "<vendor> list unchecked". The group is passed
+      over as before.
+
 @=> Important Fixes
 
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
