@@ -10276,15 +10276,34 @@ _migrate_prepare() {
     ### import being finished, so the block below takes this server's panel: a
     ### dump kept there would be refused at the transfer, with the client told
     ### and the sites on 503. This server's own dump, an interrupted or failed
-    ### export's, stays: its re-run goes on from it.
-    if [ "$(_xoct_dump_state)" = "done" ]; then
+    ### export's, stays while the 503 gate that export put after it is up: the
+    ### sites and the panel have answered 503 since, so it is the panel's last
+    ### state, and the re-run goes on from it. With no gate up the account has
+    ### served since that dump (a failed xcopy export leaves one, its source
+    ### serving on): it goes too. One line says which dump this export uses.
+    _XOCT_DUMP_NOW="$(_xoct_dump_state)"
+    if [ "${_XOCT_DUMP_NOW}" = "own" ] \
+      && { ! _xoct_in_real_dir "${_USR}/static/control" test -f ./http-off.pid \
+        || _xoct_in_real_dir "${_USR}/static/control" test -L ./http-off.pid; }; then
+      _XOCT_DUMP_NOW=served
+    fi
+    _XOCT_DUMP_AT="$(_xoct_in_real_dir "${_USR}/src" stat -c %Y -- ./prev_hostmaster.sql 2> /dev/null)"
+    [[ "${_XOCT_DUMP_AT}" =~ ^[0-9]+$ ]] \
+      && _XOCT_DUMP_AT="$(date -u -d "@${_XOCT_DUMP_AT}" '+%Y-%m-%d %H:%M:%S UTC' 2> /dev/null)"
+    if [ "${_XOCT_DUMP_NOW}" = "done" ] || [ "${_XOCT_DUMP_NOW}" = "served" ]; then
       _xoct_in_real_dir "${_USR}/src" rm -f -- ./prev_hostmaster.sql
       if [ "$(_xoct_dump_state)" != "none" ]; then
-        echo "ERROR: ${_USR##*/} not exported: src/prev_hostmaster.sql, left by the move that brought the account here, could not be removed"
+        echo "ERROR: ${_USR##*/} not exported: src/prev_hostmaster.sql, an older control panel dump, could not be removed"
         echo "ERROR: nothing was exported and the client was not told; fix the cause and re-run"
         exit 1
       fi
-      echo "INFO: the control panel dump of the move that brought ${_oct} here is removed (src/prev_hostmaster.sql): this export takes a new one"
+      if [ "${_XOCT_DUMP_NOW}" = "done" ]; then
+        echo "INFO: the control panel dump of the move that brought ${_oct} here is removed (src/prev_hostmaster.sql): this export takes a new one"
+      else
+        echo "INFO: the control panel dump an earlier export here took (src/prev_hostmaster.sql, ${_XOCT_DUMP_AT:-of an unknown time}) is removed: no 503 gate held the account since, so this export takes a new one"
+      fi
+    elif [ "${_XOCT_DUMP_NOW}" = "own" ]; then
+      echo "INFO: this export keeps the control panel dump of the export before it (src/prev_hostmaster.sql, ${_XOCT_DUMP_AT:-of an unknown time}): the account has been on 503 since"
     fi
   fi
 
