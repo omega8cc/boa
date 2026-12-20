@@ -143,16 +143,18 @@
       address its vendor publishes; Claimed, the vendor's list is fresh and
       the address is not on it; No list, the vendor publishes none; Not
       checked, the list is missing or more than a week old, the request came
-      through a proxy, or a Google fetcher that people start came from the
-      addresses Google's cloud lends to such fetchers. Only the address that
+      through a proxy, a Google fetcher that people start came from the
+      addresses Google's cloud lends to such fetchers, or the request is one
+      of the probes the server runs on itself. Only the address that
       connected can confirm, never a forwarded header. The block shows no
       visitor's address, and every other block of the report is as before.
 
     * The document-harvest detector's EXEMPT line says how many of the
       group's addresses are on the list of the vendor whose name the group
       gives, as "M/N in <vendor> list", with CLAIMED when fewer than half
-      are, or "no list" or "<vendor> list unchecked". The group is passed
-      over as before.
+      are, or "no list" or "<vendor> list unchecked". The addresses Google
+      lends to the fetchers people start, and the server's own probes, are
+      counted apart. The group is passed over as before.
 
 @=> Important Fixes
 
