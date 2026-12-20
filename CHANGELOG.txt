@@ -110,9 +110,10 @@
       name of their own. "Replace with static copy" takes a last full backup
       of the site, deletes the site and gives its name, aliases and
       certificate to the copy, which needs no database and runs no PHP. The
-      nightly maintenance, an account move, a host rename, a mirror and the
-      off-site backups all know the copies. NO set later leaves the copies,
-      their tasks and their platform as they are.
+      panel marks the copies and their platform with a badge. The nightly
+      maintenance, an account move, a host rename, a mirror and the off-site
+      backups all know the copies. NO set later leaves the copies, their
+      tasks and their platform as they are.
 
     * multiback keeps an account's static copies whole, whatever the patterns
       of its exclude list say about stylesheets, scripts or media of working
