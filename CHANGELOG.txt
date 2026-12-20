@@ -176,6 +176,19 @@
       before, while a box whose _CPU_*_RATIO keys were last reset to the
       current defaults keeps its ratios.
 
+    * The crawler fleet refusal stops a fleet that never uses an address
+      twice. Its agent is refused from any address on each route class it
+      was declared on, with no Referer and no session cookie, from the next
+      map reload; before, only the addresses already seen were refused, so
+      most of such a fleet reached PHP. The front page, in any language,
+      stays refused per member address, so a visitor typing the address
+      never loses a first page view to a current browser string.
+
+    * Internet Explorer of any version, and any agent on Windows XP or
+      Server 2003, counts as a stale browser: a fleet using one is refused
+      by its agent on the whole vhost, as an outdated Chrome is.
+      Self-declared crawlers keep their own scope.
+
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
       imagettfbbox() and the other functions that draw text with a font
       file. Their configure looks for FreeType with the freetype-config
