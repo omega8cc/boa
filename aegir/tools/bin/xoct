@@ -4348,12 +4348,39 @@ _mydumper_session() {
   [ -n "${_old}" ] && eval "${_old}"
   return "${_rc}"
 }
+### A site's load cut by INT, TERM or HUP (_xoct_load_session) leaves its
+### database part loaded, so the account goes on 503 until the import runs
+### whole: the gate the transfer brought is down already when the import cut
+### was one run again after its rename began. The run again lifts it before
+### its rename, as it lifts the transfer's. What the probes cached goes too.
+_xoct_load_cut_gate() {
+  [ -n "${_USR:-}" ] || return 0
+  if _xoct_in_real_dir "${_USR}/static/control" test -f ./http-off.pid \
+    && ! _xoct_in_real_dir "${_USR}/static/control" test -L ./http-off.pid; then
+    return 0
+  fi
+  if _xoct_in_real_dir "${_USR}/static" _xoct_ctrl_dir_here \
+    && _xoct_in_real_dir "${_USR}/static/control" _xoct_gate_names_here \
+    && _xoct_in_real_dir "${_USR}/static/control" \
+      _xoct_gate_put_here http-off.pid "${_XOCT_GATE_TTL:-3600}" \
+      "${_THIS_HM_USER}:$(_acct_group "${_USR}")" \
+    && _xoct_gate_own "${_USR}" t > /dev/null; then
+    echo "INFO: account ${_THIS_HM_USER} is put on 503 (static/control/http-off.pid): a site's load was cut, and its sites stay on 503 until the import runs whole"
+  else
+    echo "ALRT: account ${_THIS_HM_USER} could NOT be put on 503 (static/control/http-off.pid): a site whose load was cut serves from this box"
+  fi
+  if [ -d "/var/lib/nginx/speed" ]; then
+    find /var/lib/nginx/speed -type f -delete &> /dev/null
+  fi
+  return 0
+}
 ### A site's myloader command line ($3 on), run as _mydumper_session runs
 ### mydumper: myloader 1.0 stops its threads at a SIGTERM and then never ends,
 ### and in the foreground it kept the import waiting on it for good. In a
 ### session of its own a Ctrl-C at the terminal or a dropped login never
-### reaches it; this script's own INT, TERM or HUP ends it at once by SIGKILL
-### and ends the import with the way to run it again (_xoct_sig_end). In the
+### reaches it; this script's own INT, TERM or HUP ends it at once by SIGKILL,
+### puts the account on 503 (_xoct_load_cut_gate) and ends the import with the
+### way to run it again (_xoct_sig_end). In the
 ### real directory $1, which must resolve to exactly $2; stdin is /dev/null.
 ### Returns myloader's status, or 1 when the directory check fails.
 _xoct_load_session() {
@@ -4362,7 +4389,7 @@ _xoct_load_session() {
   _old="$(trap -p INT TERM HUP)"
   _XOCT_LOAD_PID=""
   _XOCT_LOAD_PREV="$!"
-  trap '_p="${_XOCT_LOAD_PID}"; [ -z "${_p}" ] && [ "$!" != "${_XOCT_LOAD_PREV}" ] && _p="$!"; [ -n "${_p}" ] && kill -9 "${_p}" 2> /dev/null; _xoct_sig_end' INT TERM HUP
+  trap '_p="${_XOCT_LOAD_PID}"; [ -z "${_p}" ] && [ "$!" != "${_XOCT_LOAD_PREV}" ] && _p="$!"; [ -n "${_p}" ] && kill -9 "${_p}" 2> /dev/null; trap "" INT TERM HUP; _xoct_load_cut_gate; _xoct_sig_end' INT TERM HUP
   ( cd -P -- "${_d}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] \
     && exec setsid -w "$@" ) < /dev/null &
   _XOCT_LOAD_PID=$!
