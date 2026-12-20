@@ -560,6 +560,18 @@
       the commands of the way out. The name is read from the site's vhost
       when its drushrc.php is gone.
 
+    * A task no longer drops a database that sites of two accounts of the
+      server name, when the login each site records opens it. Such a pair
+      can stay from a move made before xoct and xcopy refused it, and a
+      Delete or a Migrate of either site dropped the other's live data. The
+      nightly finds each database two accounts name on one database server,
+      tells the operator once with the accounts and their sites, and leaves
+      each such account the list of its own, /data/conf/<user>_shared_dbs.txt,
+      which the account can read and cannot change. Its tasks keep a listed
+      database with its login: a Delete, a forced reinstall and a deploy
+      keep it and say so; a Backup holds the files alone; a Clone, a Migrate
+      and a Restore stop before they change anything.
+
     * xtrim shrink refuses to drop the databases of an account while a site
       of another account on the server uses one of them, and names both.
 
