@@ -1742,6 +1742,8 @@ _NGINX_DOS_MODE=2
 ### VERBOSE wins). Off = remove the marker *and* set SILENT. This key is
 ### seed-only on retunes -- a value set here survives fleet DOS retunes,
 ### unlike the other _NGINX_DOS_* keys, which retunes reset to defaults.
+### A retune runs once on every box whenever BOA changes any of these
+### defaults.
 ###
 _NGINX_DOS_LOG=SILENT
 
@@ -1754,8 +1756,12 @@ _NGINX_DOS_IGNORE="doccomment"
 
 ###
 ### Adds the full _NGINX_DOS_LIMIT to the IP counter (an immediate
-### ban) when a request line matches this regex in the access.log --
-### the default catches blind-timing and encoded SQL-injection probes
+### ban) when a request line matches this regex in the access.log.
+### BOA's built-in pattern, shown here, catches blind-timing and encoded
+### SQL-injection probes and is always scored, whatever this key holds;
+### a regex added after it with | is scored together with it. Empty,
+### foobar or the built-in pattern alone add nothing, and an invalid
+### regex is ignored.
 ###
 _NGINX_DOS_STOP="WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}"
 

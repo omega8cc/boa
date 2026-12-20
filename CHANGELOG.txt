@@ -158,6 +158,24 @@
 
 @=> Important Fixes
 
+    * The web abuse scorer scores BOA's built-in pattern of blind-timing
+      and encoded SQL-injection probes on every box. The pattern became the
+      default of _NGINX_DOS_STOP in April 2026, but a box whose one-time
+      reset of these keys had run before then kept its old value, foobar
+      or a token of its own, and scored no such probe. _NGINX_DOS_STOP now
+      adds to the built-in pattern instead of replacing it: empty, foobar
+      or the pattern itself add nothing, and a regex that is invalid or
+      matches every line is ignored.
+
+    * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
+      every box at its next autoupboa run. The one-time reset that writes
+      them into /root/.barracuda.cnf now runs once for each set of default
+      values, not once per serial set by hand, and its marker in /root
+      holds the values it wrote. With this change every box resets its
+      _NGINX_DOS_* keys to the defaults once, _NGINX_DOS_LOG excepted as
+      before, while a box whose _CPU_*_RATIO keys were last reset to the
+      current defaults keeps its ratios.
+
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
       imagettfbbox() and the other functions that draw text with a font
       file. Their configure looks for FreeType with the freetype-config

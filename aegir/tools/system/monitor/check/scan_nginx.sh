@@ -506,8 +506,16 @@ _NGINX_GUARD404_COOLDOWN=3600
 # Default exclude keywords (empty by default; 'doccomment' will be used if not overridden)
 _NGINX_DOS_IGNORE="doccomment"
 
-# Default DoS keywords (empty by default; 'foobar' will be used if not overridden)
-_NGINX_DOS_STOP="WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}"
+# Built-in injection pattern (blind-timing and encoded SQL-injection probes):
+# a log line matching it adds the full _NGINX_DOS_LIMIT to its address. It is
+# scored on every box whatever /root/.barracuda.cnf holds, so no old or
+# hand-set cnf value can switch it off.
+_NGINX_DOS_STOP_BUILTIN="WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}"
+
+# Operator addition to the built-in pattern, an ERE set in /root/.barracuda.cnf
+# and scored together with it. Empty, the old placeholder foobar, or a copy of
+# the built-in pattern add nothing.
+_NGINX_DOS_STOP=""
 
 # Endpoints exempt from ALL IDS scoring (per-IP, UA-aggregate, path-flood).
 # Space-separated leading-slash paths. Each matches that exact path and any
@@ -609,6 +617,36 @@ if ! [[ "${_NGINX_DOS_LIMIT}" =~ ^[0-9]+$ ]] || (( _NGINX_DOS_LIMIT < _MIN_LIMIT
   echo "Warning: Invalid _NGINX_DOS_LIMIT ('${_NGINX_DOS_LIMIT}'). Setting to default (${_DEFAULT_LIMIT})."
   _NGINX_DOS_LIMIT=${_DEFAULT_LIMIT}
 fi
+
+# The scored pattern: the built-in one, plus the cnf's _NGINX_DOS_STOP when
+# it adds something. An addition that is no valid ERE is dropped, never the
+# built-in pattern: a bad regex fails every match test and would score
+# nothing at all. So is one that matches an empty string (a stray |), which
+# would score every line and ban ordinary visitors. The probe runs as a bare
+# statement (see the harvest pattern checks below for why).
+case "${_NGINX_DOS_STOP}" in
+  ""|foobar|"${_NGINX_DOS_STOP_BUILTIN}")
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
+    ;;
+  "${_NGINX_DOS_STOP_BUILTIN}|"*)
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP}"
+    ;;
+  *)
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}|${_NGINX_DOS_STOP}"
+    ;;
+esac
+[[ "" =~ (${_NGINX_DOS_STOP_RE}) ]] 2> /dev/null
+case "$?" in
+  1) : ;;
+  0)
+    echo "CONFIG: _NGINX_DOS_STOP matches every line, scoring the built-in pattern alone"
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
+    ;;
+  *)
+    echo "CONFIG: _NGINX_DOS_STOP is not a valid ERE, scoring the built-in pattern alone"
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
+    ;;
+esac
 
 # Calculate increments with rounded division
 _INC_NR=$(_inc_round_division "${_NGINX_DOS_LIMIT}" "${_NGINX_DOS_DIV_INC_NR}")
@@ -1405,19 +1443,11 @@ _process_ip() {
         (( _COUNTERS["${_IP}"] += 5 ))
         _verbose_log "Counter++ 5 for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "/search GET flood protection"
       fi
-      if [[ -n "${_NGINX_DOS_STOP}" ]]; then
-        if [[ "${_line}" =~ (${_NGINX_DOS_STOP}) ]]; then
-          (( _COUNTERS["${_IP}"] += _NGINX_DOS_LIMIT ))
-          _verbose_log "Counter++ ${_NGINX_DOS_LIMIT} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "_NGINX_DOS_STOP protection"
-        fi
-      fi
-    else
-      if [[ -n "${_NGINX_DOS_STOP}" ]]; then
-        if [[ "${_line}" =~ (${_NGINX_DOS_STOP}) ]]; then
-          (( _COUNTERS["${_IP}"] += _NGINX_DOS_LIMIT ))
-          _verbose_log "Counter++ ${_NGINX_DOS_LIMIT} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "_NGINX_DOS_STOP protection"
-        fi
-      fi
+    fi
+    # Every mode: the built-in injection pattern and the cnf's addition.
+    if [[ "${_line}" =~ (${_NGINX_DOS_STOP_RE}) ]]; then
+      (( _COUNTERS["${_IP}"] += _NGINX_DOS_LIMIT ))
+      _verbose_log "Counter++ ${_NGINX_DOS_LIMIT} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "_NGINX_DOS_STOP protection"
     fi
   fi
 }
