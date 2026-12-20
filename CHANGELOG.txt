@@ -167,6 +167,9 @@
       or the pattern itself add nothing, and a regex that is invalid or
       matches every line is ignored. Like _NGINX_DOS_LOG, it is written
       into /root/.barracuda.cnf only when missing, so a value set there is kept.
+      An ignored value is reported in /var/log/scan_nginx_debug.log whatever
+      _NGINX_DOS_LOG says, once per value and once in each new file after a
+      rotation, so the current log shows it until the value is fixed.
 
     * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
       every box at its next autoupboa run. The one-time reset that writes
