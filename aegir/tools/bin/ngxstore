@@ -22,6 +22,19 @@
 ###                         the old host name is the new one, another account
 ###                         or the server's own config holds (exit 0 none,
 ###                         1 some, 3 a file could not be read)
+###   ngxstore ask <account>
+###                         for the names broker (ngxname): FREE, HELD or
+###                         UNREAD for each name on stdin, as held judges it
+###   ngxstore map [--force]
+###                         each account control panel's names map (the names
+###                         held against it, as digests), the store armed or
+###                         not; made again only once what it reads changed.
+###                         Every sync runs it first
+###   ngxstore conflicts    every host name more than one holder serves on
+###                         this server (the same name, or a name another
+###                         holder's wildcard reaches), and the holder nginx
+###                         answers it with on each port; changes nothing
+###                         (exit 0 none, 1 some, 3 a file could not be read)
 ###   ngxstore sync [--reload-if-changed] [--quiet]
 ###                         armed: each account's judged files copied into the
 ###                         root-only store /etc/nginx/boa-acct.d/<account>/,
@@ -103,6 +116,10 @@ my %O = (
   sync_fail => '',
   shared => '',
   roothome => '/root',
+  names    => '/data/conf/ngxnames',
+  poold    => '/opt/php*/etc/pool.d',
+  master   => '/var/aegir',
+  hostname => '',
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
   for my $k (keys %O) {
@@ -1075,7 +1092,45 @@ sub root_walk {
     my $own = @w == 1 && $w[0] =~ $ACCT_RE ? $w[0] : '';
     push @ROOT_NAMES, [$_, $own, $f] for @names;
   }
+  root_extra();
   return \@refs;
+}
+
+# The server's own names that no server block of root's names: its host name,
+# and the www. name of each name root's config holds (the master panel's).
+# nginx gives such a name to the first block that names it, so an account's
+# site would answer it: root's, as its source name is, the host name every
+# account's.
+sub root_extra {
+  my (%have, @hosts);
+  $have{ name_norm($_->[0]) } = 1 for @ROOT_NAMES;
+  push @hosts, $O{hostname} if length $O{hostname};
+  # a test run reads the box's own files only where it names them
+  my $t = ($ENV{NGXS_TEST} // '') ne '1' || defined $ENV{NGXS_ROOTHOME}
+    ? slurp("$O{roothome}/.barracuda.cnf") : undef;
+  if (defined $t) {
+    my $h;
+    $h = $1 while $t =~ /^[ \t]*_MY_HOSTN=["']?([A-Za-z0-9.-]+)["']?[ \t]*(?:#.*)?$/mg;
+    push @hosts, $h if defined $h;
+  }
+  if (($ENV{NGXS_TEST} // '') ne '1') {
+    my $n = (POSIX::uname())[1];
+    push @hosts, $n if defined $n;
+  }
+  my $fqdn = qr/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+  my @add;
+  for my $h (map { name_norm($_) } @hosts) {
+    next unless $h =~ $fqdn && $h !~ /^[0-9.]+$/;
+    push @add, [$h, '', "the server's host name", 1], ["www.$h", '', "the server's host name", 1];
+  }
+  for my $e (@ROOT_NAMES) {
+    my $x = name_norm($e->[0]);
+    next unless (name_form($x))[0] eq 'exact' && $x =~ $fqdn && $x !~ /^[0-9.]+$/ && $x !~ /^www\./;
+    push @add, ["www.$x", $e->[1], $e->[2], 1];
+  }
+  for my $a (@add) {
+    push @ROOT_NAMES, $a unless $have{ $a->[0] }++;
+  }
 }
 
 # Accounts nginx loads: each account folder a root line or link names (a * in
@@ -2815,8 +2870,9 @@ sub cmd_names {
 # The file of root's config that holds the name whose form is one of @$keys.
 sub root_file_of {
   my ($acct, $keys) = @_;
+  my $mine = "$O{master}/config/server_master/nginx/vhost.d/";
   for my $e (@ROOT_NAMES) {
-    next if $e->[1] eq $acct;
+    next if $e->[1] eq $acct || ($acct eq '@master' && index($e->[2], $mine) == 0);
     my %h = map { ("@$_" => 1) } name_keys(name_norm($e->[0]));
     return $e->[2] if grep { $h{"@$_"} } @$keys;
   }
@@ -2868,6 +2924,69 @@ sub moved_away {
   return $t && length $t->[0] <= 64 && $t->[0] =~ /^COMPLETE(?:\n|\z)/ && $sane->($t->[1]) ? 1 : 0;
 }
 
+# What held, ask and map judge by, for an account ('' for every account at
+# once, @master for the master's control panel): rix, root's names held
+# against their own account only (index); mrix, the same without the names of
+# the master's own vhosts, held against the master; all, every other
+# account's vhost names; real, those it serves itself (not relays, not an
+# account that moved away); inuse, whether a line of root's points into the
+# store; accts, the accounts read; unread, what could not be read.
+sub held_world {
+  my ($acct) = @_;
+  my $refs = root_walk();
+  my %w = (all => {}, real => {}, rix => {}, mrix => {}, accts => [], unread => [@ROOT_SKIP]);
+  $w{inuse} = grep { index($_->[3], "$O{store}/") == 0 } @$refs;
+  my $mine = "$O{master}/config/server_master/nginx/vhost.d/";
+  for my $e (@ROOT_NAMES) {
+    idx_add($w{rix}, $e->[1], $e->[0]);
+    idx_add($w{mrix}, $e->[1], $e->[0]) unless index($e->[2], $mine) == 0;
+  }
+  for my $o (grep { $_ ne $acct } accounts_named($refs)) {
+    # a folder with no vhosts at all (root's own backups, say) is no account
+    next if !lstat("$O{disk}/$o/config/server_master/nginx/vhost.d") && ($!{ENOENT} || $!{ENOTDIR});
+    push @{ $w{accts} }, $o;
+    my ($n, $bad) = acct_vhost_names($o);
+    push @{ $w{unread} }, map { "$O{disk}/$o/config/server_master/nginx/vhost.d/$_" } @$bad;
+    my $gone = moved_away($o);
+    for my $e (@$n) {
+      idx_add($w{all}, $o, $e->[1]);
+      idx_add($w{real}, $o, $e->[1]) unless $e->[2] || $gone;
+    }
+  }
+  return \%w;
+}
+
+# The account other than $acct whose vhosts in $ix hold a name: the name
+# itself, and with the store in use a wildcard of theirs that reaches it.
+sub held_who {
+  my ($acct, $x, $ix, $inuse) = @_;
+  for my $k (name_keys($x)) {
+    my ($h) = held_by($ix->{ $k->[0] }{ $k->[1] }, $acct);
+    return ($h, "account $h holds it") if defined $h;
+  }
+  return () unless $inuse;
+  my $t = name_taken($acct, $x, {}, $ix, {});
+  return ($1, $t) if defined $t && $t =~ /\baccount ([A-Za-z0-9_-]+)/;
+  return ();
+}
+
+# Whether a name (normalized) is held against $acct: (root, -, text),
+# (holds, account, text), (relays, account, text), or () when it is free.
+sub held_name {
+  my ($w, $acct, $x) = @_;
+  my $rix = $acct eq '@master' ? $w->{mrix} : $w->{rix};
+  my @keys = name_keys($x);
+  if (grep { held_by($rix->{ $_->[0] }{ $_->[1] }, $acct) } @keys) {
+    return ('root', '-', "the server's own config names it (" . root_file_of($acct, \@keys) . ')');
+  }
+  my ($h, $t) = held_who($acct, $x, $w->{real}, $w->{inuse});
+  return ('holds', $h, $t) if defined $h;
+  ($h, $t) = held_who($acct, $x, $w->{all}, $w->{inuse});
+  return () unless defined $h;
+  $t =~ s/ holds it$// and $t .= ' relays it to another server' or $t .= ', which relays to another server';
+  return ('relays', $h, $t);
+}
+
 # Which of the "<file> <name>" lines on descriptor 3, as they read once
 # <old-host> is <new-host>, another account's vhosts or the server's own
 # config holds, one line a name, the first file that has it:
@@ -2887,36 +3006,8 @@ sub cmd_held {
     unless defined $acct && $acct =~ $ACCT_RE && (!defined $old || defined $new);
   ($old, $new) = map { lc($_ // '') } ($old, $new);
   die "held: no new host name\n" if length $old && !length $new;
-  my $refs = root_walk();
-  my $inuse = grep { index($_->[3], "$O{store}/") == 0 } @$refs;
-  my @acc = grep { $_ ne $acct } accounts_named($refs);
-  my $un = @ROOT_SKIP;
-  print one_line("UNREAD $_") . "\n" for @ROOT_SKIP;
-  my $rix = root_index();
-  my (%all, %real);
-  for my $o (@acc) {
-    # a folder with no vhosts at all (root's own backups, say) is no account
-    next if !lstat("$O{disk}/$o/config/server_master/nginx/vhost.d") && ($!{ENOENT} || $!{ENOTDIR});
-    my ($n, $bad) = acct_vhost_names($o);
-    $un += @$bad;
-    print one_line("UNREAD $O{disk}/$o/config/server_master/nginx/vhost.d/$_") . "\n" for @$bad;
-    my $gone = moved_away($o);
-    for my $e (@$n) {
-      idx_add(\%all, $o, $e->[1]);
-      idx_add(\%real, $o, $e->[1]) unless $e->[2] || $gone;
-    }
-  }
-  my $who = sub {
-    my ($x, $ix) = @_;
-    for my $k (name_keys($x)) {
-      my ($h) = held_by($ix->{ $k->[0] }{ $k->[1] }, $acct);
-      return ($h, "account $h holds it") if defined $h;
-    }
-    return () unless $inuse;
-    my $w = name_taken($acct, $x, {}, $ix, {});
-    return ($1, $w) if defined $w && $w =~ /\baccount ([A-Za-z0-9_-]+)/;
-    return ();
-  };
+  my $w = held_world($acct);
+  print one_line("UNREAD $_") . "\n" for @{ $w->{unread} };
   my ($lines, $hits, %seen) = (0, 0);
   # the program itself is perl's stdin: the lines come in as descriptor 3
   open(my $in, '<&=', 3) or die "no list of names given\n";
@@ -2927,23 +3018,356 @@ sub cmd_held {
     $x =~ s/\Q$old\E/$new/g
       if length $old && $old ne $new && !(index($new, $old) >= 0 && index($x, $new) >= 0);
     next if $seen{$x}++;
-    my @keys = name_keys($x);
-    my ($kind, $h, $w);
-    if (grep { held_by($rix->{ $_->[0] }{ $_->[1] }, $acct) } @keys) {
-      ($kind, $h, $w) = ('root', '-', "the server's own config names it (" . root_file_of($acct, \@keys) . ')');
-    } elsif (($h, $w) = $who->($x, \%real)) {
-      $kind = 'holds';
-    } elsif (($h, $w) = $who->($x, \%all)) {
-      $kind = 'relays';
-      $w =~ s/ holds it$// and $w .= ' relays it to another server' or $w .= ', which relays to another server';
-    } else {
-      next;
-    }
+    my ($kind, $h, $t) = held_name($w, $acct, $x) or next;
     $hits++;
-    print one_line("HELD $f $x " . ($x eq $was ? 'kept' : 'made') . " $kind $h $w") . "\n";
+    print one_line("HELD $f $x " . ($x eq $was ? 'kept' : 'made') . " $kind $h $t") . "\n";
   }
   print "ANSWERED $lines\n";
-  return $hits ? 1 : $un ? 3 : 0;
+  return $hits ? 1 : @{ $w->{unread} } ? 3 : 0;
+}
+
+# The broker's question (ngxname): for each host name on descriptor 3, in
+# order, one line
+#   ANS HELD <name> <holds|relays|root> <account|-> <text>
+#   ANS UNREAD <name>
+#   ANS FREE <name>
+# HELD as held judges it for the account (the master's control panel as
+# @master, against every account and root's config outside its own vhosts);
+# UNREAD when it is not held but a file could not be read, which might hold
+# it. Then UNREAD <file> for each file not read. Exit 0 all free, 1 some
+# held, 3 some unread.
+sub cmd_ask {
+  my ($acct) = @_;
+  die "usage: ask <account>|\@master\n"
+    unless defined $acct && ($acct =~ $ACCT_RE || $acct eq '@master');
+  my $w = held_world($acct);
+  my $un = @{ $w->{unread} };
+  my ($held, $unr) = (0, 0);
+  open(my $in, '<&=', 3) or die "no list of names given\n";
+  while (my $l = <$in>) {
+    chomp $l;
+    my $x = name_norm($l);
+    my @r = length $x && $x !~ /\s/ ? held_name($w, $acct, $x) : ();
+    if (@r) {
+      $held++;
+      print one_line("ANS HELD $x @r") . "\n";
+    } elsif ($un || !length $x || $x =~ /\s/) {
+      $unr++;
+      print one_line('ANS UNREAD ' . (length $x ? $x : '-')) . "\n";
+    } else {
+      print one_line("ANS FREE $x") . "\n";
+    }
+  }
+  print one_line("UNREAD $_") . "\n" for @{ $w->{unread} };
+  return $held ? 1 : $unr ? 3 : 0;
+}
+
+# The control panel pool's user of an account: the user its oN.hm pool names,
+# else <account>.web. The master's: the user of the pool its vhosts pass PHP
+# to by default (the master's own includes name it), else an aegir.hm pool's.
+# undef when there is none.
+sub panel_web_uid {
+  my ($acct) = @_;
+  my $base = $acct eq '@master' ? 'aegir' : $acct;
+  my @pools = ("$base.hm");
+  if ($acct eq '@master') {
+    my $t = slurp("$O{master}/config/includes/nginx_advanced_include.conf") // '';
+    unshift @pools, $1 if $t =~ /^[ \t]*set[ \t]+\$user_socket[ \t]+"([A-Za-z0-9._-]+)";/m;
+  }
+  for my $pn (@pools) {
+    for my $pf (sort glob "$O{poold}/$pn.conf") {
+      my $t = slurp($pf) // next;
+      my ($u) = $t =~ /^[ \t]*user[ \t]*=[ \t]*((?:\$pool)?[A-Za-z0-9._-]*)[ \t]*$/m or next;
+      $u =~ s/^\$pool/$pn/;
+      next unless length $u;
+      return $> if $O{test_owner};
+      my @pw = getpwnam($u) or next;
+      return $pw[2];
+    }
+  }
+  return undef if $O{test_owner};
+  my @pw = getpwnam("$base.web");
+  return @pw ? $pw[2] : undef;
+}
+
+# One map file in root's names folder: kept when its text, owner and mode are
+# already so, else written new and renamed in place. 'same', 'written' or why
+# it was not.
+sub put_map {
+  my ($dir, $file, $text, $uid) = @_;
+  my $p = "$dir/$file";
+  my $gid = $O{test_owner} ? (split ' ', $))[0] : 0;
+  my @l = lstat $p;
+  if (@l && S_ISREG($l[2]) && $l[3] == 1 && $l[4] == $uid && $l[5] == $gid && ($l[2] & 07777) == 0400) {
+    my $old = slurp($p);
+    return 'same' if defined $old && $old eq $text;
+  }
+  my $tmp = "$p.new.$$";
+  unlink $tmp;
+  sysopen(my $fh, $tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or return "cannot write $tmp: $!";
+  my $ok = print {$fh} $text;
+  $ok = close($fh) && $ok;
+  $ok = $ok && chown($uid, $gid, $tmp) && chmod(0400, $tmp);
+  if ($ok && @l && !S_ISREG($l[2])) { S_ISDIR($l[2]) ? rmtree($p) : unlink($p); }
+  $ok = $ok && rename($tmp, $p);
+  if (!$ok) { my $e = "$!"; unlink $tmp; return "cannot write $p: $e"; }
+  return 'written';
+}
+
+# Each account's names map, for its control panel's form: the host names held
+# against it (held's judgment), as SHA-256 digests only, no name, account or
+# path:
+#   # ngxstore names map 1
+#   inuse 0|1        the store in use: another account's wildcard reaches a name
+#   unread <n>       files not read: the map may lack names they hold
+#   x <digest>       an exact name, or the exact half of a .name
+#   l <digest>       the suffix of a *.suffix, or the wildcard half of a .name
+#   t <digest>       the prefix of a prefix.*
+# in <names>/<account>.map (the master's control panel's as aegir.map), 0400
+# and owned by that control panel pool's user, in a root folder only root can
+# list. Then WATCH <path> for each folder or file whose change can change a
+# map, for the run that decides whether to map again. Exit 0, 2 when the
+# folder is not root's own.
+sub cmd_map {
+  eval { require Digest::SHA; 1 } or die "map: perl's Digest::SHA is missing\n";
+  my $w = held_world('');
+  my $dir = $O{names};
+  my $uid0 = $O{test_owner} ? $> : 0;
+  mkdir $dir, 0711 unless lstat $dir;
+  my @d = lstat $dir;
+  die "map: $dir is not root's own folder\n"
+    unless @d && S_ISDIR($d[2]) && $d[4] == $uid0 && !($d[2] & 022);
+  chmod 0711, $dir if ($d[2] & 07777) != 0711;
+  my (%dig, %keep);
+  my $hex = sub { $dig{ $_[0] } //= Digest::SHA::sha256_hex($_[0]) };
+  my @who = @{ $w->{accts} };
+  push @who, '@master' if -d "$O{master}/config/server_master/nginx/vhost.d";
+  for my $acct (@who) {
+    my $file = ($acct eq '@master' ? 'aegir' : $acct) . '.map';
+    my $uid = panel_web_uid($acct);
+    if (!defined $uid) {
+      print "NOMAP $acct: no control panel pool user\n";
+      next;
+    }
+    my %e;
+    for my $ix ($acct eq '@master' ? $w->{mrix} : $w->{rix}, $w->{all}) {
+      for my $k (['x', 'x'], ['lead', 'l'], ['tail', 't']) {
+        for my $v (keys %{ $ix->{ $k->[0] } // {} }) {
+          $e{"$k->[1] " . $hex->($v)} = 1 if held_by($ix->{ $k->[0] }{$v}, $acct);
+        }
+      }
+    }
+    my $text = "# ngxstore names map 1\ninuse " . ($w->{inuse} ? 1 : 0) . "\nunread "
+      . scalar(@{ $w->{unread} }) . "\n" . join('', map { "$_\n" } sort keys %e);
+    my $r = put_map($dir, $file, $text, $uid);
+    $keep{$file} = 1;
+    print "MAP $acct $r\n";
+  }
+  if (opendir(my $dh, $dir)) {
+    for my $f (sort readdir $dh) {
+      next if $f eq '.' || $f eq '..' || $keep{$f};
+      next unless $f =~ /\.map(?:\.new\.\d+)?$/;
+      unlink "$dir/$f" and print "GONE $f\n";
+    }
+    closedir $dh;
+  }
+  print one_line("UNREAD $_") . "\n" for @{ $w->{unread} };
+  my %watch;
+  for my $f (keys %ROOT_MD5) { (my $p = $f) =~ s{/[^/]*$}{}; $watch{$p} = 1 if length $p; }
+  for my $s (qw(pre.d vhost.d platform.d post.d)) {
+    my $p = "$O{master}/config/server_master/nginx/$s";
+    $watch{$p} = 1 if -d $p;
+  }
+  $watch{ $O{disk} } = 1;
+  for my $o (@{ $w->{accts} }) {
+    $watch{"$O{disk}/$o/config/server_master/nginx"} = 1;
+    $watch{"$O{disk}/$o/config/server_master/nginx/vhost.d"} = 1;
+  }
+  $watch{$_} = 1 for grep { -d } glob $O{poold};
+  $watch{"$O{roothome}/.barracuda.cnf"} = 1 if -e "$O{roothome}/.barracuda.cnf";
+  print one_line("WATCH $_") . "\n" for sort keys %watch;
+  return 0;
+}
+
+# The server blocks of one parsed file, in order: [http, https, names], where
+# https is a block listening with ssl or on 443 and http any other listen (a
+# block with no listen line is on port 80).
+sub file_blocks {
+  my ($tree) = @_;
+  my @b;
+  my @stack = @$tree;
+  while (my $n = shift @stack) {
+    next unless $n->{block};
+    if ($n->{name} ne 'server') { unshift @stack, @{ $n->{block} }; next; }
+    my ($http, $https, @names) = (0, 0);
+    for my $d (@{ $n->{block} }) {
+      next if $d->{block};
+      if ($d->{name} eq 'listen') {
+        my $a = join(' ', @{ $d->{args} });
+        if ($a =~ /(?:^|[\s:])443(?:\s|$)/ || $a =~ /\bssl\b/) { $https = 1; } else { $http = 1; }
+      }
+      push @names, @{ $d->{args} } if $d->{name} eq 'server_name';
+    }
+    $http = 1 unless $http || $https;
+    # exact names and wildcards as nginx reads them: ".s" is s and *.s
+    my %seen;
+    my @x = grep { !$seen{$_}++ } map {
+      my ($f, $v) = name_form(name_norm($_));
+      $f eq 'exact' ? ($v) : $f eq 'dot' ? ($v, "*.$v") : $f eq 'lead' ? ("*.$v") : $f eq 'tail' ? ("$v.*") : ()
+    } @names;
+    push @b, [$http, $https, \@x] if @x;
+  }
+  return @b;
+}
+
+# An account's vhosts' server blocks as nginx reads them: the store's copies
+# while root's line points into the store, else the account's own files, read
+# as held reads them. ([blocks], [files not read])
+sub acct_blocks {
+  my ($acct, $instore) = @_;
+  my (@b, @unread);
+  if ($instore) {
+    my $base = "$O{store}/$acct/config/server_master/nginx/vhost.d";
+    for my $p (sort glob "$base/*") {
+      next if -l $p || !-f $p;
+      my $tree = store_tree($p);
+      if (!$tree) { push @unread, $p; next; }
+      push @b, file_blocks($tree);
+    }
+    return (\@b, \@unread);
+  }
+  local $A = $acct;
+  my $dir = 'config/server_master/nginx/vhost.d';
+  my $real = real_reldir($dir, '');
+  my $in = defined $real && enter_real($real) && opendir(my $dh, '.');
+  chdir '/';
+  return ([], ["$O{disk}/$acct/$dir"]) unless $in;
+  closedir $dh;
+  for my $f (list_glob($dir, '*', '')) {
+    my ($text) = read_acct("$dir/$f", follow_mode('vhost', "$dir/$f"));
+    my $tree = defined $text ? ngx_parse_soft($text) : undef;
+    if (!$tree) { push @unread, "$O{disk}/$acct/$dir/$f"; next; }
+    push @b, file_blocks($tree);
+  }
+  return (\@b, \@unread);
+}
+
+# Every host name more than one holder serves, and which one nginx answers it
+# with: the first server block it loads that names it, on each port. A holder
+# is an account (its vhosts, or the store's copies of them while the store is
+# in use; a root file that belongs to one account, its panel proxy, counts as
+# that account's) or root:<file>; root:host stands for a name of root's that
+# no block of root's names (the server's host name, the www. name of root's
+# names), which goes to whoever names it. Changes nothing:
+#   CONFLICT <name> http=<holder|-> https=<holder|-> holders=<h>,<h>...
+# then UNREAD <file> for each file not read. Exit 0 none, 1 some, 3 a file
+# was not read.
+sub cmd_conflicts {
+  my (%seen, @order, @unread);
+  my $base = $O{conf} =~ m{^(.*)/[^/]+$} ? $1 : '/etc/nginx';
+  root_walk();
+  my %own;
+  for my $e (@ROOT_NAMES) { $own{ $e->[2] } = $e->[1] if length $e->[1]; }
+  my %extra = map { (name_norm($_->[0]) => 1) } grep { $_->[3] } @ROOT_NAMES;
+  my %acct_done;
+  my $walk;
+  $walk = sub {
+    my ($f) = @_;
+    return if $seen{$f}++;
+    my $text = slurp($f);
+    my $tree = defined $text ? ngx_parse_soft($text) : undef;
+    if (!$tree) { push @unread, $f; return; }
+    my $holder = length($own{$f} // '') ? $own{$f} : "root:$f";
+    push @order, [$holder, $_] for file_blocks($tree);
+    my @stack = @$tree;
+    while (my $n = shift @stack) {
+      if ($n->{block}) { unshift @stack, @{ $n->{block} } unless $n->{name} eq 'server'; next; }
+      next unless $n->{name} eq 'include';
+      my $p = $n->{args}[0] // next;
+      $p = "$base/$p" unless $p =~ m{^/};
+      # an account's vhosts come in by a line into its vhost folder, or by a
+      # link to its own nginx file (platform.d), which includes that folder
+      my $acct_in = sub {
+        my ($path, $whole) = @_;
+        my ($pre) = grep { index($path, "$_/") == 0 } ($O{disk}, $O{store});
+        return 0 unless defined $pre;
+        my ($who) = substr($path, length($pre) + 1) =~ m{^([^/]+)};
+        return 1 unless defined $who && ($whole || $path =~ m{/config/server_master/nginx/vhost\.d/});
+        my @accts = ($who);
+        if ($who eq '*') {
+          @accts = ();
+          if (opendir(my $dh, $O{disk})) {
+            @accts = sort grep { $_ =~ $ACCT_RE && lstat("$O{disk}/$_/config/server_master/nginx/vhost.d") } readdir $dh;
+            closedir $dh;
+          }
+        }
+        for my $a (grep { $_ =~ $ACCT_RE } @accts) {
+          next if $acct_done{"$pre $a"}++;
+          my ($b, $un) = acct_blocks($a, $pre eq $O{store});
+          push @unread, @$un;
+          push @order, [$a, $_] for @$b;
+        }
+        return 1;
+      };
+      next if $acct_in->($p, 0);
+      for my $g (sort glob $p) {
+        if (-l $g) {
+          my $t = readlink $g;
+          next unless defined $t;
+          (my $gd = $g) =~ s{/[^/]*$}{};
+          $t = "$gd/$t" unless $t =~ m{^/};
+          $acct_in->($t, 1);
+          next;
+        }
+        $walk->($g) if -f $g;
+      }
+    }
+  };
+  $walk->($O{conf});
+  my (%first, %holders, @names);
+  for my $o (@order) {
+    my ($h, $b) = @$o;
+    for my $x (@{ $b->[2] }) {
+      push @names, $x unless $holders{$x};
+      $holders{$x}{$h} //= scalar keys %{ $holders{$x} // {} };
+      $first{$x}{http} //= $h if $b->[0];
+      $first{$x}{https} //= $h if $b->[1];
+    }
+  }
+  # a wildcard of another holder that reaches a name (or a narrower wildcard)
+  # serves it too; nginx gives the name to the exact or the narrower one
+  my $reach = sub {
+    my ($w, $x) = @_;
+    if ($w =~ /^\*\.(.+)$/) {
+      my $s = $1;
+      (my $y = $x) =~ s/^\*\.//;
+      return $x !~ /\.\*$/ && length($y) > length($s) && substr($y, -length($s) - 1) eq ".$s";
+    }
+    if ($w =~ /^(.+)\.\*$/) {
+      my $p = $1;
+      (my $y = $x) =~ s/\.\*$//;
+      return $x !~ /^\*\./ && length($y) > length($p) && index($y, "$p.") == 0;
+    }
+    return 0;
+  };
+  my @wild = grep { /\*/ } @names;
+  my $n = 0;
+  for my $x (@names) {
+    my @h = sort { $holders{$x}{$a} <=> $holders{$x}{$b} } keys %{ $holders{$x} };
+    push @h, 'root:host' if $extra{$x} && !grep { /^root:/ } @h;
+    my @r;
+    for my $w (@wild) {
+      next unless $reach->($w, $x);
+      my %in = map { ($_ => 1) } @h;
+      push @r, map { "$_:$w" } grep { !$in{$_} } sort { $holders{$w}{$a} <=> $holders{$w}{$b} } keys %{ $holders{$w} };
+    }
+    next unless @h > 1 || @r;
+    $n++;
+    print one_line("CONFLICT $x http=" . ($first{$x}{http} // '-') . ' https=' . ($first{$x}{https} // '-')
+      . ' holders=' . join(',', @h) . (@r ? ' reach=' . join(',', @r) : '')) . "\n";
+  }
+  print one_line("UNREAD $_") . "\n" for @unread;
+  return $n ? 1 : @unread ? 3 : 0;
 }
 
 my $mode = shift @ARGV // '';
@@ -2954,6 +3378,9 @@ if ($mode eq 'unarm') { exit cmd_unarm(@ARGV); }
 if ($mode eq 'report') { exit cmd_report(); }
 if ($mode eq 'names') { exit cmd_names(@ARGV); }
 if ($mode eq 'held') { exit cmd_held(@ARGV); }
+if ($mode eq 'ask') { exit cmd_ask(@ARGV); }
+if ($mode eq 'map') { exit cmd_map(@ARGV); }
+if ($mode eq 'conflicts') { exit cmd_conflicts(@ARGV); }
 die "ngxstore: unknown mode \"$mode\"\n";
 NGXPL
 }
@@ -2978,8 +3405,10 @@ _NGXS_LOCK="/run/ngxstore.lock"
 _NGXS_INC="/var/log/boa/ngxstore.incident.log"
 _NGXS_PID="/run/nginx.pid"
 _NGXS_STORE="/etc/nginx/boa-acct.d"
+_NGXS_MAPSTATE="/var/lib/ngxstore"
 _NGXS_ROOT=""
 if [ "${NGXS_TEST}" = "1" ]; then
+  _NGXS_MAPSTATE="${NGXS_MAPSTATE:-${_NGXS_MAPSTATE}}"
   _NGXS_ROOT="${NGXS_ROOT:-}"
   _NGXS_CNF="${NGXS_CNF:-${_NGXS_CNF}}"
   _NGXS_LOCK="${NGXS_LOCK:-${_NGXS_LOCK}}"
@@ -3046,6 +3475,53 @@ _ngxs_hup() {
   kill -HUP "${_p}"
 }
 
+# Each account control panel's names map (the perl map mode), the store armed
+# or not. Mapped again only once a folder or file a map is made from changed
+# since the last map (find -newer over the WATCH list: one listing of each
+# folder and one lstat of each entry, no file read or parsed), or the last map
+# is a day old. Its own lock: a run that finds it held leaves the change to
+# the next run, which still finds it newer than the last map.
+_ngxs_map() {
+  local _force=NO _quiet=NO _a _st _wl _chg _rc _out _p
+  for _a in "$@"; do
+    case "${_a}" in
+      --force) _force=YES ;;
+      --quiet) _quiet=YES ;;
+    esac
+  done
+  # a test run maps only into a sandbox of its own
+  [ "${NGXS_TEST}" = "1" ] && [ -z "${NGXS_NAMES}" ] && return 0
+  mkdir -p "${_NGXS_MAPSTATE}" 2> /dev/null || return 2
+  chmod 0700 "${_NGXS_MAPSTATE}" 2> /dev/null
+  _st="${_NGXS_MAPSTATE}/stamp"
+  _wl="${_NGXS_MAPSTATE}/watch"
+  if [ "${_force}" = "NO" ] && [ -f "${_st}" ] && [ -s "${_wl}" ] \
+    && [ -z "$(find "${_st}" -mmin +1440 2> /dev/null)" ]; then
+    mapfile -t _p < "${_wl}"
+    _chg=$(find -P "${_p[@]}" -maxdepth 1 -newer "${_st}" -print -quit 2> /dev/null)
+    _rc=$?
+    # a path gone is a change too (find's exit)
+    [ "${_rc}" = "0" ] && [ -z "${_chg}" ] && return 0
+  fi
+  exec 8> "${_NGXS_MAPSTATE}/lock"
+  if ! flock -n 8; then
+    exec 8>&-
+    return 0
+  fi
+  touch "${_st}.new"
+  _out=$(_ngxs_perl map 2>&1)
+  _rc=$?
+  if [ "${_rc}" = "0" ]; then
+    echo "${_out}" | sed -n 's/^WATCH //p' > "${_wl}.new" && mv -f "${_wl}.new" "${_wl}" \
+      && mv -f "${_st}.new" "${_st}"
+  fi
+  { echo "# ngxstore map $(date '+%F %T %Z') exit ${_rc}"; echo "${_out}" | grep -v '^WATCH '; } \
+    > "${_NGXS_MAPSTATE}/last" 2> /dev/null
+  exec 8>&-
+  [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -v '^WATCH '
+  return "${_rc}"
+}
+
 _ngxs_sync() {
   local _reload=NO _quiet=NO _a _out _rc _new _mode _why _else _ekey _uns _wok _uput _sput _eput
   for _a in "$@"; do
@@ -3054,6 +3530,9 @@ _ngxs_sync() {
       --quiet) _quiet=YES ;;
     esac
   done
+  # the names maps first, a path of their own: bounded, and nothing of theirs
+  # reaches the sync below
+  timeout 120 bash "$0" map --quiet > /dev/null 2>&1 < /dev/null
   # never armed here: nothing was ever switched, nothing to do
   if ! _ngxs_armed && [ ! -d "${_NGXS_STORE}" ]; then
     return 0
@@ -3189,8 +3668,15 @@ case "${1:-}" in
   judge|canon|names)
     _ngxs_perl "$@"
     ;;
-  held)
+  held|ask)
     _ngxs_perl "$@" 3<&0
+    ;;
+  conflicts)
+    _ngxs_perl conflicts
+    ;;
+  map)
+    shift
+    _ngxs_map "$@"
     ;;
   *)
     sed -n '3,/^### Armed when/p' "$0" | sed 's/^### \{0,1\}//'
