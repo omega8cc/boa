@@ -28,7 +28,8 @@
 ###   ngxstore map [--force]
 ###                         each account control panel's names map (the names
 ###                         held against it, as digests), the store armed or
-###                         not; made again only once what it reads changed.
+###                         not; made again only once what it reads changed
+###                         or a map is gone, and once a day.
 ###                         Every sync runs it first
 ###   ngxstore conflicts    every host name more than one holder serves on
 ###                         this server (the same name, or a name another
@@ -3162,6 +3163,7 @@ sub cmd_map {
     my $r = put_map($dir, $file, $text, $uid);
     $keep{$file} = 1;
     print "MAP $acct $r\n";
+    print one_line("KEEP $dir/$file") . "\n";
   }
   if (opendir(my $dh, $dir)) {
     for my $f (sort readdir $dh) {
@@ -3482,7 +3484,7 @@ _ngxs_hup() {
 # is a day old. Its own lock: a run that finds it held leaves the change to
 # the next run, which still finds it newer than the last map.
 _ngxs_map() {
-  local _force=NO _quiet=NO _a _st _wl _chg _rc _out _p
+  local _force=NO _quiet=NO _a _st _wl _ml _chg _rc _out _p
   for _a in "$@"; do
     case "${_a}" in
       --force) _force=YES ;;
@@ -3495,11 +3497,17 @@ _ngxs_map() {
   chmod 0700 "${_NGXS_MAPSTATE}" 2> /dev/null
   _st="${_NGXS_MAPSTATE}/stamp"
   _wl="${_NGXS_MAPSTATE}/watch"
-  if [ "${_force}" = "NO" ] && [ -f "${_st}" ] && [ -s "${_wl}" ] \
+  _ml="${_NGXS_MAPSTATE}/maps"
+  if [ "${_force}" = "NO" ] && [ -f "${_st}" ] && [ -s "${_wl}" ] && [ -f "${_ml}" ] \
     && [ -z "$(find "${_st}" -mmin +1440 2> /dev/null)" ]; then
     mapfile -t _p < "${_wl}"
     _chg=$(find -P "${_p[@]}" -maxdepth 1 -newer "${_st}" -print -quit 2> /dev/null)
     _rc=$?
+    # a map removed since is made again
+    mapfile -t _p < "${_ml}"
+    for _a in "${_p[@]}"; do
+      [ -e "${_a}" ] || _chg="${_a}"
+    done
     # a path gone is a change too (find's exit)
     [ "${_rc}" = "0" ] && [ -z "${_chg}" ] && return 0
   fi
@@ -3512,13 +3520,14 @@ _ngxs_map() {
   _out=$(_ngxs_perl map 2>&1)
   _rc=$?
   if [ "${_rc}" = "0" ]; then
-    echo "${_out}" | sed -n 's/^WATCH //p' > "${_wl}.new" && mv -f "${_wl}.new" "${_wl}" \
+    echo "${_out}" | sed -n 's/^KEEP //p' > "${_ml}.new" && mv -f "${_ml}.new" "${_ml}" \
+      && echo "${_out}" | sed -n 's/^WATCH //p' > "${_wl}.new" && mv -f "${_wl}.new" "${_wl}" \
       && mv -f "${_st}.new" "${_st}"
   fi
-  { echo "# ngxstore map $(date '+%F %T %Z') exit ${_rc}"; echo "${_out}" | grep -v '^WATCH '; } \
+  { echo "# ngxstore map $(date '+%F %T %Z') exit ${_rc}"; echo "${_out}" | grep -v '^WATCH \|^KEEP '; } \
     > "${_NGXS_MAPSTATE}/last" 2> /dev/null
   exec 8>&-
-  [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -v '^WATCH '
+  [ "${_quiet}" = "YES" ] || echo "${_out}" | grep -v '^WATCH \|^KEEP '
   return "${_rc}"
 }
 
