@@ -73,7 +73,7 @@ _deny_restore() {
         cat "${_new}" >> /etc/csf/csf.deny
       fi
     else
-      echo "$(date) csf.deny stayed locked, kept lines left for the next start" >> "${_DENY_LOG}"
+      echo "$(date +%y%m%d-%H%M%S) csf.deny stayed locked, kept lines left for the next start" >> "${_DENY_LOG}"
       rm -f "${_new}"
       return 1
     fi
@@ -97,7 +97,7 @@ _deny_restore() {
   fi
   rm -f "${_new}"
   mv -f "${_DENY_KEPT}" "${_DENY_KEPT}.last"
-  echo "$(date) kept ${_all} persistent blocks, put back ${_cnt}, live: ${_how}" >> "${_DENY_LOG}"
+  echo "$(date +%y%m%d-%H%M%S) kept ${_all} persistent blocks, put back ${_cnt}, live: ${_how}" >> "${_DENY_LOG}"
 }
 
 case "$1" in
