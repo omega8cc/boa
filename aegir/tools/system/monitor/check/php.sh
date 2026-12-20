@@ -223,6 +223,38 @@ _incident_email_report() {
   fi
 }
 
+# A reload of PHP version $1 refused, logged by the first error line of $2
+# (what the config test or the init script printed).
+_fpm_refused_log() {
+  local _o _w="its config test fails"
+  _o=$(printf '%s\n' "${2}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//')
+  case "${_o}" in
+    *" still serves "*) _w="another PHP version still serves a pool's socket" ;;
+  esac
+  echo "$(date) php${1}-fpm reload refused: ${_w} (${_o:-the test printed nothing}); the running master keeps the config it read" >> ${_pthOml}
+}
+
+# PHP version $1's FPM reloaded unless its config fails the test, run with the
+# options its init script starts the master with. A reload makes the master
+# read every file again and a config that fails ends it, so none is sent: the
+# master keeps serving on what it read. The init script runs the test again,
+# with the users and groups the pools name, which PHP-FPM's own test resolves
+# only from PHP 8.3 on; its refusal is logged the same way.
+_fpm_reload_one() {
+  local _o
+  if [ -x "/opt/php${1}/sbin/php-fpm" ] \
+    && ! _o=$("/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
+      -c "/opt/php${1}/etc/php${1}.ini" 2>&1); then
+    _fpm_refused_log "${1}" "${_o}"
+    return 0
+  fi
+  _o=$(service "php${1}-fpm" reload 2>&1) && return 0
+  case "${_o}" in
+    *" refused: "*) _fpm_refused_log "${1}" "${_o}" ;;
+  esac
+  return 0
+}
+
 _fpm_reload() {
   : > /run/fmp_wait.pid
   : > /run/restarting_fmp_wait.pid
@@ -231,7 +263,7 @@ _fpm_reload() {
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
   for e in ${_PHP_V}; do
     if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
-      service "php${e}-fpm" reload
+      _fpm_reload_one "${e}"
     fi
   done
   echo "$(date) $1 incident PHP-FPM reloaded" >> ${_pthOml}
@@ -701,7 +733,7 @@ _fpm_logs_empty() {
         fi
       fi
       echo "$(date) php${_e}-fpm error log missing; reloading that version" >> ${_pthOml}
-      service "php${_e}-fpm" reload &> /dev/null
+      _fpm_reload_one "${_e}"
       date +%s > "${_cdE}"
     fi
   done

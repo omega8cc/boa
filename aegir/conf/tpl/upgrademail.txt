@@ -8,15 +8,15 @@ This is the Pegasus release. The winged horse carried a rider and no baggage, an
 DRUPAL 10 HAS REACHED ITS END OF LIFE
 ----------------------------------------
 
-Drupal 10 stopped receiving security fixes on 9 December 2026. Your Drupal 10 sites and their platforms stay exactly where they are, and nothing is switched off. What changes is what can be built from now on: no new plain Drupal 10.6 or 11.3 platform is made (farmOS alone stays on Drupal 11.3 until farmOS itself moves on), and neither are the five distributions that stayed on Drupal 10 (Commerce v.2, EzContent, OpenFed, Opigno LMS and Social). If your platforms.info still names one of them, the upgrade simply leaves a note in its log.
+Drupal 10 stopped receiving security fixes on 9 December 2026. Your Drupal 10 sites and their platforms stay exactly where they are, and nothing is switched off. What changes is what can be built from now on: no new plain Drupal 10.6 or 11.3 platform is made, and neither are the five distributions that stayed on Drupal 10 (Commerce v.2, EzContent, OpenFed, Opigno LMS and Social). If your platforms.info still names one of them, the upgrade simply leaves a note in its log.
 
 The way forward is already in your control panel. The Upgrade task moves a Drupal 10 site onto a Drupal 11 platform of your own, keeps a full copy to go back to, and returns the site to its old platform by itself if the move does not work. Building that platform is the first step, and the guide shows it. Drupal 11 needs Percona 8.4, so the move is open only to an account whose server already runs Percona 8.4. The guide is at https://docs.boa.io/using/deploying-code/upgrading-a-site
 
 ----------------------------------------
-DRUPAL 11.5 IS HERE, AND DRUPAL 12 IS READY TO TRY
+DRUPAL 11.5 IS HERE, AND SO IS DRUPAL 12
 ----------------------------------------
 
-Drupal 11.5.0 is now the current Drupal 11 platform, and Drupal CMS, Commerce v.3, LocalGov and the CiviCRM platform for Drupal 11 are built on it. Drupal 12.0.0 arrives as a platform for testing your modules, themes and upgrade paths: add DT0 to your platforms.info, with PHP 8.5 or 8.6 set for both the command line and the web. It stays a test platform until Drush 15, which Drupal 12 needs, has a release of its own. Drupal 11 and Drupal 12 both require Percona 8.4: these platforms, and the distributions built on them, are available only in an account whose server was already upgraded to Percona 8.4 or runs it from the start. More at https://docs.boa.io/self-hosting/drupal-12-readiness
+Drupal 11.5.0 is now the current Drupal 11 platform, and Drupal CMS, Commerce v.3, LocalGov and the CiviCRM platform for Drupal 11 are built on it. Drupal 12 arrives as a platform too: add DT0 to your platforms.info, with PHP 8.5 or 8.6 set for both the command line and the web. Drupal 11 and Drupal 12 both require Percona 8.4: these platforms, and the distributions built on them, are available only in an account whose server was already upgraded to Percona 8.4 or runs it from the start. More at https://docs.boa.io/self-hosting/drupal-12-readiness
 
 ----------------------------------------
 FRESH BUILDS WITH SECURITY FIXES

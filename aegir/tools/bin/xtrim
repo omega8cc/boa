@@ -785,9 +785,10 @@ _alias_field() {
 }
 
 ### The account proves it owns a database by logging in as its own user and
-### using it: BOA sets db_user == db_name (one user per site DB), so a login
-### as that user with that password can reach only databases the account
-### really owns. $1 = db (== user), $2 = its password. The socket login
+### using it: BOA sets db_user == db_name (one user per site DB). It proves
+### that the site carries the password, not that no other site here does
+### (_xtrim_db_holders tells that, asked in _preflight for all that stage B
+### would drop). $1 = db (== user), $2 = its password. The socket login
 ### matches the user at 'localhost'; Provision also grants every site user
 ### at '127.0.0.1' (and imported users hold '%'), which a TCP login to this
 ### box's own server on 3306 matches whatever _THIS_DB_HOST the box uses.
@@ -851,6 +852,183 @@ _map_own_db() {
   elif [ "${_rc}" = "2" ]; then
     _MAP_UNPROVEN="${_MAP_UNPROVEN} ${1}:${_out}"
   fi
+}
+
+### ------------------------------------------- databases others here name ---
+
+### The readers under the names the block below has in xoct and xcopy, so that
+### its text stays the same in the three tools.
+_xtrim_in_real_dir() { _in_real_dir "$@"; }
+_xtrim_read_here() { _read_here "$@"; }
+_xtrim_read_in() { _in_real_dir "${1}" _read_here "${2}"; }
+### The site_path of each alias file in the current (pinned) directory that
+### has one, a line "<alias file><tab><site_path>" each, the control panel's
+### own files first; a link is no alias.
+_xtrim_site_paths_here() {
+  local _f _t _re="(^|"$'\n'")[[:space:]]*'site_path'[[:space:]]*=>[[:space:]]*'([^']+)'"
+  for _f in ./hostmaster.alias.drushrc.php ./hm.alias.drushrc.php ./*.alias.drushrc.php; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    _t=$(_xtrim_read_here "${_f#./}")
+    [[ "${_t}" =~ ${_re} ]] && printf '%s\t%s\n' "${_f#./}" "${BASH_REMATCH[2]}"
+  done
+  return 0
+}
+### The databases the vhost $1 in the current (pinned) directory hands to PHP,
+### by its $boa_db_name, its db_name parameter or, for a Grav shop, the name in
+### its GRAV_CONFIG__ overrides; "none" stands for no database.
+_xtrim_vhost_dbs_here() {
+  _xtrim_read_here "${1}" \
+    | sed -n -e 's/^[[:space:]]*set[[:space:]]*\$boa_db_name[[:space:]]*"\([A-Za-z0-9_][A-Za-z0-9_]*\)";.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*db_name[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*GRAV_CONFIG__plugins__kahunacart__database__mysql__dbname[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+    | grep -vx none \
+    | sort -u
+}
+### Whether the site directory $1 holds anything but folders: a file, a link,
+### anything at all. One of empty folders is what a site that is gone leaves
+### behind. Listed inside the real directory: one that cannot be listed so,
+### and a link at its name, count as holding something.
+_xtrim_site_dir_holds() {
+  local _f
+  _f=$(_xtrim_in_real_dir "${1}" find . -mindepth 1 ! -type d -print -quit 2> /dev/null) \
+    || return 0
+  [ -n "${_f}" ]
+}
+### The databases the sites and the control panel under the home $1 name, a
+### line "<database> $2 <site> <kind>" each: the db_name of the drushrc.php in
+### each site_path of the aliases in .drush (kind site, or panel for the
+### panel's own aliases, hostmaster and hm) and in undo/ (kind undo: the
+### nightly sets an alias aside there and keeps its database). A site whose
+### drushrc.php gives none is served by its vhost all the same, so the name is
+### taken from there. <site> is the last part of the site_path: an account's
+### own extra alias of a site has another file name. Everything is read inside
+### its real directory, and a site_path counts only inside the home. A site
+### whose directory is gone, or left with nothing but folders in it, names none;
+### one that is there and whose drushrc.php cannot be read so, with no name in
+### its vhost either, is a line "? $2 <site> unread".
+_xtrim_dbs_in() {   # 1 home 2 the account it is listed under
+  local _q _f _sp _t _k _n _d _read _seen=$'\n'
+  for _q in .drush undo; do
+    [ -d "${1}/${_q}" ] || continue
+    if ! _xtrim_in_real_dir "${1}/${_q}" true; then
+      echo "? ${2} ${_q} unread"
+      continue
+    fi
+    while IFS=$'\t' read -r _f _sp; do
+      _sp="${_sp%/}"
+      [ -e "${_sp}" ] && [[ "${_seen}" != *$'\n'"${_sp}"$'\n'* ]] || continue
+      _seen="${_seen}${_sp}"$'\n'
+      _k=site
+      [ "${_q}" = "undo" ] && _k=undo
+      case "${_f}" in
+        hostmaster.alias.drushrc.php|hm.alias.drushrc.php) _k=panel ;;
+      esac
+      _n="${_sp##*/}"
+      _n="${_n//[^A-Za-z0-9._-]/_}"
+      _read=NO
+      _t=""
+      case "${_sp}/" in
+        */../*) ;;
+        "${1}"/?*)
+          _t=$(set -o pipefail
+            _xtrim_read_in "${_sp}" drushrc.php \
+              | sed -n "s/^[[:space:]]*\$options\['db_name'\][[:space:]]*=[[:space:]]*'\([A-Za-z0-9_]*\)'.*/\1/p") \
+            && _read=YES
+          ;;
+      esac
+      if [ -z "${_t}" ]; then
+        _xtrim_site_dir_holds "${_sp}" || continue
+        _t=$(_xtrim_in_real_dir "${1}/config/server_master/nginx/vhost.d" _xtrim_vhost_dbs_here "${_n}")
+        [ -z "${_t}" ] && [ "${_read}" = "NO" ] && echo "? ${2} ${_n} unread"
+      fi
+      for _d in ${_t}; do
+        echo "${_d} ${2} ${_n} ${_k}"
+      done
+    done < <(_xtrim_in_real_dir "${1}/${_q}" _xtrim_site_paths_here)
+  done
+  return 0
+}
+### _xtrim_dbs_in for the master ("master") and for every account of this
+### server, read once a run into _XTRIM_DBS_NAMED. A relaying or a disabled
+### account counts like any other: its sites still name their databases.
+_XTRIM_DBS_NAMED=""
+_XTRIM_DBS_READ=NO
+_xtrim_dbs_named() {
+  local _h
+  [ "${_XTRIM_DBS_READ}" = "YES" ] && return 0
+  _XTRIM_DBS_READ=YES
+  _XTRIM_DBS_NAMED=$(
+    _xtrim_dbs_in /var/aegir master
+    for _h in /data/disk/*; do
+      _xtrim_dbs_in "${_h}" "${_h##*/}"
+    done)
+}
+### The database broker's registry, read once a run into _XTRIM_DBREG_ROWS, a
+### line "<database> <account> <state>" each. The broker keeps it on this
+### server's own MySQL, over the socket, whatever server the sites use; a
+### server that has none has no entries. Status 1 when it is there and could
+### not be read.
+_XTRIM_DBREG_ROWS=""
+_XTRIM_DBREG_READ=""
+_xtrim_dbreg_rows() {
+  local _n
+  if [ -z "${_XTRIM_DBREG_READ}" ]; then
+    _XTRIM_DBREG_READ=YES
+    if [ -d /var/lib/mysql/boa_dbreg ]; then
+      _XTRIM_DBREG_READ=NO
+      _n=$(mysql --defaults-file=/root/.my.cnf --protocol=SOCKET -N -B -e "SELECT COUNT(*) \
+        FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'boa_dbreg' AND TABLE_NAME = 'owners'" \
+        2> /dev/null) || _n=""
+      if [ "${_n}" = "0" ]; then
+        _XTRIM_DBREG_READ=YES
+      elif [ "${_n}" = "1" ]; then
+        _XTRIM_DBREG_ROWS=$(mysql --defaults-file=/root/.my.cnf --protocol=SOCKET -N -B \
+          -e "SELECT CONCAT_WS(' ', db_name, account, state) FROM boa_dbreg.owners" \
+          2> /dev/null) && _XTRIM_DBREG_READ=YES
+      fi
+    fi
+  fi
+  [ "${_XTRIM_DBREG_READ}" = "YES" ]
+}
+### Who on this server, other than the account $1, has the database $2, into
+### _XTRIM_DB_HOLD, a line "<by> <account> <site> <kind>" each. by: site, a site
+### or a control panel names it (_xtrim_dbs_in); registry, the broker's registry
+### gives it to that account; purged, the registry keeps it for a removed
+### account, which counts only when $1 is switched to the broker ($3 = YES),
+### since the broker then refuses it to $1 for good; unread, the registry could
+### not be read and nothing else says whose it is. Status 1 when nobody has it.
+### The names decide, never a login: a copy or a moved site carries the
+### original's password, and opens the original's database when it comes back
+### to the server that holds it. Same text in xoct, xcopy and xtrim.
+_xtrim_db_holders() {   # 1 account here 2 database 3 whether it is switched
+  local _d _a _s _k _seen=" "
+  _XTRIM_DB_HOLD=""
+  [ -n "${2}" ] || return 1
+  _xtrim_dbs_named
+  while read -r _d _a _s _k; do
+    [ "${_d}" = "${2}" ] && [ "${_a}" != "${1}" ] || continue
+    [[ $'\n'"${_XTRIM_DB_HOLD}" == *$'\n'"site ${_a} ${_s} ${_k}"$'\n'* ]] && continue
+    _XTRIM_DB_HOLD="${_XTRIM_DB_HOLD}site ${_a} ${_s} ${_k}"$'\n'
+    _seen="${_seen}${_a} "
+  done <<< "${_XTRIM_DBS_NAMED}"
+  if _xtrim_dbreg_rows; then
+    while read -r _d _a _s; do
+      [ "${_d}" = "${2}" ] && [ "${_a}" != "${1}" ] || continue
+      [[ "${_seen}" == *" ${_a} "* ]] && continue
+      if [ "${_s}" != "purged" ]; then
+        _XTRIM_DB_HOLD="${_XTRIM_DB_HOLD}registry ${_a} - -"$'\n'
+      elif [ "${3}" = "YES" ]; then
+        _XTRIM_DB_HOLD="${_XTRIM_DB_HOLD}purged ${_a} - -"$'\n'
+      fi
+    done <<< "${_XTRIM_DBREG_ROWS}"
+  elif [ -z "${_XTRIM_DB_HOLD}" ]; then
+    _XTRIM_DB_HOLD="unread - - -"$'\n'
+  fi
+  [ -n "${_XTRIM_DB_HOLD}" ]
+}
+### Whether the account $1 is switched to the database broker here.
+_xtrim_db_switched() {
+  [ -e "/data/conf/${1}_db_broker.txt" ] || [ -L "/data/conf/${1}_db_broker.txt" ]
 }
 
 ### -------------------------------------------------------------- state ---
@@ -1912,6 +2090,52 @@ _preflight() {
       _alrt "${_oN}: retired name ${_rd} still answers HTTPS here on a certificate nothing renews ($( [ "${_rdays}" -lt "0" ] && echo "EXPIRED ${_rdays#-}d ago" || echo "${_rdays}d left")) -- reported, not refused"
     fi
   done
+  ### Stage B drops these databases and their logins: one that another
+  ### account here names too is that account's live data, whatever login
+  ### opens it here. The purge of a cancelled account keeps databases.
+  local _by _ac _si _ki _unread=NO _held=NO
+  for _db in ${_MAP_ALL_DBS}; do
+    _xtrim_db_holders "${_oN}" "${_db}" NO || continue
+    while read -r _by _ac _si _ki; do
+      case "${_by}:${_ki}" in
+        :*) continue ;;
+        unread:*)
+          [ "${_unread}" = "NO" ] \
+            && _alrt "${_oN}: the database broker's registry (boa_dbreg.owners) on this server could not be read: whose the databases are is unknown"
+          _unread=YES
+          ;;
+        registry:*)
+          _held=YES
+          _alrt "${_oN}: db ${_db} belongs to account ${_ac} in the database broker's registry"
+          ;;
+        *:panel)
+          _held=YES
+          _alrt "${_oN}: db ${_db} is the database of the control panel ${_si} (${_ac}) on this server too"
+          ;;
+        *)
+          _held=YES
+          _alrt "${_oN}: db ${_db} is the database of site ${_si} in account ${_ac} on this server too"
+          ;;
+      esac
+    done <<< "${_XTRIM_DB_HOLD}"
+    _fail=1
+  done
+  ### A site elsewhere whose database nothing names is said, never a refusal:
+  ### stage B dumps and checks each database before its drop, and one odd alias
+  ### must not stop every shrink.
+  while read -r _by _ac _si _ki; do
+    [ "${_by}" = "?" ] && [ "${_ac}" != "${_oN}" ] || continue
+    _alrt "${_oN}: ${_si} of account ${_ac} could not be read inside the account, so its database was not compared"
+  done <<< "${_XTRIM_DBS_NAMED}"
+  if [ "${_fail}" != "0" ]; then
+    [ "${_unread}" = "YES" ] \
+      && echo "HINT: fix the read (does 'mysql -u root' work?), then run this again"
+    if [ "${_held}" = "YES" ]; then
+      echo "HINT: remove ${_oN} with 'boa cleanup purge' instead: it keeps the databases (its relay here ends with it)"
+      echo "HINT:   touch ${_USR}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_oN}"
+    fi
+    _die "${_oN}: a shrink would drop databases that are not its alone here -- nothing was parked, dumped or dropped"
+  fi
   ### A site whose drushrc.php names a database the account cannot prove
   ### its own would stay outside the target-side schema proof below, and
   ### stage B would still remove its platform: nothing goes while one is

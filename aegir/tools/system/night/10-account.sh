@@ -501,6 +501,21 @@ _le_hooks_drop_foreign_here() {
     && echo "LE hooks of ${_usEr}: not all root's, moved to undo/; the site pass clones them again"
 }
 : "${_GH_REFUSED:=the move into undo/ was refused (a link or a path outside this account on the way, or the rename failed)}"
+# The platform of static copies: without the test an older library lacks, the
+# empty-platform sweep below would take it for one nobody uses.
+if ! declare -F _is_static_copies_root > /dev/null 2>&1; then
+  _is_static_copies_root() {
+    local _r="${1%/}" _u
+    [ "${_r##*/}" = "static-copies" ] && [ -n "${_usEr}" ] || return 1
+    [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+    _u=$(_path_real "${_usEr}" 2>/dev/null) || return 1
+    [ -n "${_u}" ] \
+      && [ "$(_path_real "${_r}" 2>/dev/null)" = "${_u}/static-copies" ] || return 1
+    [ -f "${_r}/boa-static-copies.info" ] \
+      && [ ! -L "${_r}/boa-static-copies.info" ] || return 1
+    [ ! -e "${_r}/index.php" ] && [ ! -e "${_r}/core" ]
+  }
+fi
 ### A tree handed over through each entry's own handle, never by name, and
 ### entries locked or unlocked the same way (the 20-sites.sh and night.inc.sh
 ### bodies, for the same skew).
@@ -2337,6 +2352,9 @@ _check_old_empty_platforms() {
         _T_PFM_ROOT=$(_acct_read_in "${_drD}" "${_pf}" \
           | sed -n "s/^[[:space:]]*'root'[[:space:]]*=>[[:space:]]*'\([^']*\)'.*/\1/p" \
           | head -n 1 2>&1)
+        # The platform of static copies has no docroot and stays when empty:
+        # the account has the one, and the next copy needs it.
+        _is_static_copies_root "${_T_PFM_ROOT}" && continue
         # The alias keeps the path the platform was registered with, which for
         # a Composer build can be its app root; site_path and sites/all live
         # under the docroot Provision serves, so both tests below read that.

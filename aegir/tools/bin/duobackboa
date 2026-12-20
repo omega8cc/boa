@@ -1223,7 +1223,9 @@ else
   # documented default exclusion silently never fired. The pattern has no
   # whitespace and the leading ^ defeats pathname expansion, so the bare
   # word expands intact.
-  _EXCLUDE="--exclude /data/conf/arch --exclude-regexp ^/data/disk/.*/backups"
+  # An address of a static copy may begin with "backups" as well: nothing in
+  # an account's own static-copies/ is taken for a backups folder.
+  _EXCLUDE="--exclude /data/conf/arch --exclude-regexp ^/data/disk/(?![^/]+/static-copies/).*/backups"
 fi
 
 _USER_INCLUDE=""
@@ -2174,7 +2176,9 @@ _acct_walk_uids() {
 # single-link regular file through a handle opened without following a link
 # (_ACCT_REOWN_PL), never a link, a FIFO or a hard-linked file.
 # Only what the restore wrote: the pass runs in root's own staging
-# directory (root's, mode 0700, checked here), where the restore is written
+# directory (root's, mode 0700, checked here; 2700 where it was made in a
+# set-group-ID directory, as every account's store is: that bit opens it to
+# no one), where the restore is written
 # and no one else can put or move anything, before the tree is renamed to
 # where it lands, so find's owner tests there cannot be raced. Once the
 # tree is in place, the account's identities can move another account's
@@ -2189,7 +2193,7 @@ _acct_own_restored() {
   case "${_n}" in
     ''|.|..|*/*) return 0 ;;
   esac
-  [ "$(stat -c '%u %a' . 2> /dev/null)" = "0 700" ] || return 0
+  [ "$(stat -c '%u %a' . 2> /dev/null | sed 's/ 2700$/ 700/')" = "0 700" ] || return 0
   case "${_p}" in
     /data/disk/?*) _a="${_p#/data/disk/}"; _a="${_a%%/*}" ;;
     /home/?*)      _a="${_p#/home/}"; _a="${_a%%/*}"; _a="${_a%%.*}" ;;

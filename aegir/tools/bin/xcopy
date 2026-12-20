@@ -2214,6 +2214,423 @@ _xcopy_dbreg() {   # 1 account here 2 database
   echo "ALRT: its site's tasks are refused until: boa-dbctl register ${2} --account ${1} --via xcopy; boa-dbctl regrant --account ${1}"
   return 1
 }
+### The site_path of each alias file in the current (pinned) directory that
+### has one, a line "<alias file><tab><site_path>" each, the control panel's
+### own files first; a link is no alias.
+_xcopy_site_paths_here() {
+  local _f _t _re="(^|"$'\n'")[[:space:]]*'site_path'[[:space:]]*=>[[:space:]]*'([^']+)'"
+  for _f in ./hostmaster.alias.drushrc.php ./hm.alias.drushrc.php ./*.alias.drushrc.php; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    _t=$(_xcopy_read_here "${_f#./}")
+    [[ "${_t}" =~ ${_re} ]] && printf '%s\t%s\n' "${_f#./}" "${BASH_REMATCH[2]}"
+  done
+  return 0
+}
+### The databases the vhost $1 in the current (pinned) directory hands to PHP,
+### by its $boa_db_name, its db_name parameter or, for a Grav shop, the name in
+### its GRAV_CONFIG__ overrides; "none" stands for no database.
+_xcopy_vhost_dbs_here() {
+  _xcopy_read_here "${1}" \
+    | sed -n -e 's/^[[:space:]]*set[[:space:]]*\$boa_db_name[[:space:]]*"\([A-Za-z0-9_][A-Za-z0-9_]*\)";.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*db_name[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*GRAV_CONFIG__plugins__kahunacart__database__mysql__dbname[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+    | grep -vx none \
+    | sort -u
+}
+### Whether the site directory $1 holds anything but folders: a file, a link,
+### anything at all. One of empty folders is what a site that is gone leaves
+### behind. Listed inside the real directory: one that cannot be listed so,
+### and a link at its name, count as holding something.
+_xcopy_site_dir_holds() {
+  local _f
+  _f=$(_xcopy_in_real_dir "${1}" find . -mindepth 1 ! -type d -print -quit 2> /dev/null) \
+    || return 0
+  [ -n "${_f}" ]
+}
+### The databases the sites and the control panel under the home $1 name, a
+### line "<database> $2 <site> <kind>" each: the db_name of the drushrc.php in
+### each site_path of the aliases in .drush (kind site, or panel for the
+### panel's own aliases, hostmaster and hm) and in undo/ (kind undo: the
+### nightly sets an alias aside there and keeps its database). A site whose
+### drushrc.php gives none is served by its vhost all the same, so the name is
+### taken from there. <site> is the last part of the site_path: an account's
+### own extra alias of a site has another file name. Everything is read inside
+### its real directory, and a site_path counts only inside the home. A site
+### whose directory is gone, or left with nothing but folders in it, names none;
+### one that is there and whose drushrc.php cannot be read so, with no name in
+### its vhost either, is a line "? $2 <site> unread".
+_xcopy_dbs_in() {   # 1 home 2 the account it is listed under
+  local _q _f _sp _t _k _n _d _read _seen=$'\n'
+  for _q in .drush undo; do
+    [ -d "${1}/${_q}" ] || continue
+    if ! _xcopy_in_real_dir "${1}/${_q}" true; then
+      echo "? ${2} ${_q} unread"
+      continue
+    fi
+    while IFS=$'\t' read -r _f _sp; do
+      _sp="${_sp%/}"
+      [ -e "${_sp}" ] && [[ "${_seen}" != *$'\n'"${_sp}"$'\n'* ]] || continue
+      _seen="${_seen}${_sp}"$'\n'
+      _k=site
+      [ "${_q}" = "undo" ] && _k=undo
+      case "${_f}" in
+        hostmaster.alias.drushrc.php|hm.alias.drushrc.php) _k=panel ;;
+      esac
+      _n="${_sp##*/}"
+      _n="${_n//[^A-Za-z0-9._-]/_}"
+      _read=NO
+      _t=""
+      case "${_sp}/" in
+        */../*) ;;
+        "${1}"/?*)
+          _t=$(set -o pipefail
+            _xcopy_read_in "${_sp}" drushrc.php \
+              | sed -n "s/^[[:space:]]*\$options\['db_name'\][[:space:]]*=[[:space:]]*'\([A-Za-z0-9_]*\)'.*/\1/p") \
+            && _read=YES
+          ;;
+      esac
+      if [ -z "${_t}" ]; then
+        _xcopy_site_dir_holds "${_sp}" || continue
+        _t=$(_xcopy_in_real_dir "${1}/config/server_master/nginx/vhost.d" _xcopy_vhost_dbs_here "${_n}")
+        [ -z "${_t}" ] && [ "${_read}" = "NO" ] && echo "? ${2} ${_n} unread"
+      fi
+      for _d in ${_t}; do
+        echo "${_d} ${2} ${_n} ${_k}"
+      done
+    done < <(_xcopy_in_real_dir "${1}/${_q}" _xcopy_site_paths_here)
+  done
+  return 0
+}
+### _xcopy_dbs_in for the master ("master") and for every account of this
+### server, read once a run into _XCOPY_DBS_NAMED. A relaying or a disabled
+### account counts like any other: its sites still name their databases.
+_XCOPY_DBS_NAMED=""
+_XCOPY_DBS_READ=NO
+_xcopy_dbs_named() {
+  local _h
+  [ "${_XCOPY_DBS_READ}" = "YES" ] && return 0
+  _XCOPY_DBS_READ=YES
+  _XCOPY_DBS_NAMED=$(
+    _xcopy_dbs_in /var/aegir master
+    for _h in /data/disk/*; do
+      _xcopy_dbs_in "${_h}" "${_h##*/}"
+    done)
+}
+### The database broker's registry, read once a run into _XCOPY_DBREG_ROWS, a
+### line "<database> <account> <state>" each. The broker keeps it on this
+### server's own MySQL, over the socket, whatever server the sites use; a
+### server that has none has no entries. Status 1 when it is there and could
+### not be read.
+_XCOPY_DBREG_ROWS=""
+_XCOPY_DBREG_READ=""
+_xcopy_dbreg_rows() {
+  local _n
+  if [ -z "${_XCOPY_DBREG_READ}" ]; then
+    _XCOPY_DBREG_READ=YES
+    if [ -d /var/lib/mysql/boa_dbreg ]; then
+      _XCOPY_DBREG_READ=NO
+      _n=$(mysql --defaults-file=/root/.my.cnf --protocol=SOCKET -N -B -e "SELECT COUNT(*) \
+        FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'boa_dbreg' AND TABLE_NAME = 'owners'" \
+        2> /dev/null) || _n=""
+      if [ "${_n}" = "0" ]; then
+        _XCOPY_DBREG_READ=YES
+      elif [ "${_n}" = "1" ]; then
+        _XCOPY_DBREG_ROWS=$(mysql --defaults-file=/root/.my.cnf --protocol=SOCKET -N -B \
+          -e "SELECT CONCAT_WS(' ', db_name, account, state) FROM boa_dbreg.owners" \
+          2> /dev/null) && _XCOPY_DBREG_READ=YES
+      fi
+    fi
+  fi
+  [ "${_XCOPY_DBREG_READ}" = "YES" ]
+}
+### Who on this server, other than the account $1, has the database $2, into
+### _XCOPY_DB_HOLD, a line "<by> <account> <site> <kind>" each. by: site, a site
+### or a control panel names it (_xcopy_dbs_in); registry, the broker's registry
+### gives it to that account; purged, the registry keeps it for a removed
+### account, which counts only when $1 is switched to the broker ($3 = YES),
+### since the broker then refuses it to $1 for good; unread, the registry could
+### not be read and nothing else says whose it is. Status 1 when nobody has it.
+### The names decide, never a login: a copy or a moved site carries the
+### original's password, and opens the original's database when it comes back
+### to the server that holds it. Same text in xoct, xcopy and xtrim.
+_xcopy_db_holders() {   # 1 account here 2 database 3 whether it is switched
+  local _d _a _s _k _seen=" "
+  _XCOPY_DB_HOLD=""
+  [ -n "${2}" ] || return 1
+  _xcopy_dbs_named
+  while read -r _d _a _s _k; do
+    [ "${_d}" = "${2}" ] && [ "${_a}" != "${1}" ] || continue
+    [[ $'\n'"${_XCOPY_DB_HOLD}" == *$'\n'"site ${_a} ${_s} ${_k}"$'\n'* ]] && continue
+    _XCOPY_DB_HOLD="${_XCOPY_DB_HOLD}site ${_a} ${_s} ${_k}"$'\n'
+    _seen="${_seen}${_a} "
+  done <<< "${_XCOPY_DBS_NAMED}"
+  if _xcopy_dbreg_rows; then
+    while read -r _d _a _s; do
+      [ "${_d}" = "${2}" ] && [ "${_a}" != "${1}" ] || continue
+      [[ "${_seen}" == *" ${_a} "* ]] && continue
+      if [ "${_s}" != "purged" ]; then
+        _XCOPY_DB_HOLD="${_XCOPY_DB_HOLD}registry ${_a} - -"$'\n'
+      elif [ "${3}" = "YES" ]; then
+        _XCOPY_DB_HOLD="${_XCOPY_DB_HOLD}purged ${_a} - -"$'\n'
+      fi
+    done <<< "${_XCOPY_DBREG_ROWS}"
+  elif [ -z "${_XCOPY_DB_HOLD}" ]; then
+    _XCOPY_DB_HOLD="unread - - -"$'\n'
+  fi
+  [ -n "${_XCOPY_DB_HOLD}" ]
+}
+### Whether the account $1 is switched to the database broker here.
+_xcopy_db_switched() {
+  [ -e "/data/conf/${1}_db_broker.txt" ] || [ -L "/data/conf/${1}_db_broker.txt" ]
+}
+### Whether the site $1 that moves and the site $2 here are one site: the names
+### are equal, or equal once the sending server's host name $3 in $1 is
+### replaced by this server's $4, as renameaegirhost replaces it.
+_xcopy_same_site() {
+  [ "${1}" = "${2}" ] && return 0
+  [ -n "${3}" ] && [ -n "${4}" ] || return 1
+  if [ "${4}" != "${4//"${3}"/}" ] && [ "${1}" != "${1//"${4}"/}" ]; then
+    return 1
+  fi
+  [ "${1//"${3}"/${4}}" = "${2}" ]
+}
+### The site of the account in _USR, other than $2, that names the database $1
+### here, into _XCOPY_DB_TWIN; status 1 when none does. provision gives
+### example.com and www.example.com one name, and two long names alike in their
+### first 16 letters too: what is in the database may be that site's, or what
+### this import has just loaded. $2 itself is here under its name before the
+### rename or after it.
+_XCOPY_DB_TWIN=""
+_xcopy_db_twin() {   # 1 database 2 site
+  local _d _a _s _k _o _h
+  _XCOPY_DB_TWIN=""
+  _o=$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
+  _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
+  _xcopy_dbs_named
+  while read -r _d _a _s _k; do
+    [ "${_d}" = "${1}" ] && [ "${_a}" = "${_USR##*/}" ] || continue
+    _xcopy_same_site "${2}" "${_s}" "${_o}" "${_h}" && continue
+    _xcopy_same_site "${_s}" "${2}" "${_o}" "${_h}" && continue
+    _XCOPY_DB_TWIN="${_s} ${_k}"
+    return 0
+  done <<< "${_XCOPY_DBS_NAMED}"
+  return 1
+}
+### Whether the database $1, refused at the import as not the site's own, is one
+### nobody here has: what a purged account left. An alias that could not be read
+### may name it, and a database server elsewhere holds other servers' too, so
+### neither counts as nobody; a database that another site of the account names
+### is never asked about here (_xcopy_db_refused).
+_xcopy_db_left() {
+  local _sw=NO
+  [ "${_THIS_DB_HOST}" != "PROXYSQL" ] || return 1
+  case "${_SQL_CONNECT}" in
+    localhost|127.0.0.1) ;;
+    *) return 1 ;;
+  esac
+  _xcopy_db_switched "${_USR##*/}" && _sw=YES
+  _xcopy_db_holders "${_USR##*/}" "${1}" "${_sw}" && return 1
+  ! grep -qE "^[?] " <<< "${_XCOPY_DBS_NAMED}"
+}
+### The database $1 of the site $2, refused as not its own, noted for the way
+### out said at the import's end.
+_XCOPY_DB_LEFT=""
+_XCOPY_DB_TWINS=""
+_xcopy_db_refused() {   # 1 database 2 site
+  if _xcopy_db_twin "${1}" "${2}"; then
+    _XCOPY_DB_TWINS="${_XCOPY_DB_TWINS}${1} ${2} ${_XCOPY_DB_TWIN}"$'\n'
+  elif _xcopy_db_left "${1}"; then
+    _XCOPY_DB_LEFT="${_XCOPY_DB_LEFT} ${1}"
+  fi
+}
+### The command that removes the vhost and the alias file the site $1 has here,
+### under its name as it is now: the rename has changed one that carried the
+### sending server's host name. An alias set aside ($2 = undo) is in undo/.
+_xcopy_site_files_say() {
+  local _v="${_USR}/config/server_master/nginx/vhost.d" _n="${1}" _o _h
+  if [ ! -e "${_v}/${_n}" ] && [ ! -e "${_USR}/.drush/${_n}.alias.drushrc.php" ]; then
+    _o=$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
+    _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
+    [ -n "${_o}" ] && [ -n "${_h}" ] && _n="${_n//"${_o}"/${_h}}"
+  fi
+  [[ "${_n}" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+  echo "HINT:   rm -f ${_v}/${_n} ${_USR}/.drush/${_n}.alias.drushrc.php$([ "${2}" = "undo" ] && echo " ${_USR}/undo/${1}.alias.drushrc.php")"
+}
+### The sites no dump came for, when their database here is empty too. No step
+### of a move deletes a site's files on the server it goes to, so one deleted or
+### renamed on the sending server after a live pretransfer is met by every
+### import, and fails it, until its files are gone.
+_XCOPY_NO_DUMP=""
+_xcopy_no_dump_say() {
+  local _s
+  [ -n "${_XCOPY_NO_DUMP}" ] || return 0
+  echo "HINT: no dump came for${_XCOPY_NO_DUMP}. When a site was deleted or renamed on the sending server since the last live"
+  echo "HINT: pretransfer, only its files are left here: remove those of that site (its vhost and its alias file), then go on"
+  echo "HINT: with the recovery below:"
+  for _s in ${_XCOPY_NO_DUMP}; do
+    _xcopy_site_files_say "${_s}"
+  done
+}
+_xcopy_db_twins_say() {
+  local _d _s _t _k
+  while read -r _d _s _t _k; do
+    [ -n "${_t}" ] || continue
+    if [ "${_k}" = "panel" ]; then
+      echo "HINT: ${_d} is the database of the account's own control panel ${_t}: db_name in the drushrc.php of site ${_s} needs a look"
+      continue
+    fi
+    echo "HINT: ${_d}, refused to ${_s}, is also what ${_t} of this account names here (BOA takes the name from the first 16 letters"
+    echo "HINT: of the site name, without www.), so it may hold that site's data: do not delete it. When one of the two was deleted"
+    echo "HINT: or renamed on the sending server since the last live pretransfer, only its files are left here: remove those of that"
+    echo "HINT: one, then go on with the recovery below; the import names the next step, if there is one:"
+    _xcopy_site_files_say "${_t}" "${_k}"
+    _xcopy_site_files_say "${_s}"
+    echo "HINT: when both are needed, ${_s} needs a new database: on the sending server run post-mig, move it to another platform of"
+    echo "HINT: its account with its Migrate task, then 'xcopy reset-state ${_oct}', pre-mig, a dry pretransfer, a new export and transfer"
+  done <<< "${_XCOPY_DB_TWINS}"
+}
+_xcopy_db_left_say() {
+  local _d
+  _xcopy_db_twins_say
+  [ -n "${_XCOPY_DB_LEFT}" ] || return 0
+  echo "HINT: no site, control panel or registry entry of anybody else here names${_XCOPY_DB_LEFT}: that is what a purged account, or a site"
+  echo "HINT: removed here, left (sqlclean does not offer it any more, since the site that came names it). When that data is not needed,"
+  echo "HINT: delete it for good, then go on with the recovery below:"
+  for _d in ${_XCOPY_DB_LEFT}; do
+    echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
+  done
+}
+# The account proves it owns a database by logging in as its own user and
+# using it (BOA sets db_user == db_name). It proves that the site carries the
+# password, not that no other site here does (_xcopy_db_holders tells that).
+# $1 = db (== user), $2 = password.
+_xcopy_cred_ok() {
+  [ -n "$1" ] && [ -n "$2" ] \
+    && mysql -u"$1" -p"$2" -h"${_SQL_CONNECT:-localhost}" \
+      -P"${_THIS_DB_PORT:-3306}" --protocol=tcp -N -B \
+      -e "USE \`$1\`" > /dev/null 2>&1
+}
+### What the account $1 here has for the database $2: "none" when no site of
+### it names the database (no copy is here yet), else whether the login of
+### that site opens it, "opens" or "shut" (_xcopy_cred_ok, with a db_user equal
+### to the db_name, as the site loop asks).
+_xcopy_db_copy() {   # 1 account here 2 database
+  local _s _sp _t _p
+  _s=$(awk -v d="${2}" -v a="${1}" '$1 == d && $2 == a && $4 == "site" { print $3; exit }' \
+    <<< "${_XCOPY_DBS_NAMED}")
+  [ -n "${_s}" ] || { echo none; return 0; }
+  _sp=$(_xcopy_in_real_dir "/data/disk/${1}/.drush" _xcopy_site_paths_here \
+    | awk -F'\t' -v s="${_s}" '{ p = $2; sub(/\/$/, "", p); n = p; sub(/.*\//, "", n) } n == s { print p; exit }')
+  _t=$(_xcopy_read_in "${_sp}" drushrc.php)
+  _p=$(sed -n 's/^[[:space:]]*\$options\[\x27db_passwd\x27\][[:space:]]*=[[:space:]]*\x27\(.*\)\x27;[[:space:]]*$/\1/p' <<< "${_t}" \
+    | head -1 | sed -e 's/\\\x27/\x27/g' -e 's/\\\\/\\/g')
+  if grep -q "^[[:space:]]*\$options\['db_user'\][[:space:]]*=[[:space:]]*'${2}'" <<< "${_t}" \
+    && _xcopy_cred_ok "${2}" "${_p}" < /dev/null; then
+    echo opens
+  else
+    echo shut
+  fi
+}
+### Which of the databases $4 (lines of _xcopy_own_dbs) someone here other than
+### the account $1 has, into _XCOPY_DB_CLASH, a line
+### "<database>|<site>|<by>|<account>|<its site>|<kind>|<way>" each:
+### <by> and <kind> as _xcopy_db_holders gives them, <way> what ends the clash,
+### judged here, where the holder is:
+###   retire  both are one site (_xcopy_same_site, $3 = the sending server's
+###           host name): the holder goes, its databases stay, and the copy
+###           here opens them with its own login
+###   drop    the same, with no copy here yet: at its purge the logins go, as
+###           no record here claims them, so the databases have to go too
+###   login   the same, but the copy's login does not open the database, and
+###           the purge would keep the holder's password on it
+###   other   the holder's site is another one, never to be retired for this
+###   broker  the account is switched to the broker, which keeps every name of
+###           a purged account
+###   look    a control panel's database, or an entry of the registry that no
+###           site stands behind
+###   unread  the registry could not be read
+### With login, other and broker the site that moves needs a new database.
+_xcopy_db_clashes() {   # 1 account here 2 whether it is switched 3 host name 4 list 5 _xcopy_db_copy's answer, when known
+  local _d _s _b _a _t _k _y _h _c
+  _XCOPY_DB_CLASH=""
+  _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
+  while read -r _d _s; do
+    [ -n "${_s}" ] || continue
+    _xcopy_db_holders "${1}" "${_d}" "${2}" || continue
+    _c="${5}"
+    while read -r _b _a _t _k; do
+      [ -n "${_b}" ] || continue
+      case "${_b}:${_a}:${_k}" in
+        unread:*) _y=unread ;;
+        purged:*) _y=broker ;;
+        site:master:*|site:*:panel) _y=look ;;
+        registry:*)
+          _y=look
+          [ "${2}" = "YES" ] && _y=broker
+          ;;
+        *)
+          if ! _xcopy_same_site "${_s}" "${_t}" "${3}" "${_h}"; then
+            _y=other
+          elif [ "${2}" = "YES" ] \
+            && [[ $'\n'"${_XCOPY_DBREG_ROWS}" == *$'\n'"${_d} ${_a} "* ]]; then
+            _y=broker
+          else
+            [ -n "${_c}" ] || _c=$(_xcopy_db_copy "${1}" "${_d}" < /dev/null)
+            case "${_c}" in
+              opens) _y=retire ;;
+              shut) _y=login ;;
+              *) _y=drop ;;
+            esac
+          fi
+          ;;
+      esac
+      _XCOPY_DB_CLASH="${_XCOPY_DB_CLASH}${_d}|${_s}|${_b}|${_a}|${_t}|${_k}|${_y}"$'\n'
+    done <<< "${_XCOPY_DB_HOLD}"
+  done <<< "${4}"
+  [ -n "${_XCOPY_DB_CLASH}" ]
+}
+### The lines of _XCOPY_DB_CLASH said, for an import here ($1 empty) or for a
+### step towards the server $1. Each refuses; before the import a registry
+### there that could not be read warns, since the import asks again. An
+### account that moved away and only relays there refuses like any other: a
+### copy's source keeps serving, so nothing says when that relay can go.
+### _XCOPY_DB_REFUSED counts the sites refused, _XCOPY_DB_UNKNOWN says that a
+### registry could not be read.
+_xcopy_db_clash_say() {
+  local _d _s _b _a _t _k _y _v _x _on="on this server" _seen=" "
+  _XCOPY_DB_REFUSED=0
+  _XCOPY_DB_UNKNOWN=NO
+  [ -n "${1}" ] && _on="on ${1}"
+  while IFS='|' read -r _d _s _b _a _t _k _y; do
+    [ -n "${_d}" ] || continue
+    if [ "${_y}" = "unread" ]; then
+      [ "${_XCOPY_DB_UNKNOWN}" = "YES" ] && continue
+      _XCOPY_DB_UNKNOWN=YES
+      echo "ALRT: the database broker's registry (boa_dbreg.owners) ${_on} could not be read: whose the sites' databases are there is unknown"
+      continue
+    fi
+    _v=ALRT
+    [ -n "${1}" ] && _v=DENY
+    case "${_b}:${_a}:${_k}" in
+      purged:*)
+        _x="the name of a database that the broker ${_on} keeps for the removed account ${_a}" ;;
+      registry:*)
+        _x="the database of account ${_a} in the database broker's registry ${_on}" ;;
+      site:master:*)
+        _x="the database of ${_t}, the master's own control panel ${_on}" ;;
+      site:*:panel)
+        _x="the control panel database of account ${_a} ${_on}" ;;
+      site:*:undo)
+        _x="the database of site ${_t}, whose alias is set aside in undo/ of account ${_a} ${_on}" ;;
+      *)
+        _x="the database of site ${_t} in account ${_a} ${_on}" ;;
+    esac
+    echo "${_v}: site ${_s} db ${_d} is ${_x}"
+    [[ "${_seen}" == *" ${_s} "* ]] && continue
+    _seen="${_seen}${_s} "
+    _XCOPY_DB_REFUSED=$(( _XCOPY_DB_REFUSED + 1 ))
+  done <<< "${_XCOPY_DB_CLASH}"
+}
 
 # The file ./$1 (never there before) created with the bytes read from stdin,
 # the owner $2:$3 (numeric; -1 keeps root's) and the read/write bits of the
@@ -2330,14 +2747,6 @@ _xcopy_reassert_here() {
 # vhost name, $4 the mode (default 600).
 _xcopy_vhd_reassert() {
   _xcopy_in_real_dir "${1}" _xcopy_reassert_here "${2}" "${4:-600}" "${3}"
-}
-# The account proves it owns a database by logging in as its own user and
-# using it (BOA sets db_user == db_name). $1 = db (== user), $2 = password.
-_xcopy_cred_ok() {
-  [ -n "$1" ] && [ -n "$2" ] \
-    && mysql -u"$1" -p"$2" -h"${_SQL_CONNECT:-localhost}" \
-      -P"${_THIS_DB_PORT:-3306}" --protocol=tcp -N -B \
-      -e "USE \`$1\`" > /dev/null 2>&1
 }
 # A grant ON a database reads _ and % in its name as wildcards: `a_b`.* also
 # covers aXb, with ALL there. A site user is granted its own name escaped,
@@ -2570,6 +2979,39 @@ _xcopy_sql_maint_hold() {
   fi
   echo "$$" > "${_mf}"
 }
+### The account $1 (its directory) has static copies of retired sites: its
+### static-copies folder is a real one, holds provision's marker and no
+### codebase. The path counts as well as the marker, so no platform below
+### static/ is ever taken for it.
+_xcopy_static_here() {
+  [ -f ./boa-static-copies.info ] && [ ! -L ./boa-static-copies.info ] \
+    && [ ! -e ./index.php ] && [ ! -e ./core ]
+}
+_xcopy_has_static() {
+  [ -d "${1}/static-copies" ] && [ ! -L "${1}/static-copies" ] || return 1
+  _xcopy_in_real_dir "${1}/static-copies" _xcopy_static_here
+}
+### True when a site is one of those copies, which has no database:
+### $1 = the account's directory, $2 = the alias's root, $3 = its site_path.
+_xcopy_static_site() {
+  local _n="${3%/}"
+  [ "${2%/}" = "${1}/static-copies" ] || return 1
+  case "${_n}" in
+    "${1}/static-copies/sites/"?*) _n="${_n#"${1}/static-copies/sites/"}" ;;
+    *) return 1 ;;
+  esac
+  case "${_n}" in
+    */*) return 1 ;;
+  esac
+  _xcopy_has_static "${1}"
+}
+### True when the site name $2 is a static copy's in the account $1 (its
+### directory): a PHP version the account once chose for the site of that
+### name serves nothing now.
+_xcopy_static_name() {
+  [[ "${2}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  [ -d "${1}/static-copies/sites/${2}/html" ] && _xcopy_has_static "${1}"
+}
 _migrate_sites() {
   # Account tree group, derived once for this run's account.
   _octGrp=$(_acct_group "${_oct}")
@@ -2633,6 +3075,8 @@ _migrate_sites() {
       [ "${_DIR_OK}" = "YES" ] \
         || echo "ALRT: site ${_Dom} on ${_oct}: site_path ${_Dir} is outside the account or not a real directory -- its db/drushrc steps are skipped"
       _OWN_DB=NO
+      ### a static copy of a retired site has no database to dump or load
+      _IS_COPY=NO
       if { [ "${_cmd}" = "import" ] || [ "${_cmd}" = "export" ]; } \
         && [ "${_DIR_OK}" = "YES" ]; then
         _xcopy_sql_maint_hold
@@ -2647,6 +3091,7 @@ _migrate_sites() {
           | head -1 | sed -e 's/\\\x27/\x27/g' -e 's/\\\\/\\/g')
         _DBP=${_DBP_LIT//[^a-zA-Z0-9_]/}
         echo "site ${_Dom} clean _DBN is ${_DBN}"
+        [ -z "${_DBN}" ] && _xcopy_static_site "${_USR}" "${_Plr}" "${_Dir}" && _IS_COPY=YES
         # A database is dumped, or loaded over, only when the site's own
         # db_user equals db_name and its credentials open it.
         if [ -n "${_DBN}" ] && [ "${_DBU}" = "${_DBN}" ] \
@@ -2697,6 +3142,23 @@ _migrate_sites() {
         _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
         _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_Dom}:site-path-refused"
         echo "ALRT: site ${_Dom} on ${_oct}: NOT imported (site_path refused)"
+      elif [ "${_cmd}" = "import" ] \
+        && _xcopy_db_clashes "${_USR##*/}" \
+          "$(_xcopy_db_switched "${_USR##*/}" && echo YES || echo NO)" \
+          "$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')" \
+          "${_DBN} ${_Dom}" "$([ "${_OWN_DB}" = "YES" ] && echo opens || echo shut)"; then
+        ### The precheck refuses on this before anything is changed: what is
+        ### met only here is a site whose directory it could not enter. It is
+        ### neither made, nor registered, nor loaded over, and the account
+        ### stays on 503, since its copy may open that database.
+        [ "${_XCOPY_SITES_STAGE}" = "load" ] && [ -n "${_SIDN}" ] \
+          && _XCOPY_SEEN_DIRS="${_XCOPY_SEEN_DIRS} ${_SIDN}"
+        [ "${_XCOPY_SITES_STAGE}" = "verify" ] && _XCOPY_DEFER_MET=$(( _XCOPY_DEFER_MET + 1 ))
+        _XCOPY_SITE_IMPORT_OK=NO
+        _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
+        _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}:other-account"
+        _xcopy_db_clash_say ""
+        _XCOPY_DB_GUARD="${_XCOPY_DB_GUARD}${_XCOPY_DB_CLASH}"
       elif [ "${_cmd}" = "import" ]; then
         [ "${_XCOPY_SITES_STAGE}" = "load" ] && [ -n "${_SIDN}" ] \
           && _XCOPY_SEEN_DIRS="${_XCOPY_SEEN_DIRS} ${_SIDN}"
@@ -2724,7 +3186,22 @@ _migrate_sites() {
         _xcopy_in_real_dir "${_Vht%/*}" _xcopy_sed_here "${_Dom}" \
           "s/.*fastcgi_param.*db_host.*;/  fastcgi_param db_host   localhost;/g"
         echo "INFO: site ${_Dom} db_host on ${_TGT_HM_USER} fixed"
-        if [ ! -z "${_DBN}" ] && [ ! -z "${_DBP}" ]; then
+        if [ "${_IS_COPY}" = "YES" ]; then
+          ### Nothing to load: it counts as loaded, and its Verify follows as
+          ### any site's does.
+          echo "INFO: site ${_Dom} is a static copy, with no database to import"
+          if [ "${_XCOPY_SITES_STAGE}" = "load" ]; then
+            if [ -n "${_SIDN}" ]; then
+              _XCOPY_LOADED_DIRS="${_XCOPY_LOADED_DIRS} ${_SIDN}"
+              _XCOPY_LOADED_NAMES="${_XCOPY_LOADED_NAMES} ${_SIDN}=${_Dom}"
+            fi
+          else
+            _xcopy_verify_before "${_Dom}"
+            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xcopy_runner_wait_opt)"
+            _xcopy_verify_note "${_Dom}"
+            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+          fi
+        elif [ ! -z "${_DBN}" ] && [ ! -z "${_DBP}" ]; then
           _DB_FRESH=NO
           if [ ! -d "/var/lib/mysql/${_DBN}" ]; then
             _DB_FRESH=YES
@@ -2784,6 +3261,7 @@ EOFMYSQL
             _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
             _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}:not-owned"
             echo "ALRT: site ${_Dom} db ${_DBN} exists but the account cannot prove it owns it -- NOT loaded"
+            _xcopy_db_refused "${_DBN}" "${_Dom}"
           elif [ -e "${_USR}/src/${_DBN}" ]; then
             [ -e "/root/.my.cluster_root_pwd.txt" ] && echo "SQL4 -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp"
             if [ -x "/usr/local/bin/mydumper" ]; then
@@ -2859,6 +3337,7 @@ EOFMYSQL
               _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
               _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}"
               echo "ALRT: site ${_Dom} db failure: no dump in ${_USR}/src/${_DBN} AND local db ${_DBN} is empty/absent"
+              _XCOPY_NO_DUMP="${_XCOPY_NO_DUMP} ${_Dom}"
             fi
           fi
           if [ "${_DB_REG}" = "FAIL" ] && [ "${_XCOPY_SITE_IMPORT_OK}" = "YES" ]; then
@@ -2922,6 +3401,8 @@ EOFMYSQL
           _XCOPY_EXPORT_FAIL=$(( ${_XCOPY_EXPORT_FAIL:-0} + 1 ))
           _XCOPY_EXPORT_FAILED_DBS="${_XCOPY_EXPORT_FAILED_DBS} ${_Dom}:site-path-refused"
           echo "ALRT: site ${_Dom} on ${_oct}: site_path refused -- NOT dumped"
+        elif [ "${_IS_COPY}" = "YES" ]; then
+          echo "INFO: site ${_Dom} is a static copy, with no database to dump"
         elif [ "${_OWN_DB}" != "YES" ]; then
           _XCOPY_EXPORT_FAIL=$(( ${_XCOPY_EXPORT_FAIL:-0} + 1 ))
           _XCOPY_EXPORT_FAILED_DBS="${_XCOPY_EXPORT_FAILED_DBS} ${_DBN:-${_Dom}}:not-owned"
@@ -3123,6 +3604,7 @@ _xcopy_heal_fpm_pins() {
   # this heal exists to prevent.
   while read -r _dom _ver; do
     case "${_dom}" in ''|place.holder*|\#*) continue ;; esac
+    _xcopy_static_name "${_root}" "${_dom}" && continue
     [ -z "${_ver}" ] && continue
     _ver="${_ver//[^0-9]/}"
     [ -z "${_ver}" ] && continue
@@ -3703,6 +4185,479 @@ _xcopy_panel_db_line() {
     | awk '{ print $3}' \
     | sed "s/[\,';]//g"
 }
+### The database of each site of the account at ${_USR} that the site loop
+### (_migrate_sites) meets, a line "<database> <site>" each: a site with an
+### alias and a vhost, never the panel.
+_xcopy_own_dbs() {
+  local _d _a _s _k
+  while read -r _d _a _s _k; do
+    [ "${_k}" = "site" ] && [ "${_d}" != "?" ] || continue
+    [ -f "${_USR}/config/server_master/nginx/vhost.d/${_s}" ] || continue
+    echo "${_d} ${_s}"
+  done < <(_xcopy_dbs_in "${_USR}" own)
+}
+### The way out of the lines of _XCOPY_DB_CLASH (their <way>), for the account
+### $2, at an import here ($1 empty) or at an earlier step, towards the server
+### $1. Of two copies of one site either account is retired: at the
+### import the holder's databases stay and are loaded over; before a copy is
+### there its purge would leave them without a login the import could use, so
+### they are dropped, by name. A site that no retiring helps gets a new
+### database on the sending server, which its Migrate task gives it.
+_XCOPY_RETIRE_SAID=" "
+_xcopy_db_clash_hints() {
+  local _d _s _b _a _t _k _y _done=" " _new="" _own="" _dbs _then="" _park=NO
+  local _ret="boa cleanup detect noscreen; boa cleanup purge" _on="here" _at="on the sending server"
+  { [ -z "${1}" ] || [ -e /run/boa_migration_park.pid ]; } && _park=YES
+  if [ -n "${1}" ]; then
+    _on="on ${1}"
+    _at="here"
+  fi
+  while IFS='|' read -r _d _s _b _a _t _k _y; do
+    case "${_y}" in
+      login|other|broker) ;;
+      look) [ "${_b}" = "registry" ] || continue ;;
+      *) continue ;;
+    esac
+    [[ "${_new} " == *" ${_s} "* ]] || _new="${_new} ${_s}"
+  done <<< "${_XCOPY_DB_CLASH}"
+  if [ -z "${_new}" ]; then
+    _then=", then re-run this import"
+    [ -n "${1}" ] && _then=", then run this step again"
+  fi
+  while IFS='|' read -r _d _s _b _a _t _k _y; do
+    [ -n "${_d}" ] || continue
+    case "${_y}" in
+      other)
+        echo "HINT: ${_t} is another site whose database has the same name (BOA takes it from the first 16 letters of the site name)"
+        continue
+        ;;
+      look)
+        if [ "${_b}" = "registry" ]; then
+          echo "HINT: no site of ${_a} ${_on} names ${_d}, only the broker's registry: 'boa-dbctl list --account ${_a}' there shows its entries"
+        else
+          echo "HINT: no site shares a control panel's database: db_name in the drushrc.php of site ${_s} needs a look"
+        fi
+        continue
+        ;;
+      login)
+        echo "HINT: the login that came with ${_s} does not open ${_d} ${_on}: with ${_a} retired the import would still refuse it"
+        ;;
+    esac
+    [[ "${_done}" == *" ${_a}:${_y} "* ]] && continue
+    _done="${_done}${_a}:${_y} "
+    case "${_y}" in
+      unread)
+        echo "HINT: fix the read ${_on} (does 'mysql -u root' work?), then run this again"
+        continue
+        ;;
+      broker)
+        if [ "${_b}" = "purged" ]; then
+          echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account"
+          continue
+        fi
+        echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account: retiring ${_a} does not free this one"
+        ;;
+      retire|drop)
+        _XCOPY_RETIRE_SAID="${_XCOPY_RETIRE_SAID}${_a} "
+        if [ "${_y}" = "retire" ]; then
+          if [ -n "${1}" ]; then
+            echo "HINT: to keep the copy that moves, retire ${_a} on ${1}${_then}:"
+          else
+            echo "HINT: to keep the copy that came, retire ${_a} here${_then}:"
+          fi
+          echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
+          echo "HINT:   the purge deletes the files and local backups of all its sites there and keeps the databases, which the import then loads over"
+        else
+          _dbs=$(awk -F'|' -v a="${_a}" '$4 == a && $7 == "drop" { printf " %s", $1 }' <<< "${_XCOPY_DB_CLASH}")
+          echo "HINT: to keep the copy that moves, ${_a} goes from ${1} with all its sites, their data deleted for good; there:"
+          echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
+          echo "HINT:   sqlclean; touch /root/.sqlclean.protect.cnf; sqlclean LIVE"
+          echo "HINT:   and at its questions type the name of${_dbs}, and NO for every other database${_then}"
+        fi
+        ;;
+    esac
+    [[ " ${_own} " == *" ${_a} "* ]] || _own="${_own:+${_own} and }${_a}"
+  done <<< "${_XCOPY_DB_CLASH}"
+  if [ -n "${_own}" ] && [ -z "${1}" ]; then
+    echo "HINT: to keep the one in ${_own}, change nothing there and retire ${2} here:"
+    echo "HINT:   touch /data/disk/${2}/log/CANCELLED; ${_ret} ${2}"
+  elif [ -n "${_own}" ]; then
+    echo "HINT: to keep the one in ${_own}, leave this account where it is"
+  fi
+  [ -n "${_new}" ] || return 0
+  echo "HINT: to give a new database to${_new}, ${_at}:"
+  [ "${_park}" = "YES" ] \
+    && echo "HINT:   run post-mig first, since pre-mig holds the task queue"
+  echo "HINT:   move each to another platform of its account with its Migrate task (one that changes nothing is refused)"
+  if [ -z "${1}" ] || [ "${_cmd}" = "transfer" ]; then
+    echo "HINT:   then 'xcopy reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  else
+    [ "${_park}" = "YES" ] && _then="pre-mig and "
+    echo "HINT:   then ${_then}this step again"
+  fi
+}
+### The site aliases the scan could not judge, one line each: the "?" lines of
+### _xcopy_dbs_in on stdin, those of the account $2 left out, for the server $1
+### (empty: this one).
+_xcopy_db_unread_say() {
+  local _d _a _s _k
+  while read -r _d _a _s _k; do
+    [ "${_d}" = "?" ] && [ "${_a}" != "${2}" ] || continue
+    echo "ALRT: ${_s} of account ${_a}${1:+ on ${1}} could not be read inside the account, so its database was not compared"
+  done
+}
+### Whether every database this import would load into is the account's own or
+### nobody's here: the control panel's, as log/panel_db.txt records it and as
+### the installed panel names it ($1), and each site's. Asked before anything
+### is changed, and one clash refuses the whole import: a site refused alone
+### would still be verified and served, on the other account's live database.
+### Sets _XCOPY_DB_WHY, why it is refused, and _XCOPY_DB_HINT, the next step when
+### it is the panel's.
+_XCOPY_DB_WHY=""
+_XCOPY_DB_HINT=""
+_xcopy_import_dbs_free() {
+  local _acct="${_USR##*/}" _sw=NO _rec _d _b _a _t _k _rc=0
+  _XCOPY_DB_WHY=""
+  _XCOPY_DB_HINT=""
+  _xcopy_db_switched "${_acct}" && _sw=YES
+  _rec=$(_xcopy_read_in "${_USR}/log" panel_db.txt | tr -cd 'a-zA-Z0-9_')
+  for _d in "${_rec}" "${1}"; do
+    [ -n "${_d}" ] && _xcopy_db_holders "${_acct}" "${_d}" NO || continue
+    read -r _b _a _t _k <<< "${_XCOPY_DB_HOLD}"
+    [ "${_b}" = "unread" ] && continue
+    _rc=1
+    if [ "${_k}" = "panel" ]; then
+      _t="the control panel database of ${_a}"
+    else
+      _t="a database of ${_a}"
+    fi
+    if [ "${_d}" = "${_rec}" ]; then
+      echo "ALRT: log/panel_db.txt names ${_d}, ${_t} on this server"
+      _XCOPY_DB_HINT="remove ${_USR}/log/panel_db.txt and re-run"
+    else
+      echo "ALRT: the control panel installed for ${_acct} names ${_d}, ${_t} on this server"
+      _XCOPY_DB_HINT="db_name in ${_THIS_HM_SITE}/drushrc.php needs a look"
+    fi
+    break
+  done
+  _xcopy_db_clashes "${_acct}" "${_sw}" \
+    "$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')" \
+    "$(_xcopy_own_dbs)" && _rc=1
+  _xcopy_db_clash_say ""
+  _xcopy_db_unread_say "" "${_acct}" <<< "${_XCOPY_DBS_NAMED}"
+  [ "${_rc}" = "0" ] && return 0
+  if [ "${_XCOPY_DB_REFUSED}" != "0" ]; then
+    _XCOPY_DB_WHY="${_XCOPY_DB_REFUSED} site(s) use a database that belongs to another account here; loading them would overwrite that account's live data"
+  elif [ -n "${_XCOPY_DB_HINT}" ]; then
+    _XCOPY_DB_WHY="the control panel would be loaded over another account's live data"
+  else
+    _XCOPY_DB_WHY="whose databases its sites would be loaded into is unknown"
+  fi
+  return 1
+}
+### What the server $1 says in $4, its answer to _xcopy_dbs_free_there, about
+### databases there with the names of the $3 sites of the account $2 that no
+### account, control panel or registry entry names, as "boa cleanup purge"
+### leaves them: it keeps an account's databases and drops their logins. With no
+### login of its name such a database refuses the step, since the import there
+### could not load it. With one, or where an alias there that could not be read
+### may name it, it warns.
+_xcopy_dbs_left_there() {   # 1 target 2 account here 3 sites asked about 4 the answer
+  local _d _w _no="" _in="" _un=""
+  if ! grep -qx "XDBK|YES" <<< "${4}"; then
+    echo "ALRT: ${1} did not say whether a purged account left a database there with the name of one of these ${3} site(s) (older tools there, or its MySQL did not answer); the import there refuses one that it cannot open"
+    return 0
+  fi
+  while read -r _d _w; do
+    case "${_w}" in
+      none) _no="${_no} ${_d}" ;;
+      login) _in="${_in} ${_d}" ;;
+      unread) _un="${_un} ${_d}" ;;
+    esac
+  done < <(sed -nE 's/^XDBL[|]([A-Za-z0-9_]+)[|](none|login|unread)$/\1 \2/p' <<< "${4}")
+  [ -n "${_in}" ] \
+    && echo "ALRT: on ${1} no account names${_in}, there already with a login of that name: the import there loads over it only when the site's own password opens it"
+  [ -n "${_un}" ] \
+    && echo "ALRT: on ${1} no account that could be read names${_un}, there already with no login: the import there would refuse it"
+  [ -n "${_no}" ] || return 0
+  echo "DENY: ${_cmd} for ${2}: on ${1} no account, control panel or registry entry names${_no}, there already with no login, as a purged account leaves it; the import there would be refused"
+  echo "HINT: when that data is not needed, delete it on ${1} for good:"
+  echo "HINT:   sqlclean; touch /root/.sqlclean.protect.cnf; sqlclean LIVE"
+  echo "HINT:   and at its questions type the name of${_no}, and NO for every other database, then run this step again"
+  echo "HINT: when it says HOLD for a name instead, as it does while an account there has the purged one's old name, it never asks"
+  echo "HINT: about it: look at what it holds, and when that data is not needed, delete it on ${1} for good with:"
+  for _d in ${_no}; do
+    echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
+  done
+  return 1
+}
+### The same question asked of the server $3 before a step that would end in
+### that refusal: its own xcopy compares the sites' databases with what its
+### accounts name (_xcopy_db_holders_answer). A holder there refuses the step.
+### Tools there that do not know the question, or an answer that is not whole,
+### warn: the import asks again.
+_xcopy_dbs_free_there() {   # 1 account here 2 account on the target 3 target
+  local _d _s _n=0 _args="" _ans _h _sw _rc=0
+  while read -r _d _s; do
+    [ -n "${_s}" ] || continue
+    _args="${_args} ${_d}:${_s}"
+    _n=$(( _n + 1 ))
+  done < <(_xcopy_own_dbs)
+  [ "${_n}" = "0" ] && return 0
+  [[ "${2}" =~ ^[a-zA-Z0-9._-]+$ ]] || return 0
+  ### a copy does not take the switch to the broker along: the account there
+  ### is switched or not on its own
+  _h=$(_xcopy_this_fqdn)
+  _ans=$(printf '%s\n' "export _MIG_RUNLOG=none" \
+      "/opt/local/bin/xcopy db-holders ${2} ${_h:--} NO${_args} < /dev/null" \
+    | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      -o ServerAliveCountMax=3 root@"${3}" "bash -s" 2> /dev/null \
+    | grep -xE 'XDB[HUELK][|][A-Za-z0-9_.|-]+')
+  if ! grep -qxE "XDBE[|]${_n}[|](YES|NO)" <<< "${_ans}"; then
+    echo "ALRT: ${3} did not say whether another account there uses the database of one of these ${_n} site(s) (older tools there, or no answer); the import there asks again"
+    return 0
+  fi
+  _sw=NO
+  grep -qxE "XDBE[|]${_n}[|]YES" <<< "${_ans}" && _sw=YES
+  _XCOPY_DB_CLASH=$(sed -n 's/^XDBH|//p' <<< "${_ans}")
+  _xcopy_db_unread_say "${3}" "${2}" \
+    < <(sed -n 's/^XDBU|\([^|]*\)|\([^|]*\)$/? \1 \2 unread/p' <<< "${_ans}")
+  if [ -n "${_XCOPY_DB_CLASH}" ]; then
+    _xcopy_db_clash_say "${3}"
+    if [ "${_XCOPY_DB_REFUSED}" != "0" ]; then
+      echo "DENY: ${_cmd} for ${1}: ${_XCOPY_DB_REFUSED} site(s) use a database that belongs to another account on ${3}; the import there would be refused"
+      _rc=1
+    fi
+    _xcopy_db_clash_hints "${3}" "${2}" "${_sw}"
+  fi
+  _xcopy_dbs_left_there "${3}" "${1}" "${_n}" "${_ans}" || _rc=1
+  [ "${_rc}" = "0" ] && return 0
+  _XCOPY_NOT_CLEAN=YES
+  [ "${_MODE}" = "LIVE" ] && exit 1
+  return 1
+}
+### Which of the databases $3 (lines "<database> <site>") stand here while no
+### account, the account $1 with them, no control panel and no registry entry
+### names them, a line "XDBL|<database>|<login>" each: login, a login of that
+### name is here; none, there is not; unread, there is not, and an alias that
+### could not be read may name it. Status 1 when MySQL did not answer. On a
+### database server elsewhere, which other servers use as well, nothing is said.
+_xcopy_dbs_left() {   # 1 account here 2 whether it is switched 3 list
+  local _d _s _my _w _u=none
+  [ "${_THIS_DB_HOST}" != "PROXYSQL" ] || return 0
+  case "${_SQL_CONNECT}" in
+    localhost|127.0.0.1) ;;
+    *) return 0 ;;
+  esac
+  _my=$(mysql --defaults-file=/root/.my.cnf --protocol=SOCKET -N -B -e "SELECT CONCAT('d ', SCHEMA_NAME) \
+    FROM information_schema.SCHEMATA; SELECT DISTINCT CONCAT('u ', User) FROM mysql.user; SELECT 'end'" \
+    2> /dev/null < /dev/null)
+  [ "${_my##*$'\n'}" = "end" ] || return 1
+  _xcopy_dbs_named
+  grep -qE "^[?] " <<< "${_XCOPY_DBS_NAMED}" && _u=unread
+  while read -r _d _s; do
+    [ -n "${_s}" ] && grep -qxF "d ${_d}" <<< "${_my}" || continue
+    _xcopy_db_holders "${1}" "${_d}" "${2}" && continue
+    awk -v d="${_d}" -v a="${1}" '$1 == d && $2 == a { f = 1 } END { exit !f }' \
+      <<< "${_XCOPY_DBS_NAMED}" && continue
+    _w="${_u}"
+    grep -qxF "u ${_d}" <<< "${_my}" && _w=login
+    echo "XDBL|${_d}|${_w}"
+  done <<< "${3}"
+  return 0
+}
+### This server's answer to _xcopy_dbs_free_there, run by the other server's own
+### call: it reads only, takes no lock and keeps no log. A line XDBH for each
+### database someone else here has (_xcopy_db_clashes), XDBU for each alias that
+### could not be judged, XDBL for each database nobody has (_xcopy_dbs_left),
+### XDBK whether those could be looked for, and last XDBE with the number of
+### databases asked and whether the account is, or will be, switched to the
+### broker here.
+_xcopy_db_holders_answer() {   # 1 account here 2 the asking server's host name 3 switched there 4.. database:site
+  local _acct="${1}" _h="${2//[^a-zA-Z0-9.-]/}" _sw=NO _p _l="" _n=0 _d _a _s _k
+  [[ "${_acct}" =~ ^[a-zA-Z0-9._-]+$ ]] || exit 1
+  { [ "${3}" = "YES" ] || _xcopy_db_switched "${_acct}"; } && _sw=YES
+  shift 3 || exit 1
+  for _p in "$@"; do
+    [[ "${_p}" =~ ^([A-Za-z0-9_]+):([A-Za-z0-9._-]+)$ ]] || continue
+    _l="${_l}${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"$'\n'
+    _n=$(( _n + 1 ))
+  done
+  _xcopy_db_clashes "${_acct}" "${_sw}" "${_h}" "${_l}" \
+    && printf '%s' "${_XCOPY_DB_CLASH}" | sed 's/^/XDBH|/'
+  _xcopy_dbs_named
+  while read -r _d _a _s _k; do
+    [ "${_d}" = "?" ] && [ "${_a}" != "${_acct}" ] && echo "XDBU|${_a}|${_s}"
+  done <<< "${_XCOPY_DBS_NAMED}"
+  if _xcopy_dbs_left "${_acct}" "${_sw}" "${_l}"; then
+    echo "XDBK|YES"
+  else
+    echo "XDBK|NO"
+  fi
+  echo "XDBE|${_n}|${_sw}"
+  exit 0
+}
+
+### The names of the sites of account $1 here, asked of ngxstore on the server
+### they go to, $3 (empty: this one), where the account is $2: which of them,
+### as the rename there leaves them ($4: the host name they carry now), another
+### account or the server's own config already serves. nginx gives a name to
+### the first vhost it loads, so a site brought under such a name may show its
+### visitors the other one. Sets _XCOPY_NAMES_HELD, the HELD lines, and
+### _XCOPY_NAMES_UNREAD, why the answer is not whole.
+_XCOPY_NAMES_HELD=""
+_XCOPY_NAMES_UNREAD=""
+_xcopy_names_ask() {
+  local _nx=/opt/local/bin/ngxstore _n _sent _out _u
+  _XCOPY_NAMES_HELD=""
+  _XCOPY_NAMES_UNREAD=""
+  _n=$(bash "${_nx}" names "${1}" 2> /dev/null)
+  case $? in
+    0) ;;
+    3) _XCOPY_NAMES_UNREAD="'ngxstore names ${1}' here names a vhost it cannot read" ;;
+    *)
+      _XCOPY_NAMES_UNREAD="${_nx} on this server is missing, older or failed"
+      return 0
+      ;;
+  esac
+  _sent=$(grep -c . <<< "${_n}")
+  [ "${_sent}" = "0" ] && return 0
+  if [ -n "${3}" ]; then
+    # shellcheck disable=SC2029
+    _out=$(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      -o ServerAliveCountMax=3 root@"${3}" \
+      "bash ${_nx} held '${2}' '${4}' \"\$(hostname -f)\"" 2> /dev/null <<< "${_n}")
+  else
+    _out=$(bash "${_nx}" held "${2}" "${4}" "$(hostname -f)" 2> /dev/null <<< "${_n}")
+  fi
+  _XCOPY_NAMES_HELD=$(grep '^HELD ' <<< "${_out}")
+  if ! grep -qx "ANSWERED ${_sent}" <<< "${_out}"; then
+    _XCOPY_NAMES_UNREAD="${_nx} on ${3:-this server} is missing, older or did not answer"
+  else
+    _u=$(grep -m 1 '^UNREAD ' <<< "${_out}")
+    [ -n "${_u}" ] \
+      && _XCOPY_NAMES_UNREAD="${3:-this server} cannot read $(grep -c '^UNREAD ' <<< "${_out}") file(s) nginx loads: ${_u#UNREAD }"
+  fi
+  return 0
+}
+### The held names, one line each, on the server $1 (empty: this one).
+_xcopy_names_say() {
+  local _k _f _x _how _kind _a _w
+  while read -r _k _f _x _how _kind _a _w; do
+    [ "${_k}" = "HELD" ] || continue
+    echo "ALRT: the name ${_x} (vhost ${_f}) is in use on ${1:-this server}: ${_w}"
+  done <<< "${_XCOPY_NAMES_HELD}"
+}
+### The next steps for the held names. An account whose purge the databases'
+### own steps already name (_XCOPY_RETIRE_SAID) takes its names along, so that
+### is not said again; where it still serves one, how to free or leave the name
+### is. 1 the server that has them, empty for this one 2 how many of them refuse
+### the step
+### From the export on, the dump in src/ has the site as it was: a change made
+### here reaches the other server only with a new one. At the import the names
+### that came are read from the files the account has here, and no step of a
+### move deletes one: a site gone from the sending server since an earlier live
+### pretransfer is still among them.
+_xcopy_names_hints() {
+  local _k _f _x _how _kind _a _w _done=" " _root=NO _real _left=""
+  local _on="here" _t="here" _go=", then re-run this import" _new=", then pre-mig and this step again"
+  if [ -z "${1}" ]; then
+    _new=" on the sending server (post-mig there first, since pre-mig holds the task queue), and there 'xcopy reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  elif [ "${_cmd}" = "transfer" ]; then
+    _new=", then 'xcopy reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  fi
+  if [ -n "${1}" ]; then
+    _on="on ${1}"
+    _t="there"
+    _go=", then run this step again"
+  fi
+  while read -r _k _f _x _how _kind _a _w; do
+    [ "${_k}" = "HELD" ] || continue
+    [ -z "${1}" ] && [[ "${_f}" =~ ^[A-Za-z0-9._-]+$ ]] \
+      && [[ "${_left} " != *"/vhost.d/${_f} "* ]] \
+      && _left="${_left} ${_USR}/config/server_master/nginx/vhost.d/${_f} ${_USR}/.drush/${_f}.alias.drushrc.php"
+    if [ "${_kind}" = "root" ]; then
+      _root=YES
+      continue
+    fi
+    [[ "${_done}" == *" ${_a} "* ]] && continue
+    _done="${_done}${_a} "
+    _real=NO
+    grep -qE "^HELD [^ ]+ [^ ]+ [a-z]+ holds ${_a} " <<< "${_XCOPY_NAMES_HELD}" && _real=YES
+    [ "${_real}" = "NO" ] && [[ "${_XCOPY_RETIRE_SAID}" == *" ${_a} "* ]] && continue
+    if [ "${_real}" = "YES" ]; then
+      echo "HINT: free the names ${_a} has ${_on}: in its control panel delete or rename the site, or take the alias off it${_go}"
+      { [ -n "${1}" ] || [ -e /run/boa_migration_park.pid ]; } \
+        && echo "HINT:   pre-mig holds the task queue ${_t}: run post-mig ${_t}, free the name, wait until its task and any BOA upgrade ${_t} have ended, then pre-mig again"
+      if [ -n "${1}" ]; then
+        echo "HINT: or, to keep them with ${_a}: here, delete or rename the site that moves, or take the alias off it (post-mig first, since pre-mig holds the task queue)${_new}"
+      else
+        echo "HINT: or, to keep them with ${_a}, change nothing there and retire ${_USR##*/} here:"
+        echo "HINT:   touch ${_USR}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_USR##*/}"
+      fi
+      [[ "${_XCOPY_RETIRE_SAID}" == *" ${_a} "* ]] && continue
+      echo "HINT: or, when no site of ${_a} is needed ${_t}, retire it ${_on}${_go}:"
+    else
+      echo "HINT: ${_a} only relays, for visitors whose DNS still names that server: when none are left, retire it ${_on}${_go}:"
+    fi
+    echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_a}"
+    echo "HINT:   the purge deletes the files and local backups of all its sites there"
+  done <<< "${_XCOPY_NAMES_HELD}"
+  [ "${_root}" = "YES" ] \
+    && echo "HINT: the server's own config has a name above: take it out of that file ${_t}, or delete or rename the site that moves$([ -n "${1}" ] && echo " here (post-mig first, since pre-mig holds the task queue)")${_new}"
+  if [ -n "${_left}" ]; then
+    echo "HINT: or, when a site above was deleted or renamed on the sending server since the last live pretransfer, only its"
+    echo "HINT: files are left here: remove those of that site (its vhost and its alias file), then run this import again:"
+    while read -r _f _x; do
+      echo "HINT:   rm -f ${_f} ${_x}"
+    done < <(xargs -n 2 <<< "${_left}")
+  fi
+  return 0
+}
+### The same question asked of the server $3 while the sites still serve here,
+### before a vhost of theirs lands there: nginx there loads it at its next
+### reload, under the name it has now.
+### An account that only relays there refuses like any other: the sites here
+### serve on, and visitors may still come through that relay.
+_xcopy_names_free_there() {   # 1 account here 2 account on the target 3 target
+  local _n
+  _xcopy_names_ask "${1}" "${2}" "${3}" "$(_xcopy_this_fqdn)"
+  [ -n "${_XCOPY_NAMES_UNREAD}" ] \
+    && echo "ALRT: whether ${3} serves a name of ${1} already is not known in full: ${_XCOPY_NAMES_UNREAD}; the import there asks again"
+  [ -n "${_XCOPY_NAMES_HELD}" ] || return 0
+  _xcopy_names_say "${3}"
+  _n=$(grep -cE '^HELD [^ ]+ [^ ]+ [a-z]+ (holds|relays|root) ' <<< "${_XCOPY_NAMES_HELD}")
+  [ "${_n}" != "0" ] \
+    && echo "DENY: ${_cmd} for ${1}: ${_n} name(s) of its sites are in use on ${3}, where nginx gives a name to the first vhost it loads"
+  _xcopy_names_hints "${3}" "${_n}"
+  _XCOPY_NOT_CLEAN=YES
+  [ "${_MODE}" = "LIVE" ] && exit 1
+  return 1
+}
+### What this import brings, the databases and the names, checked against what
+### this server has, both listed whole before the import is refused. $1 is the
+### installed panel's database.
+_xcopy_import_free() {
+  local _acct="${_USR##*/}" _sw=NO _db=0 _nm=0
+  _XCOPY_RETIRE_SAID=" "
+  _xcopy_import_dbs_free "${1}" || _db=1
+  _xcopy_names_ask "${_acct}" "${_acct}" "" \
+    "$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')"
+  [ -n "${_XCOPY_NAMES_UNREAD}" ] \
+    && echo "ALRT: whether another account here serves a name of ${_acct} is not known in full: ${_XCOPY_NAMES_UNREAD}; the rename asks again"
+  _xcopy_names_say ""
+  [ -n "${_XCOPY_NAMES_HELD}" ] && _nm=$(grep -c . <<< "${_XCOPY_NAMES_HELD}")
+  [ "${_db}" = "0" ] && [ "${_nm}" = "0" ] && return 0
+  [ "${_db}" = "0" ] || echo "ERROR: import for ${_oct}: ${_XCOPY_DB_WHY}"
+  [ "${_nm}" = "0" ] \
+    || echo "ERROR: import for ${_oct}: ${_nm} name(s) of its sites are in use here already; nginx gives a name to the first vhost it loads, so the site that came could stay unseen"
+  echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
+  [ -n "${_XCOPY_DB_HINT}" ] && echo "HINT: ${_XCOPY_DB_HINT}"
+  _xcopy_db_switched "${_acct}" && _sw=YES
+  [ "${_db}" != "0" ] && [ -n "${_XCOPY_DB_CLASH}" ] && _xcopy_db_clash_hints "" "${_acct}" "${_sw}"
+  [ "${_nm}" = "0" ] || _xcopy_names_hints "" "${_nm}"
+  return 1
+}
 
 # What import needs before it touches anything: the account installed here,
 # the transferred panel dump, the source hostname export recorded (the
@@ -3710,7 +4665,9 @@ _xcopy_panel_db_line() {
 # box), and a hostmaster alias naming a panel site this box really has,
 # whose drushrc.php names the panel database. Each gap used to skip the
 # whole panel import silently and still exit 0. Refused here instead,
-# before cron, chattr or any file of the account is changed.
+# before cron, chattr or any file of the account is changed. Last, no
+# database the import would load into, and no name of its sites, may be
+# another account's (_xcopy_import_free).
 _xcopy_import_precheck() {
   local _why="" _hdb=""
   if [ ! -e "${_USR}/config/includes/nginx_vhost_common.conf" ]; then
@@ -3728,7 +4685,10 @@ _xcopy_import_precheck() {
       _why="${_THIS_HM_SITE}/drushrc.php names no panel database (no db_name line, or not a regular file inside a real directory)"
     fi
   fi
-  [ -z "${_why}" ] && return 0
+  if [ -z "${_why}" ]; then
+    _xcopy_import_free "${_hdb}"
+    return
+  fi
   echo "ERROR: import for ${_oct}: ${_why}"
   echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
   return 1
@@ -4256,6 +5216,7 @@ _mig_php_versions_needed() {
       ### site pin -- counting it would refuse migrations over a version no
       ### site actually uses.
       case "${_dom}" in \#*|""|place.holder.dont.remove) continue ;; esac
+      _xcopy_static_name "${_u}" "${_dom}" && continue
       _v="$(_mig_php_norm "${_v}")"
       _mig_php_here "${_v}" && _out="${_out} ${_v}"
     done <<< "$(_xcopy_read_in "${_u}/static/control" multi-fpm.info)"
@@ -4302,6 +5263,7 @@ _mig_php_inert_choices() {
   if [ -e "${_u}/static/control/multi-fpm.info" ]; then
     while read -r _dom _v _rest; do
       case "${_dom}" in \#*|""|place.holder.dont.remove) continue ;; esac
+      _xcopy_static_name "${_u}" "${_dom}" && continue
       _v="$(_mig_php_norm "${_v}")"
       [ -n "${_v}" ] && [ ! -x "/opt/php${_v//./}/bin/php" ] || continue
       _dom="${_dom//[^A-Za-z0-9._~\/-]/?}"
@@ -4879,6 +5841,67 @@ _mig_utf8mb4_client_opt() {
   _MYSQL_UTF8MB4=(--init-command="SET SESSION default_collation_for_utf8mb4 = utf8mb4_general_ci")
   return 0
 }
+### An import that met another account's database only while it loaded
+### (_XCOPY_DB_GUARD holds the lines of _xcopy_db_clashes) puts the account
+### here on 503, with the account's gate file the sites' PHP counts
+### (static/control/http-off.pid, root's), and says so with the way out. A copy
+### has no gate of its own: log/import_failed.pid records this one, which
+### reset-state keeps, and the next import that meets no such database takes it
+### down (_xcopy_db_gate_down).
+_xcopy_gate_dir_here() {
+  [ -L ./control ] && rm -f ./control
+  [ -d ./control ] || ( umask 022; mkdir -p ./control )
+}
+_xcopy_gate_put_here() {
+  if [ -e ./http-off.pid ] && [ ! -L ./http-off.pid ] && [ ! -f ./http-off.pid ]; then
+    rm -rf --one-file-system -- ./http-off.pid
+  fi
+  echo 3600 | _xcopy_write_here http-off.pid
+}
+_xcopy_db_guard_say() {
+  local _why
+  if _xcopy_in_real_dir "${_USR}/static" _xcopy_gate_dir_here \
+    && _xcopy_in_real_dir "${_USR}/static/control" _xcopy_gate_put_here \
+    && _why="$(_acct_ctrl_own "${_USR##*/}")"; then
+    echo "ERROR: ${_THIS_HM_USER} is on 503 here now (${_USR}/static/control/http-off.pid): a site of it may open another account's database, which its pages and tasks would write to"
+  else
+    echo "ALRT: the 503 gate of ${_THIS_HM_USER} could NOT be put up (${_USR}/static/control/http-off.pid${_why:+: ${_why}}): a site of it may open another account's database and serves from this box"
+  fi
+  if [ -d "/var/lib/nginx/speed" ]; then
+    find /var/lib/nginx/speed -type f -delete &> /dev/null
+  fi
+  {
+    echo "gate=xcopy"
+    echo "failed=${_XCOPY_IMPORT_FAIL}"
+    echo "dbs=${_XCOPY_IMPORT_FAILED_DBS# }"
+    echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here import_failed.pid
+  _XCOPY_DB_CLASH="${_XCOPY_DB_GUARD}"
+  _xcopy_db_clash_hints "" "${_USR##*/}" \
+    "$(_xcopy_db_switched "${_USR##*/}" && echo YES || echo NO)"
+}
+### The stamp of an import, put when the panel's dump is in, is on disk long
+### before the import ends. log/import_failed.pid says so from then on, whatever
+### ends the run, until a clean end takes it away: without it the account reads
+### as a finished arrival, and an export of it removes the dump that the import
+### run again needs. $1 = the record of a 503 gate still up (_xcopy_db_guard_say).
+_xcopy_import_open() {
+  {
+    [ -z "${1}" ] || echo "${1}"
+    echo "stopped=before the import's end"
+    echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here import_failed.pid
+}
+_xcopy_import_stamp() {
+  _xcopy_import_open "$(_xcopy_read_in "${_USR}/log" import_failed.pid | grep -m1 -x 'gate=xcopy')"
+  _xcopy_in_real_dir "${_USR}/log" _xcopy_touch_here imported.pid
+}
+_xcopy_db_gate_down() {
+  _xcopy_read_in "${_USR}/log" import_failed.pid | grep -qx 'gate=xcopy' || return 0
+  _xcopy_in_real_dir "${_USR}/static/control" rm -f -- ./http-off.pid \
+    && echo "INFO: account ${_THIS_HM_USER} 503 gate of the import before this one lifted" \
+    && _xcopy_import_open ""
+}
 _migrate_prepare() {
   # The watchdog stands down for the database verbs (_xcopy_sql_maint_hold);
   # released at the end of this function, or by the EXIT trap.
@@ -5111,6 +6134,7 @@ _migrate_prepare() {
   _XCOPY_RUNNER_UNTIL=""
   _XCOPY_DEFERRED_N=0
   _XCOPY_DEFER_MET=0
+  _XCOPY_DB_GUARD=""
   if [ "${_cmd}" = "import" ] \
     && [ -e "${_USR}/config/includes/nginx_vhost_common.conf" ] \
     && [ ! -z "${_HDB}" ] \
@@ -5208,6 +6232,14 @@ _migrate_prepare() {
         exit 1
       fi
     fi
+    ### The panel dump goes only over this account's own panel database: the
+    ### name may come from log/panel_db.txt, which is oN's.
+    if _xcopy_db_holders "${_USR##*/}" "${_HDB}" NO && [[ "${_XCOPY_DB_HOLD}" != unread* ]]; then
+      read -r _ _HDB_AT _ <<< "${_XCOPY_DB_HOLD}"
+      echo "ERROR: ${_HDB} is a database of ${_HDB_AT} on this server: hostmaster dump NOT imported into it -- this import is INCOMPLETE"
+      echo "ERROR: nothing was renamed; fix the cause, then re-run the FULL import"
+      exit 1
+    fi
     printf '%s' "${_HDB}" \
       | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here panel_db.txt
     ### A 5.7 panel dump's utf8mb4 tables keep utf8mb4_general_ci on 8.x
@@ -5242,7 +6274,7 @@ _migrate_prepare() {
         ### log/ is oN's: removed and stamped inside the real directory.
         _xcopy_in_real_dir "${_USR}/log" rm -f -- ./exported.pid ./transferred.pid \
           ./export_failed.pid ./proxy-failed.pid
-        _xcopy_in_real_dir "${_USR}/log" _xcopy_touch_here imported.pid
+        _xcopy_import_stamp
       fi
     else
       [ -e "/root/.my.cluster_root_pwd.txt" ] && echo "SQL6 -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp"
@@ -5262,7 +6294,7 @@ _migrate_prepare() {
       ### log/ is oN's: removed and stamped inside the real directory.
       _xcopy_in_real_dir "${_USR}/log" rm -f -- ./exported.pid ./transferred.pid \
         ./export_failed.pid ./proxy-failed.pid
-      _xcopy_in_real_dir "${_USR}/log" _xcopy_touch_here imported.pid
+      _xcopy_import_stamp
     fi
     ### Both branches above pour the same-name dump (xcopy refuses any other
     ### name before it gets here), so both reach the steps below.
@@ -5303,6 +6335,15 @@ _migrate_prepare() {
     ### _migrate_sites below).
     _XCOPY_SITES_STAGE=load
     _migrate_sites
+    if [ -n "${_XCOPY_DB_GUARD}" ]; then
+      echo "ERROR: import for ${_oct} stopped before the rename, whose queue would verify that site on the other account's live database -- this import is INCOMPLETE"
+      _xcopy_db_guard_say
+      echo "ERROR: after that the FULL import runs again with:"
+      echo "ERROR:   rm ${_USR}/log/imported.pid"
+      echo "ERROR:   xcopy import ${_oct} ${_tgt:-<target-ip>}${_dst:+ ${_dst}}"
+      exit 1
+    fi
+    _xcopy_db_gate_down
     _xcopy_heal_fpm_pins "${_THIS_HM_USER}"
 
     ###
@@ -5385,6 +6426,13 @@ _migrate_prepare() {
       && [ ! -z "${_CLIENT_OPTION}" ] \
       && [ ! -z "${_CLIENT_SUBSCR}" ] \
       && [ ! -z "${_CLIENT_CORES}" ]; then
+      ### No site may share a database with another account there: the import
+      ### would refuse the whole account.
+      _THERE_FREE=YES
+      _xcopy_dbs_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || _THERE_FREE=NO
+      ### nor may a name of theirs be served there already
+      _xcopy_names_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || _THERE_FREE=NO
+      [ "${_THERE_FREE}" = "YES" ] || exit 1
       ### An account the target already holds is this migration's only
       ### under its create marker: asked before --fix-php or anything else
       ### changes the target.
@@ -5628,6 +6676,9 @@ _migrate_prepare() {
       } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here import_failed.pid
       echo "ALRT: import for ${_oct}: ${_XCOPY_IMPORT_FAIL} site database import(s) FAILED or SKIPPED:${_XCOPY_IMPORT_FAILED_DBS}"
       echo "ERROR: their verifies were NOT scheduled; sites with clean loads were imported normally"
+      [ -n "${_XCOPY_DB_GUARD}" ] && _xcopy_db_guard_say
+      _xcopy_no_dump_say
+      _xcopy_db_left_say
       echo "ERROR: recovery -- fix the cause (re-export/re-transfer the failed dumps if hollow), then:"
       echo "ERROR:   rm ${_USR}/log/imported.pid"
       echo "ERROR:   xcopy import ${_oct} ${_tgt:-<target-ip>}${_dst:+ ${_dst}}"
@@ -6239,6 +7290,68 @@ _xcopy_toolchain_src_ok() {   # 1 = the tree here
   [ "${_MODE}" = "LIVE" ] && _XCOPY_STORE_RC=1
   return 1
 }
+### The static copies of the account tree $1 carried to the account tree $2 on
+### the target $3 ($4 the rsync error option), from inside the real folder into
+### the real one there, the folder itself with its owner and mode. What a run
+### still works in (html.next, html.old, record/state) stays here: on the
+### target the next refresh starts afresh, never from half a run. A copy that
+### fails counts as a failed backups copy does: named, and the live transfer
+### is not marked complete; so does a folder with the marker that is not one of
+### copies any more. Nothing for an account without static copies.
+### With $5 (the transfer itself, not the warm-up before it) each copy's html/
+### on the target is then made to hold the files it has here and no others, so
+### a page a refresh dropped since the warm-up is gone there too. Nothing else
+### is ever removed there.
+_xcopy_static_leg() {
+  local _u="${1}" _d="${2}" _h="${3}" _ie="${4}" _w="${5:-}" _s _rc _n _XCOPY_RSYNC_ERR=""
+  if ! _xcopy_has_static "${_u}"; then
+    [ -e "${_u}/static-copies/boa-static-copies.info" ] \
+      || [ -n "$(find "${_u}/static-copies/sites" -mindepth 3 -maxdepth 3 -path '*/record/meta.ini' 2> /dev/null | head -n 1)" ] \
+      || return 0
+    echo "DENY: ${_u}/static-copies is a link, has lost its file boa-static-copies.info, or holds a codebase beside it -- its static copies do not travel until it is a plain folder of copies again"
+    # in a dry run too: called clean, it would let the live one through
+    _XCOPY_NOT_CLEAN=YES
+    [ "${_MODE}" = "LIVE" ] && _XCOPY_STORE_RC=1
+    return 1
+  fi
+  [ "${_MODE}" = "LIVE" ] && _XCOPY_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
+  # shellcheck disable=SC2086
+  _xcopy_in_real_dir "${_u}/static-copies" _xcopy_copy_mk_here "${_h}" "${_d}/static-copies" '' \
+    -aEAXqu '--exclude=/sites/*/html.next' '--exclude=/sites/*/html.old' \
+    '--exclude=/sites/*/record/state' ${_ie}
+  _rc="$(_xcopy_leg_rc "$?")"
+  if [ "${_rc}" != "0" ] && [ "${_rc}" != "24" ] && [ "${_MODE}" = "LIVE" ]; then
+    echo "DENY: ${_u}/static-copies copy to ${_h} failed (rc ${_rc})"
+    _XCOPY_NOT_CLEAN=YES
+    _XCOPY_STORE_RC=1
+    return 1
+  fi
+  [ -n "${_w}" ] || return 0
+  if [ "${_MODE}" != "LIVE" ]; then
+    echo "[DRY-PLAN] would make html/ of each static copy on ${_h} hold the files it has here and no others"
+    return 0
+  fi
+  for _s in "${_u}/static-copies/sites"/*/; do
+    _s="${_s%/}"
+    [[ "${_s##*/}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -d "${_s}/html" ] || continue
+    # Files that vanish under it: a refresh put new pages in the place of these
+    # and the folder read was the old one, so it is done once more on the new.
+    for _n in 1 2; do
+      _XCOPY_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
+      # shellcheck disable=SC2086
+      _xcopy_in_real_dir "${_s}/html" _xcopy_copy_here "${_h}" \
+        "${_d}/static-copies/sites/${_s##*/}/html" '' -aEAXq --delete ${_ie}
+      _rc="$(_xcopy_leg_rc "$?")"
+      [ "${_rc}" = "24" ] || break
+    done
+    if [ "${_rc}" != "0" ]; then
+      echo "DENY: ${_s}/html could not be made the same on ${_h} (rc ${_rc})"
+      _XCOPY_NOT_CLEAN=YES
+      _XCOPY_STORE_RC=1
+    fi
+  done
+  return 0
+}
 ### The client toolchain tree $3 here copied to $4 on the target $1 ($2 the
 ### rsync error option): from inside the real directory into the real one
 ### there, once that tree is the account's here (_xcopy_toolchain_src_ok)
@@ -6272,7 +7385,7 @@ _xcopy_toolchain_leg() {   # 1 = target  2 = rsync error option  3 = tree here  
 # change where it leads or what is in it; nothing otherwise (exit 1). The
 # shared store /data/all may be such a link. With a second argument "last"
 # the last directory may be anyone's and open to others (the Octopus store
-# check takes /data/disk/all back); none is given here.
+# check takes /data/disk/all back); the store probe below gives it.
 _ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d _ ? 0 : 1); } my ($c, $n, @s) = ("", 0, stat("/")); exit 1 unless $p =~ m{^/} && @s && $s[4] == 0 && !($s[2] & 022); my @w = grep { length && $_ ne "." } split(m{/}, $p); while (@w) { my $e = shift(@w); if ($e eq "..") { $c =~ s{/[^/]*$}{}; next; } my @l = lstat("$c/$e") or exit 1; if (-l _) { exit 1 if $l[4] != 0 || ++$n > 40; my $t = readlink("$c/$e"); exit 1 unless defined $t; $c = "" if $t =~ m{^/}; unshift(@w, grep { length && $_ ne "." } split(m{/}, $t)); next; } exit 1 unless -d _ && (($l[4] == 0 && !($l[2] & 022)) || (defined $k && $k eq "last" && !@w)); $c .= "/$e"; } print($c eq "" ? "/" : $c); exit 0'
 # $1, the real directory a link of root's at /data/all leads to
 # (_ROOT_REAL_PATH_PL's answer), is the one the store may be kept in
@@ -6282,9 +7395,107 @@ _ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d
 # other directory, or none, exit 1. Besides a real /data/all it is the
 # one layout of the store BOA knows, and the one other store directory
 # every PHP-FPM pool's open_basedir names. One text wherever it is defined
-# (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, manage_solr_config.sh,
-# night.inc.sh).
+# (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, xmass, manage_solr_config.sh,
+# night.inc.sh, codebasecheck).
 _SAT_STORE_TARGET_PL='my @t = lstat(defined $ARGV[0] ? $ARGV[0] : ""); my @a = lstat("/data/disk/all"); exit((@t && @a && -d _ && $t[0] == $a[0] && $t[1] == $a[1]) ? 0 : 1)'
+# Where a box keeps the shared store, by the rule the Octopus store check
+# uses, as a shell text run here and on the target alike. One line
+# "XMSTORE <kind>":
+#   R  /data/all is a real directory: the store is /data/all
+#   L  /data/all is a link of root's that leads to /data/disk/all
+#      (_ROOT_REAL_PATH_PL with "last", _SAT_STORE_TARGET_PL): the store
+#      is /data/disk/all
+#   N  nothing at /data/all
+#   X  any other link, or anything but a directory, at /data/all: BOA's
+#      writers leave it alone, and Octopus stops on it and names its repair
+# and "XMSTORE D" as well when /data/disk/all is a real directory. Same
+# text in xmass (_xmass_store_probe_sh), xoct (_xoct_store_probe_sh) and
+# xcopy.
+_xcopy_store_probe_sh() {
+  case "${_ROOT_REAL_PATH_PL}${_SAT_STORE_TARGET_PL}" in
+    *\'*) printf '%s' "echo XMSTORE X; exit 0"; return 0 ;;
+  esac
+  printf '%s' "if [ -L /data/all ]; then _r=\$(perl -e '${_ROOT_REAL_PATH_PL}' -- /data/all last 2>/dev/null) && perl -e '${_SAT_STORE_TARGET_PL}' -- \"\${_r}\" 2>/dev/null && echo 'XMSTORE L' || echo 'XMSTORE X'; elif [ -d /data/all ]; then echo 'XMSTORE R'; elif [ -e /data/all ]; then echo 'XMSTORE X'; else echo 'XMSTORE N'; fi; if [ -d /data/disk/all ] && [ ! -L /data/disk/all ]; then echo 'XMSTORE D'; fi; exit 0"
+}
+# A store layout as _xcopy_store_probe_sh names it, in words.
+_xcopy_store_kind_says() {   # 1 = R|L|N
+  case "${1}" in
+    R) printf '%s' "/data/all, a real directory" ;;
+    L) printf '%s' "/data/disk/all, behind root's link /data/all" ;;
+    N) printf '%s' "none, nothing at /data/all" ;;
+  esac
+}
+# The shared store's leg of the shared run. The platforms built on shared
+# code link into /data/all/<serial>/..., which reaches the store on either
+# layout the Octopus store check accepts (a real /data/all, or root's link
+# to /data/disk/all), so the store goes from where this box keeps it into
+# where the target keeps it, each read by _xcopy_store_probe_sh: into
+# /data/disk/all when the target keeps it behind the link, which is never
+# replaced, followed or re-pointed; into /data/all when the target keeps
+# it there or has nothing there. The copy adds to the target's store and
+# replaces nothing newer there (-u): the target's own serials and cores
+# stay as they are. Refused before anything travels, each a DENY: any
+# other link, or anything but a directory, at /data/all on either box; a
+# real /data/disk/all on either box that is not its store (beside a real
+# /data/all, or with nothing at /data/all), a layout BOA does not build;
+# and a target whose layout cannot be read. A copy that fails is an
+# ERROR. Status 1 after a DENY or a failed copy.
+_xcopy_sync_store() {   # 1 = target
+  local _tgt="${1}" _out _sk _tk _sd="" _td="" _sp="" _tp="" _rc _XCOPY_RSYNC_ERR=""
+  _out="$(bash -c "$(_xcopy_store_probe_sh)" 2> /dev/null)"
+  _sk="$(printf '%s\n' "${_out}" | grep -m1 '^XMSTORE [RLNX]$' | cut -d' ' -f2)"
+  printf '%s\n' "${_out}" | grep -qx 'XMSTORE D' && _sd=YES
+  _out="$(ssh -n -o ConnectTimeout=10 -o BatchMode=yes root@"${_tgt}" "$(_xcopy_store_probe_sh)" 2> /dev/null)"
+  _tk="$(printf '%s\n' "${_out}" | grep -m1 '^XMSTORE [RLNX]$' | cut -d' ' -f2)"
+  printf '%s\n' "${_out}" | grep -qx 'XMSTORE D' && _td=YES
+  case "${_sk}" in
+    R) _sp=/data/all ;;
+    L) _sp=/data/disk/all ;;
+    N) ;;
+    *)
+      echo "DENY: /data/all on this box is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is not sent. Octopus stops on it too and names the repair."
+      return 1
+      ;;
+  esac
+  if [ "${_sd}" = "YES" ] && [ "${_sk}" != "L" ]; then
+    echo "DENY: /data/disk/all on this box is a real directory that is not its shared store (the store is $(_xcopy_store_kind_says "${_sk}")): the store is not sent. Make /data/all root's link to /data/disk/all when that is the store, or move /data/disk/all aside, only once no platform on this box links into /data/disk/all, then run again."
+    return 1
+  fi
+  case "${_tk}" in
+    R|N) _tp=/data/all ;;
+    L) _tp=/data/disk/all ;;
+    X)
+      echo "DENY: /data/all on ${_tgt} is a link that does not lead to /data/disk/all through root's own links and directories, or not a directory: the shared store is not sent there. Octopus stops on it there too and names the repair; run again after it."
+      return 1
+      ;;
+    *)
+      echo "DENY: could not read where ${_tgt} keeps the shared store (ssh failed?): the store is not sent; run again"
+      return 1
+      ;;
+  esac
+  if [ "${_td}" = "YES" ] && [ "${_tk}" != "L" ]; then
+    echo "DENY: /data/disk/all on ${_tgt} is a real directory that is not its shared store (the store there is $(_xcopy_store_kind_says "${_tk}")): the store is not sent there. Make /data/all root's link to /data/disk/all on the target when that is its store, or move /data/disk/all aside there, only once no platform on the target links into /data/disk/all, then run again."
+    return 1
+  fi
+  echo "INFO: the shared store: $(_xcopy_store_kind_says "${_sk}") here; $(_xcopy_store_kind_says "${_tk}") on ${_tgt}"
+  if [ -z "${_sp}" ]; then
+    echo "INFO: nothing at /data/all on this box: no shared store to send"
+    return 0
+  fi
+  echo "INFO: the shared store goes from ${_sp} here into ${_tp} on ${_tgt}"
+  [ "${_MODE}" = "LIVE" ] && _XCOPY_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
+  # shellcheck disable=SC2086
+  _xcopy_rsync -aEAXqu ${_ieni} -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
+  _rc="$(_xcopy_leg_rc "$?")"
+  [ "${_MODE}" = "LIVE" ] || return 0
+  # 24, or a 23 only vanished files caused: files gone while the copy ran
+  if [ "${_rc}" != "0" ] && [ "${_rc}" != "24" ]; then
+    echo "ERROR: the copy of the shared store ${_sp} into ${_tp} on ${_tgt} failed (rc ${_rc})"
+    return 1
+  fi
+  echo "INFO: ${_cmd} for ${_oct} ${_sp} into ${_tp} on ${_tgt} complete"
+  return 0
+}
 # The dumps in the current (pinned) src/ directory removed, whatever stands at
 # each name: the glob expands here, never in a directory a link put in its
 # place names, and rm -r removes a link as a link.
@@ -6382,7 +7593,7 @@ _xcopy_target_dumps_clear() {
 # and a link at src or log itself refuses the whole reset before anything is
 # removed.
 _xcopy_reset_state() {
-  local _U="/data/disk/${_oct}" _d _left="" _bad="" _l
+  local _U="/data/disk/${_oct}" _d _left="" _bad="" _l _gate=NO
   local -a _log=(exported.pid transferred.pid imported.pid export_failed.pid import_failed.pid panel_db.txt)
   if [[ ! "${_oct}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] \
     || [ ! -d "${_U}" ] || [ ! -e "/root/.${_oct}.octopus.cnf" ]; then
@@ -6417,11 +7628,22 @@ _xcopy_reset_state() {
     fi
   fi
   if [ -d "${_U}/log" ]; then
+    _xcopy_read_in "${_U}/log" import_failed.pid | grep -qx 'gate=xcopy' \
+      && [ -e "${_U}/static/control/http-off.pid" ] && _gate=YES
     _xcopy_in_real_dir "${_U}/log" rm -f -- "${_log[@]/#/./}"
     if _l="$(_xcopy_in_real_dir "${_U}/log" _xcopy_names_left_here "${_log[@]}")"; then
       [ -z "${_l}" ] || _left="${_left}${_l// / log/}"
     else
       _left="${_left} log/ (not entered)"
+    fi
+  fi
+  ### the 503 gate an import put up here stays, and so does its record, or no
+  ### import would take it down again
+  if [ "${_gate}" = "YES" ]; then
+    if echo "gate=xcopy" | _xcopy_in_real_dir "${_U}/log" _xcopy_write_here import_failed.pid; then
+      echo "INFO: ${_oct} stays on 503 (static/control/http-off.pid), put up by its last import: the next one that meets no other account's database lifts it"
+    else
+      _left="${_left} the record of the 503 gate (log/import_failed.pid was not written again)"
     fi
   fi
   if [ -n "${_left}" ]; then
@@ -7237,13 +8459,17 @@ _migrate_init() {
     # --live requires a prior CLEAN dry run for this shared+target.
     [ "${_MODE}" = "LIVE" ] && _xcopy_require_clean_dry "${_oct}" "${_tgt}"
     _XCOPY_STORE_RC=0
-    if [ -d "/data/all" ] && [ ! -L "/data/all" ]; then
-      _xcopy_rsync -aEAXqu ${_ieni} -e ssh /data/all  root@${_tgt}:/data/
-      echo "INFO: ${_cmd} for ${_oct} /data/all complete"
-    fi
-    if [ -d "/data/disk/all" ]; then
-      _xcopy_rsync -aEAXqu ${_ieni} -e ssh /data/disk/all  root@${_tgt}:/data/
-      echo "INFO: ${_cmd} for ${_oct} /data/disk/all complete"
+    # The shared store first, from this box's layout into the target's: a
+    # layout it refuses stops the run before anything travels, and a dry run
+    # that meets one is recorded NOT CLEAN
+    if ! _xcopy_sync_store "${_tgt}"; then
+      _XCOPY_NOT_CLEAN=YES
+      if [ "${_MODE}" = "DRY" ]; then
+        _xcopy_finalize_dry "${_oct}" "${_tgt}"
+      else
+        echo "ERROR: ${_cmd} for ${_oct} to ${_tgt} stopped at the shared store, as said above: not complete"
+      fi
+      exit 1
     fi
     # arch: storage-aware -- mirror onto the target mount, or de-reference to root,
     # per the target's disk reality (canonical layout <mount>/files/system/arch).
@@ -7449,6 +8675,12 @@ _migrate_init() {
         _xcopy_acct_gmap "${_oct}" "${_DST##*/}" "${_tgt}"
         _xcopy_acct_umap "${_oct}" "${_DST##*/}" "${_tgt}"
         _XCOPY_GMAP="${_XCOPY_AMAP}${_XCOPY_AMAP:+${_XCOPY_GMAP:+,}}${_XCOPY_GMAP}"
+        # No site may share a database with another account there: the import
+        # would refuse the whole account.
+        _xcopy_dbs_free_there "${_oct}" "${_DST##*/}" "${_tgt}"
+        # Nor may a name of theirs be served there already: the vhosts below
+        # land under their live names.
+        _xcopy_names_free_there "${_oct}" "${_DST##*/}" "${_tgt}"
         # --live requires a prior CLEAN dry run for this account+target.
         [ "${_MODE}" = "LIVE" ] && _xcopy_require_clean_dry "${_oct}" "${_tgt}"
         _XCOPY_STORE_RC=0
@@ -7462,6 +8694,14 @@ _migrate_init() {
           _xcopy_leg_ok "${_USR}/distro" \
             && _xcopy_in_real_dir "${_USR}/distro" _xcopy_copy_mk_here "${_tgt}" \
               "${_DST}/distro" '*' -aEAXqu ${_ieni}
+          # static-copies/ is the account's platform of static copies, whole
+          # in itself: it travels beside distro/, the transfer leaving each
+          # copy's pages on the target exactly as they are here.
+          if [ "${_cmd}" = "transfer" ]; then
+            _xcopy_static_leg "${_USR}" "${_DST}" "${_tgt}" "${_ieni}" whole
+          else
+            _xcopy_static_leg "${_USR}" "${_DST}" "${_tgt}" "${_ieni}"
+          fi
           ### src/ travels with the transfer alone, after this run's export:
           ### before it, src/ can hold an older copy's panel dump and site
           ### dump folders (an import this box once received), and the
@@ -7996,6 +9236,86 @@ _post_mig() {
   fi
 }
 
+# A pass of the limited-shell worker runs here: its lock names a live process
+# of root's, the worker's own test of that lock.
+_mig_ltd_pass_live() {
+  local _p
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null \
+    && [ "$(awk '/^Uid:/ { print $2; exit }' "/proc/${_p}/status" 2> /dev/null)" = "0" ]
+}
+# The lock a killed pass of the worker left would keep the worker off, and the
+# pool rebuild of an import with it. Removed while it names no such process,
+# read and judged under the lock the worker's own start takes for that.
+_mig_drop_ltd_lock() {
+  (
+    flock -w 5 9 || exit 0
+    _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+    [ -n "${_p}" ] || exit 0
+    _mig_ltd_pass_live && exit 0
+    rm -f /run/manage_ltd_users.pid
+    echo "INFO: removed the lock a stopped pass of the limited-shell worker left (pid ${_p})"
+  ) 9> /run/manage_ltd_users.reap
+  return 0
+}
+# The accounts' logins a killed pass left half made, one a line: made, with
+# the limited shell, but not yet in ltd-shell, the group the worker knows its
+# own logins by. No later pass updates or removes one. An account's own .ftp
+# login is never in that group.
+_mig_ltd_half_made() {
+  local _u _x _sh
+  while IFS=: read -r _u _x _x _x _x _x _sh; do
+    case "${_u}:${_sh##*/}" in
+      *.ftp:*) continue ;;
+      *.*:lshell|*.*:mysecureshell) ;;
+      *) continue ;;
+    esac
+    [ -d "/data/disk/${_u%%.*}" ] || continue
+    [[ " $(id -nG "${_u}" 2> /dev/null) " == *" ltd-shell "* ]] || echo "${_u}"
+  done < <(getent passwd)
+}
+_mig_ltd_half_made_say() {
+  local _l
+  for _l in $(_mig_ltd_half_made); do
+    echo "ALRT: the login ${_l} is unfinished (not in the group ltd-shell): run 'deluser ${_l}' here,"
+    echo "ALRT: and the worker makes it again after post-mig"
+  done
+}
+# Park the limited-shell worker. Its script moves away first, so no new pass
+# starts; one already running is let finish, for 180 seconds at most (the
+# bound the nightly and instgrp give it): killed half way, it can leave a
+# login it was making without its groups or its password, which no later pass
+# repairs. One that overruns is stopped. The lock a stopped pass left goes
+# too. All of it on a re-run as well: the first run may have been cut off in
+# its wait, its script moved and the pass still running.
+_mig_park_ltd_worker() {
+  local _p _w=0 _i=0 _over=NO
+  [ -e "/var/xdrago/manage_ltd_users.sh" ] \
+    && mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
+  _p=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+  if _mig_ltd_pass_live; then
+    echo "INFO: a pass of the limited-shell worker runs here (pid ${_p}); waiting up to 180s for its end"
+    while _mig_ltd_pass_live && [ "${_w}" -lt 180 ]; do
+      sleep 5
+      _w=$(( _w + 5 ))
+    done
+    _mig_ltd_pass_live && _over=YES
+  fi
+  pkill -9 -u root -U root -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
+  while _mig_ltd_pass_live && [ "${_i}" -lt 5 ]; do
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
+  if [ "${_over}" = "YES" ] && _mig_ltd_pass_live; then
+    echo "ALRT: pid ${_p} holds the limited-shell worker's lock (/run/manage_ltd_users.pid) after ${_w}s and was"
+    echo "ALRT: not stopped: the worker stays off here until it ends"
+  elif [ "${_over}" = "YES" ]; then
+    echo "ALRT: the limited-shell worker's pass (pid ${_p}) still ran after ${_w}s and was stopped"
+    _mig_ltd_half_made_say
+  fi
+  _mig_drop_ltd_lock
+}
+
 _pre_mig() {
   if [ -e "/vservers" ]; then
     echo You can not run _pre_mig on the parent system
@@ -8039,10 +9359,7 @@ _pre_mig() {
       mv -f /var/xdrago/graceful.sh /var/xdrago/.graceful.sh.off
       pkill -9 -f '(^|(^| )[^ ]*bash )/var/xdrago/graceful\.sh( |$)'
     fi
-    if [ -e "/var/xdrago/manage_ltd_users.sh" ]; then
-      mv -f /var/xdrago/manage_ltd_users.sh /var/xdrago/.manage_ltd_users.sh.off
-      pkill -9 -f '(^|(^| )[^ ]*bash )/var/xdrago/manage_ltd_users\.sh( |$)'
-    fi
+    _mig_park_ltd_worker
     if [ "${_hName}" = "${_hst}" ]; then
       echo Preparing source ${_hName} for outgoing migration...
       if [ ! -e "/root/.ssh/id_ed25519.pub" ]; then
@@ -8284,9 +9601,10 @@ _check_root() {
     NR==2 && u { gsub(/%/,"",$u); print $u }')"
   [[ "${_DF_TEST}" =~ ^[0-9]+$ ]] || _DF_TEST=""
   # reset-state only removes files (the copy stamps, the panel dump): refusing
-  # it on a full disk would keep the dump that may be filling it.
+  # it on a full disk would keep the dump that may be filling it. db-holders
+  # only reads, for another server's copy.
   if [ ! -z "${_DF_TEST}" ] && [ "${_DF_TEST}" -gt 90 ] \
-    && [ "${_cmd}" != "reset-state" ]; then
+    && [ "${_cmd}" != "reset-state" ] && [ "${_cmd}" != "db-holders" ]; then
     echo "ERROR: Your disk space is almost full !!! ${_DF_TEST}/100"
     echo "ERROR: We can not proceed until it is below 90/100"
     exit 1
@@ -8297,7 +9615,7 @@ _check_root() {
   [[ "${_DI_TEST}" =~ ^[0-9]+$ ]] || _DI_TEST=""
   # Out of inodes is as full as out of space; the same verb runs.
   if [ ! -z "${_DI_TEST}" ] && [ "${_DI_TEST}" -gt 90 ] \
-    && [ "${_cmd}" != "reset-state" ]; then
+    && [ "${_cmd}" != "reset-state" ] && [ "${_cmd}" != "db-holders" ]; then
     echo "ERROR: Your disk is almost out of inodes !!! ${_DI_TEST}/100"
     echo "ERROR: We can not proceed until inode use is below 90/100"
     echo "ERROR: Every file takes an inode, free space alone is not enough: df -i /"
@@ -8759,6 +10077,11 @@ case "$1" in
             _vms="$2"
             _check_root
             _ssl_gen
+  ;;
+  db-holders) _cmd="$1"
+            ### asked by the other server's own xcopy (_xcopy_dbs_free_there)
+            _check_root
+            _xcopy_db_holders_answer "${@:2}"
   ;;
   *)        echo
             echo "Usage: xcopy {pre-mig} {source-fqdn} (source vms: publishes its key and prints its fingerprint)"

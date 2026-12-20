@@ -585,8 +585,26 @@ _desymlink_planted() {
   done
 }
 
+_is_static_copies_root() {
+  # The account's platform of static copies: its own static-copies folder, a
+  # real one, with provision's marker and no codebase in it. The path counts as
+  # well as the marker, so no platform below static/ is ever taken for it.
+  # Reads _usEr. $1 = platform root.
+  local _r="${1%/}" _u
+  [ "${_r##*/}" = "static-copies" ] && [ -n "${_usEr}" ] || return 1
+  [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+  _u=$(_path_real "${_usEr}" 2>/dev/null) || return 1
+  [ -n "${_u}" ] \
+    && [ "$(_path_real "${_r}" 2>/dev/null)" = "${_u}/static-copies" ] || return 1
+  [ -f "${_r}/boa-static-copies.info" ] \
+    && [ ! -L "${_r}/boa-static-copies.info" ] || return 1
+  [ ! -e "${_r}/index.php" ] && [ ! -e "${_r}/core" ]
+}
+
 _is_foreign_cms_root() {
-  # A Grav 2 or Textpattern platform root: the shape provision's
+  # A Grav 2 or Textpattern platform root, or the account's platform of static
+  # copies (_is_static_copies_root): no Drupal folder or control INI belongs in
+  # any of them. The first two by the shape provision's
   # provision_platform_is_grav/_txp test, plus the platform scripts' Drupal
   # negatives, so no Drupal or Backdrop tree (core/, modules/system,
   # includes/bootstrap.inc) can ever read as foreign. Keyed on the root
@@ -594,6 +612,7 @@ _is_foreign_cms_root() {
   # absent path. $1 = platform root.
   local _r="${1%/}"
   [ -n "${_r}" ] && [ -d "${_r}" ] && [ ! -L "${_r}" ] || return 1
+  _is_static_copies_root "${_r}" && return 0
   [ -f "${_r}/index.php" ] || return 1
   [ -e "${_r}/core" ] && return 1
   [ -e "${_r}/modules/system/system.module" ] && return 1
@@ -825,8 +844,8 @@ _ROOT_REAL_PATH_PL='my ($p, $k) = @ARGV; if (!-l $p) { print $p if -d _; exit(-d
 # other directory, or none, exit 1. Besides a real /data/all it is the
 # one layout of the store BOA knows, and the one other store directory
 # every PHP-FPM pool's open_basedir names. One text wherever it is defined
-# (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, manage_solr_config.sh,
-# night.inc.sh).
+# (satellite.sh.inc, BOA.sh.txt, xoct, xcopy, xmass, manage_solr_config.sh,
+# night.inc.sh, codebasecheck).
 _SAT_STORE_TARGET_PL='my @t = lstat(defined $ARGV[0] ? $ARGV[0] : ""); my @a = lstat("/data/disk/all"); exit((@t && @a && -d _ && $t[0] == $a[0] && $t[1] == $a[1]) ? 0 : 1)'
 # Why root leaves the shared store alone when /data/all is a link the two
 # checks above refuse, for a caller's one line: it leads to /data/disk/all,
