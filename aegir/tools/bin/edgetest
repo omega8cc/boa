@@ -119,22 +119,43 @@ _edge_in_real_dir() {
   _want="$(cd -P -- /data/disk 2> /dev/null && /bin/pwd -P)${_d#/data/disk}"
   ( cd -P -- "${_d}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] && "$@" )
 }
-# The line $2 put as the file ./$1 in the real /data/conf, root's and 0644:
-# written under a fresh name through one handle created O_EXCL|O_NOFOLLOW
+# The same for /data/conf, root's, which an Octopus upgrade of an earlier
+# release handed to the account it upgraded: "$@" runs there only when
+# /data/conf is the real directory.
+_edge_in_conf() {
+  ( cd -P -- /data/conf 2> /dev/null \
+      && [ "$(/bin/pwd -P)" = "$(cd -P -- /data 2> /dev/null && /bin/pwd -P)/conf" ] \
+      && "$@" )
+}
+# stdin put as the file ./$1 in the real /data/conf, root's and 0644: written
+# under a fresh name through one handle created O_EXCL|O_NOFOLLOW
 # (_ACCT_PUT_PL) and renamed over the name, so a link an account left there
-# (an Octopus upgrade of an earlier release handed it /data/conf) is replaced,
-# never written through.
+# is replaced, never written through.
 _edge_conf_put() {
   ( cd -P -- /data/conf 2> /dev/null \
       && [ "$(/bin/pwd -P)" = "$(cd -P -- /data 2> /dev/null && /bin/pwd -P)/conf" ] || exit 1
     _t="./.${1}.put.$$.${RANDOM}"
     rm -f -- "${_t}"
-    if printf '%s\n' "${2}" | perl -e "${_ACCT_PUT_PL}" "${_t}" 0 0 644 \
+    if perl -e "${_ACCT_PUT_PL}" "${_t}" 0 0 644 \
       && mv -f -T -- "${_t}" "./${1}"; then
       exit 0
     fi
     rm -f -- "${_t}"
     exit 1 )
+}
+# ./$1 in the current (pinned) directory printed with an x after it (the x
+# keeps the trailing newlines a command substitution would drop), while it is
+# a regular file of at most 1 MiB, read without following a link or blocking
+# on a FIFO. Status 3 when the name is absent, 4 for anything else.
+_edge_get_here() {
+  local _sz
+  [ -e "./${1}" ] || [ -L "./${1}" ] || return 3
+  [ -f "./${1}" ] && [ ! -L "./${1}" ] || return 4
+  _sz="$(stat -c %s -- "./${1}" 2> /dev/null)"
+  [[ "${_sz}" =~ ^[0-9]+$ ]] && [ "${_sz}" -le 1048576 ] || return 4
+  timeout 10 dd if="./${1}" iflag=nofollow,nonblock,fullblock \
+    bs=1048576 count=1 status=none 2> /dev/null || return 4
+  printf x
 }
 # ./$2 in the real directory $1: never through a link, never blocked on a
 # FIFO, at most 1 MiB. Empty for anything else.
@@ -202,12 +223,260 @@ _edge_ctrl_edit() {
     _edge_ctrl_edit_here "${2}" "${3}"
 }
 
+# --- the localhost trust of the realip proof --------------------------------
+# nginx includes only /data/conf/nginx_cloudflare_real_ip.cmi[g] and .con[f].
+# The .cmig member is migration_proxy_realip.sh's, built from the control
+# file below: the proof adds one line there, has that writer load it, and
+# takes it back. A control file holding any other entry is a migration
+# proxy's trust in use, never edited. Each read-change-put of it holds the
+# lock migration_proxy_trust.sh holds for its own, so neither loses the
+# other's line; the shared nginx-config lock, which the writer takes, is
+# never held while the writer runs. The writer's teardown keeps the member
+# it removes as its rollback copy, which a later failed update would make
+# live again, so that copy is put back as it was before the proof.
+_EDGE_TRUST_NAME=".migration_proxy_trust.cnf"
+_EDGE_TRUST_LINE="127.0.0.1 # edgetest"
+_EDGE_TRUST_LOCK="/run/.migration_proxy_trust.lock"
+_EDGE_TRUST_WRITER="/var/xdrago/migration_proxy_realip.sh"
+_EDGE_TRUST_BAK=".nginx_cloudflare_real_ip.cmig.last_good"
+_EDGE_TRUST_ADDED=""
+_EDGE_TRUST_MADE=""
+_EDGE_TRUST_PRE=""
+_EDGE_TRUST_BAK_WAS=""
+_EDGE_TRUST_BAK_TXT=""
+# "entries" when the text $1 holds a line the writer reads as an entry (what
+# is left once its comment and spaces are cut) other than the proof's own
+# line, which only a run killed outright leaves behind; else "none".
+_edge_trust_kind() {
+  local _l
+  while IFS= read -r _l || [ -n "${_l}" ]; do
+    [ "${_l}" = "${_EDGE_TRUST_LINE}" ] && continue
+    _l="${_l%%#*}"
+    if [ -n "${_l//[[:space:]]/}" ]; then
+      echo entries
+      return 0
+    fi
+  done <<< "${1}"
+  echo none
+}
+# The proof's line added to the control file ($1 = add) or taken out of it
+# ($1 = drop), in the real /data/conf under the trust lock. add prints "made"
+# when there was no file and "added" when it held no entry; status 2 when it
+# holds one and 3 when the name is not a regular file (both left as found),
+# 1 when the write failed. drop takes out that exact line only, and removes
+# the file when $2 is "made" and nothing else is left in it.
+_edge_trust_edit() (
+  local _txt _rc
+  exec 8> "${_EDGE_TRUST_LOCK}" || exit 1
+  flock -w 30 8 || exit 1
+  _txt="$(_edge_in_conf _edge_get_here "${_EDGE_TRUST_NAME}")"
+  _rc=$?
+  case "${_rc}" in
+    0) _txt="${_txt%x}" ;;
+    3) _txt="" ;;
+    *) exit 3 ;;
+  esac
+  if [ "${1}" = "add" ]; then
+    [ "$(_edge_trust_kind "${_txt}")" = "none" ] || exit 2
+    if ! grep -qxF -- "${_EDGE_TRUST_LINE}" <<< "${_txt}"; then
+      [ -z "${_txt}" ] || [ "${_txt: -1}" = $'\n' ] || _txt="${_txt}"$'\n'
+      printf '%s%s\n' "${_txt}" "${_EDGE_TRUST_LINE}" \
+        | _edge_conf_put "${_EDGE_TRUST_NAME}" || exit 1
+    fi
+    if [ "${_rc}" -eq 3 ]; then
+      echo made
+    else
+      echo added
+    fi
+    exit 0
+  fi
+  [ "${_rc}" -eq 0 ] && grep -qxF -- "${_EDGE_TRUST_LINE}" <<< "${_txt}" || exit 0
+  _txt="$(printf '%s' "${_txt}" | grep -vxF -- "${_EDGE_TRUST_LINE}"; printf x)"
+  _txt="${_txt%x}"
+  if [ -z "${_txt}" ] && [ "${2:-}" = "made" ]; then
+    _edge_in_conf rm -f -- "./${_EDGE_TRUST_NAME}"
+  else
+    printf '%s' "${_txt}" | _edge_conf_put "${_EDGE_TRUST_NAME}"
+  fi
+)
+# 127.0.0.1 trusted by one of the two realip members nginx includes at http
+# level, as nginx -T shows them: a trust line in any other file (a panel's
+# SSL proxy vhost carries its own) never rewrites a site's client address.
+_edge_trust_loaded() {
+  nginx -T 2> /dev/null | awk '
+    /^# configuration file / {
+      _m = ($4 == "/data/conf/nginx_cloudflare_real_ip.cmig:" ||
+        $4 == "/data/conf/nginx_cloudflare_real_ip.conf:")
+      next
+    }
+    _m && /^[[:space:]]*set_real_ip_from[[:space:]]+127\.0\.0\.1;/ { _n = 1 }
+    END { exit !_n }'
+}
+# The writer's rollback copy as it was before the proof, under the shared
+# nginx-config lock: one the proof's teardown made is removed while 127.0.0.1
+# is all it trusts, and one that was there gets its old bytes back.
+_edge_trust_bak_back() (
+  local _cur _rc
+  case "${_EDGE_TRUST_BAK_WAS}" in
+    absent|file) ;;
+    *) exit 0 ;;
+  esac
+  exec 9> /run/boa_nginx_config.lock || exit 1
+  flock -w 30 9 || exit 1
+  _cur="$(_edge_in_conf _edge_get_here "${_EDGE_TRUST_BAK}")"
+  _rc=$?
+  _cur="${_cur%x}"
+  if [ "${_EDGE_TRUST_BAK_WAS}" = "absent" ]; then
+    [ "${_rc}" -eq 0 ] || exit 0
+    [ "$(grep '^set_real_ip_from ' <<< "${_cur}")" = "set_real_ip_from 127.0.0.1;" ] || exit 0
+    _edge_in_conf rm -f -- "./${_EDGE_TRUST_BAK}"
+  else
+    [ "${_rc}" -eq 0 ] && [ "${_cur}" = "${_EDGE_TRUST_BAK_TXT}" ] && exit 0
+    printf '%s' "${_EDGE_TRUST_BAK_TXT}" | _edge_conf_put "${_EDGE_TRUST_BAK}"
+  fi
+)
+# The localhost trust taken back: the proof's line out of the control file,
+# the writer run so the .cmig member goes or is rebuilt from what is left,
+# its rollback copy put back. Status 1 when a step failed; the trap tries
+# again. The writer's output is kept in _EDGE_TRUST_OUT, never printed:
+# called in a command substitution, the cleared _EDGE_TRUST_ADDED would be
+# lost with the subshell.
+_EDGE_TRUST_OUT=""
+_edge_trust_off() {
+  local _rc=0
+  _EDGE_TRUST_OUT=""
+  [ -n "${_EDGE_TRUST_ADDED}" ] || return 0
+  _edge_trust_edit drop "${_EDGE_TRUST_MADE}" || _rc=1
+  _EDGE_TRUST_OUT="$(bash "${_EDGE_TRUST_WRITER}" 2>&1)" || _rc=1
+  _edge_trust_bak_back || _rc=1
+  [ "${_rc}" -eq 0 ] && _EDGE_TRUST_ADDED=""
+  return "${_rc}"
+}
+# The localhost trust in place and loaded. Status 1, with the proof's own
+# SKIP or FAIL line, when the proof cannot run.
+_edge_trust_on() {
+  local _f="/data/conf/${_EDGE_TRUST_NAME}" _r _rc _out
+  _edge_trust_loaded && _EDGE_TRUST_PRE=yes
+  _r="$(_edge_in_conf _edge_get_here "${_EDGE_TRUST_BAK}")"
+  case "$?" in
+    0) _EDGE_TRUST_BAK_WAS=file; _EDGE_TRUST_BAK_TXT="${_r%x}" ;;
+    3) _EDGE_TRUST_BAK_WAS=absent ;;
+    *) _EDGE_TRUST_BAK_WAS=other ;;
+  esac
+  _r="$(_edge_trust_edit add)"
+  case "$?" in
+    0)
+      _EDGE_TRUST_ADDED=yes
+      [ "${_r}" = "made" ] && _EDGE_TRUST_MADE=made
+      ;;
+    2)
+      _skip "${_f} holds a migration proxy's trust, which is in use; the proof never edits it"
+      return 1
+      ;;
+    3)
+      _skip "${_f} is not a regular file in the real /data/conf; the proof leaves it as found"
+      return 1
+      ;;
+    *)
+      _fail "could not write the localhost trust line to ${_f}"
+      return 1
+      ;;
+  esac
+  _out="$(bash "${_EDGE_TRUST_WRITER}" 2>&1)"
+  _rc=$?
+  if [[ "${_rc}" -eq 0 ]] && _edge_trust_loaded; then
+    return 0
+  fi
+  _fail "localhost trust did not load (${_EDGE_TRUST_WRITER##*/} exited ${_rc})"
+  _edge_trust_loaded \
+    || _note "nginx -T shows no set_real_ip_from 127.0.0.1; in the realip members it includes"
+  while IFS= read -r _r; do
+    [ -n "${_r}" ] && _note "${_r}"
+  done <<< "${_out}"
+  _edge_trust_off
+  return 1
+}
+
+# --- what --full made in the account under test -----------------------------
+# The names --full can bring into being there: its control folders and
+# files, the folders and change markers ai_policy.sh and ip_access.sh keep
+# for the account, and their stamps for it in /run/boa_acct_requests,
+# parents before children. Those absent before the first change are
+# recorded, and the trap removes them again.
+_EDGE_MADE=""
+_edge_made_names() {
+  local _a="/data/disk/${_OCT}" _r="/run/boa_acct_requests" _n
+  for _n in static/control static/control/ai static/control/ip \
+    static/control/ai/policy.txt static/control/ip/access.txt \
+    config/includes/ai_policy config/includes/ai_policy/.policy_last_mod_time \
+    config/includes/ai_policy/.emit_version config/includes/ip_access \
+    config/includes/ip_access/.access_last_mod_time \
+    config/includes/ip_access/.ssh_ips_hash \
+    config/includes/ip_access/.access_emit_version \
+    config/includes/ip_access/.access_front_hash config/includes/ip_access_front; do
+    echo "${_a}/${_n}"
+  done
+  echo "${_r}"
+  for _n in "ai_policy.${_OCT}" "ai_policy.${_OCT}.noted" "ip_access.${_OCT}" \
+    "ip_access.${_OCT}.noted" "ip_access.${_OCT}.ssh"; do
+    echo "${_r}/${_n}"
+  done
+}
+_edge_made_record() {
+  local _p
+  [[ -n "${_OCT}" ]] || return 0
+  _EDGE_MADE=$'\n'
+  while IFS= read -r _p; do
+    [ -e "${_p}" ] || [ -L "${_p}" ] || _EDGE_MADE="${_EDGE_MADE}${_p}"$'\n'
+  done < <(_edge_made_names)
+}
+# ./$1 in the current (pinned) directory removed: a folder's name only while
+# it is a real, empty folder, any other name only while it is a regular file,
+# and a control file only while it holds nothing but the run's test lines.
+_edge_made_rm_here() {
+  local _txt
+  case "${1}" in
+    control|ai|ip|ai_policy|ip_access|ip_access_front|boa_acct_requests)
+      if [ -d "./${1}" ] && [ ! -L "./${1}" ]; then
+        rmdir -- "./${1}" 2> /dev/null
+      fi
+      return 0
+      ;;
+  esac
+  [ -f "./${1}" ] && [ ! -L "./${1}" ] || return 0
+  case "${1}" in
+    policy.txt|access.txt)
+      _txt="$(_edge_get_here "${1}")" || return 0
+      _txt="$(printf '%s' "${_txt%x}" | sed '/# edge-policy-test$/d'; printf x)"
+      [ "${_txt}" = "x" ] || return 0
+      ;;
+  esac
+  rm -f -- "./${1}"
+}
+# Every name the run made, deepest first, each inside its real parent.
+_edge_made_clean() {
+  local _p
+  [[ -n "${_OCT}" && -n "${_EDGE_MADE}" ]] || return 0
+  while IFS= read -r _p; do
+    [[ "${_EDGE_MADE}" == *$'\n'"${_p}"$'\n'* ]] || continue
+    case "${_p}" in
+      /run/*)
+        ( cd -P -- "${_p%/*}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_p%/*}" ] \
+          && _edge_made_rm_here "${_p##*/}" )
+        ;;
+      *) _edge_in_real_dir "${_p%/*}" _edge_made_rm_here "${_p##*/}" ;;
+    esac
+  done < <(_edge_made_names | tac)
+}
+
 # --- cleanup of --full test artifacts (idempotent; runs on any exit) --------
 _emergency_cleanup() {
   [[ -n "${_EDGE_BODY}" ]] && rm -f -- "${_EDGE_BODY}"
   # Read-only / remote runs create no artifacts — never touch csf or control files
   # (even a no-match `sed -i` rewrites the file and would bump its change-gate).
   [[ "${_FULL}" -eq 1 ]] || return 0
+  _edge_trust_off
+  # the name an older copy wrote the trust to, left where it died mid-run
   rm -f /data/conf/nginx_cloudflare_real_ip.conf-edgetest 2>/dev/null
   if command -v csf >/dev/null 2>&1; then csf -tr "${_TEST_IP}" >/dev/null 2>&1; fi
   if [[ -n "${_OCT}" ]]; then
@@ -220,6 +489,8 @@ _emergency_cleanup() {
   bash /var/xdrago/ip_access.sh  >/dev/null 2>&1
   bash /var/xdrago/nginx_deny.sh now >/dev/null 2>&1
   service nginx reload >/dev/null 2>&1
+  # after the generators, which write their markers and stamps as they run
+  _edge_made_clean
 }
 trap _emergency_cleanup EXIT
 # The last probe's body, kept only to read whose 403 it was: the running
@@ -654,6 +925,7 @@ _phase_realip_ban_proof() {
   _head "realip + ban enforcement proof (mutating)"
   [[ -z "${_SITE}" ]] && { _skip "need --site"; return; }
   command -v csf >/dev/null 2>&1 || { _skip "csf not found"; return; }
+  [[ -f "${_EDGE_TRUST_WRITER}" ]] || { _skip "${_EDGE_TRUST_WRITER} not found: the localhost trust is loaded through it"; return; }
   # An ip_access-restricted site would 403 the spoofed test IP (ip_access) BEFORE the
   # ban guard returns 444 — the proof can't read cleanly. Skip it.
   if [[ -n "${_OCT}" && -f "/data/disk/${_OCT}/config/includes/ip_access/${_SITE}.conf" ]]; then
@@ -662,11 +934,9 @@ _phase_realip_ban_proof() {
   fi
   local _o; _o=$(_http_cfip "${_FREE_IP}"); set -- $_o
   if _unreachable "$1" "$2" || _server_error "$1"; then _warn "site not cleanly served (code $1) — cannot run the ban proof"; return; fi
-  # 1. trust localhost so a CF-Connecting-IP header rewrites $remote_addr
-  local _trust="/data/conf/nginx_cloudflare_real_ip.conf-edgetest"
-  _edge_conf_put "${_trust##*/}" "set_real_ip_from 127.0.0.1;"
-  if ! service nginx configtest >/dev/null 2>&1; then _fail "configtest failed adding localhost trust"; rm -f "${_trust}"; return; fi
-  service nginx reload >/dev/null 2>&1
+  # 1. trust localhost so a CF-Connecting-IP header rewrites $remote_addr: one
+  # line in the migration proxy trust, which nginx loads as the .cmig member
+  _edge_trust_on || return
   # 2. web-ban the sentinel IP via csf, mirror into nginx
   csf -td "${_TEST_IP}" 300 -p 80 >/dev/null 2>&1
   bash /var/xdrago/nginx_deny.sh now >/dev/null 2>&1
@@ -689,10 +959,16 @@ _phase_realip_ban_proof() {
   elif _denied "$1" "$3";  then _warn "non-banned IP -> HTTP 403 (ip_access) — inconclusive (site restricted)"
   else _pass "CF-Connecting-IP=${_FREE_IP} (not banned) -> allowed (HTTP $1$(_whose "$1" "$3")) — ban is selective"; fi
   # 5. cleanup
-  rm -f "${_trust}"
+  _edge_trust_off
   csf -tr "${_TEST_IP}" >/dev/null 2>&1
   bash /var/xdrago/nginx_deny.sh now >/dev/null 2>&1
   service nginx reload >/dev/null 2>&1
+  if [[ -n "${_EDGE_TRUST_ADDED}" ]] || { [[ -z "${_EDGE_TRUST_PRE}" ]] && _edge_trust_loaded; }; then
+    _fail "localhost trust not taken back: set_real_ip_from 127.0.0.1 may still load"
+    while IFS= read -r _o; do [[ -n "${_o}" ]] && _note "${_o}"; done <<< "${_EDGE_TRUST_OUT}"
+  else
+    _pass "localhost trust taken back"
+  fi
 }
 
 _phase_persite_ai() {
@@ -816,6 +1092,7 @@ else
   _phase_ban_config
   _phase_regression
   if [[ "${_FULL}" -eq 1 ]]; then
+    _edge_made_record
     _phase_realip_ban_proof
     _phase_persite_ai
     _phase_persite_evasive
