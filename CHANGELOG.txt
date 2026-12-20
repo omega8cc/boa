@@ -608,6 +608,23 @@
       markers under /opt/tmp/state, which kept its user and group numbers
       for the next account given them.
 
+    * Escalated bans and lfd's permanent blocks survive an ordinary
+      reboot. The shutdown empties the firewall's deny list to keep the
+      next boot fast, and that took the abuse guard's repeat offenders
+      with it until its next daily run, and lfd's permanent blocks for
+      good. They are now set aside before the purge and put back in the
+      background within seconds of boot, straight into csf's live deny
+      sets: no csf restart, which opens the firewall while the list
+      loads. The reboots of an automated OS upgrade are left as they were.
+
+    * An escalation of the abuse guard lasts while its address keeps 12
+      or more archived bans in the last 90 days, and lfd's permanent
+      blocks last 90 days. The ban archives are never trimmed, so every
+      address that ever reached 12 bans stayed on the deny list until a
+      reboot purged it; the daily guest-water run now removes the ones
+      the window no longer supports, which bounds the list without the
+      purge. Lines marked "do not delete" and operators' lines stay.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
