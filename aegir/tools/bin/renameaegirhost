@@ -25,6 +25,10 @@
 ### What it does:
 ###   §1  Detect old hostname from <aegir-root>/.drush/server_master.alias.drushrc.php
 ###   §2  Detect new hostname from system FQDN (hostname -f)
+###   §1b An account alone: refuse, before anything changes, when a name this
+###       rename makes is in another account's vhosts or the server's own
+###       config already (ngxstore names and held); a box that is a standby
+###       is only told
 ###   §2c Move host-derived tenant site dirs onto the new hostname, together
 ###       with every surface keyed by site URI: per-site Drush alias file,
 ###       static files store, the site's files/private symlinks into that
@@ -84,7 +88,8 @@
 ###       before reporting success -- the dirs this run moved AND the ones
 ###       an earlier or parked run had already moved -- waiting out PHP's
 ###       per-worker realpath cache instead of leaving that judgement to an
-###       operator with curl
+###       operator with curl. A name another vhost on this box has too is
+###       never confirmed: the one nginx loaded first answers to it
 ###   §7  Flush Drush cache and run Aegir task queue (5 passes) to regenerate
 ###       all aliases, vhosts, and db-host entries from the updated database,
 ###       plus one queued verify per Drupal/Backdrop site or static copy §2c
@@ -129,6 +134,10 @@ _SERVE_SKIPPED_N=0
 _URI_SURFACES_CHANGED=NO
 _HOST_NAMES_DONE=""
 _SERVE_FAILED=""
+_SERVE_HELD=""
+_SERVE_UNASKED=NO
+_NAMES_HELD=""
+_NAMES_HELD_N=0
 _SERVE_WAIT="${_RENAME_SERVE_WAIT:-180}"
 
 ###-------------ARGUMENT PARSING----------###
@@ -937,6 +946,63 @@ _wait_db_writable() {
   _die "The database is still read-only after 90 s -- nothing was changed. On a box" \
        "promoted by hand the SQL watchdog releases it once /root/.standby.cnf is gone" \
        "and the box holds no replica config; re-run once it reads 0"
+}
+
+###-------------NAMES---------------------###
+
+# The names of this account's vhosts, as they read once the host name $1 is $2
+# (none given: as they stand), that another account or the server's own config
+# has too, from ngxstore's HELD lines, into _NAMES_HELD. nginx gives a name to
+# the first vhost it loads, so a site under such a name may not be the one that
+# answers. Status 1 when ngxstore did not read all of it.
+_names_held() {
+  local _nx=/opt/local/bin/ngxstore _n _rc _out _sent
+  _NAMES_HELD=""
+  _n=$(bash "${_nx}" names "${_AEGIR_ROOT##*/}" 2>/dev/null)
+  _rc=$?
+  [ "${_rc}" = "0" ] || [ "${_rc}" = "3" ] || return 1
+  _sent=$(grep -c . <<< "${_n}")
+  if [ "${_sent}" -gt 0 ]; then
+    _out=$(bash "${_nx}" held "${_AEGIR_ROOT##*/}" ${1:+"${1}" "${2}"} 2>/dev/null <<< "${_n}")
+    _NAMES_HELD=$(grep '^HELD ' <<< "${_out}")
+    grep -qx "ANSWERED ${_sent}" <<< "${_out}" || return 1
+    grep -q '^UNREAD ' <<< "${_out}" && return 1
+  fi
+  [ "${_rc}" = "0" ]
+}
+
+# A name this rename would give a site while another vhost here already has
+# it: refused before anything changes. A name the account carries already (an
+# earlier run renamed it, or it has no host name in it) is only told. So is
+# any on a standby: its accounts are the source's, whose duplicates came
+# along, and a cutover is never held up by one.
+_check_names_free() {
+  case "${_AEGIR_ROOT}" in
+    /data/disk/*) ;;
+    *) return 0 ;;
+  esac
+  local _k _f _x _how _kind _a _w _made=0
+  _info "§1b Checking that no other vhost here has a name this rename makes ..."
+  _names_held "${_OLD_HOST}" "${_NEW_HOST}" \
+    || _alrt "  /opt/local/bin/ngxstore did not read every vhost of this server: such a name may go unseen here, §9 asks again"
+  [ -n "${_NAMES_HELD}" ] || return 0
+  while read -r _k _f _x _how _kind _a _w; do
+    _alrt "  ${_x} (vhost ${_f}): ${_w}"
+    [ "${_how}" = "made" ] && _made=$((_made + 1))
+  done <<< "${_NAMES_HELD}"
+  if [ "${_made}" = "0" ]; then
+    _alrt "  going on: the rename makes none of these"
+  elif [ -e "/root/.standby.cnf" ]; then
+    _alrt "  going on: this box is a standby, whose accounts come from one server"
+  elif [ "${_DRY_RUN}" = "YES" ]; then
+    _alrt "(dry-run) the live run refuses here: ${_made} name(s) it makes are in use"
+  else
+    _die "${_made} name(s) this rename makes are in use on this server already (above)." \
+         "Nothing was changed. Free each in the account that has it (delete or rename" \
+         "its site there, take the alias off it, or retire an account that only relays)," \
+         "then re-run"
+  fi
+  return 0
 }
 
 ###-------------BACKUP--------------------###
@@ -4304,6 +4370,22 @@ _verify_renamed_sites_serve() {
   local _U _code _deadline _md5 _bad="" _ALL
   _ALL=$(printf '%s\n' "${_RENAMED_SITE_URIS[@]}" "${_SERVE_CHECK_URIS[@]}" \
     | sed '/^$/d' | sort -u)
+  # An answer proves nothing for a name another vhost has too: whichever nginx
+  # loaded first gave it. Asked now that every vhost stands as it will serve,
+  # and of every site of the account, those that keep their own domain too.
+  local _k _f _x _how _kind _a _w _held=" "
+  if [ "${_DRY_RUN}" != "YES" ] && [[ "${_AEGIR_ROOT}" = /data/disk/* ]]; then
+    _names_held || {
+      _SERVE_UNASKED=YES
+      _alrt "§9 /opt/local/bin/ngxstore did not read every vhost of this server: an answer below may be another site's"
+    }
+    while read -r _k _f _x _how _kind _a _w; do
+      [ "${_k}" = "HELD" ] || continue
+      _NAMES_HELD_N=$((_NAMES_HELD_N + 1))
+      _held="${_held}${_x} "
+      _alrt "§9 another vhost has the name ${_x} (vhost ${_f}) too: ${_w}"
+    done <<< "${_NAMES_HELD}"
+  fi
   [ -z "${_ALL}" ] && return 0
 
   if [ "${_DRY_RUN}" = "YES" ]; then
@@ -4364,6 +4446,11 @@ _verify_renamed_sites_serve() {
       _SERVE_SKIPPED_N=$((_SERVE_SKIPPED_N + 1))
       continue
     fi
+    if [[ "${_held}" == *" ${_U} "* ]]; then
+      _alrt "    ${_U} is NOT confirmed: another vhost has this name"
+      _SERVE_HELD="${_SERVE_HELD} ${_U}"
+      continue
+    fi
     # A static copy whose first run has not ended yet holds no page: it answers
     # 404 until the task is run again, renamed or not.
     _SC="${_AEGIR_ROOT%/}/static-copies"
@@ -4417,7 +4504,7 @@ _verify_renamed_sites_serve() {
     _alrt "§9 sites still not serving:${_bad}"
     _alrt "    A 400 here is the trusted_host_patterns check: compare the site's"
     _alrt "    settings.php against its directory name before anything else."
-  else
+  elif [ -z "${_SERVE_HELD}" ] && [ "${_SERVE_UNASKED}" = "NO" ]; then
     _info "§9 every renamed site serves"
   fi
   return 0
@@ -4458,10 +4545,25 @@ _print_summary() {
   if [ "${_PRX_LEFT_N}" -gt 0 ]; then
     echo "  ATTENTION    : ${_PRX_LEFT_N} old-name panel SSL proxy include(s) still live in the master's pre.d — see the ALRT lines above"
   fi
+  if [ "${_NAMES_HELD_N}" -gt 0 ]; then
+    echo "  ATTENTION    : ${_NAMES_HELD_N} name(s) of this account another vhost on this server has too — see §9"
+  fi
+  if [ "${_SERVE_UNASKED}" = "YES" ]; then
+    echo "  ATTENTION    : whether another vhost has a name of this account is not known in full — see §9"
+  fi
+  if [ -n "${_SERVE_HELD}" ]; then
+    echo "  NOT CONFIRMED:${_SERVE_HELD}"
+  fi
   if [ -n "${_SERVE_FAILED}" ]; then
     echo "  NOT SERVING  :${_SERVE_FAILED}"
   elif [ "${_SERVE_N}" -gt 0 ] && [ "${_DRY_RUN}" != "YES" ]; then
-    echo "  Sites        : all ${_SERVE_N} renamed site(s) confirmed serving"
+    if [ "${_SERVE_UNASKED}" = "YES" ]; then
+      echo "  Sites        : ${_SERVE_N} renamed site(s) answer"
+    elif [ -n "${_SERVE_HELD}" ]; then
+      echo "  Sites        : ${_SERVE_N} other renamed site(s) confirmed serving"
+    else
+      echo "  Sites        : all ${_SERVE_N} renamed site(s) confirmed serving"
+    fi
   fi
   if [ "${_SERVE_SKIPPED_N}" -gt 0 ] && [ "${_DRY_RUN}" != "YES" ]; then
     echo "  Not probed   : ${_SERVE_SKIPPED_N} site(s) -- suspended account, disabled placeholder or no vhost (see §9)"
@@ -4487,6 +4589,7 @@ _check_a2b_held
 _detect_old_hostname
 _detect_new_hostname
 _wait_db_writable
+_check_names_free
 _backup_files
 _rename_hostmaster_site_dir
 _rename_tenant_site_dirs

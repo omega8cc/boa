@@ -13,6 +13,15 @@
 ###   ngxstore judge <account> <file> [<kind>]
 ###                         judge one file as the account's (exit 0 kept, 1 refused)
 ###   ngxstore canon <file> the file as the store would write it, unjudged
+###   ngxstore names <account>
+###                         the names in the account's own vhosts, one
+###                         "<file> <name>" a line, a control panel's left
+###                         out (exit 3 when one could not be read)
+###   ngxstore held <account> [<old-host> <new-host>]
+###                         which of those lines (stdin), as they read once
+###                         the old host name is the new one, another account
+###                         or the server's own config holds (exit 0 none,
+###                         1 some, 3 a file could not be read)
 ###   ngxstore sync [--reload-if-changed] [--quiet]
 ###                         armed: each account's judged files copied into the
 ###                         root-only store /etc/nginx/boa-acct.d/<account>/,
@@ -93,6 +102,7 @@ my %O = (
   pause_at => 'root',
   sync_fail => '',
   shared => '',
+  roothome => '/root',
 );
 if (($ENV{NGXS_TEST} // '') eq '1') {
   for my $k (keys %O) {
@@ -965,9 +975,9 @@ sub acct_walk {
 # Every line of root's config (outside the accounts and the store) that names
 # an account or store path: [file, line, directive, path]; platform.d links
 # count as [link, 0, 'link', target]. Also the server names root's files
-# hold, in @ROOT_NAMES: [name, account], the account a file belongs to when it
+# hold, in @ROOT_NAMES: [name, account, file], the account a file belongs to when it
 # reaches one account alone (an account's panel proxy, by its paths or its
-# marker line), else ''. %ROOT_MD5: each file's text as read, so a rewrite
+# marker line), else '', and the file. %ROOT_MD5: each file's text as read, so a rewrite
 # can tell it changed since. @ROOT_PAIRS: each server block of root's that
 # names one account's certificate and key (root_pairs_of).
 our (@ROOT_SKIP, @ROOT_NAMES, %ROOT_MD5, @ROOT_MOVED, @ROOT_PAIRS);
@@ -1063,7 +1073,7 @@ sub root_walk {
     }
     my @w = keys %whose;
     my $own = @w == 1 && $w[0] =~ $ACCT_RE ? $w[0] : '';
-    push @ROOT_NAMES, [$_, $own] for @names;
+    push @ROOT_NAMES, [$_, $own, $f] for @names;
   }
   return \@refs;
 }
@@ -2753,12 +2763,197 @@ sub cmd_canon {
   return 0;
 }
 
+# The names another account or the server's own config holds: what a move or
+# a host rename asks before it brings a name here (names and held below). Read
+# from the accounts' own vhosts, with the store in use or without it.
+
+# The names in an account's own vhosts: [file, name as nginx compares it,
+# whether that vhost only relays to another server, whether it is a control
+# panel's], and the files that could not be read ('.' for all of them).
+sub acct_vhost_names {
+  my ($acct) = @_;
+  local $A = $acct;
+  my $dir = 'config/server_master/nginx/vhost.d';
+  my $real = real_reldir($dir, '');
+  my $in = defined $real && enter_real($real) && opendir(my $dh, '.');
+  chdir '/';
+  return ([], ['.']) unless $in;
+  closedir $dh;
+  my (@n, @unread);
+  for my $f (list_glob($dir, '*', '')) {
+    my ($text) = read_acct("$dir/$f", follow_mode('vhost', "$dir/$f"));
+    my $tree = defined $text ? ngx_parse_soft($text) : undef;
+    if (!$tree) { push @unread, $f; next; }
+    my $relay = $text =~ /^### (?:Plain HTTP|Secure HTTPS) proxy(?: for \S+)? \(START\)/m ? 1 : 0;
+    my @stack = @$tree;
+    my $panel = 0;
+    while (my $d = shift @stack) {
+      if ($d->{block}) { unshift @stack, @{ $d->{block} }; next; }
+      $panel = 1 if $d->{name} eq 'root' && ($d->{args}[0] // '') =~ m{^\Q$O{disk}\E/[^/]+/aegir/};
+    }
+    my %seen;
+    for my $x (grep { !$seen{$_}++ } map { name_norm($_) } tree_names($tree)) {
+      next if (name_form($x))[0] eq 'none' || $x =~ /\s/;
+      push @n, [$f, $x, $relay, $panel];
+    }
+  }
+  return (\@n, \@unread);
+}
+
+sub cmd_names {
+  my ($acct) = @_;
+  die "usage: names <account>\n" unless defined $acct && $acct =~ $ACCT_RE;
+  my ($n, $un) = acct_vhost_names($acct);
+  print STDERR one_line("UNREAD $acct $_") . "\n" for @$un;
+  for my $e (@$n) {
+    (my $f = $e->[0]) =~ s/\s/?/g;
+    print "$f $e->[1]\n" unless $e->[3];
+  }
+  return @$un ? 3 : 0;
+}
+
+# The file of root's config that holds the name whose form is one of @$keys.
+sub root_file_of {
+  my ($acct, $keys) = @_;
+  for my $e (@ROOT_NAMES) {
+    next if $e->[1] eq $acct;
+    my %h = map { ("@$_" => 1) } name_keys(name_norm($e->[0]));
+    return $e->[2] if grep { $h{"@$_"} } @$keys;
+  }
+  return '';
+}
+
+# Where an index keeps a name: [x, lead or tail, the name without its dot or *].
+sub name_keys {
+  my ($form, $v) = name_form($_[0]);
+  return (['x', $v], ['lead', $v]) if $form eq 'dot';
+  return (['x', $v]) if $form eq 'exact';
+  return ([$form, $v]) if $form eq 'lead' || $form eq 'tail';
+  return ();
+}
+
+# A file only root writes: its text and its time, or undef.
+sub root_text {
+  my ($p) = @_;
+  sysopen(my $h, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
+  my @s = stat $h;
+  return undef unless @s && S_ISREG($s[2]) && $s[3] == 1 && !($s[2] & 022)
+    && $s[4] == ($O{test_owner} ? $> : 0) && $s[7] <= 65536;
+  local $/;
+  my $t = <$h>;
+  return [$t // '', $s[9]];
+}
+
+# Whether root's own mark says that the account has moved away and only relays
+# from here, as xoct reads it (_mig_relays): /root/.<account>.migproxy.proxied,
+# or, until the one import of older tools' records has run, log/proxied.pid as
+# root wrote it. Such an account may keep a plain vhost for a domain that only
+# carries subdirectory sites.
+sub moved_away {
+  my ($acct) = @_;
+  my $sane = sub { $_[0] =~ /^[0-9]{9,11}\z/ && $_[0] <= time + 86400 };
+  if (my $t = root_text("$O{roothome}/.$acct.migproxy.proxied")) {
+    my %k;
+    my $bad = 0;
+    for my $l (grep { !/^#/ } split /\n/, $t->[0]) {
+      if ($l =~ /^(_MIG_[A-Z_]+)=(.*)$/ && !exists $k{$1}) { $k{$1} = $2; } else { $bad = 1; }
+    }
+    return 1 if !$bad && ($k{_MIG_PROXIED} // '') eq 'COMPLETE' && $sane->($k{_MIG_PROXIED_AT} // '');
+  }
+  return 0 if -e "$O{roothome}/.migration.records.adopted";
+  local $A = $acct;
+  my $real = real_reldir('log', '');
+  my $t = defined $real && enter_real($real) ? root_text('proxied.pid') : undef;
+  chdir '/';
+  return $t && length $t->[0] <= 64 && $t->[0] =~ /^COMPLETE(?:\n|\z)/ && $sane->($t->[1]) ? 1 : 0;
+}
+
+# Which of the "<file> <name>" lines on descriptor 3, as they read once
+# <old-host> is <new-host>, another account's vhosts or the server's own
+# config holds, one line a name, the first file that has it:
+#   HELD <file> <name> <made|kept> <holds|relays|root> <account|-> <text>
+# made when the rename makes the name; relays when every account that has it
+# only relays it to another server, or has moved away by root's own mark
+# (moved_away). A file that could not be read, root's or
+# an account's, is a line UNREAD, and last comes ANSWERED <lines>. Exit 0 none
+# held, 1 some, 3 something unread. nginx prefers a name to a wildcard, so
+# without the store the same name alone counts; the store leaves out a name
+# that another account's wildcard reaches, so with it in use those count too:
+# with a line of root's config that points into it, since its folder stays on
+# a server that switched it off.
+sub cmd_held {
+  my ($acct, $old, $new) = @_;
+  die "usage: held <account> [<old-host> <new-host>]\n"
+    unless defined $acct && $acct =~ $ACCT_RE && (!defined $old || defined $new);
+  ($old, $new) = map { lc($_ // '') } ($old, $new);
+  die "held: no new host name\n" if length $old && !length $new;
+  my $refs = root_walk();
+  my $inuse = grep { index($_->[3], "$O{store}/") == 0 } @$refs;
+  my @acc = grep { $_ ne $acct } accounts_named($refs);
+  my $un = @ROOT_SKIP;
+  print one_line("UNREAD $_") . "\n" for @ROOT_SKIP;
+  my $rix = root_index();
+  my (%all, %real);
+  for my $o (@acc) {
+    # a folder with no vhosts at all (root's own backups, say) is no account
+    next if !lstat("$O{disk}/$o/config/server_master/nginx/vhost.d") && ($!{ENOENT} || $!{ENOTDIR});
+    my ($n, $bad) = acct_vhost_names($o);
+    $un += @$bad;
+    print one_line("UNREAD $O{disk}/$o/config/server_master/nginx/vhost.d/$_") . "\n" for @$bad;
+    my $gone = moved_away($o);
+    for my $e (@$n) {
+      idx_add(\%all, $o, $e->[1]);
+      idx_add(\%real, $o, $e->[1]) unless $e->[2] || $gone;
+    }
+  }
+  my $who = sub {
+    my ($x, $ix) = @_;
+    for my $k (name_keys($x)) {
+      my ($h) = held_by($ix->{ $k->[0] }{ $k->[1] }, $acct);
+      return ($h, "account $h holds it") if defined $h;
+    }
+    return () unless $inuse;
+    my $w = name_taken($acct, $x, {}, $ix, {});
+    return ($1, $w) if defined $w && $w =~ /\baccount ([A-Za-z0-9_-]+)/;
+    return ();
+  };
+  my ($lines, $hits, %seen) = (0, 0);
+  # the program itself is perl's stdin: the lines come in as descriptor 3
+  open(my $in, '<&=', 3) or die "no list of names given\n";
+  while (my $l = <$in>) {
+    my ($f, $was) = $l =~ /^(\S+) (\S+)$/ or next;
+    $lines++;
+    my $x = $was = name_norm($was);
+    $x =~ s/\Q$old\E/$new/g
+      if length $old && $old ne $new && !(index($new, $old) >= 0 && index($x, $new) >= 0);
+    next if $seen{$x}++;
+    my @keys = name_keys($x);
+    my ($kind, $h, $w);
+    if (grep { held_by($rix->{ $_->[0] }{ $_->[1] }, $acct) } @keys) {
+      ($kind, $h, $w) = ('root', '-', "the server's own config names it (" . root_file_of($acct, \@keys) . ')');
+    } elsif (($h, $w) = $who->($x, \%real)) {
+      $kind = 'holds';
+    } elsif (($h, $w) = $who->($x, \%all)) {
+      $kind = 'relays';
+      $w =~ s/ holds it$// and $w .= ' relays it to another server' or $w .= ', which relays to another server';
+    } else {
+      next;
+    }
+    $hits++;
+    print one_line("HELD $f $x " . ($x eq $was ? 'kept' : 'made') . " $kind $h $w") . "\n";
+  }
+  print "ANSWERED $lines\n";
+  return $hits ? 1 : $un ? 3 : 0;
+}
+
 my $mode = shift @ARGV // '';
 if ($mode eq 'judge') { exit cmd_judge(@ARGV); }
 if ($mode eq 'canon') { exit cmd_canon(@ARGV); }
 if ($mode eq 'sync') { exit cmd_sync(@ARGV); }
 if ($mode eq 'unarm') { exit cmd_unarm(@ARGV); }
 if ($mode eq 'report') { exit cmd_report(); }
+if ($mode eq 'names') { exit cmd_names(@ARGV); }
+if ($mode eq 'held') { exit cmd_held(@ARGV); }
 die "ngxstore: unknown mode \"$mode\"\n";
 NGXPL
 }
@@ -2991,8 +3186,11 @@ case "${1:-}" in
     flock -w 90 9 || _die "another run holds ${_NGXS_LOCK}"
     _ngxs_perl unarm
     ;;
-  judge|canon)
+  judge|canon|names)
     _ngxs_perl "$@"
+    ;;
+  held)
+    _ngxs_perl "$@" 3<&0
     ;;
   *)
     sed -n '3,/^### Armed when/p' "$0" | sed 's/^### \{0,1\}//'

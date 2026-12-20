@@ -2519,6 +2519,189 @@ _xoct_export_fqdn() {
   [ -z "${_f}" ] && _f=$(hostname -f 2>/dev/null | tr -d '\n')
   printf '%s' "${_f}"
 }
+### What the panel dump src/prev_hostmaster.sql of the account in _USR is, in
+### one word: "none" no dump there (a link in place of src/ counts as none,
+### export replaces it with a directory); "done" an earlier move's, its import here
+### finished; "stopped" an earlier move's, its import here stamped but not
+### finished (log/import_failed.pid, which goes at a clean end, or the 503 gate
+### still up after an import by an older version);
+### "own" this server's own export; "pending" anything else: a move received
+### here and not imported, or this server renamed since its own export. The
+### times decide first: an import stamps
+### log/imported.pid after the dump it loaded was made, and a dump this server
+### takes later is newer than the stamp. Then log/sourcefqdn.txt, written
+### before every dump. An export stamp beside the import's is a later export's
+### (the import removes the ones that travelled), and so is the gate then.
+_xoct_dump_state() {
+  local _d="${_USR}/src/prev_hostmaster.sql" _n
+  if [ -L "${_USR}/src" ] || { [ ! -e "${_d}" ] && [ ! -L "${_d}" ]; }; then
+    echo none
+  elif [ -e "${_USR}/log/imported.pid" ] \
+    && [ ! "${_d}" -nt "${_USR}/log/imported.pid" ]; then
+    if [ -e "${_USR}/log/import_failed.pid" ]; then
+      echo stopped
+    elif [ -e "${_USR}/static/control/http-off.pid" ] \
+      && [ ! -e "${_USR}/log/exported.pid" ] \
+      && [ ! -e "${_USR}/log/export_failed.pid" ]; then
+      echo stopped
+    else
+      echo done
+    fi
+  else
+    _n="$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')"
+    if [ -n "${_n}" ] \
+      && [ "${_n}" = "$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')" ]; then
+      echo own
+    else
+      echo pending
+    fi
+  fi
+}
+### Why an export of the account in _USR is refused at a dump in the state $1
+### (_xoct_dump_state), after "is not eligible for migration: ".
+_xoct_dump_why() {
+  if [ "${1}" = "pending" ]; then
+    echo "the control panel dump in src/ was not taken on this server"
+  elif [ -e "${_USR}/log/import_failed.pid" ]; then
+    echo "its import here did not finish (log/import_failed.pid)"
+  else
+    echo "its 503 gate is up and no export here put it there (static/control/http-off.pid)"
+  fi
+}
+### The next step for an export or a transfer stopped at a dump in the state
+### $1. An import run again loads the dumps it received over the control panel
+### and every site, so it is named last, and only for an account that never
+### served here.
+_xoct_dump_hint() {
+  local _re="'xoct reset-state ${_oct}', then 'xoct export ${_oct} ${_tgt}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}'"
+  case "${1}" in
+    done)
+      echo "INFO: src/prev_hostmaster.sql came with the move that brought ${_oct} here, and that import is finished;"
+      echo "INFO: if an export ran here, it kept that dump and took none of this server's control panel"
+      echo "INFO: run ${_re}"
+      echo "INFO: if that export put its sites on 503 and the move has to wait, 'xoct abandon ${_oct}' lifts it"
+      ;;
+    stopped)
+      echo "INFO: if ${_oct} has served here since that import, its data here is the newer one: run ${_re}"
+      echo "INFO: if it never served here, finish that import first"
+      ;;
+    *)
+      echo "INFO: if a move to this server waits here and was not imported, finish that import first"
+      echo "INFO: otherwise (this server was renamed since the dump, for one) run ${_re}"
+      ;;
+  esac
+}
+### A create marks the account it installed on the target: a root-only file
+### naming this box and the source account, put only after the install
+### succeeded. A later create goes on into an account the target already
+### holds (no install, the seed again) only under that marker, so an
+### unrelated account that carries the name is never seeded, and its LE
+### config and control pids are never removed. The marker also records the
+### account's uid there and the inode and birth time of /data/disk/<account>,
+### read on the target when it is put: an account made again under the name
+### usually gets its old uid back (adduser hands out the lowest free one) but
+### a directory born later, so a marker left from the first is not trusted
+### for it; no device number, which can change at a reboot. Same text in
+### xoct and xcopy: a marker either tool put is read by both.
+_xoct_create_marker() {   # 1 = account on the target
+  printf '/root/.%s.migration-create.txt' "${1}"
+}
+### True when log/imported.pid of the account in _USR is older than the
+### account itself on this server, so it travelled here with a transfer, and a
+### dump newer than the account itself waits in src/: a move makes the account
+### first and takes the dump after. With an older dump the account came with its
+### whole server, its import done there, whether that dump is the one it loaded
+### or an export left there later: another import would load it over the live
+### account. Only under root's create
+### marker for this very account (its inode and birth time, as the create gate
+### compares them): a directory restored or moved to another disk is born
+### later than its own import.
+_xoct_import_stamp_carried() {
+  local _m _i _t _d
+  [ "$(_xoct_dump_state)" = "pending" ] || return 1
+  _m="$(_xoct_create_marker "${_USR##*/}")"
+  _i="$(stat -c %i:%W -- "${_USR}" 2> /dev/null)"
+  _t="$(stat -c %Y -- "${_USR}/log/imported.pid" 2> /dev/null)"
+  _d="$(stat -c %Y -- "${_USR}/src/prev_hostmaster.sql" 2> /dev/null)"
+  [[ "${_i}" =~ ^[0-9]+:[1-9][0-9]*$ ]] && [[ "${_t}" =~ ^[0-9]+$ ]] \
+    && [[ "${_d}" =~ ^[0-9]+$ ]] || return 1
+  [ "${_d}" -gt "${_i##*:}" ] || return 1
+  [ -f "${_m}" ] && [ ! -L "${_m}" ] \
+    && grep -qxF -- "_MIG_CREATE_TGT_INODE=${_i}" "${_m}" || return 1
+  [ "${_t}" -lt "${_i##*:}" ]
+}
+### The time since which the account $1 is here as it is now, in UTC as the
+### history writes it: its import, or, where reset-state took that stamp, the
+### making of its directory, which came before that import.
+_xoct_here_since() {
+  local _b _i
+  _b="$(stat -c %W -- "${1}" 2> /dev/null)"
+  _i="$(stat -c %Y -- "${1}/log/imported.pid" 2> /dev/null)"
+  [[ "${_b}" =~ ^[0-9]+$ ]] || _b=0
+  [[ "${_i}" =~ ^[0-9]+$ ]] && [ "${_i}" -gt "${_b}" ] && _b="${_i}"
+  date -u -d "@${_b}" '+%Y-%m-%dT%H:%M:%S'
+}
+### What to do at an import stopped by log/imported.pid. Running it again
+### loads the dumps in src/ over the control panel and every site, so it is
+### offered only with that said, and never on the 503 gate alone, which an
+### operator puts by hand too.
+_xoct_imported_hint() {
+  local _a="${_USR##*/}" _n
+  local _im="xoct import ${_oct} ${_tgt}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}"
+  _n="$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')"
+  case "$(_xoct_dump_state)" in
+    pending)
+      echo "INFO: a transfer from ${_n:-another server} waits in src/, newer than that import. Importing it loads that copy"
+      echo "INFO: over the control panel and the sites ${_a} has here. If ${_a} serves here, keep it, or retire it first (its"
+      echo "INFO: log/CANCELLED, then boa cleanup purge ${_a}) and start the move again; if it never served here, run:"
+      echo "INFO:   rm ${_USR}/log/imported.pid"
+      echo "INFO:   ${_im}"
+      ;;
+    stopped)
+      if [ -e "${_USR}/log/import_failed.pid" ]; then
+        echo "INFO: that import did not finish (log/import_failed.pid). Running it again replaces the control panel and every"
+        echo "INFO: site ${_a} has here with the dumps it received: right only when ${_a} has not served here since."
+        echo "INFO: Then fix the cause that import named and run it whole:"
+        echo "INFO:   rm ${_USR}/log/imported.pid"
+        echo "INFO:   ${_im}"
+      else
+        echo "INFO: its 503 gate is up (${_USR}/static/control/http-off.pid): its sites answer 503;"
+        echo "INFO: check whether ${_a} is meant to serve here"
+      fi
+      ;;
+    *)
+      echo "INFO: no newer transfer waits here: nothing is left to import"
+      ;;
+  esac
+}
+### The stamp of an import, put when the panel's dump is in, is on disk long
+### before the import ends, and the 503 gate comes down before the rename: a run
+### cut there would read as a finished import to the sending server's proxy, to
+### the next import and to an export here. log/import_failed.pid says otherwise
+### from before the stamp on, until a clean end takes it away.
+_xoct_import_open() {
+  {
+    echo "stopped=before the import's end"
+    echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  } | _xoct_in_real_dir "${_USR}/log" _xoct_write_here import_failed.pid 022
+}
+### An older sender's pretransfer or transfer brought its own import's records
+### along (log/imported.pid, import_failed.pid and panel_db.txt): they say
+### nothing of this server, and no later transfer takes them away. Dropped
+### here, once the import's checks have passed.
+_xoct_import_stamp_drop() {
+  local _f _had=""
+  for _f in imported.pid import_failed.pid panel_db.txt; do
+    [ -e "${_USR}/log/${_f}" ] && _had="${_had:+${_had}, }log/${_f}"
+  done
+  _xoct_in_real_dir "${_USR}/log" rm -f -- ./imported.pid ./import_failed.pid ./panel_db.txt
+  if [ -e "${_USR}/log/imported.pid" ]; then
+    echo "ERROR: import for ${_oct}: log/imported.pid, which travelled here with the move, could not be removed"
+    echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
+    return 1
+  fi
+  echo "INFO: ${_had} removed: older than ${_USR##*/} itself on this server, so the move brought it along from the sending one"
+}
 ### Whether the export of the account $1 (its /data/disk path) went to the
 ### target: log/transferred.pid there and no older than the export's own
 ### stamp (exported.pid, or the latch a --force run passes over). The export
@@ -2678,21 +2861,6 @@ _xoct_named_under_host() {
   [ -n "$2" ] && [ "$1" != "${1//$2/}" ]
 }
 
-### A create marks the account it installed on the target: a root-only file
-### naming this box and the source account, put only after the install
-### succeeded. A later create goes on into an account the target already
-### holds (no install, the seed again) only under that marker, so an
-### unrelated account that carries the name is never seeded, and its LE
-### config and control pids are never removed. The marker also records the
-### account's uid there and the inode and birth time of /data/disk/<account>,
-### read on the target when it is put: an account made again under the name
-### usually gets its old uid back (adduser hands out the lowest free one) but
-### a directory born later, so a marker left from the first is not trusted
-### for it; no device number, which can change at a reboot. Same text in
-### xoct and xcopy: a marker either tool put is read by both.
-_xoct_create_marker() {   # 1 = account on the target
-  printf '/root/.%s.migration-create.txt' "${1}"
-}
 ### This box as the marker names it: hostname -f, nothing when that is not
 ### a hostname.
 _xoct_create_src_host() {
@@ -3464,6 +3632,13 @@ _run_drush8_hmr_cmd() {
   wait
   return ${_rc}
 }
+### The control panel of _THIS_HM_USER out of Drupal's maintenance mode, its
+### page cache flushed, or the cached maintenance page stays in front.
+_xoct_panel_maint_off() {
+  _run_drush8_hmr_cmd "variable-set --always-set maintenance_mode 0" &> /dev/null || return 1
+  _run_drush8_hmr_cmd "cache-clear all" &> /dev/null
+  return 0
+}
 
 _run_drush8_nosilent_cmd() {
   su -s /bin/bash - ${_THIS_HM_USER} -c "drush8 @${_Dom} $1"
@@ -3516,9 +3691,25 @@ _xoct_revert_converted_vhosts() {
   return 0
 }
 
+### Whether the vhost $2 of the account $1 serves and is no site's: it names
+### its hosts, and the account has no alias for it. The one of a domain that
+### only carries subdirectory sites (<domain>/<path>) is such: it runs those
+### sites' code on their databases. One that names a root in a panel tree, in
+### whatever spelling, may be a control panel's and is none of these.
+_xoct_vhost_no_site() {
+  local _t
+  case "${2}" in
+    https.*|.*) return 1 ;;
+  esac
+  [ ! -e "${1}/.drush/${2}.alias.drushrc.php" ] || return 1
+  _t=$(_xoct_read_in "${1}/config/server_master/nginx/vhost.d" "${2}")
+  grep -qE '^[[:space:]]*server_name[[:space:]]' <<< "${_t}" \
+    && ! grep -qE '[[:space:]]root[[:space:]].*/aegir/' <<< "${_t}"
+}
 ### The first site of this account named under hostname $1, as the
-### conversion loop finds its sites (a vhost file with a site alias), never
-### the control panel, which stays local; status 1 and nothing when none.
+### conversion loop finds its sites (a vhost file with a site alias, or
+### _xoct_vhost_no_site), never the control panel, which stays local; status
+### 1 and nothing when none.
 _xoct_first_host_named_site() {
   local _vd="${_USR}/config/server_master/nginx/vhost.d" _pf _v _d
   _pf=$(_xoct_read_in "${_USR}/.drush" hostmaster.alias.drushrc.php \
@@ -3531,7 +3722,8 @@ _xoct_first_host_named_site() {
     [ -f "${_v}" ] && [ ! -L "${_v}" ] || continue
     _d="${_v##*/}"
     [ -n "${_pf}" ] && [ "${_d}" = "${_pf}" ] && continue
-    [ -e "${_USR}/.drush/${_d}.alias.drushrc.php" ] || continue
+    [ -e "${_USR}/.drush/${_d}.alias.drushrc.php" ] \
+      || _xoct_vhost_no_site "${_USR}" "${_d}" || continue
     if _xoct_named_under_host "${_d}" "$1"; then
       printf '%s' "${_d}"
       return 0
@@ -4955,6 +5147,24 @@ _xoct_reassert_here() {
 _xoct_vhd_reassert() {
   _xoct_in_real_dir "${1}" _xoct_reassert_here "${2}" "${4:-600}" "${3}"
 }
+### The names of the vhosts in the current (real) directory, as nginx loads
+### them (vhost.d/*), that hold a server and are no relay of the proxy step: what
+### they name is answered from this box. A dot-file is not loaded; a link is, and
+### is never read here.
+_xoct_vhosts_local_here() {
+  local _f _t
+  for _f in ./*; do
+    if [ -L "${_f}" ]; then
+      printf '%s\n' "${_f#./}"
+      continue
+    fi
+    [ -f "${_f}" ] || continue
+    _t=$(_xoct_read_here "${_f#./}")
+    grep -qE '^[[:space:]]*server[[:space:]]*[{]' <<< "${_t}" || continue
+    grep -q -e "Plain HTTP proxy (START)" -e "Secure HTTPS proxy" <<< "${_t}" && continue
+    printf '%s\n' "${_f#./}"
+  done
+}
 ### Whether the vhost $2 in the real vhost.d $1 holds the text $3, read as
 ### _xoct_read_in reads it: never through a link, never blocked on a FIFO.
 _xoct_vh_has() {
@@ -5326,6 +5536,112 @@ _xoct_same_site() {
   fi
   [ "${1//"${3}"/${4}}" = "${2}" ]
 }
+### The site of the account in _USR, other than $2, that names the database $1
+### here, into _XOCT_DB_TWIN; status 1 when none does. provision gives
+### example.com and www.example.com one name, and two long names alike in their
+### first 16 letters too: what is in the database may be that site's, or what
+### this import has just loaded. $2 itself is here under its name before the
+### rename or after it.
+_XOCT_DB_TWIN=""
+_xoct_db_twin() {   # 1 database 2 site
+  local _d _a _s _k _o _h
+  _XOCT_DB_TWIN=""
+  _o=$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
+  _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
+  _xoct_dbs_named
+  while read -r _d _a _s _k; do
+    [ "${_d}" = "${1}" ] && [ "${_a}" = "${_USR##*/}" ] || continue
+    _xoct_same_site "${2}" "${_s}" "${_o}" "${_h}" && continue
+    _xoct_same_site "${_s}" "${2}" "${_o}" "${_h}" && continue
+    _XOCT_DB_TWIN="${_s} ${_k}"
+    return 0
+  done <<< "${_XOCT_DBS_NAMED}"
+  return 1
+}
+### Whether the database $1, refused at the import as not the site's own, is one
+### nobody here has: what a purged account left. An alias that could not be read
+### may name it, and a database server elsewhere holds other servers' too, so
+### neither counts as nobody; a database that another site of the account names
+### is never asked about here (_xoct_db_refused).
+_xoct_db_left() {
+  local _sw=NO
+  [ "${_THIS_DB_HOST}" != "PROXYSQL" ] || return 1
+  case "${_SQL_CONNECT}" in
+    localhost|127.0.0.1) ;;
+    *) return 1 ;;
+  esac
+  _xoct_db_switched "${_USR##*/}" && _sw=YES
+  _xoct_db_holders "${_USR##*/}" "${1}" "${_sw}" && return 1
+  ! grep -qE "^[?] " <<< "${_XOCT_DBS_NAMED}"
+}
+### The database $1 of the site $2, refused as not its own, noted for the way
+### out said at the import's end.
+_XOCT_DB_LEFT=""
+_XOCT_DB_TWINS=""
+_xoct_db_refused() {   # 1 database 2 site
+  if _xoct_db_twin "${1}" "${2}"; then
+    _XOCT_DB_TWINS="${_XOCT_DB_TWINS}${1} ${2} ${_XOCT_DB_TWIN}"$'\n'
+  elif _xoct_db_left "${1}"; then
+    _XOCT_DB_LEFT="${_XOCT_DB_LEFT} ${1}"
+  fi
+}
+### The command that removes the vhost and the alias file the site $1 has here,
+### under its name as it is now: the rename has changed one that carried the
+### sending server's host name. An alias set aside ($2 = undo) is in undo/.
+_xoct_site_files_say() {
+  local _v="${_USR}/config/server_master/nginx/vhost.d" _n="${1}" _o _h
+  if [ ! -e "${_v}/${_n}" ] && [ ! -e "${_USR}/.drush/${_n}.alias.drushrc.php" ]; then
+    _o=$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
+    _h=$(hostname -f 2> /dev/null | tr -cd 'a-zA-Z0-9.-')
+    [ -n "${_o}" ] && [ -n "${_h}" ] && _n="${_n//"${_o}"/${_h}}"
+  fi
+  [[ "${_n}" =~ ^[A-Za-z0-9._-]+$ ]] || return 0
+  echo "HINT:   rm -f ${_v}/${_n} ${_USR}/.drush/${_n}.alias.drushrc.php$([ "${2}" = "undo" ] && echo " ${_USR}/undo/${1}.alias.drushrc.php")"
+}
+### The sites no dump came for, when their database here is empty too. No step
+### of a move deletes a site's files on the server it goes to, so one deleted or
+### renamed on the sending server after a live pretransfer is met by every
+### import, and fails it, until its files are gone.
+_XOCT_NO_DUMP=""
+_xoct_no_dump_say() {
+  local _s
+  [ -n "${_XOCT_NO_DUMP}" ] || return 0
+  echo "HINT: no dump came for${_XOCT_NO_DUMP}. When a site was deleted or renamed on the sending server since the last live"
+  echo "HINT: pretransfer, only its files are left here: remove those of that site (its vhost and its alias file), then go on"
+  echo "HINT: with the recovery below:"
+  for _s in ${_XOCT_NO_DUMP}; do
+    _xoct_site_files_say "${_s}"
+  done
+}
+_xoct_db_twins_say() {
+  local _d _s _t _k
+  while read -r _d _s _t _k; do
+    [ -n "${_t}" ] || continue
+    if [ "${_k}" = "panel" ]; then
+      echo "HINT: ${_d} is the database of the account's own control panel ${_t}: db_name in the drushrc.php of site ${_s} needs a look"
+      continue
+    fi
+    echo "HINT: ${_d}, refused to ${_s}, is also what ${_t} of this account names here (BOA takes the name from the first 16 letters"
+    echo "HINT: of the site name, without www.), so it may hold that site's data: do not delete it. When one of the two was deleted"
+    echo "HINT: or renamed on the sending server since the last live pretransfer, only its files are left here: remove those of that"
+    echo "HINT: one, then go on with the recovery below; the import names the next step, if there is one:"
+    _xoct_site_files_say "${_t}" "${_k}"
+    _xoct_site_files_say "${_s}"
+    echo "HINT: when both are needed, ${_s} needs a new database: on the sending server run post-mig, move it to another platform of"
+    echo "HINT: its account with its Migrate task, then 'xoct reset-state ${_oct}', pre-mig, a dry pretransfer, a new export and transfer"
+  done <<< "${_XOCT_DB_TWINS}"
+}
+_xoct_db_left_say() {
+  local _d
+  _xoct_db_twins_say
+  [ -n "${_XOCT_DB_LEFT}" ] || return 0
+  echo "HINT: no site, control panel or registry entry of anybody else here names${_XOCT_DB_LEFT}: that is what a purged account, or a site"
+  echo "HINT: removed here, left (sqlclean does not offer it any more, since the site that came names it). When that data is not needed,"
+  echo "HINT: delete it for good, then go on with the recovery below:"
+  for _d in ${_XOCT_DB_LEFT}; do
+    echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
+  done
+}
 ### What the account $1 here has for the database $2: "none" when no site of
 ### it names the database (no copy is here yet), else whether the login of
 ### that site opens it, "opens" or "shut" (_xoct_cred_ok, with a db_user equal
@@ -5542,6 +5858,64 @@ _xoct_sql_maint_hold() {
   fi
   echo "$$" > "${_mf}"
 }
+### The names the relay of the vhost $2 of $1 takes over ($3 = its saved
+### dot-file); status 1 when it has none a server_name line can carry. On a
+### repair $2 is already a proxy vhost, whose name list a previous repair could
+### have narrowed: the saved real vhost is the authoritative source, so it is
+### preferred whenever it exists. vhost.d is oN's: the names are read inside the
+### real directory, and only host-name words come out.
+_xoct_relay_names() {
+  local _src="${2}" _n
+  if _xoct_vh_has "${2%/*}" "${1}" "Plain HTTP proxy (START)" && [ -e "${3}" ]; then
+    _src="${3}"
+  fi
+  _n=$(_xoct_read_in "${_src%/*}" "${_src##*/}" | grep "server_name" \
+    | sed "s/server_name//g; s/;//g" | sort | uniq | tr "\n" " ")
+  _n=$(_xoct_host_words "${_n}")
+  [ -n "${_n}" ] && printf '%s' "${_n}"
+}
+### The account's 503 gate is lifted after a conversion, so by then every vhost
+### nginx loads for it has to relay, be the control panel's or be held by the
+### per-host gate (_XOCT_PROXY_LOCAL names those two, and what the loop has
+### already counted as failed). Any other would serve the old copy again, on the
+### local database that has moved: it is counted as a failed one, and the
+### conversion stops with the gate up.
+_xoct_proxy_still_local() {
+  local _f _v="${_USR}/config/server_master/nginx/vhost.d"
+  while IFS= read -r _f; do
+    [[ -z "${_f}" || "${_XOCT_PROXY_LOCAL}" == *" ${_f} "* ]] && continue
+    _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+    echo "ALRT: $(_xoct_shown "${_f}") on ${_oct} still serves from this box and could not be made a relay"
+    if [ -L "${_v}/${_f}" ]; then
+      echo "ALRT:   it is a link, and a link is not converted: put a regular file in its place, or move it out of ${_v}"
+    elif ! _xoct_relay_names "${_f}" "${_v}/${_f}" "${_v}/.${_f}" > /dev/null; then
+      echo "ALRT:   it names no plain host name, only what a relay cannot carry (a regular expression, _ or a name that starts with"
+      echo "ALRT:   a dot): when nothing needs it, move it out of ${_v}; otherwise give it the full names it serves"
+    else
+      echo "ALRT:   when nothing needs it, move it out of ${_v}; otherwise put its site's alias back in ${_USR}/.drush"
+    fi
+  done < <(_xoct_in_real_dir "${_v}" _xoct_vhosts_local_here)
+}
+### The subdirectory sites whose config files are in the current directory.
+_xoct_confs_here() {
+  local _f
+  for _f in ./*.conf; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    _f="${_f#./}"
+    printf ' /%s' "$(tr -cd 'A-Za-z0-9._-' <<< "${_f%.conf}")"
+  done
+}
+### What the vhost of the domain $2 of the account $1, which is no site, holds:
+### the subdirectory sites under it, as provision puts each in its own file.
+_xoct_vhost_carries() {
+  local _l
+  _l=$(_xoct_in_real_dir "${1}/config/server_master/nginx/subdir.d/${2}" _xoct_confs_here)
+  if [ -n "${_l}" ]; then
+    echo "the subdirectory site(s)${_l}"
+  else
+    echo "no site of this account"
+  fi
+}
 _migrate_sites() {
   ### Group of the tree these vhost/control files live in -- derived from the
   ### PATH, because on a rename import ${_USR} is the destination account while
@@ -5565,6 +5939,9 @@ _migrate_sites() {
   _HM_PANEL_FQDN=$(basename "${_HM_PANEL_FQDN}" 2>/dev/null)
   _HM_PANEL_FQDN=${_HM_PANEL_FQDN//[^a-zA-Z0-9.\-]/}
   _XOCT_PANEL_RESTORED=NO
+  ### The vhosts the proxy step leaves local for a reason it has named, those
+  ### it has counted as failed included.
+  _XOCT_PROXY_LOCAL=" ${_HM_PANEL_FQDN} https.${_HM_PANEL_FQDN} "
   for _Site in `find ${_USR}/config/server_master/nginx/vhost.d -maxdepth 1 -mindepth 1 -type f | sort`
   do
     _Dom=`echo ${_Site} | cut -d'/' -f9 | awk '{ print $1}'`
@@ -5599,11 +5976,13 @@ _migrate_sites() {
       case "$(_xoct_vhost_panel_kind "${_USR}" "${_Vht%/*}" "${_Dom}")" in
         other)
           echo "INFO: ${_Dom} on ${_oct} is the vhost of another box's control panel, not a site -- never proxied, left as it is"
+          _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
           continue
           ;;
         held)
           echo "ALRT: ${_Dom} on ${_oct} is a control panel this box holds, and the hostmaster alias does not name it -- never proxied; put the alias right and run again"
           _XOCT_PROXY_ELIGIBLE=$(( ${_XOCT_PROXY_ELIGIBLE:-0} + 1 ))
+          _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
           continue
           ;;
       esac
@@ -5621,6 +6000,7 @@ _migrate_sites() {
       && ! _xoct_vh_has "${_Vht%/*}" "${_Dom}" "Plain HTTP proxy (START)"; then
       if _xoct_site_host_gateable "${_USR}" "${_Dom}" "${_Vht}"; then
         _XOCT_PROXY_DEFERRED="${_XOCT_PROXY_DEFERRED} ${_Dom}"
+        _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
         echo "INFO: site ${_Dom} on ${_oct}: named under ${_XOCT_DEFER_FQDN}, deferred (stays local on 503 until it is renamed)"
         continue
       fi
@@ -5646,7 +6026,10 @@ _migrate_sites() {
       _xoct_vhd_reassert "${_Vht%/*}" "${_oct}:${_OCT_GRP}" "${_Dom}"
       _xoct_vhd_reassert "${_Vht%/*}" "${_oct}:${_OCT_GRP}" ".${_Dom}"
     fi
-    if [ -e "${_USR}/.drush/${_Dom}.alias.drushrc.php" ]; then
+    ### The proxy step relays a vhost that is no site's like a site's own.
+    _NO_SITE=NO
+    [ "${_cmd}" = "proxy" ] && _xoct_vhost_no_site "${_USR}" "${_Dom}" && _NO_SITE=YES
+    if [ "${_NO_SITE}" = "YES" ] || [ -e "${_USR}/.drush/${_Dom}.alias.drushrc.php" ]; then
       echo Dom is ${_Dom}
       ### Each value is read whole by its own key: a Platform Path may hold a
       ### colon, and another key's value may end in site_path or root.
@@ -5665,7 +6048,7 @@ _migrate_sites() {
       case "${_Dir}/" in
         "${_USR}"/*) _xoct_in_real_dir "${_Dir}" true && _DIR_OK=YES ;;
       esac
-      [ "${_DIR_OK}" = "YES" ] \
+      [ "${_DIR_OK}" = "YES" ] || [ "${_NO_SITE}" = "YES" ] \
         || echo "ALRT: site ${_Dom} on ${_oct}: site_path ${_Dir} is outside the account or not a real directory -- its db/drushrc steps are skipped"
       _OWN_DB=NO
       ### a static copy of a retired site has no database to dump or load
@@ -5855,6 +6238,7 @@ EOFMYSQL
             _XOCT_IMPORT_FAIL=$(( ${_XOCT_IMPORT_FAIL:-0} + 1 ))
             _XOCT_IMPORT_FAILED_DBS="${_XOCT_IMPORT_FAILED_DBS} ${_DBN}:not-owned"
             echo "ALRT: site ${_Dom} db ${_DBN} exists but the account cannot prove it owns it -- NOT loaded"
+            _xoct_db_refused "${_DBN}" "${_Dom}"
           elif [ -e "${_USR}/src/${_DBN}" ]; then
             [ -e "/root/.my.cluster_root_pwd.txt" ] && echo "SQL4 -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp"
             if [ -x "/usr/local/bin/mydumper" ]; then
@@ -5933,6 +6317,7 @@ EOFMYSQL
               _XOCT_IMPORT_FAIL=$(( ${_XOCT_IMPORT_FAIL:-0} + 1 ))
               _XOCT_IMPORT_FAILED_DBS="${_XOCT_IMPORT_FAILED_DBS} ${_DBN}"
               echo "ALRT: site ${_Dom} db failure: no dump in ${_USR}/src/${_DBN} AND local db ${_DBN} is empty/absent"
+              _XOCT_NO_DUMP="${_XOCT_NO_DUMP} ${_Dom}"
             fi
           fi
           if [ "${_DB_REG}" = "FAIL" ] && [ "${_XOCT_SITE_IMPORT_OK}" = "YES" ]; then
@@ -6158,20 +6543,14 @@ ENGINE NOT IN ('InnoDB')" 2> /dev/null)
             ### server block at all and was still counted as converted. A
             ### renamed site's redirect is written inline and needs no template.
             _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+            _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
             echo "ALRT: site ${_Dom} proxy conversion on ${_oct} failed: /var/xdrago/conf/proxy.conf is missing or empty"
+          elif [ -e "${_Vht}" ] && ! _NMS=$(_xoct_relay_names "${_Dom}" "${_Vht}" "${_Vhd}"); then
+            ### An empty server_name fails the configtest, and with it the
+            ### conversion of every site here. The file stays as it is;
+            ### _xoct_proxy_still_local counts it and says what to do.
+            echo "INFO: ${_Dom} on ${_oct}: left as it is, no name in it is one a relay can carry"
           elif [ -e "${_Vht}" ]; then
-            ### On a repair ${_Vht} is already a proxy vhost, whose name list a
-            ### previous repair could have narrowed. The saved real vhost is the
-            ### authoritative source, so prefer it whenever it exists.
-            _NMS_SRC="${_Vht}"
-            if _xoct_vh_has "${_Vht%/*}" "${_Dom}" "Plain HTTP proxy (START)" \
-              && [ -e "${_Vhd}" ]; then
-              _NMS_SRC="${_Vhd}"
-            fi
-            ### vhost.d is oN's: the names are read inside the real directory,
-            ### and only host-name words reach the server_name line built below.
-            _NMS=`_xoct_read_in "${_NMS_SRC%/*}" "${_NMS_SRC##*/}" | grep "server_name" | sed "s/server_name//g; s/;//g" | sort | uniq | tr -d "\n" | sed "s/  / /g; s/  / /g; s/  / /g" | sort | uniq`
-            _NMS="$(_xoct_host_words "${_NMS}")"
             ### B2: the template references THREE cert files unconditionally
             ### (openssl.key, openssl_chain.crt and the LE chain.pem), so every
             ### one of them must exist before it is written. nginx refuses to
@@ -6329,15 +6708,20 @@ REDIR
             ### Remember what THIS run rewrote: a configtest failure must
             ### revert only these, never a previous conversion's vhosts.
             _XOCT_CONVERTED_DOMS="${_XOCT_CONVERTED_DOMS} ${_Dom}"
+            if [ "${_NO_SITE}" = "YES" ]; then
+              echo "INFO: ${_Dom} on ${_oct} is no site, its vhost carries $(_xoct_vhost_carries "${_USR}" "${_Dom}"): relayed like one"
+            fi
             echo "INFO: site ${_Dom} proxy conversion on ${_oct} complete"
           else
             ### Counted, not just echoed: the caller must never mail "migration
             ### complete" nor stamp proxied.pid over a failed conversion.
             _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+            _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
             echo "ALRT: site ${_Dom} proxy conversion on ${_oct} failed due to missing ${_Vht}"
           fi
         else
           _XOCT_PROXY_FAIL=$(( ${_XOCT_PROXY_FAIL:-0} + 1 ))
+          _XOCT_PROXY_LOCAL="${_XOCT_PROXY_LOCAL}${_Dom} https.${_Dom} "
           echo "ALRT: site ${_Dom} proxy conversion on ${_oct} failed: missing log/exported.pid or empty tgt/${_tgt}"
           if [ -e "${_USR}/log/export_failed.pid" ]; then
             echo "ALRT: export_failed.pid is present -- re-run a clean 'xoct export${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}', or convert"
@@ -8821,6 +9205,8 @@ _xoct_own_dbs() {
 ### there its purge would leave them without a login the import could use, so
 ### they are dropped, by name. A site that no retiring helps gets a new
 ### database on the sending server, which its Migrate task gives it.
+_XOCT_RETIRE_SAID=" "
+_XOCT_ABANDON_SAID=NO
 _xoct_db_clash_hints() {
   local _d _s _b _a _t _k _y _w _done=" " _new="" _own="" _dbs _then="" _park=NO _ab=""
   local _ret="boa cleanup detect noscreen; boa cleanup purge" _on="here" _at="on the sending server"
@@ -8875,6 +9261,7 @@ _xoct_db_clash_hints() {
         echo "HINT: ${2} is switched to the database broker, which keeps the names of a purged account: retiring ${_a} does not free this one"
         ;;
       retire|drop)
+        _XOCT_RETIRE_SAID="${_XOCT_RETIRE_SAID}${_a} "
         if [ -n "${1}" ] && [ "${_w}" = "relays" ]; then
           echo "HINT: retire ${_a} on ${1} after the live transfer and before the import there, which refuses until then:"
           echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; ${_ret} ${_a}"
@@ -8909,7 +9296,10 @@ _xoct_db_clash_hints() {
     || { [ "${_cmd}" = "transfer" ] && [ "${_XOCT_DB_REFUSED}" != "0" ]; }; then
     _ab="the sites of ${_oct} ${_at} answer 503 since the export: there 'xoct abandon ${_oct}' lifts it"
   fi
-  [ -n "${_ab}" ] && echo "HINT: ${_ab}"
+  if [ -n "${_ab}" ]; then
+    echo "HINT: ${_ab}"
+    _XOCT_ABANDON_SAID=YES
+  fi
   [ -z "${_new}" ] && return 0
   echo "HINT: to give a new database to${_new}, ${_at}:"
   [ "${_park}" = "YES" ] \
@@ -8937,8 +9327,14 @@ _xoct_db_unread_say() {
 ### the installed panel names it ($1), and each site's. Asked before anything
 ### is changed, and one clash refuses the whole import: a site refused alone
 ### would still be verified and served, on the other account's live database.
+### Sets _XOCT_DB_WHY, why it is refused, and _XOCT_DB_HINT, the next step when
+### it is the panel's.
+_XOCT_DB_WHY=""
+_XOCT_DB_HINT=""
 _xoct_import_dbs_free() {
-  local _acct="${_USR##*/}" _sw=NO _rec _d _b _a _t _k _hint="" _rc=0
+  local _acct="${_USR##*/}" _sw=NO _rec _d _b _a _t _k _rc=0
+  _XOCT_DB_WHY=""
+  _XOCT_DB_HINT=""
   _xoct_db_switched "${_acct}" && _sw=YES
   _rec=$(_xoct_read_in "${_USR}/log" panel_db.txt | tr -cd 'a-zA-Z0-9_')
   for _d in "${_rec}" "${1}"; do
@@ -8953,10 +9349,10 @@ _xoct_import_dbs_free() {
     fi
     if [ "${_d}" = "${_rec}" ]; then
       echo "ALRT: log/panel_db.txt names ${_d}, ${_t} on this server"
-      _hint="remove ${_USR}/log/panel_db.txt and re-run"
+      _XOCT_DB_HINT="remove ${_USR}/log/panel_db.txt and re-run"
     else
       echo "ALRT: the control panel installed for ${_acct} names ${_d}, ${_t} on this server"
-      _hint="db_name in ${_THIS_HM_SITE}/drushrc.php needs a look"
+      _XOCT_DB_HINT="db_name in ${_THIS_HM_SITE}/drushrc.php needs a look"
     fi
     break
   done
@@ -8967,15 +9363,48 @@ _xoct_import_dbs_free() {
   _xoct_db_unread_say "" "${_acct}" <<< "${_XOCT_DBS_NAMED}"
   [ "${_rc}" = "0" ] && return 0
   if [ "${_XOCT_DB_REFUSED}" != "0" ]; then
-    echo "ERROR: import for ${_oct}: ${_XOCT_DB_REFUSED} site(s) use a database that belongs to another account here; loading them would overwrite that account's live data"
-  elif [ -n "${_hint}" ]; then
-    echo "ERROR: import for ${_oct}: the control panel would be loaded over another account's live data"
+    _XOCT_DB_WHY="${_XOCT_DB_REFUSED} site(s) use a database that belongs to another account here; loading them would overwrite that account's live data"
+  elif [ -n "${_XOCT_DB_HINT}" ]; then
+    _XOCT_DB_WHY="the control panel would be loaded over another account's live data"
   else
-    echo "ERROR: import for ${_oct}: whose databases its sites would be loaded into is unknown"
+    _XOCT_DB_WHY="whose databases its sites would be loaded into is unknown"
   fi
-  echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
-  [ -n "${_hint}" ] && echo "HINT: ${_hint}"
-  [ -n "${_XOCT_DB_CLASH}" ] && _xoct_db_clash_hints "" "${_acct}" "${_sw}"
+  return 1
+}
+### What the server $1 says in $4, its answer to _xoct_dbs_free_there, about
+### databases there with the names of the $3 sites of the account $2 that no
+### account, control panel or registry entry names, as "boa cleanup purge"
+### leaves them: it keeps an account's databases and drops their logins. With no
+### login of its name such a database refuses the step, since the import there
+### could not load it. With one, or where an alias there that could not be read
+### may name it, it warns.
+_xoct_dbs_left_there() {   # 1 target 2 account here 3 sites asked about 4 the answer
+  local _d _w _no="" _in="" _un=""
+  if ! grep -qx "XDBK|YES" <<< "${4}"; then
+    echo "ALRT: ${1} did not say whether a purged account left a database there with the name of one of these ${3} site(s) (older tools there, or its MySQL did not answer); the import there refuses one that it cannot open"
+    return 0
+  fi
+  while read -r _d _w; do
+    case "${_w}" in
+      none) _no="${_no} ${_d}" ;;
+      login) _in="${_in} ${_d}" ;;
+      unread) _un="${_un} ${_d}" ;;
+    esac
+  done < <(sed -nE 's/^XDBL[|]([A-Za-z0-9_]+)[|](none|login|unread)$/\1 \2/p' <<< "${4}")
+  [ -n "${_in}" ] \
+    && echo "ALRT: on ${1} no account names${_in}, there already with a login of that name: the import there loads over it only when the site's own password opens it"
+  [ -n "${_un}" ] \
+    && echo "ALRT: on ${1} no account that could be read names${_un}, there already with no login: the import there would refuse it"
+  [ -n "${_no}" ] || return 0
+  echo "DENY: ${_cmd} for ${2}: on ${1} no account, control panel or registry entry names${_no}, there already with no login, as a purged account leaves it; the import there would be refused"
+  echo "HINT: when that data is not needed, delete it on ${1} for good:"
+  echo "HINT:   sqlclean; touch /root/.sqlclean.protect.cnf; sqlclean LIVE"
+  echo "HINT:   and at its questions type the name of${_no}, and NO for every other database, then run this step again"
+  echo "HINT: when it says HOLD for a name instead, as it does while an account there has the purged one's old name, it never asks"
+  echo "HINT: about it: look at what it holds, and when that data is not needed, delete it on ${1} for good with:"
+  for _d in ${_no}; do
+    echo "HINT:   mysql -u root -e 'DROP DATABASE \`${_d}\`'"
+  done
   return 1
 }
 ### The same question asked of the server $3 while the sites still serve here,
@@ -8985,7 +9414,7 @@ _xoct_import_dbs_free() {
 ### can still be retired before the import. Tools there that do not know the
 ### question, or an answer that is not whole, warn too: the import asks again.
 _xoct_dbs_free_there() {   # 1 account here 2 account on the target 3 target
-  local _d _s _n=0 _args="" _ans _h _sw=NO
+  local _d _s _n=0 _args="" _ans _h _sw=NO _rc=0
   while read -r _d _s; do
     [ -n "${_s}" ] || continue
     _args="${_args} ${_d}:${_s}"
@@ -8999,7 +9428,7 @@ _xoct_dbs_free_there() {   # 1 account here 2 account on the target 3 target
       "/opt/local/bin/xoct db-holders ${2} ${_h:--} ${_sw}${_args} < /dev/null" \
     | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
       -o ServerAliveCountMax=3 root@"${3}" "bash -s" 2> /dev/null \
-    | grep -xE 'XDB[HUE][|][A-Za-z0-9_.|-]+')
+    | grep -xE 'XDB[HUELK][|][A-Za-z0-9_.|-]+')
   if ! grep -qxE "XDBE[|]${_n}[|](YES|NO)" <<< "${_ans}"; then
     echo "ALRT: ${3} did not say whether another account there uses the database of one of these ${_n} site(s) (older tools there, or no answer); the import there asks again"
     return 0
@@ -9009,22 +9438,57 @@ _xoct_dbs_free_there() {   # 1 account here 2 account on the target 3 target
   _XOCT_DB_CLASH=$(sed -n 's/^XDBH|//p' <<< "${_ans}")
   _xoct_db_unread_say "${3}" "${2}" \
     < <(sed -n 's/^XDBU|\([^|]*\)|\([^|]*\)$/? \1 \2 unread/p' <<< "${_ans}")
-  [ -n "${_XOCT_DB_CLASH}" ] || return 0
-  _xoct_db_clash_say "${3}"
-  if [ "${_XOCT_DB_REFUSED}" != "0" ]; then
-    echo "DENY: ${_cmd} for ${1}: ${_XOCT_DB_REFUSED} site(s) use a database that belongs to another account on ${3}; the import there would be refused"
+  if [ -n "${_XOCT_DB_CLASH}" ]; then
+    _xoct_db_clash_say "${3}"
+    if [ "${_XOCT_DB_REFUSED}" != "0" ]; then
+      echo "DENY: ${_cmd} for ${1}: ${_XOCT_DB_REFUSED} site(s) use a database that belongs to another account on ${3}; the import there would be refused"
+      _rc=1
+    fi
+    _xoct_db_clash_hints "${3}" "${2}" "${_sw}"
   fi
-  _xoct_db_clash_hints "${3}" "${2}" "${_sw}"
-  [ "${_XOCT_DB_REFUSED}" = "0" ] && return 0
+  _xoct_dbs_left_there "${3}" "${1}" "${_n}" "${_ans}" || _rc=1
+  [ "${_rc}" = "0" ] && return 0
   _XOCT_NOT_CLEAN=YES
   [ "${_MODE}" = "LIVE" ] && exit 1
   return 1
 }
+### Which of the databases $3 (lines "<database> <site>") stand here while no
+### account, the account $1 with them, no control panel and no registry entry
+### names them, a line "XDBL|<database>|<login>" each: login, a login of that
+### name is here; none, there is not; unread, there is not, and an alias that
+### could not be read may name it. Status 1 when MySQL did not answer. On a
+### database server elsewhere, which other servers use as well, nothing is said.
+_xoct_dbs_left() {   # 1 account here 2 whether it is switched 3 list
+  local _d _s _my _w _u=none
+  [ "${_THIS_DB_HOST}" != "PROXYSQL" ] || return 0
+  case "${_SQL_CONNECT}" in
+    localhost|127.0.0.1) ;;
+    *) return 0 ;;
+  esac
+  _my=$(mysql --defaults-file=/root/.my.cnf --protocol=SOCKET -N -B -e "SELECT CONCAT('d ', SCHEMA_NAME) \
+    FROM information_schema.SCHEMATA; SELECT DISTINCT CONCAT('u ', User) FROM mysql.user; SELECT 'end'" \
+    2> /dev/null < /dev/null)
+  [ "${_my##*$'\n'}" = "end" ] || return 1
+  _xoct_dbs_named
+  grep -qE "^[?] " <<< "${_XOCT_DBS_NAMED}" && _u=unread
+  while read -r _d _s; do
+    [ -n "${_s}" ] && grep -qxF "d ${_d}" <<< "${_my}" || continue
+    _xoct_db_holders "${1}" "${_d}" "${2}" && continue
+    awk -v d="${_d}" -v a="${1}" '$1 == d && $2 == a { f = 1 } END { exit !f }' \
+      <<< "${_XOCT_DBS_NAMED}" && continue
+    _w="${_u}"
+    grep -qxF "u ${_d}" <<< "${_my}" && _w=login
+    echo "XDBL|${_d}|${_w}"
+  done <<< "${3}"
+  return 0
+}
 ### This server's answer to _xoct_dbs_free_there, run by the other server's own
 ### call: it reads only, takes no lock and keeps no log. A line XDBH for each
 ### database someone else here has (_xoct_db_clashes), XDBU for each alias that
-### could not be judged, and last XDBE with the number of databases asked and
-### whether the account is, or will be, switched to the broker here.
+### could not be judged, XDBL for each database nobody has (_xoct_dbs_left),
+### XDBK whether those could be looked for, and last XDBE with the number of
+### databases asked and whether the account is, or will be, switched to the
+### broker here.
 _xoct_db_holders_answer() {   # 1 account here 2 the asking server's host name 3 switched there 4.. database:site
   local _acct="${1}" _h="${2//[^a-zA-Z0-9.-]/}" _sw=NO _p _l="" _n=0 _d _a _s _k
   _mig_valid_acct "${_acct}" || exit 1
@@ -9041,8 +9505,190 @@ _xoct_db_holders_answer() {   # 1 account here 2 the asking server's host name 3
   while read -r _d _a _s _k; do
     [ "${_d}" = "?" ] && [ "${_a}" != "${_acct}" ] && echo "XDBU|${_a}|${_s}"
   done <<< "${_XOCT_DBS_NAMED}"
+  if _xoct_dbs_left "${_acct}" "${_sw}" "${_l}"; then
+    echo "XDBK|YES"
+  else
+    echo "XDBK|NO"
+  fi
   echo "XDBE|${_n}|${_sw}"
   exit 0
+}
+
+### The names of the sites of account $1 here, asked of ngxstore on the server
+### they go to, $3 (empty: this one), where the account is $2: which of them,
+### as the rename there leaves them ($4: the host name they carry now), another
+### account or the server's own config already serves. nginx gives a name to
+### the first vhost it loads, so a site brought under such a name may show its
+### visitors the other one. Sets _XOCT_NAMES_HELD, the HELD lines, and
+### _XOCT_NAMES_UNREAD, why the answer is not whole.
+_XOCT_NAMES_HELD=""
+_XOCT_NAMES_UNREAD=""
+_xoct_names_ask() {
+  local _nx=/opt/local/bin/ngxstore _n _sent _out _u
+  _XOCT_NAMES_HELD=""
+  _XOCT_NAMES_UNREAD=""
+  _n=$(bash "${_nx}" names "${1}" 2> /dev/null)
+  case $? in
+    0) ;;
+    3) _XOCT_NAMES_UNREAD="'ngxstore names ${1}' here names a vhost it cannot read" ;;
+    *)
+      _XOCT_NAMES_UNREAD="${_nx} on this server is missing, older or failed"
+      return 0
+      ;;
+  esac
+  _sent=$(grep -c . <<< "${_n}")
+  [ "${_sent}" = "0" ] && return 0
+  if [ -n "${3}" ]; then
+    # shellcheck disable=SC2029
+    _out=$(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=5 \
+      -o ServerAliveCountMax=3 root@"${3}" \
+      "bash ${_nx} held '${2}' '${4}' \"\$(hostname -f)\"" 2> /dev/null <<< "${_n}")
+  else
+    _out=$(bash "${_nx}" held "${2}" "${4}" "$(hostname -f)" 2> /dev/null <<< "${_n}")
+  fi
+  _XOCT_NAMES_HELD=$(grep '^HELD ' <<< "${_out}")
+  if ! grep -qx "ANSWERED ${_sent}" <<< "${_out}"; then
+    _XOCT_NAMES_UNREAD="${_nx} on ${3:-this server} is missing, older or did not answer"
+  else
+    _u=$(grep -m 1 '^UNREAD ' <<< "${_out}")
+    [ -n "${_u}" ] \
+      && _XOCT_NAMES_UNREAD="${3:-this server} cannot read $(grep -c '^UNREAD ' <<< "${_out}") file(s) nginx loads: ${_u#UNREAD }"
+  fi
+  return 0
+}
+### The held names, one line each, on the server $1 (empty: this one).
+_xoct_names_say() {
+  local _k _f _x _how _kind _a _w
+  while read -r _k _f _x _how _kind _a _w; do
+    [ "${_k}" = "HELD" ] || continue
+    echo "ALRT: the name ${_x} (vhost ${_f}) is in use on ${1:-this server}: ${_w}"
+  done <<< "${_XOCT_NAMES_HELD}"
+}
+### The next steps for the held names. An account whose purge the databases'
+### own steps already name (_XOCT_RETIRE_SAID) takes its names along, so that
+### is not said again; where it still serves one, how to free or leave the name
+### is. 1 the server that has them, empty for this one 2 how many of them refuse
+### the step
+### From the export on, the dump in src/ has the site as it was: a change made
+### here reaches the other server only with a new one. At the import the names
+### that came are read from the files the account has here, and no step of a
+### move deletes one: a site gone from the sending server since an earlier live
+### pretransfer is still among them.
+_xoct_names_hints() {
+  local _k _f _x _how _kind _a _w _done=" " _root=NO _real _left=""
+  local _on="here" _t="here" _go=", then re-run this import" _new=", then pre-mig and this step again"
+  if [ -z "${1}" ]; then
+    _new=" on the sending server (post-mig there first, since pre-mig holds the task queue), and there 'xoct reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  elif [ "${_cmd}" = "transfer" ]; then
+    _new=", then 'xoct reset-state ${_oct}', pre-mig, a dry pretransfer, which asks this again, a new export and transfer"
+  fi
+  if [ -n "${1}" ]; then
+    _on="on ${1}"
+    _t="there"
+    _go=", then run this step again"
+  fi
+  while read -r _k _f _x _how _kind _a _w; do
+    [ "${_k}" = "HELD" ] || continue
+    [ -z "${1}" ] && [[ "${_f}" =~ ^[A-Za-z0-9._-]+$ ]] \
+      && [[ "${_left} " != *"/vhost.d/${_f} "* ]] \
+      && _left="${_left} ${_USR}/config/server_master/nginx/vhost.d/${_f} ${_USR}/.drush/${_f}.alias.drushrc.php"
+    if [ "${_kind}" = "root" ]; then
+      _root=YES
+      continue
+    fi
+    [[ "${_done}" == *" ${_a} "* ]] && continue
+    _done="${_done}${_a} "
+    _real=NO
+    grep -qE "^HELD [^ ]+ [^ ]+ [a-z]+ holds ${_a} " <<< "${_XOCT_NAMES_HELD}" && _real=YES
+    [ "${_real}" = "NO" ] && [[ "${_XOCT_RETIRE_SAID}" == *" ${_a} "* ]] && continue
+    if [ "${_real}" = "YES" ]; then
+      echo "HINT: free the names ${_a} has ${_on}: in its control panel delete or rename the site, or take the alias off it${_go}"
+      { [ -n "${1}" ] || [ -e /run/boa_migration_park.pid ]; } \
+        && echo "HINT:   pre-mig holds the task queue ${_t}: run post-mig ${_t}, free the name, wait until its task and any BOA upgrade ${_t} have ended, then pre-mig again"
+      if [ -n "${1}" ]; then
+        echo "HINT: or, to keep them with ${_a}: here, delete or rename the site that moves, or take the alias off it (post-mig first, since pre-mig holds the task queue)${_new}"
+      else
+        echo "HINT: or, to keep them with ${_a}, change nothing there and retire ${_USR##*/} here:"
+        echo "HINT:   touch ${_USR}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_USR##*/}"
+      fi
+      [[ "${_XOCT_RETIRE_SAID}" == *" ${_a} "* ]] && continue
+      echo "HINT: or, when no site of ${_a} is needed ${_t}, retire it ${_on}${_go}:"
+    elif [ -n "${1}" ]; then
+      echo "HINT: ${_a} only relays there: retire it ${_on} after the live transfer and before the import there, which refuses until then:"
+    else
+      echo "HINT: ${_a} only relays here: retire it${_go}:"
+    fi
+    echo "HINT:   touch /data/disk/${_a}/log/CANCELLED; boa cleanup detect noscreen; boa cleanup purge ${_a}"
+    echo "HINT:   the purge deletes the files and local backups of all its sites there"
+  done <<< "${_XOCT_NAMES_HELD}"
+  [ "${_root}" = "YES" ] \
+    && echo "HINT: the server's own config has a name above: take it out of that file ${_t}, or delete or rename the site that moves$([ -n "${1}" ] && echo " here (post-mig first, since pre-mig holds the task queue)")${_new}"
+  if [ -n "${_left}" ]; then
+    echo "HINT: or, when a site above was deleted or renamed on the sending server since the last live pretransfer, only its"
+    echo "HINT: files are left here: remove those of that site (its vhost and its alias file), then run this import again:"
+    while read -r _f _x; do
+      echo "HINT:   rm -f ${_f} ${_x}"
+    done < <(xargs -n 2 <<< "${_left}")
+  fi
+  [ "${_XOCT_ABANDON_SAID}" = "YES" ] && return 0
+  if [ -z "${1}" ]; then
+    echo "HINT: the sites of ${_oct} on the sending server answer 503 since the export: there 'xoct abandon ${_oct}' lifts it"
+  elif [ "${_cmd}" = "transfer" ] && [ "${2}" != "0" ]; then
+    echo "HINT: the sites of ${_oct} here answer 503 since the export: here 'xoct abandon ${_oct}' lifts it"
+  fi
+  return 0
+}
+### The same question asked of the server $3 while the sites still serve here,
+### before a vhost of theirs lands there: nginx there loads it at its next
+### reload, under the name it has now.
+### A name that another account serves refuses the step. One that only relays
+### there may still bring visitors, so it warns until the import: after the
+### export the sites here answer 503 and the relay shows the same. Until then
+### their vhosts stay behind (_XOCT_VHD_STAY).
+_XOCT_VHD_STAY=NO
+_xoct_names_free_there() {   # 1 account here 2 account on the target 3 target
+  local _n
+  _XOCT_VHD_STAY=NO
+  _xoct_names_ask "${1}" "${2}" "${3}" "$(_xoct_export_fqdn)"
+  [ -n "${_XOCT_NAMES_UNREAD}" ] \
+    && echo "ALRT: whether ${3} serves a name of ${1} already is not known in full: ${_XOCT_NAMES_UNREAD}; the import there asks again"
+  [ -n "${_XOCT_NAMES_HELD}" ] || return 0
+  _xoct_names_say "${3}"
+  _n=$(grep -cE '^HELD [^ ]+ [^ ]+ [a-z]+ (holds|root) ' <<< "${_XOCT_NAMES_HELD}")
+  [ "${_n}" != "0" ] \
+    && echo "DENY: ${_cmd} for ${1}: ${_n} name(s) of its sites are in use on ${3}, where nginx gives a name to the first vhost it loads"
+  _xoct_names_hints "${3}" "${_n}"
+  if [ "${_n}" = "0" ]; then
+    _XOCT_VHD_STAY=YES
+    return 0
+  fi
+  _XOCT_NOT_CLEAN=YES
+  [ "${_MODE}" = "LIVE" ] && exit 1
+  return 1
+}
+### What this import brings, the databases and the names, checked against what
+### this server has, both listed whole before the import is refused. $1 is the
+### installed panel's database.
+_xoct_import_free() {
+  local _acct="${_USR##*/}" _sw=NO _db=0 _nm=0
+  _XOCT_RETIRE_SAID=" "
+  _xoct_import_dbs_free "${1}" || _db=1
+  _xoct_names_ask "${_acct}" "${_acct}" "" \
+    "$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')"
+  [ -n "${_XOCT_NAMES_UNREAD}" ] \
+    && echo "ALRT: whether another account here serves a name of ${_acct} is not known in full: ${_XOCT_NAMES_UNREAD}; the rename asks again"
+  _xoct_names_say ""
+  [ -n "${_XOCT_NAMES_HELD}" ] && _nm=$(grep -c . <<< "${_XOCT_NAMES_HELD}")
+  [ "${_db}" = "0" ] && [ "${_nm}" = "0" ] && return 0
+  [ "${_db}" = "0" ] || echo "ERROR: import for ${_oct}: ${_XOCT_DB_WHY}"
+  [ "${_nm}" = "0" ] \
+    || echo "ERROR: import for ${_oct}: ${_nm} name(s) of its sites are in use here already; nginx gives a name to the first vhost it loads, so the site that came could stay unseen"
+  echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
+  [ -n "${_XOCT_DB_HINT}" ] && echo "HINT: ${_XOCT_DB_HINT}"
+  _xoct_db_switched "${_acct}" && _sw=YES
+  [ "${_db}" != "0" ] && [ -n "${_XOCT_DB_CLASH}" ] && _xoct_db_clash_hints "" "${_acct}" "${_sw}"
+  [ "${_nm}" = "0" ] || _xoct_names_hints "" "${_nm}"
+  return 1
 }
 
 ### What import needs before it touches anything: the account installed here,
@@ -9052,8 +9698,8 @@ _xoct_db_holders_answer() {   # 1 account here 2 the asking server's host name 3
 ### whose drushrc.php names the panel database. Each gap used to skip the
 ### whole panel import silently and still lift the 503 gate and exit 0.
 ### Refused here instead, before cron, chattr or any file of the account is
-### changed. Last, no database the import would load into may be another
-### account's (_xoct_import_dbs_free).
+### changed. Last, no database the import would load into, and no name of its
+### sites, may be another account's (_xoct_import_free).
 _xoct_import_precheck() {
   local _why="" _hdb=""
   if [ ! -e "${_USR}/config/includes/nginx_vhost_common.conf" ]; then
@@ -9072,7 +9718,7 @@ _xoct_import_precheck() {
     fi
   fi
   if [ -z "${_why}" ]; then
-    _xoct_import_dbs_free "${_hdb}"
+    _xoct_import_free "${_hdb}"
     return
   fi
   echo "ERROR: import for ${_oct}: ${_why}"
@@ -9542,6 +10188,20 @@ _migrate_prepare() {
       echo "ERROR: ${_USR##*/} not exported: something that is not a regular file sits at static/control/http-off.pid and could not be removed"
       exit 1
     fi
+    ### The panel dump of the move that brought the account here goes, its
+    ### import being finished, so the block below takes this server's panel: a
+    ### dump kept there would be refused at the transfer, with the client told
+    ### and the sites on 503. This server's own dump, an interrupted or failed
+    ### export's, stays: its re-run goes on from it.
+    if [ "$(_xoct_dump_state)" = "done" ]; then
+      _xoct_in_real_dir "${_USR}/src" rm -f -- ./prev_hostmaster.sql
+      if [ "$(_xoct_dump_state)" != "none" ]; then
+        echo "ERROR: ${_USR##*/} not exported: src/prev_hostmaster.sql, left by the move that brought the account here, could not be removed"
+        echo "ERROR: nothing was exported and the client was not told; fix the cause and re-run"
+        exit 1
+      fi
+      echo "INFO: the control panel dump of the move that brought ${_oct} here is removed (src/prev_hostmaster.sql): this export takes a new one"
+    fi
   fi
 
   if [ "${_cmd}" = "export" ] && [ ! -z "${_CLIENT_EMAIL}" ]; then
@@ -9553,11 +10213,13 @@ _migrate_prepare() {
     ### One notice per account+target: withholding exported.pid made re-running
     ### export the documented recovery, and every retry entered this block --
     ### dedupe on the recorded mail line (field 7 = peer), so a later migration
-    ### to a DIFFERENT target still notifies. reset-state clears nothing here
+    ### to a DIFFERENT target still notifies, and so does a later one to the
+    ### same target: a line older than the account's arrival here tells of the
+    ### move before it came back. reset-state clears nothing here
     ### by design: the log is the audit trail of what the client was told.
     _XOCT_START_MAILED=$(_mig_hist_text "${_USR}" \
-      | awk -F'|' -v t="${_tgt}" \
-      '$3=="mail" && $4=="start" && $7==t { c++ } END { print c+0 }')
+      | awk -F'|' -v t="${_tgt}" -v s="$(_xoct_here_since "${_USR}")" \
+      '$3=="mail" && $4=="start" && $7==t && $1 > s { c++ } END { print c+0 }')
     if [ "${_XOCT_START_MAILED:-0}" != "0" ]; then
       echo "INFO: migration start notice already sent for ${_oct} to ${_tgt}; not re-mailing"
     else
@@ -9582,8 +10244,13 @@ _migrate_prepare() {
     fi
   fi
 
-  if [ "${_cmd}" = "import" ] && [ ! -e "${_USR}/log/imported.pid" ]; then
-    _xoct_import_precheck || exit 1
+  if [ "${_cmd}" = "import" ]; then
+    if [ ! -e "${_USR}/log/imported.pid" ]; then
+      _xoct_import_precheck || exit 1
+    elif _xoct_import_stamp_carried; then
+      _xoct_import_precheck || exit 1
+      _xoct_import_stamp_drop || exit 1
+    fi
   fi
   ### The panel site is the account's: drushrc.php is read inside its real
   ### directory, never through a link or into a FIFO. Read before anything
@@ -9659,7 +10326,8 @@ _migrate_prepare() {
   ### the name is removed) so the dump below cannot be steered elsewhere.
   _xoct_in_real_dir "${_USR}" _xoct_realdir_here src
   ### An export starts from no earlier run's state but the panel dump it
-  ### keeps: an earlier run's failure latch goes, so a run that stops at the
+  ### keeps, this server's own (an earlier move's, its import here finished,
+  ### went above): an earlier run's failure latch goes, so a run that stops at the
   ### panel leaves none for a transfer to take for an export, and every
   ### per-site dump folder in src/ goes (an earlier copy's, or one a killed
   ### run left), so a site this run does not dump has no folder for the
@@ -9732,6 +10400,12 @@ _migrate_prepare() {
       _mysqldump_gtid_opts
       [ "${#_MYSQLDUMP_GTID[@]}" -eq 0 ] \
         && echo "INFO: this mysqldump takes no --set-gtid-purged: its dump carries no GTID state"
+      ### An earlier export left the panel in maintenance mode (reset-state
+      ### and a failed dump leave it there), and nothing on the target
+      ### switches it off: the dump is taken without it, the panel goes
+      ### back into it right below.
+      _xoct_panel_maint_off \
+        || echo "ALRT: ${_oct}'s control panel could not be taken out of maintenance mode before its dump: if it is in it, the moved panel will be too"
       if _xoct_in_real_dir "${_USR}/src" _xoct_dump_hm_here \
         mysqldump -h${_SQL_CONNECT} -P${_THIS_DB_PORT} --protocol=tcp \
         "${_MYSQLDUMP_GTID[@]}" \
@@ -9924,6 +10598,7 @@ _migrate_prepare() {
     ### serves the account now, and the marker would park its dispatcher.
     _xoct_in_real_dir "${_USR}/log" rm -f -- ./exported.pid ./transferred.pid \
       ./export_failed.pid ./proxy-failed.pid
+    _xoct_import_open
     _xoct_in_real_dir "${_USR}/log" _xoct_touch_here imported.pid
     ### The panel database the dump went into is the account's in the
     ### database broker's registry once the account is switched: its next
@@ -10110,9 +10785,14 @@ _migrate_prepare() {
       && [ ! -z "${_CLIENT_CORES}" ]; then
       ### No site may share a database with another account there: the import
       ### would refuse the whole account. Not in the creates xmass runs: its
-      ### target's accounts are this server's own, database for database.
-      [ "${_XOCT_XMASS_RUN}" = "YES" ] \
-        || _xoct_dbs_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || exit 1
+      ### target's accounts are this server's own, database for database. Nor
+      ### may a name of theirs be served there already.
+      if [ "${_XOCT_XMASS_RUN}" != "YES" ]; then
+        _THERE_FREE=YES
+        _xoct_dbs_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || _THERE_FREE=NO
+        _xoct_names_free_there "${_oct}" "${_TGT_HM_USER}" "${_tgt}" || _THERE_FREE=NO
+        [ "${_THERE_FREE}" = "YES" ] || exit 1
+      fi
       ### An account the target already holds is this migration's only
       ### under its create marker: asked before --fix-php or anything else
       ### changes the target.
@@ -10512,6 +11192,8 @@ _migrate_prepare() {
       echo "ALRT: import for ${_oct}: ${_XOCT_IMPORT_FAIL} site database import(s) FAILED or SKIPPED:${_XOCT_IMPORT_FAILED_DBS}"
       echo "ERROR: their verifies were NOT scheduled; sites with clean loads were imported normally"
       [ -n "${_XOCT_DB_GUARD}" ] && _xoct_db_guard_say
+      _xoct_no_dump_say
+      _xoct_db_left_say
       echo "ERROR: recovery -- fix the cause (re-export/re-transfer the failed dumps if hollow), then:"
       echo "ERROR:   rm ${_USR}/log/imported.pid"
       echo "ERROR:   xoct import ${_oct} ${_tgt:-<target-ip>}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}"
@@ -12061,15 +12743,14 @@ _xoct_abandon_dumps() {
     echo "ALRT: ${_oct}'s src/*.sql could not be cleared: a fresh export would reuse the panel dump"
   fi
 }
-### Export put the account's control panel into Drupal's maintenance mode
+### Export puts the account's control panel into Drupal's maintenance mode
 ### (proxy keeps it there, the canary of a moved account): a move given up
 ### takes it out, and flushes the panel's page cache as export did, or the
 ### cached maintenance page stays in front. abandon runs without
 ### _migrate_init, so the panel's user is set here, as go-live sets it.
 _xoct_abandon_panel() {
   _THIS_HM_USER="${_oct}"
-  if _run_drush8_hmr_cmd "variable-set --always-set maintenance_mode 0" &> /dev/null; then
-    _run_drush8_hmr_cmd "cache-clear all" &> /dev/null
+  if _xoct_panel_maint_off; then
     echo "INFO: ${_oct}'s control panel is out of maintenance mode"
   else
     echo "ALRT: ${_oct}'s control panel could not be taken out of maintenance mode; as ${_oct}:"
@@ -13461,6 +14142,10 @@ _migrate_init() {
     ### proxy step the root record: records older tools left in log/ are
     ### imported first (a no-op once done).
     _mig_adopt_once
+    _XOCT_DUMP_IS=""
+    case "${_cmd}" in
+      export|transfer) _XOCT_DUMP_IS="$(_xoct_dump_state)" ;;
+    esac
     if [ "${_oct}" = "arch" ] \
       || [ "${_oct}" = "all" ] \
       || [ "${_oct}" = "lost+found" ] \
@@ -13511,6 +14196,18 @@ _migrate_init() {
       exit 1
     elif [ "${_cmd}" = "export" ] && [ -e "${_USR}/log/exported.pid" ]; then
       echo "_USR ${_oct} is not eligible for migration: already exported"
+      case "${_XOCT_DUMP_IS}" in
+        done|stopped|pending) _xoct_dump_hint "${_XOCT_DUMP_IS}" ;;
+      esac
+      exit 1
+    ### Refused here, before the client is told, the sites go on 503 or
+    ### anything is dumped: the transfer would refuse what this export made.
+    elif [ "${_cmd}" = "export" ] \
+      && { [ "${_XOCT_DUMP_IS}" = "pending" ] || [ "${_XOCT_DUMP_IS}" = "stopped" ]; }; then
+      echo "_USR ${_oct} is not eligible for migration: $(_xoct_dump_why "${_XOCT_DUMP_IS}")"
+      [ "${_XOCT_DUMP_IS}" = "pending" ] \
+        && echo "INFO: log/sourcefqdn.txt names '$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')', this server is '$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')'"
+      _xoct_dump_hint "${_XOCT_DUMP_IS}"
       exit 1
     elif [ "${_cmd}" = "transfer" ] && [ -e "${_USR}/log/transferred.pid" ]; then
       echo "_USR ${_oct} is not eligible for migration: already transferred"
@@ -13544,8 +14241,7 @@ _migrate_init() {
         != "$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')" ]; then
       echo "_USR ${_oct} is not eligible for migration: exported on another server"
       echo "INFO: log/sourcefqdn.txt names '$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')', this server is '$(_xoct_export_fqdn | tr -cd 'a-zA-Z0-9.-')'"
-      echo "INFO: a move this server received and did not finish importing: finish that import here first"
-      echo "INFO: otherwise run 'xoct reset-state ${_oct}', then 'xoct export ${_oct} ${_tgt}${_dst:+ ${_dst}}${_XOCT_ADMAIL:+ admail=${_XOCT_ADMAIL}}'"
+      _xoct_dump_hint "${_XOCT_DUMP_IS}"
       exit 1
     elif [ "${_cmd}" = "import" ] && [ -e "${_USR}/log/export_failed.pid" ] \
       && [ "${_XOCT_FORCE}" != "YES" ]; then
@@ -13554,8 +14250,12 @@ _migrate_init() {
       _xoct_read_in "${_USR}/log" export_failed.pid | sed "s/^/ALRT:   /"
       echo "INFO: fix and re-run export + transfer on the source, or pass --force to import anyway"
       exit 1
-    elif [ "${_cmd}" = "import" ] && [ -e "${_USR}/log/imported.pid" ]; then
+    ### A stamp that travelled here is no import of this server: it goes
+    ### once the import's checks have passed (_xoct_import_stamp_drop).
+    elif [ "${_cmd}" = "import" ] && [ -e "${_USR}/log/imported.pid" ] \
+      && ! _xoct_import_stamp_carried; then
       echo "_USR ${_oct} is not eligible for migration: already imported"
+      _xoct_imported_hint
       exit 1
     elif [ "${_cmd}" = "proxy" ] \
       && { [ -e "${_USR}/log/proxied.pid" ] || _mig_is_proxied "${_USR##*/}"; } \
@@ -13637,6 +14337,9 @@ _migrate_init() {
         # No site may share a database with another account there: the import
         # would refuse the whole account, with its sites here on 503.
         _xoct_dbs_free_there "${_oct}" "${_DST##*/}" "${_tgt}"
+        # Nor may a name of theirs be served there already: the vhosts below
+        # land under their live names.
+        _xoct_names_free_there "${_oct}" "${_DST##*/}" "${_tgt}"
         # --live requires a prior CLEAN dry run for this account+target.
         [ "${_MODE}" = "LIVE" ] && _xoct_require_clean_dry "${_oct}" "${_tgt}"
         _XOCT_STORE_RC=0
@@ -13706,7 +14409,12 @@ _migrate_init() {
           # instance-group.txt records the SOURCE box's conversion (its gid);
           # it must never travel, the destination pass writes its own, and
           # web-group-notes.txt (a temp copy of it too) names the source
-          # box's web-group state.
+          # box's web-group state. imported.pid, import_failed.pid and
+          # panel_db.txt record an import this box once received: sent on,
+          # the target's import would refuse the account as already imported,
+          # or take the recorded panel database where one of that name exists
+          # there. The target's own import writes its own. sourcefqdn.txt
+          # travels: that import renames from it.
           ### log/ is oN's on both boxes: copied from inside the real
           ### directory into the real directory, the glob expanded there.
           ### The account's own log/email.txt goes over the install's copy
@@ -13715,7 +14423,8 @@ _migrate_init() {
           if _xoct_leg_ok "${_USR}/log"; then
             _xoct_in_real_dir "${_USR}/log" _xoct_copy_here "${_tgt}" "${_DST}/log" '*' \
               -aEAXqu ${_ieni} --exclude=instance-group.txt '--exclude=.instance-group.txt.put.*' --exclude=proxy-failed.pid \
-              --exclude=web-group-notes.txt '--exclude=.web-group-notes.txt.put.*'
+              --exclude=web-group-notes.txt '--exclude=.web-group-notes.txt.put.*' \
+              --exclude=imported.pid --exclude=import_failed.pid --exclude=panel_db.txt
             _xoct_in_real_dir "${_USR}/log" _xoct_put_file_remote_here \
               email.txt "${_tgt}" "${_DST}/log" "${_ieni}"
           fi
@@ -13811,10 +14520,16 @@ _migrate_init() {
           ### a link the account put at a directory name is never followed or
           ### written through. Subdirectories below the top level are still
           ### walked by rsync as it finds them.
-          _xoct_leg_ok "${_USR}/config/server_master/nginx/vhost.d" \
-            && _xoct_in_real_dir "${_USR}/config/server_master/nginx/vhost.d" \
-              _xoct_copy_mk_here "${_tgt}" "${_DST}/config/server_master/nginx/vhost.d" '*' \
-              -aEAXqu ${_ieni} --exclude=host8.biz --exclude=boa.io --exclude=aegir.cc
+          # A name the target still relays is served there by that relay until
+          # the export: the vhosts then go with the transfer alone.
+          if [ "${_cmd}" = "pretransfer" ] && [ "${_XOCT_VHD_STAY}" = "YES" ]; then
+            echo "INFO: the sites' vhosts stay behind in this run, for the relay ${_tgt} has; the transfer carries them"
+          else
+            _xoct_leg_ok "${_USR}/config/server_master/nginx/vhost.d" \
+              && _xoct_in_real_dir "${_USR}/config/server_master/nginx/vhost.d" \
+                _xoct_copy_mk_here "${_tgt}" "${_DST}/config/server_master/nginx/vhost.d" '*' \
+                -aEAXqu ${_ieni} --exclude=host8.biz --exclude=boa.io --exclude=aegir.cc
+          fi
 
           _xoct_leg_ok "${_USR}/config/server_master/nginx/pre.d" \
             && _xoct_in_real_dir "${_USR}/config/server_master/nginx/pre.d" \
@@ -13954,6 +14669,7 @@ _migrate_init() {
               exit 1
             fi
           fi
+          _xoct_proxy_still_local
           if [ "${_XOCT_PROXY_FAIL:-0}" != "0" ] || { [ "${_XOCT_PROXY_OK:-0}" = "0" ] && [ "${_XOCT_PROXY_ELIGIBLE:-0}" != "0" ]; }; then
             echo "ALRT: proxy conversion for ${_oct}: ${_XOCT_PROXY_OK:-0} site(s) converted, ${_XOCT_PROXY_FAIL:-0} failed"
             echo "ERROR: NOT stamping proxied.pid and NOT mailing the client; fix the cause and re-run"
@@ -14048,8 +14764,8 @@ _migrate_init() {
             _xoct_warn_proxy_cert_horizon "${_USR}"
           fi
           ###
-          ### Every site on this account now answers from a proxy or redirect
-          ### vhost, or is held by the per-host gate written above, so the
+          ### Every vhost of this account now is a proxy or a redirect, the
+          ### panel's, or held by the per-host gate written above, so the
           ### account-wide 503 short-circuit is no longer needed. Remove the
           ### per-account pid file and purge any lingering cached 503
           ### responses from the speed cache so post-migration traffic to the
