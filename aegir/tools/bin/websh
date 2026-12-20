@@ -219,6 +219,10 @@ _DRUSH_REFUSED_CMDS="archive-restore arr core-config conf config core-execute ex
 _DRUSH_REFUSED_SYMFONY="archive:restore core:edit core-edit core:execute core:quick-drupal php:eval php:cli core:cli php:script runserver serve site:install sin sql:create site:ssh site:upgrade pm:updatecode"
 _DRUSH_REFUSED_DR="install quick-start server"
 _DR_WHY=""
+# each core's dr a judged line runs: the folder it is run from, a $'\034'
+# and the launcher word, one a line (_drush_refused_loop; read by
+# _dr_lock_stop)
+_DR_DRS=""
 # what dash reads as a boundary between simple commands (a pipe, the list
 # separators, subshell parentheses, a backtick, a newline) and the three
 # characters it reads specially inside a word (both quotes, the backslash,
@@ -1526,7 +1530,7 @@ _refused_exit() {
 }
 _drush_refused_loop() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
-  local _seg _w1 _w2 _rest _cw _cws _cwa _f _n _env _again _pini _d8 _cd _wn _wp _dur _o _ov _orest _isdr _fl _po
+  local _seg _w1 _w2 _rest _cw _cws _cwa _f _n _env _again _pini _d8 _cd _wn _wp _dur _o _ov _orest _isdr _fl _po _drw
   _DR_WHY=""
   _GD_DOC=""
   _GD_CWD=$(pwd -P 2> /dev/null)
@@ -1714,6 +1718,17 @@ _drush_refused_loop() {
         ;;
       *) continue ;;
     esac
+    # core's dr, as the line names it (in front of a php word or behind
+    # it), from the folder a cd before it moved to: noted for the lock
+    # check made once no rule refuses the line (_dr_lock_stop). A word
+    # holding an expansion websh cannot know names no file there, and stops
+    # nothing.
+    if [ "${_isdr}" = "YES" ]; then
+      _drw="${_w2}"
+      [ "${_w1##*/}" = "dr" ] && _drw="${_w1}"
+      _drw="${_drw//$'\001'/ }"
+      _DR_DRS+="${_GD_CWD}"$'\034'"${_drw}"$'\n'
+    fi
     if [ "${_env}" = "YES" ] && ! _in_composer_run; then _DR_WHY=F; return 0; fi
     # the option words are drush's: tested on the arguments after the
     # launcher, so websh's own -c on the interpreter line is not one
@@ -1801,6 +1816,7 @@ _drush_refused() {
   # a < or >, once more with every word left in place (raw).
   local _sg _raw=""
   _DR_XP=""
+  _DR_DRS=""
   [[ "$1" == *[\<\>]* ]] && _raw=raw
   _sg=$(_drush_segments "$1")
   _drush_refused_read "${_sg}" && return 0
@@ -1928,6 +1944,84 @@ _drush_refused_say() {
   fi
   echo
 }
+# Core's dr ends with no word on a codebase the control panel has locked
+# (provision_lock_drush_local_vnd): the lock closes the console's Input
+# folder (0400) and de-types the doWrite() its Output.php declares for the
+# panel's Drush 8, either of which stops dr while it loads, and BOA's CLI
+# ini shows no fatal error. The panel's Unlock Local Drush
+# (provision_unlock_drush_local_vnd) opens the folder and takes the patch
+# back. $1 = the vendor/ dr loads; true when either mark of the lock is on
+# its console. Input's mode is read from the listing of its parent, which
+# opens nothing inside the closed folder. Output.php is read only as a
+# regular file (a pipe planted in its place would hold the shell), and is
+# de-typed when its doWrite() takes no string, the declaration core's
+# StreamOutput cannot extend.
+_dr_lock_closed() {
+  local _f="${1}/symfony/console/Output/Output.php" _o=""
+  [ -n "$(find "${1}/symfony/console" -maxdepth 1 -name Input -type d -perm 400 2> /dev/null)" ] && return 0
+  [ -f "${_f}" ] || return 1
+  { _o=$(< "${_f}"); } 2> /dev/null
+  [[ "${_o}" == *"function doWrite("* && "${_o}" != *"doWrite(string"* ]]
+}
+# After a tenant line passes every rule above: true when a core's dr it runs
+# (_DR_DRS, noted by _drush_refused_loop) would start on a locked codebase,
+# with _DRL_LOCKED naming the vendor/ it loads. Composer's vendor/bin/dr
+# loads the vendor/ it sits in; core/scripts/dr run by itself only the
+# docroot's own (where vendor/ sits above the docroot it ends for that
+# reason, locked or not, so the lock is not named). A bare dr is the one
+# dash finds on the PATH (a Composer run puts its project's vendor/bin
+# there). Any other file named dr is not core's and runs as before. A
+# leading ~ comes as HOME from the expansion read (_drush_xp).
+_DRL_LOCKED=""
+_dr_lock_stop() {
+  [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
+  local _cwd _w _p _v
+  _DRL_LOCKED=""
+  while IFS=$'\034' read -r _cwd _w; do
+    [ -n "${_w}" ] || continue
+    if [[ "${_w}" == */* ]]; then
+      _p="${_w}"
+      [[ "${_p}" == /* ]] || _p="${_cwd:-.}/${_p}"
+    else
+      _p=$(type -P -- "${_w}" 2> /dev/null) || continue
+    fi
+    case "${_p}" in
+      */vendor/bin/dr) _v="${_p%/bin/dr}" ;;
+      */core/scripts/dr) _v="${_p%/core/scripts/dr}/vendor" ;;
+      *) continue ;;
+    esac
+    if _dr_lock_closed "${_v}"; then
+      _DRL_LOCKED="${_v}"
+      return 0
+    fi
+  done <<< "${_DR_DRS}"
+  return 1
+}
+# what a stop on a locked codebase tells the tenant: the unlock as
+# _drush_refused_say words it. The Drush window opens the app root by its
+# own rule (_ltd_platform_approot in manage_ltd_users.sh): the docroot, or
+# its parent when the docroot is a web/, docroot/ or html/ under it. So it
+# is named only where the folder holding this vendor/ is that app root and
+# carries a vendor/drush.
+_dr_lock_say() {
+  local _app="${_DRL_LOCKED%/vendor}" _d
+  for _d in "" /web /docroot /html; do
+    [ -f "${_app}${_d}/index.php" ] && break
+    _d=NO
+  done
+  [ "${_d}" = "NO" ] && _app=""
+  echo
+  echo " Core's dr runs only while the platform is unlocked. Locked, its Symfony"
+  echo " Console is kept for the control panel's Drush 8, and dr would stop on it"
+  echo " with no message."
+  if [ -n "${_app}" ] && [ -d "${_app}/vendor/drush" ]; then
+    echo " Unlock: the platform's Unlock Local Drush task in the control panel, or"
+    echo " on a developer login: touch ~/.tmp/drush-window.request"
+  else
+    echo " Unlock: the platform's Unlock Local Drush task in the control panel."
+  fi
+  echo
+}
 # true when a simple command of the line runs Drush: its program is a drush
 # word or a drush.php, or a PHP interpreter whose script is a drush.php
 _runs_drush() {
@@ -2039,6 +2133,12 @@ _exec_dash_c() {
   if _is_tenant && _drush_refused "$1"; then
     _drush_refused_say
     _refused_exit
+  fi
+  # core's dr would end on a locked codebase with no word (_dr_lock_stop):
+  # the reason instead, and a status a caller can read
+  if _is_tenant && _dr_lock_stop; then
+    _dr_lock_say
+    exit 1
   fi
   exec /bin/dash "${_SH_OPTS[@]}" -c "$1"
 }
@@ -2269,6 +2369,10 @@ _forward_to_dash() {
           if _is_tenant && _drush_refused "$2"; then
             _drush_refused_say
             _refused_exit
+          fi
+          if _is_tenant && _dr_lock_stop; then
+            _dr_lock_say
+            exit 1
           fi
           _options+=("-c" "$2")
           shift 2
@@ -2571,6 +2675,10 @@ if [ "${1}" = "-c" ] \
     # on the same string; the line comes from a tool, so a refusal fails it
     if _is_tenant && _drush_refused "${_SF_ORIG}"; then
       _drush_refused_say
+      exit 1
+    fi
+    if _is_tenant && _dr_lock_stop; then
+      _dr_lock_say
       exit 1
     fi
     exec /bin/dash "${_SH_OPTS[@]}" -c "${_SF_ORIG}"

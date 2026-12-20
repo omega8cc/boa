@@ -246,12 +246,26 @@ _fpm_reload_one() {
     && ! _o=$("/opt/php${1}/sbin/php-fpm" -t --fpm-config "/opt/php${1}/etc/php${1}-fpm.conf" \
       -c "/opt/php${1}/etc/php${1}.ini" 2>&1); then
     _fpm_refused_log "${1}" "${_o}"
-    return 0
+    return 1
   fi
   _o=$(service "php${1}-fpm" reload 2>&1) && return 0
   case "${_o}" in
-    *" refused: "*) _fpm_refused_log "${1}" "${_o}" ;;
+    *" refused: "*) _fpm_refused_log "${1}" "${_o}"; return 1 ;;
   esac
+  return 0
+}
+
+_fpm_logs_reopen() {
+  # The running master of version ${1} reopens its logs and reads nothing
+  # else. Only that version's own binary gets the signal: a stale pid file
+  # can name any process, which SIGUSR1 would end.
+  local _p _x
+  _p=$(tr -dc '0-9' 2> /dev/null < "/run/php${1}-fpm.pid")
+  [ -n "${_p}" ] || return 0
+  _x=$(readlink "/proc/${_p}/exe" 2> /dev/null)
+  [ "${_x% (deleted)}" = "/opt/php${1}/sbin/php-fpm" ] || return 0
+  kill -USR1 "${_p}" 2> /dev/null \
+    && echo "$(date) php${1}-fpm not reloaded; its running master reopened its logs" >> "${_pthOml}"
   return 0
 }
 
@@ -733,7 +747,8 @@ _fpm_logs_empty() {
         fi
       fi
       echo "$(date) php${_e}-fpm error log missing; reloading that version" >> ${_pthOml}
-      _fpm_reload_one "${_e}"
+      # A refused reload leaves the log missing, for this check to find again
+      _fpm_reload_one "${_e}" || _fpm_logs_reopen "${_e}"
       date +%s > "${_cdE}"
     fi
   done
