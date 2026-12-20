@@ -740,7 +740,10 @@ _DEFAULT_NGINX_DOS_STOP="WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-
 ### its reset writes and holds those values. A changed default re-runs the
 ### reset once on every box at its next run; a box whose marker matches the
 ### current values is left alone. A reset removes every older marker of its
-### kind, so a later return to earlier values resets again.
+### kind, so a later return to earlier values resets again. The seed-only
+### keys (_NGINX_DOS_LOG, _NGINX_DOS_STOP) are not part of the checksum: the
+### reset never writes over them, so a change of their default must not
+### re-run it.
 ###
 _defaults_state() {
   local _k _d
@@ -760,23 +763,28 @@ _CPU_SUM=$(_defaults_sum "${_CPU_STATE}")
 _LOCK_CPU_CONFIG="/root/.lock.cpu.update.${_CPU_SUM}.cnf"
 _UPDATE_CPU_PID="/var/log/boa/.update_conf_variable.ctrl.${_CPU_SUM}.${_tRee}.${_xSrl}.pid"
 _DOS_STATE=$(_defaults_state _NGINX_DOS_LINES _NGINX_DOS_LIMIT _NGINX_DOS_MODE \
-  _NGINX_DOS_DIV_INC_NR _NGINX_DOS_INC_MIN _NGINX_DOS_LOG _NGINX_DOS_IGNORE \
-  _NGINX_DOS_STOP)
+  _NGINX_DOS_DIV_INC_NR _NGINX_DOS_INC_MIN _NGINX_DOS_IGNORE)
 _DOS_SUM=$(_defaults_sum "${_DOS_STATE}")
 _LOCK_DOS_CONFIG="/root/.lock.dos.update.${_DOS_SUM}.cnf"
 _LOCK_DOS_PID="/var/log/boa/.sync_scan_nginx.ctrl.${_DOS_SUM}.${_tRee}.${_xSrl}.pid"
 
-# A box still carrying the CPU marker of the old serial scheme was reset to
-# the values below, which are the current ones: it keeps its ratios, and a
-# later change of any default still reaches it. The DOS marker of that scheme
-# predates the current _NGINX_DOS_STOP default, so it counts as stale and the
-# DOS reset runs once.
+# A box still carrying a marker of the old serial scheme was reset to the
+# values below, which are the current ones: it keeps its own values, and a
+# later change of any default still reaches it.
 if [ ! -e "${_LOCK_CPU_CONFIG}" ] \
   && [ -e "/root/.lock.cpu.update.f97.cnf" ] \
   && [ "${_CPU_STATE}" = "$(printf '%s\n' _CPU_CRIT_RATIO=8.1 \
     _CPU_MAX_RATIO=6.1 _CPU_TASK_RATIO=3.1 _CPU_SPIDER_RATIO=2.1)" ]; then
   rm -f /root/.lock.cpu.update.*.cnf
   printf '%s\n' "${_CPU_STATE}" > "${_LOCK_CPU_CONFIG}"
+fi
+if [ ! -e "${_LOCK_DOS_CONFIG}" ] \
+  && [ -e "/root/.lock.dos.update.f98.cnf" ] \
+  && [ "${_DOS_STATE}" = "$(printf '%s\n' _NGINX_DOS_LINES=1999 \
+    _NGINX_DOS_LIMIT=399 _NGINX_DOS_MODE=2 _NGINX_DOS_DIV_INC_NR=40 \
+    _NGINX_DOS_INC_MIN=3 _NGINX_DOS_IGNORE=doccomment)" ]; then
+  rm -f /root/.lock.dos.update.*.cnf
+  printf '%s\n' "${_DOS_STATE}" > "${_LOCK_DOS_CONFIG}"
 fi
 
 # Function to update or add variables in the configuration file
@@ -2349,19 +2357,24 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
       _update_conf_variable "_NGINX_DOS_MODE" "${_DEFAULT_NGINX_DOS_MODE}" "${_barCnf}"
       _update_conf_variable "_NGINX_DOS_DIV_INC_NR" "${_DEFAULT_NGINX_DOS_DIV_INC_NR}" "${_barCnf}"
       _update_conf_variable "_NGINX_DOS_INC_MIN" "${_DEFAULT_NGINX_DOS_INC_MIN}" "${_barCnf}"
-      # _NGINX_DOS_LOG is seed-only: it is the landing key of the retired
-      # .debug.monitor.log.cnf marker, so an operator/converter value must
-      # survive fleet retunes (the marker used to; the variable is now the
-      # only persistent control). An uncommented line is left alone; a
-      # commented-only or missing line gets a fresh appended default, which
-      # matches the old uncomment-to-default outcome. The other DOS keys
-      # keep force-reset semantics on purpose.
-      if ! grep -qE "^_NGINX_DOS_LOG=" "${_barCnf}" 2>/dev/null; then
-        [ -n "$(tail -c1 "${_barCnf}" 2>/dev/null)" ] && echo >> "${_barCnf}"
-        echo "_NGINX_DOS_LOG=\"${_DEFAULT_NGINX_DOS_LOG}\"" >> "${_barCnf}"
-      fi
+      # _NGINX_DOS_LOG and _NGINX_DOS_STOP are seed-only. An uncommented line
+      # is left alone; a commented-only or missing line gets a fresh appended
+      # default, which matches the old uncomment-to-default outcome.
+      # _NGINX_DOS_LOG is the landing key of the retired .debug.monitor.log.cnf
+      # marker, so an operator/converter value must survive fleet retunes (the
+      # marker used to; the variable is now the only persistent control).
+      # _NGINX_DOS_STOP only adds to the scorer's built-in injection pattern,
+      # which is scored whatever the cnf holds, so a reset of it would only
+      # drop an operator's own pattern. The other DOS keys keep force-reset
+      # semantics on purpose.
+      for _seedKey in _NGINX_DOS_LOG _NGINX_DOS_STOP; do
+        if ! grep -qE "^${_seedKey}=" "${_barCnf}" 2>/dev/null; then
+          _seedDef="_DEFAULT${_seedKey}"
+          [ -n "$(tail -c1 "${_barCnf}" 2>/dev/null)" ] && echo >> "${_barCnf}"
+          echo "${_seedKey}=\"${!_seedDef}\"" >> "${_barCnf}"
+        fi
+      done
       _update_conf_variable "_NGINX_DOS_IGNORE" "${_DEFAULT_NGINX_DOS_IGNORE}" "${_barCnf}"
-      _update_conf_variable "_NGINX_DOS_STOP" "${_DEFAULT_NGINX_DOS_STOP}" "${_barCnf}"
       # Update legacy Perl script too
       sed -i "s/^_NGINX_DOS_LIMIT=.*/_NGINX_DOS_LIMIT=399/g"  ${_barCnf}
       rm -f /var/log/boa/.sync_scan_nginx*

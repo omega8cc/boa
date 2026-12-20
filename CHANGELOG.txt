@@ -161,20 +161,21 @@
     * The web abuse scorer scores BOA's built-in pattern of blind-timing
       and encoded SQL-injection probes on every box. The pattern became the
       default of _NGINX_DOS_STOP in April 2026, but a box whose one-time
-      reset of these keys had run before then kept its old value, foobar
-      or a token of its own, and scored no such probe. _NGINX_DOS_STOP now
+      reset of these keys had run before then kept its old value, foobar or
+      a token of its own, and scored no such probe. _NGINX_DOS_STOP now
       adds to the built-in pattern instead of replacing it: empty, foobar
       or the pattern itself add nothing, and a regex that is invalid or
-      matches every line is ignored.
+      matches every line is ignored. Like _NGINX_DOS_LOG, it is written
+      into /root/.barracuda.cnf only when missing, so a value set there is kept.
 
     * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
       every box at its next autoupboa run. The one-time reset that writes
       them into /root/.barracuda.cnf now runs once for each set of default
       values, not once per serial set by hand, and its marker in /root
-      holds the values it wrote. With this change every box resets its
-      _NGINX_DOS_* keys to the defaults once, _NGINX_DOS_LOG excepted as
-      before, while a box whose _CPU_*_RATIO keys were last reset to the
-      current defaults keeps its ratios.
+      holds the values it wrote. A box whose keys were last reset to the
+      current defaults keeps its own values: no default of these keys has
+      changed since that reset, so a box that ran it does not reset them
+      again with this change.
 
     * The crawler fleet refusal stops a fleet that never uses an address
       twice. Its agent is refused from any address on each route class it

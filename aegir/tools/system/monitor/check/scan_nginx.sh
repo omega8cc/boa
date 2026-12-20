@@ -624,8 +624,12 @@ fi
 # nothing at all. So is one that matches an empty string (a stray |), which
 # would score every line and ban ordinary visitors. The probe runs as a bare
 # statement (see the harvest pattern checks below for why).
+# The first branch lists every value BOA has shipped as the cnf default, each
+# written out: autoupboa seeds _NGINX_DOS_STOP only into a cnf without it, so
+# a box keeps whichever of them it got. When the built-in pattern changes,
+# its old value joins that branch, so it is never scored as an addition.
 case "${_NGINX_DOS_STOP}" in
-  ""|foobar|"${_NGINX_DOS_STOP_BUILTIN}")
+  ""|foobar|"${_NGINX_DOS_STOP_BUILTIN}"|'WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}')
     _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
     ;;
   "${_NGINX_DOS_STOP_BUILTIN}|"*)
