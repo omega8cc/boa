@@ -3640,6 +3640,31 @@ _xoct_panel_maint_off() {
   return 0
 }
 
+### True when the control panel this import loaded (${_HDB}) answers that it
+### has no site $1, or only a deleted one. Without an answer it is not true:
+### a Verify asked for in vain does no harm, a site's Verify left out would.
+_xoct_panel_lacks_site() {
+  local _n
+  [ -n "${_HDB}" ] && [[ "${1}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  _n=$(mysql --silent -u root -h${_SQL_CONNECT} -P${_THIS_DB_PORT} \
+    --protocol=tcp -N -B "${_HDB}" -e "SELECT COUNT(*) FROM node s \
+    JOIN hosting_site hs ON hs.vid = s.vid WHERE s.type = 'site' \
+    AND s.title = '${1}' AND hs.status <> -2" 2> /dev/null)
+  [ "${_n}" = "0" ]
+}
+### The Verify of the site ${_Dom} after its import. A static copy can be on
+### the disk alone, its files, alias and vhost carried over with the account
+### while the panel holds no site of that name: there is nothing to verify
+### then, which is said, and the copy stays as it is.
+_xoct_site_verify() {
+  if [ "${_IS_COPY}" = "YES" ] && _xoct_panel_lacks_site "${_Dom}"; then
+    echo "ALRT: static copy ${_Dom} on ${_oct} is on the disk and not in the control panel: ${_Dir} stays as it is, without a Verify"
+    return 0
+  fi
+  _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
+  echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+}
+
 _run_drush8_nosilent_cmd() {
   su -s /bin/bash - ${_THIS_HM_USER} -c "drush8 @${_Dom} $1"
   wait
@@ -6102,8 +6127,7 @@ _migrate_sites() {
         _XOCT_MET_DIRS="${_XOCT_MET_DIRS} ${_SIDN}"
         case " ${_XOCT_LOADED_DIRS} " in
           *" ${_SIDN} "*)
-            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
-            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+            _xoct_site_verify
           ;;
           *)
             echo "ALRT: site ${_Dom} verify NOT scheduled on ${_oct}: db import did not complete"
@@ -6166,7 +6190,7 @@ _migrate_sites() {
         echo "INFO: site ${_Dom} db_host on ${_TGT_HM_USER} fixed"
         if [ "${_IS_COPY}" = "YES" ]; then
           ### Nothing to load: it counts as loaded, and its Verify follows as
-          ### any site's does.
+          ### any site's does, where the panel knows the copy.
           echo "INFO: site ${_Dom} is a static copy, with no database to import"
           if [ "${_XOCT_SITES_STAGE}" = "load" ]; then
             if [ -n "${_SIDN}" ]; then
@@ -6174,8 +6198,7 @@ _migrate_sites() {
               _XOCT_LOADED_NAMES="${_XOCT_LOADED_NAMES} ${_SIDN}=${_Dom}"
             fi
           else
-            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
-            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+            _xoct_site_verify
           fi
         elif [ ! -z "${_DBN}" ] && [ ! -z "${_DBP}" ]; then
           _DB_FRESH=NO
@@ -6338,8 +6361,7 @@ EOFMYSQL
               _XOCT_LOADED_NAMES="${_XOCT_LOADED_NAMES} ${_SIDN}=${_Dom}"
             fi
           elif [ -e "${_USR}/.drush/${_Dom}.alias.drushrc.php" ]; then
-            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
-            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+            _xoct_site_verify
           else
             echo "ALRT: site ${_Dom} verify failure due to missing ${_USR}/.drush/${_Dom}.alias.drushrc.php"
           fi

@@ -110,9 +110,20 @@
       name of their own. "Replace with static copy" takes a last full backup
       of the site, deletes the site and gives its name, aliases and
       certificate to the copy, which needs no database and runs no PHP. The
-      nightly maintenance, an account move, a host rename, a mirror and the
-      off-site backups all know the copies. NO set later leaves the copies,
-      their tasks and their platform as they are.
+      panel marks the copies and their platform with a badge. The nightly
+      maintenance, an account move, a host rename, a mirror and the off-site
+      backups all know the copies. NO set later leaves the copies, their
+      tasks and their platform as they are.
+
+    * multiback keeps an account's static copies whole, whatever the patterns
+      of its exclude list say about stylesheets, scripts or media of working
+      sites. A line of that list with the plain path of the account, of its
+      static-copies folder or of something below it holds for the copies too.
+
+    * An account import by xoct names a static copy that came over with the
+      account's files while the control panel has no such site. It stays on
+      the disk as it is, and neither the import nor the host rename inside it
+      queues a Verify for it any more.
 
 @=> Important Fixes
 
