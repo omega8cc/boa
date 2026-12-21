@@ -986,12 +986,13 @@ _local_ip_rg() {
 # per pass, and guest-fire.sh and minute.sh hold their enforcement while the
 # sweep's /run/water.pid exists.
 #
-# Only the bans of the last _GUARD_DAYS days count. The archives are never
-# trimmed, so without a window every address that ever reached 12 bans would
-# stay escalated for good and the deny list would only grow; with it, an
-# address is escalated, and stays so, while 12 or more of its archived bans
-# are recent (_guard_prune below drops the rest). A line without the scorers'
-# yymmdd-HHMMSS stamp, or a box whose date cannot count back, counts as before.
+# Only the bans of the last _GUARD_DAYS days count. Without a window every
+# address that ever reached 12 bans would stay escalated for good and the
+# deny list would only grow; with it, an address is escalated, and stays so,
+# while 12 or more of its archived bans are recent (_guard_prune below drops
+# the rest), and the archives keep the same days (_guard_trim below). A line
+# without the scorers' yymmdd-HHMMSS stamp, or a box whose date cannot count
+# back, counts as before.
 _GUARD_DAYS=90
 _GUARD_SINCE="$(date -d "-${_GUARD_DAYS} days" +%y%m%d 2> /dev/null)"
 _guard_candidates() {
@@ -1225,6 +1226,97 @@ _guard_prune() {
     fi
   } 8< /etc/csf/csf.deny
   rm -f "${_keep}" "${_tmp}"
+}
+
+# The ban archives keep the days the count above reads: a line whose
+# yymmdd-HHMMSS stamp is older than _GUARD_DAYS leaves the file, by the same
+# test _guard_candidates skips it with, so the escalations stay the same. A
+# line without the stamp stays: it counts above, and no scorer writes one
+# any more. The scorers append under their own run locks (hackcheck.sh and
+# hackftp.sh a pid file, scan_nginx.sh lock.inc's flock), xdr9000.sh reads
+# by inode and byte offset under its flock, and clearwebbans removes the web
+# archives under its flock: all five are held while the files are rewritten
+# in place, the inode kept, and xdr9000's offset moves back by the bytes
+# removed before it (a file smaller than its offset reads as a new one, and
+# every kept line would be harvested again). The one-time .x3 copies are
+# trimmed the same way and never removed: a missing one takes the live
+# archive's place at the next run (_guard_stats). _GUARD_XDR_STA, xdr9000's
+# offsets, is a seam for the harness only.
+_GUARD_XDR_STA="${_GUARD_XDR_STA:-/var/log/boa/xdr9000/.state}"
+_guard_pid_lock() {
+  local _p="" _i=0
+  while [ "${_i}" -lt 60 ]; do
+    ( set -o noclobber; echo "$$" > "${1}" ) 2> /dev/null && return 0
+    _p="$( { tr -dc '0-9' < "${1}"; } 2> /dev/null )"
+    if [ -n "${_p}" ] && ! kill -0 "${_p}" 2> /dev/null; then
+      echo "$$" > "${1}" && return 0
+    fi
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
+  return 1
+}
+
+_guard_pid_unlock() {
+  [ "$( { tr -dc '0-9' < "${1}"; } 2> /dev/null )" = "$$" ] && rm -f "${1}"
+  return 0
+}
+
+_guard_trim_file() {
+  local _a="${1}" _pf="" _pino="" _poff="-1" _ino="" _tmp="" _r="" _cnt="" _new=""
+  [ -s "${_a}" ] || return 0
+  _ino="$(stat -c %i "${_a}" 2> /dev/null)"
+  if [ -n "${2}" ]; then
+    _pf="${_GUARD_XDR_STA}/${2}.pos"
+    [ -s "${_pf}" ] && read -r _pino _poff < "${_pf}"
+    { [ -n "${_ino}" ] && [ "${_pino}" = "${_ino}" ] && [[ "${_poff}" =~ ^[0-9]+$ ]]; } || _poff="-1"
+  fi
+  _tmp="$(mktemp /run/.water-trim.XXXXXX 2> /dev/null)" || return 1
+  _r=$(LC_ALL=C awk -v c="${_GUARD_SINCE}" -v off="${_poff}" -v o="${_tmp}" '
+    { _l = length($0) + 1 }
+    $NF ~ /^[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]$/ \
+      && substr($NF, 1, 6) < c { _d++; _p += _l; next }
+    { print > o; if (_p < off) _n += _l; _p += _l }
+    END { printf "%.0f %.0f\n", _d, _n }' "${_a}" 2> /dev/null)
+  read -r _cnt _new <<< "${_r}"
+  if [[ "${_cnt}" =~ ^[0-9]+$ ]] && [ "${_cnt}" -gt 0 ]; then
+    cat "${_tmp}" > "${_a}"
+    [ "${_poff}" != "-1" ] && echo "${_ino} ${_new:-0}" > "${_pf}"
+    echo "trimmed ${_cnt} lines older than ${_GUARD_DAYS} days from ${_a##*/}"
+  fi
+  rm -f "${_tmp}"
+}
+
+_guard_trim() {
+  [ -n "${_GUARD_SINCE}" ] || return 0
+  if [ ! -r "/opt/local/bin/lock.inc" ] && [ ! -r "/opt/local/lib/lock.inc" ]; then
+    echo "ban archives not trimmed: without lock.inc scan_nginx.sh and xdr9000.sh take no lock"
+    return 0
+  fi
+  (
+    exec 7>> /run/scan_nginx.lock 8>> /run/xdr9000.lock 9>> /run/clearwebbans.lock
+    if ! flock -w 60 7 || ! flock -w 60 8 || ! flock -w 60 9; then
+      echo "ban archives not trimmed: a scorer, xdr9000.sh or clearwebbans held its lock"
+      exit 0
+    fi
+    if ! _guard_pid_lock /var/run/hackcheck.lock; then
+      echo "ban archives not trimmed: hackcheck.sh held its lock"
+      exit 0
+    fi
+    if ! _guard_pid_lock /var/run/hackftp.lock; then
+      _guard_pid_unlock /var/run/hackcheck.lock
+      echo "ban archives not trimmed: hackftp.sh held its lock"
+      exit 0
+    fi
+    _guard_trim_file "${_HA}" atk_ssh
+    _guard_trim_file "${_HX}" ""
+    _guard_trim_file "${_WA}" atk_web
+    _guard_trim_file "${_WX}" ""
+    _guard_trim_file "${_FA}" atk_ftp
+    _guard_trim_file "${_FX}" ""
+    _guard_pid_unlock /var/run/hackftp.lock
+    _guard_pid_unlock /var/run/hackcheck.lock
+  )
 }
 
 # The diff-guard's rollback used to be silent: one "NO" line in a csf.log
@@ -1832,6 +1924,7 @@ if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
   echo guard start $(date)
   _guard_stats
   _guard_prune
+  _guard_trim
   rm -f /var/xdrago/monitor/log/ssh.log
   rm -f /var/xdrago/monitor/log/web.log
   rm -f /var/xdrago/monitor/log/ftp.log
