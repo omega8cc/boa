@@ -1754,6 +1754,100 @@ _mydumper_session() {
   [ -n "${_old}" ] && eval "${_old}"
   return "${_rc}"
 }
+### The account's 503 gate, the file its sites' PHP counts: static/control is
+### made a real directory from inside the real static/, and the pid put inside
+### it as a fresh file (_xcopy_db_guard_say, _xcopy_import_cut_say).
+_xcopy_gate_dir_here() {
+  [ -L ./control ] && rm -f ./control
+  [ -d ./control ] || ( umask 022; mkdir -p ./control )
+}
+_xcopy_gate_put_here() {
+  if [ -e ./http-off.pid ] && [ ! -L ./http-off.pid ] && [ ! -f ./http-off.pid ]; then
+    rm -rf --one-file-system -- ./http-off.pid
+  fi
+  echo 3600 | _xcopy_write_here http-off.pid
+}
+### What to do at an import stopped by log/imported.pid. Running it again
+### loads the dumps in src/ over the control panel and every site, so it is
+### offered only for an import that did not finish (log/import_failed.pid),
+### with that said; the transfer never brings that file.
+_xcopy_imported_hint() {
+  local _a="${_USR##*/}"
+  [ -e "${_USR}/log/import_failed.pid" ] || return 0
+  echo "INFO: that import did not finish (log/import_failed.pid). Running it again replaces the control panel and every"
+  echo "INFO: site ${_a} has here with the dumps it received: right only when ${_a} has not served here since."
+  echo "INFO: Then fix the cause that import named and run it whole:"
+  echo "INFO:   rm ${_USR}/log/imported.pid"
+  echo "INFO:   xcopy import ${_oct} ${_tgt:-<target-ip>}${_dst:+ ${_dst}}"
+}
+### An import cut by INT, TERM or HUP after its stamp (_xcopy_import_stamp). A
+### site whose load it cut is half loaded, and a copy has no gate of its own:
+### the account's 503 gate goes up, recorded as gate=xcopy in
+### log/import_failed.pid, and the run that ends well takes it down
+### (_xcopy_db_gate_down); that run loads the cut site from the start.
+_xcopy_import_cut_say() {
+  echo "ERROR: import for ${_oct} was cut before its end -- this import is INCOMPLETE (log/import_failed.pid)"
+  if _xcopy_in_real_dir "${_USR}/static" _xcopy_gate_dir_here \
+    && _xcopy_in_real_dir "${_USR}/static/control" _xcopy_gate_put_here; then
+    echo "ERROR: ${_THIS_HM_USER} is on 503 here (${_USR}/static/control/http-off.pid) until an import of it ends well"
+  else
+    echo "ALRT: the 503 gate of ${_THIS_HM_USER} could NOT be put up (${_USR}/static/control/http-off.pid): a site whose load was cut serves from this box"
+  fi
+  if [ -d "/var/lib/nginx/speed" ]; then
+    find /var/lib/nginx/speed -type f -delete &> /dev/null
+  fi
+  {
+    echo "gate=xcopy"
+    echo "stopped=cut before the import's end"
+    echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+  } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here import_failed.pid
+  _xcopy_imported_hint
+}
+### The end of a run cut by INT, TERM or HUP, status 130: an import cut after
+### its stamp says first how it runs again. Signals are ignored from here on.
+_XCOPY_IMPORT_OPEN=""
+_xcopy_sig_end() {
+  trap '' INT TERM HUP
+  [ "${_XCOPY_IMPORT_OPEN:-}" = "YES" ] && _xcopy_import_cut_say
+  exit 130
+}
+### A site's myloader command line ($3 on), run as _mydumper_session runs
+### mydumper: myloader 1.0 stops its threads at a SIGTERM and then never ends,
+### and in the foreground it kept the import waiting on it for good. In a
+### session of its own a Ctrl-C at the terminal or a dropped login never
+### reaches it; this script's own INT, TERM or HUP ends it at once by SIGKILL
+### and ends the import with the way to run it again (_xcopy_sig_end). In the
+### real directory $1, which must resolve to exactly $2; stdin is /dev/null.
+### Returns myloader's status, or 1 when the directory check fails.
+_xcopy_load_session() {
+  local _d="${1}" _want="${2}" _old _rc
+  shift 2
+  _old="$(trap -p INT TERM HUP)"
+  _XCOPY_LOAD_PID=""
+  _XCOPY_LOAD_PREV="$!"
+  trap '_p="${_XCOPY_LOAD_PID}"; [ -z "${_p}" ] && [ "$!" != "${_XCOPY_LOAD_PREV}" ] && _p="$!"; [ -n "${_p}" ] && kill -9 "${_p}" 2> /dev/null; _xcopy_sig_end' INT TERM HUP
+  ( cd -P -- "${_d}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] \
+    && exec setsid -w "$@" ) < /dev/null &
+  _XCOPY_LOAD_PID=$!
+  wait "${_XCOPY_LOAD_PID}"
+  _rc=$?
+  _XCOPY_LOAD_PID=""
+  trap - INT TERM HUP
+  [ -n "${_old}" ] && eval "${_old}"
+  return "${_rc}"
+}
+### myloader 1.0 keeps a file named resume in the directory it loads and
+### removes it at a clean end; a load cut short leaves it, and the next
+### myloader refuses that directory without --resume. A cut load is loaded
+### from the start, every table dropped and made again, so the file goes
+### first. Run inside the site's real dump directory; status 1 when it is
+### there and could not be removed.
+_xcopy_resume_drop_here() {
+  [ -e ./resume ] || [ -L ./resume ] || return 0
+  rm -f -- ./resume 2> /dev/null
+  { [ ! -e ./resume ] && [ ! -L ./resume ]; } || return 1
+  echo "INFO: site ${_Dom}: the load of ${_DBN} before this one was cut (src/${_DBN}/resume): it is loaded again from the start"
+}
 ### On Percona 5.7 mydumper's default lock mode syncs its threads with FLUSH
 ### TABLES WITH READ LOCK (FTWRL) and also takes Percona's backup lock (LOCK
 ### TABLES FOR BACKUP), keeping it until the dump ends, past the FTWRL
@@ -3296,13 +3390,19 @@ EOFMYSQL
             ### loading it would silently restore an incomplete database.
             ### The load is binlogged, so a replica of this box gets it too.
             ### A 5.7 dump's utf8mb4 tables keep utf8mb4_general_ci on 8.x.
+            ### A load cut before this one is loaded from the start, in a
+            ### session of its own that a signal to this run ends at once.
             _myloader_binlog_opts
             _myloader_utf8mb4_opts
             if ! _xcopy_in_real_dir "${_USR}/src/${_DBN}" test -e ./metadata; then
               _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
               _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}"
               echo "ALRT: site ${_Dom} db import SKIPPED on ${_oct}: no restorable dump (metadata missing in src/${_DBN})"
-            elif _xcopy_in_real_dir "${_USR}/src/${_DBN}" myloader \
+            elif ! _xcopy_in_real_dir "${_USR}/src/${_DBN}" _xcopy_resume_drop_here; then
+              _XCOPY_IMPORT_FAIL=$(( ${_XCOPY_IMPORT_FAIL:-0} + 1 ))
+              _XCOPY_IMPORT_FAILED_DBS="${_XCOPY_IMPORT_FAILED_DBS} ${_DBN}"
+              echo "ALRT: site ${_Dom} db import FAILED on ${_oct}: src/${_DBN}/resume, left by a cut load, could not be removed"
+            elif _xcopy_load_session "${_USR}/src/${_DBN}" "$(_xcopy_real_want "${_USR}/src/${_DBN}")" myloader \
               --database=${_DBN} \
               --host=localhost \
               --defaults-file=/root/.my.cnf \
@@ -5848,16 +5948,6 @@ _mig_utf8mb4_client_opt() {
 ### has no gate of its own: log/import_failed.pid records this one, which
 ### reset-state keeps, and the next import that meets no such database takes it
 ### down (_xcopy_db_gate_down).
-_xcopy_gate_dir_here() {
-  [ -L ./control ] && rm -f ./control
-  [ -d ./control ] || ( umask 022; mkdir -p ./control )
-}
-_xcopy_gate_put_here() {
-  if [ -e ./http-off.pid ] && [ ! -L ./http-off.pid ] && [ ! -f ./http-off.pid ]; then
-    rm -rf --one-file-system -- ./http-off.pid
-  fi
-  echo 3600 | _xcopy_write_here http-off.pid
-}
 _xcopy_db_guard_say() {
   local _why
   if _xcopy_in_real_dir "${_USR}/static" _xcopy_gate_dir_here \
@@ -5892,8 +5982,12 @@ _xcopy_import_open() {
     echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
   } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here import_failed.pid
 }
+### From the stamp on, a signal ends the run with the way to run it again
+### (_xcopy_sig_end).
 _xcopy_import_stamp() {
   _xcopy_import_open "$(_xcopy_read_in "${_USR}/log" import_failed.pid | grep -m1 -x 'gate=xcopy')"
+  _XCOPY_IMPORT_OPEN=YES
+  trap '_xcopy_sig_end' INT TERM HUP
   _xcopy_in_real_dir "${_USR}/log" _xcopy_touch_here imported.pid
 }
 _xcopy_db_gate_down() {
@@ -6686,6 +6780,7 @@ _migrate_prepare() {
       _XCOPY_RUN_FAIL=YES
     else
       _xcopy_in_real_dir "${_USR}/log" rm -f -- ./import_failed.pid
+      _XCOPY_IMPORT_OPEN=""
     fi
   fi
   _xcopy_sql_maint_release
@@ -8641,6 +8736,7 @@ _migrate_init() {
       exit 1
     elif [ "${_cmd}" = "import" ] && [ -e "${_USR}/log/imported.pid" ]; then
       echo "_USR ${_oct} is not eligible for migration: already imported"
+      _xcopy_imported_hint
       exit 1
     elif [ "${_cmd}" = "fooproxy" ] && [ -e "${_USR}/log/proxied.pid" ]; then
       echo "_USR ${_oct} is not eligible for migration: already proxied"
