@@ -2017,6 +2017,9 @@ _aegir_master_install_upgrade() {
     _sudoers_safe_append /etc/sudoers \
       "aegir ALL=NOPASSWD: /etc/init.d/nginx reload" "aegir ALL=NOPASSWD"
     _sudoers_nginx_reload_only
+    # the master's panel asks the names broker from its first task: on a new
+    # server the pass's own sudo step ran before this user was made
+    _ngxname_sudo_line aegir
 
     _unlock_sendmail_for_snail
     if getent group allow-snail >/dev/null 2>&1 && \
