@@ -100,6 +100,18 @@
       changes an existing ini on its next run and reloads the master after
       its config test.
 
+    * A hosted account can no longer take a domain name another account on
+      the same server serves, as a site name, an alias or a redirect, nor
+      one the server's own config serves: its host name, the www. of its
+      own names, another account's control panel. The control panel
+      refuses such a name when a site is created, an alias added, a site
+      renamed or cloned; a request that reaches the task queue past the
+      form fails before any vhost is written, through a root broker,
+      ngxname, that answers each name free or held and nothing more. A
+      name an account already serves stays its own. ngxstore conflicts
+      lists every name more than one holder serves on a server and which
+      of them nginx answers it with.
+
 @=> New Features
 
     * Static copies of retired sites, off by default on every system. With

@@ -7606,6 +7606,7 @@ _satellite_run_pre_install() {
     # The database broker: it serves an account only while the account's
     # root-owned /data/conf/<oN>_db_broker.txt exists.
     _dbctl_sudo_line "${_USER}"
+    _ngxname_sudo_line "${_USER}"
     _ftpbuild_sudo_line "${_USER}"
   else
     _sudoers_safe_append /etc/sudoers \
@@ -7617,6 +7618,7 @@ _satellite_run_pre_install() {
         "${_USER} ALL=NOPASSWD: /usr/local/bin/${_SCRIPT}.sh"
     done
     _dbctl_sudo_line "${_USER}"
+    _ngxname_sudo_line "${_USER}"
     _ftpbuild_sudo_line "${_USER}"
     if [ -e "/data/conf/${_USER}_use_proxysql.txt" ]; then
       _SQL_CONNECT=127.0.0.1
