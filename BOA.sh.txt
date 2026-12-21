@@ -7605,6 +7605,102 @@ _csf_raise_temp_ban_limit() {
   csf -r > /dev/null 2>&1 || csf -ra > /dev/null 2>&1
 }
 
+# csf's FASTSTART loads csf.allow and csf.deny in one iptables-restore and one
+# ipset restore each. With it off every line is a command of its own, and csf
+# keeps the INPUT policy at ACCEPT from the flush that starts a restart until
+# its last rule is in: most of a minute on a box with the provider ranges in
+# csf.allow, a few seconds with it on, the same rules in the same order. A box
+# at "0" is switched here once, outside a BOA pass and the abuse guard's run:
+# csf restarts at once and its result is checked. The template ships it on,
+# but barracuda's copy keeps "0" until this switch has run (its on marker). An
+# operator with _CUSTOM_CONFIG_CSF=YES keeps csf.conf as it is.
+#
+# A batch is all or nothing where a single command fails alone. A rule
+# iptables refuses makes csf drop every rule and stop with csf.error, and an
+# entry ipset refuses (a /0, which csf's own check lets through) loses the rest
+# of that list. A box where either is found goes back to "0" for good: csf
+# restarts at once, the marker in /etc/boa/control keeps it at "0" (a template
+# copy included), and the run's output, the incident log and a mail say why,
+# once. Fix the line, remove the marker and set "1" again to retry.
+_csf_zero_prefix() {
+  local _f=""
+  for _f in /etc/csf/csf.allow /etc/csf/csf.deny \
+    $(awk '$1 == "Include" { print $2 }' /etc/csf/csf.allow /etc/csf/csf.deny 2> /dev/null); do
+    grep -qsE '^[[:space:]]*[0-9A-Fa-f.:]+/0([[:space:]#]|$)' "${_f}" && return 0
+  done
+  return 1
+}
+
+_csf_faststart_off() {
+  local _cCf="/etc/csf/csf.conf"
+  local _cOff="/etc/boa/control/csf-faststart.off.pid"
+  local _cM=""
+  sed -i -E 's/^FASTSTART[[:space:]]*=.*/FASTSTART = "0"/' "${_cCf}"
+  rm -f /etc/csf/csf.error
+  csf -ra &> /dev/null
+  [ -e "/etc/csf/csfpost.d/synproxy.sh" ] && synproxy_reassert -p "443 80" --no-quic -q &> /dev/null
+  [ -e "${_cOff}" ] && return 0
+  mkdir -p /etc/boa/control
+  chmod 0755 /etc/boa /etc/boa/control
+  echo "$(date) ${1}" > "${_cOff}"
+  chmod 0644 "${_cOff}"
+  _cM="ALRT: csf FASTSTART set back to 0 for good, ${1}; fix the line, then remove ${_cOff} and set FASTSTART = \"1\" in ${_cCf} to retry"
+  echo "${_cM}"
+  [ -d "${_pthLog}" ] && echo "$(date) ${_cM}" >> "${_pthLog}/system.incident.log"
+  if [ -n "${_MY_EMAIL}" ] && [ "${_INCIDENT_REPORT}" != "OFF" ]; then
+    echo "${_cM}" | s-nail -s "csf FASTSTART set back to 0 on [${_hName:-$(hostname -f 2> /dev/null)}]" ${_MY_EMAIL} &> /dev/null
+  fi
+  return 0
+}
+
+_csf_faststart() {
+  local _cCf="/etc/csf/csf.conf"
+  local _cOn="/etc/boa/control/csf-faststart.on.pid"
+  local _cOff="/etc/boa/control/csf-faststart.off.pid"
+  local _cWhy=""
+  [ -x "/usr/sbin/csf" ] && [ -s "${_cCf}" ] || return 0
+  if grep -qE "^(export[[:space:]]+)?_CUSTOM_CONFIG_CSF=[\"']?YES" "${_barCnf:-/root/.barracuda.cnf}" 2> /dev/null; then
+    return 0
+  fi
+  if grep -qE '^FASTSTART[[:space:]]*=[[:space:]]*"1"' "${_cCf}"; then
+    if [ -e "${_cOff}" ]; then
+      _cWhy="kept"
+    elif grep -qs "FASTSTART" /etc/csf/csf.error; then
+      _cWhy="csf stopped on a batch it refused: $(tr '\n' ' ' < /etc/csf/csf.error | cut -c1-400)"
+    elif _csf_zero_prefix; then
+      _cWhy="a /0 entry in csf.allow or csf.deny, which ipset refuses"
+    elif [ ! -e "${_cOn}" ]; then
+      mkdir -p /etc/boa/control
+      chmod 0755 /etc/boa /etc/boa/control
+      touch "${_cOn}"
+      chmod 0644 "${_cOn}"
+    fi
+    [ -n "${_cWhy}" ] && _csf_faststart_off "${_cWhy}"
+    return 0
+  fi
+  { [ -e "${_cOn}" ] || [ -e "${_cOff}" ]; } && return 0
+  grep -qE '^FASTSTART[[:space:]]*=[[:space:]]*"0"' "${_cCf}" || return 0
+  if [ -e "/run/boa_run.pid" ] || [ -e "/run/boa_wait.pid" ] || [ -e "/run/water.pid" ]; then
+    return 0
+  fi
+  if _csf_zero_prefix; then
+    _csf_faststart_off "a /0 entry in csf.allow or csf.deny, which ipset refuses"
+    return 0
+  fi
+  sed -i -E 's/^FASTSTART[[:space:]]*=.*/FASTSTART = "1"/' "${_cCf}"
+  mkdir -p /etc/boa/control
+  chmod 0755 /etc/boa /etc/boa/control
+  touch "${_cOn}"
+  chmod 0644 "${_cOn}"
+  rm -f /etc/csf/csf.error
+  csf -ra &> /dev/null
+  [ -e "/etc/csf/csfpost.d/synproxy.sh" ] && synproxy_reassert -p "443 80" --no-quic -q &> /dev/null
+  if grep -qs "FASTSTART" /etc/csf/csf.error; then
+    _csf_faststart_off "csf stopped on a batch it refused: $(tr '\n' ' ' < /etc/csf/csf.error | cut -c1-400)"
+  fi
+  return 0
+}
+
 # Keep session.upload_progress.enabled Off in the FPM and CLI ini of every PHP
 # version on the box, and fatal_error_backtraces Off in those of an 8.5 or 8.6
 # build older than the first release with PHP's October 2026 security fix
@@ -8420,6 +8516,9 @@ if [ "$(id -u)" -eq 0 ]; then
     source ${_barCnf}
     _normalize_incident_report
   fi
+
+  # csf FASTSTART on, or back to "0" on a box whose lists a batch refuses
+  _csf_faststart
 
   ### Notify if multiback backups seem to run for too long
   # Genuine executions only, the same anchoring the rest of this engine
