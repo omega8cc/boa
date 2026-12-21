@@ -3180,7 +3180,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/monitor/check/container_guard.sh "${_urlHmr}/tools/system/monitor/check/container_guard.sh" f85
     _fetch_versioned /var/xdrago/monitor/check/autosync.sh "${_urlHmr}/tools/system/monitor/check/autosync.sh" f96
     _fetch_versioned /var/xdrago/monitor/check/valkey.sh "${_urlHmr}/tools/system/monitor/check/valkey.sh" f71
-    _fetch_versioned /var/xdrago/monitor/check/system.sh "${_urlHmr}/tools/system/monitor/check/system.sh" f57
+    _fetch_versioned /var/xdrago/monitor/check/system.sh "${_urlHmr}/tools/system/monitor/check/system.sh" f56
     _fetch_versioned /var/xdrago/monitor/check/unbound.sh "${_urlHmr}/tools/system/monitor/check/unbound.sh" f77
     _fetch_versioned /var/xdrago/monitor/check/escapecheck.sh "${_urlHmr}/tools/system/monitor/check/escapecheck.sh" f89
     _fetch_versioned /var/xdrago/monitor/check/hackcheck.sh "${_urlHmr}/tools/system/monitor/check/hackcheck.sh" f85
@@ -6567,7 +6567,7 @@ CSFSTANDBY
     _fetch_versioned ${_usrBin}/lock-local-drush-permissions.sh    "${_urlHmr}/${_tBn}/lock-local-drush-permissions.sh"    f89
     _fetch_versioned ${_usrBin}/fix-drupal-site-symlinks.sh        "${_urlHmr}/${_tBn}/fix-drupal-site-symlinks.sh"        f97
     _fetch_versioned ${_usrBin}/boa-dbctl                          "${_urlHmr}/${_tBn}/boa-dbctl"                          f97
-    _fetch_versioned ${_usrBin}/ngxname                            "${_urlHmr}/${_tBn}/ngxname"                            f99
+    _fetch_versioned ${_usrBin}/ngxname                            "${_urlHmr}/${_tBn}/ngxname"                            f96
   fi
   mkdir -p ${_optBin}
   # Per-file, serial-gated, retry-on-failure fetch of the core /opt/local/bin
@@ -6625,7 +6625,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/fixrepo "${_urlHmr}/${_tBn}/fixrepo" f89 --guard /local/bin/fixrepo
     _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f96 --guard /local/bin/instgrp
     _fetch_versioned ${_optBin}/linkguard "${_urlHmr}/${_tBn}/linkguard" f83 --guard /local/bin/linkguard
-    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f90 --guard /local/bin/ngxstore
+    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f86 --guard /local/bin/ngxstore
     _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f96 --guard /local/bin/valkeyacct
     _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f98 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
     _fetch_core_coverage
@@ -7621,7 +7621,13 @@ _csf_raise_temp_ban_limit() {
 # of that list. A box where either is found goes back to "0" for good: csf
 # restarts at once, the marker in /etc/boa/control keeps it at "0" (a template
 # copy included), and the run's output, the incident log and a mail say why,
-# once. Fix the line, remove the marker and set "1" again to retry.
+# once. Fix the line, remove the marker and set "1" again to retry. A box
+# without rules is not left to this check alone, which runs every five
+# minutes and not at all while clear.sh holds it: the minute monitor
+# (system.sh) finds csf.error within a minute and takes the same way back,
+# with its own copy of _csf_faststart_off, the same text as this one. The
+# switch waits for that copy: a box that runs this file without the agents'
+# refresh (Skynet off) gets it with its next barracuda pass.
 _csf_zero_prefix() {
   local _f=""
   for _f in /etc/csf/csf.allow /etc/csf/csf.deny \
@@ -7642,7 +7648,7 @@ _csf_faststart_off() {
   [ -e "${_cOff}" ] && return 0
   mkdir -p /etc/boa/control
   chmod 0755 /etc/boa /etc/boa/control
-  echo "$(date) ${1}" > "${_cOff}"
+  ( set -o noclobber; echo "$(date) ${1}" > "${_cOff}" ) 2> /dev/null || return 0
   chmod 0644 "${_cOff}"
   _cM="ALRT: csf FASTSTART set back to 0 for good, ${1}; fix the line, then remove ${_cOff} and set FASTSTART = \"1\" in ${_cCf} to retry"
   echo "${_cM}"
@@ -7680,6 +7686,7 @@ _csf_faststart() {
   fi
   { [ -e "${_cOn}" ] || [ -e "${_cOff}" ]; } && return 0
   grep -qE '^FASTSTART[[:space:]]*=[[:space:]]*"0"' "${_cCf}" || return 0
+  grep -qs '^_csf_faststart_tick()' /var/xdrago/monitor/check/system.sh || return 0
   if [ -e "/run/boa_run.pid" ] || [ -e "/run/boa_wait.pid" ] || [ -e "/run/water.pid" ]; then
     return 0
   fi
