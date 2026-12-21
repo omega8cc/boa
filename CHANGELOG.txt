@@ -694,8 +694,10 @@
       the same order, is now on: a server is switched once, outside a BOA
       pass, with a restart whose result is checked. A server whose lists a
       batch refuses goes back to the old load for good, with an alert in
-      the incident log and by mail. _CUSTOM_CONFIG_CSF=YES keeps csf.conf
-      as it is.
+      the incident log and by mail. Where a refused batch has stopped csf,
+      the minute monitor does this within a minute, during a BOA pass or
+      the nightly SQL backup too. _CUSTOM_CONFIG_CSF=YES keeps csf.conf as
+      it is.
 
     * The abuse guard's ban archives keep the 90 days its escalations
       count, where they grew by thousands of lines a month for good. The
@@ -740,6 +742,10 @@
     * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
       update hook updates number components safely, where 4.26.7's could
       corrupt their configuration, and warns of a component already corrupted.
+
+    * The control panel opens a site's domain aliases, on its page and its
+      edit form, in a new browser tab, so the panel's own tab stays open, as
+      the site's Go to link already did.
 
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION

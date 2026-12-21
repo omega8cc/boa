@@ -28,9 +28,10 @@
 ###   ngxstore map [--force]
 ###                         each account control panel's names map (the names
 ###                         held against it, as digests), the store armed or
-###                         not; made again only once what it reads changed
-###                         or a map is gone, and once a day.
-###                         Every sync runs it first
+###                         not; made again only once what it reads changed,
+###                         the store itself is new, a map is gone or was
+###                         changed, and once a day.
+###                         Cron's sync (--reload-if-changed) runs it first
 ###   ngxstore conflicts    every host name more than one holder serves on
 ###                         this server (the same name, or a name another
 ###                         holder's wildcard reaches), and the holder nginx
@@ -3063,6 +3064,11 @@ sub cmd_ask {
   return $held ? 1 : $unr ? 3 : 0;
 }
 
+# The master's includes that name the pool its vhosts pass PHP to by default:
+# the one its vhosts load, then the name an older server gave it (a barracuda
+# pass removes that one once the other is there).
+my @MASTER_POOL_INC = qw(nginx_vhost_common.conf nginx_advanced_include.conf);
+
 # The control panel pool's user of an account: the user its oN.hm pool names,
 # else <account>.web. The master's: the user of the pool its vhosts pass PHP
 # to by default (the master's own includes name it), else an aegir.hm pool's.
@@ -3072,8 +3078,12 @@ sub panel_web_uid {
   my $base = $acct eq '@master' ? 'aegir' : $acct;
   my @pools = ("$base.hm");
   if ($acct eq '@master') {
-    my $t = slurp("$O{master}/config/includes/nginx_advanced_include.conf") // '';
-    unshift @pools, $1 if $t =~ /^[ \t]*set[ \t]+\$user_socket[ \t]+"([A-Za-z0-9._-]+)";/m;
+    for my $inc (@MASTER_POOL_INC) {
+      my $t = slurp("$O{master}/config/includes/$inc") // next;
+      next unless $t =~ /^[ \t]*set[ \t]+\$user_socket[ \t]+"([A-Za-z0-9._-]+)";/m;
+      unshift @pools, $1;
+      last;
+    }
   }
   for my $pn (@pools) {
     for my $pf (sort glob "$O{poold}/$pn.conf") {
@@ -3184,6 +3194,12 @@ sub cmd_map {
   for my $o (@{ $w->{accts} }) {
     $watch{"$O{disk}/$o/config/server_master/nginx"} = 1;
     $watch{"$O{disk}/$o/config/server_master/nginx/vhost.d"} = 1;
+  }
+  # the includes that name the master panel's pool: a switch of the server's
+  # PHP rewrites them, and the master's map then has a new owner
+  for my $inc (@MASTER_POOL_INC) {
+    my $p = "$O{master}/config/includes/$inc";
+    $watch{$p} = 1 if -f $p;
   }
   $watch{$_} = 1 for grep { -d } glob $O{poold};
   $watch{"$O{roothome}/.barracuda.cnf"} = 1 if -e "$O{roothome}/.barracuda.cnf";
@@ -3484,7 +3500,7 @@ _ngxs_hup() {
 # is a day old. Its own lock: a run that finds it held leaves the change to
 # the next run, which still finds it newer than the last map.
 _ngxs_map() {
-  local _force=NO _quiet=NO _a _st _wl _ml _nd _chg _rc _out _p
+  local _force=NO _quiet=NO _a _st _wl _ml _nd _chg _rc _out _p _self
   for _a in "$@"; do
     case "${_a}" in
       --force) _force=YES ;;
@@ -3498,18 +3514,29 @@ _ngxs_map() {
   _st="${_NGXS_MAPSTATE}/stamp"
   _wl="${_NGXS_MAPSTATE}/watch"
   _ml="${_NGXS_MAPSTATE}/maps"
+  # the store itself by inode and size: a fetch lays a new copy under its name
+  # (a new inode) with the source's time, often older than the last walk
+  _self=$(ls -iLn -- "$0" 2> /dev/null | awk '{ print $1 ":" $6; exit }')
   if [ "${_force}" = "NO" ] && [ -f "${_st}" ] && [ -s "${_wl}" ] && [ -f "${_ml}" ] \
+    && [ -f "${_NGXS_MAPSTATE}/done" ] \
     && [ -z "$(find "${_st}" -mmin +1440 2> /dev/null)" ]; then
     mapfile -t _p < "${_wl}"
     # the maps' own folder changes with every map written: not an input
     _nd=$(sed -n '1s|/[^/]*$||p' "${_ml}")
     _chg=$(find -P "${_p[@]}" -maxdepth 1 ! -path "${_nd:-/nonexistent}" -newer "${_st}" -print -quit 2> /dev/null)
     _rc=$?
-    # a map removed since is made again
+    # a new copy of the store maps again
+    [ -n "${_self}" ] && [ "${_self}" = "$(cat "${_NGXS_MAPSTATE}/self" 2> /dev/null)" ] || _chg="$0"
+    # a map removed since is made again, as is one whose mode, owner or bytes
+    # changed after the last walk (its inode's change time)
     mapfile -t _p < "${_ml}"
     for _a in "${_p[@]}"; do
       [ -e "${_a}" ] || _chg="${_a}"
     done
+    if [ -z "${_chg}" ] && [ "${#_p[@]}" -gt 0 ]; then
+      _chg=$(find -P "${_p[@]}" -maxdepth 0 \( ! -perm 0400 -o -cnewer "${_NGXS_MAPSTATE}/done" \) \
+        -print -quit 2> /dev/null)
+    fi
     # a path gone is a change too (find's exit)
     [ "${_rc}" = "0" ] && [ -z "${_chg}" ] && return 0
   fi
@@ -3524,7 +3551,8 @@ _ngxs_map() {
   if [ "${_rc}" = "0" ]; then
     echo "${_out}" | sed -n 's/^KEEP //p' > "${_ml}.new" && mv -f "${_ml}.new" "${_ml}" \
       && echo "${_out}" | sed -n 's/^WATCH //p' > "${_wl}.new" && mv -f "${_wl}.new" "${_wl}" \
-      && mv -f "${_st}.new" "${_st}"
+      && mv -f "${_st}.new" "${_st}" && echo "${_self}" > "${_NGXS_MAPSTATE}/self" \
+      && touch "${_NGXS_MAPSTATE}/done"
   fi
   { echo "# ngxstore map $(date '+%F %T %Z') exit ${_rc}"; echo "${_out}" | grep -v '^WATCH \|^KEEP '; } \
     > "${_NGXS_MAPSTATE}/last" 2> /dev/null
@@ -3541,9 +3569,13 @@ _ngxs_sync() {
       --quiet) _quiet=YES ;;
     esac
   done
-  # the names maps first, a path of their own: bounded, and nothing of theirs
-  # reaches the sync below
-  timeout 120 bash "$0" map --quiet > /dev/null 2>&1 < /dev/null
+  # the names maps first, in cron's run only, a path of their own: bounded, and
+  # nothing of theirs reaches the sync below. A reload never waits for them: the
+  # panel's form reads them at most a minute late, the task's own check reads
+  # the vhosts as they are.
+  if [ "${_reload}" = "YES" ]; then
+    timeout 120 bash "$0" map --quiet > /dev/null 2>&1 < /dev/null
+  fi
   # never armed here: nothing was ever switched, nothing to do
   if ! _ngxs_armed && [ ! -d "${_NGXS_STORE}" ]; then
     return 0
