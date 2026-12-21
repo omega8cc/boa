@@ -6567,7 +6567,7 @@ CSFSTANDBY
     _fetch_versioned ${_usrBin}/lock-local-drush-permissions.sh    "${_urlHmr}/${_tBn}/lock-local-drush-permissions.sh"    f89
     _fetch_versioned ${_usrBin}/fix-drupal-site-symlinks.sh        "${_urlHmr}/${_tBn}/fix-drupal-site-symlinks.sh"        f97
     _fetch_versioned ${_usrBin}/boa-dbctl                          "${_urlHmr}/${_tBn}/boa-dbctl"                          f97
-    _fetch_versioned ${_usrBin}/ngxname                            "${_urlHmr}/${_tBn}/ngxname"                            f99
+    _fetch_versioned ${_usrBin}/ngxname                            "${_urlHmr}/${_tBn}/ngxname"                            f98
   fi
   mkdir -p ${_optBin}
   # Per-file, serial-gated, retry-on-failure fetch of the core /opt/local/bin
