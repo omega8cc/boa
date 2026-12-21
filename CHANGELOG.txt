@@ -657,6 +657,13 @@
       their own records. An export run again after its own failure keeps
       the dump it took, as the account has been on 503 since.
 
+    * A control panel whose platform changed name in a cutover or in a
+      promotion by hand keeps working. The platform alias xmass made under
+      the new name still declared the old one inside, so drush found no
+      such alias and every drush @hostmaster call there failed. xmass now
+      declares the new name in it, and its panel rewire renames the key of
+      an alias an earlier run left this way.
+
     * boa cleanup purge removes the account's two folders of upgrade
       markers under /opt/tmp/state, which kept its user and group numbers
       for the next account given them.
@@ -677,6 +684,26 @@
       reboot purged it; the daily guest-water run now removes the ones
       the window no longer supports, which bounds the list without the
       purge. Lines marked "do not delete" and operators' lines stay.
+
+    * A csf restart leaves the server without firewall rules for two to
+      three seconds instead of most of a minute. csf loaded csf.allow and
+      csf.deny one line at a time and kept the INPUT policy at ACCEPT until
+      the last line was in, 45 to 60 seconds with the provider ranges
+      allowed, and the daily guest-water run restarts it twice. csf's
+      FASTSTART, which loads each list in one batch with the same rules in
+      the same order, is now on: a server is switched once, outside a BOA
+      pass, with a restart whose result is checked. A server whose lists a
+      batch refuses goes back to the old load for good, with an alert in
+      the incident log and by mail. _CUSTOM_CONFIG_CSF=YES keeps csf.conf
+      as it is.
+
+    * The abuse guard's ban archives keep the 90 days its escalations
+      count, where they grew by thousands of lines a month for good. The
+      daily guest-water run drops the older lines under the locks of the
+      monitors that write and read them, and moves the XDR9000 harvest's
+      place in each file with them, so no line is lost or read twice. The
+      escalations stay the same, and lines without a date stay, as the
+      count reads them too.
 
 @=> Changes and Upgrades
 
