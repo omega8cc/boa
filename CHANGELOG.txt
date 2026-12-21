@@ -633,6 +633,18 @@
       that moves, and refuse with the way to delete them. Only the import
       refused them, when the sites were on 503 already.
 
+    * An import by xoct or xcopy cut while it loads the databases, by
+      Ctrl-C, a TERM or a dropped ssh login, ends at once, keeps the
+      account's sites on 503 and says how to run it again. It could hang,
+      or end without a word while a half-loaded database served, and the
+      next run refused on what the cut load had left. The import run again
+      loads every database from the start.
+
+    * An xoct export that follows a failed xcopy export takes a new control
+      panel dump, so the sites added in the panel since then move with
+      their own records. An export run again after its own failure keeps
+      the dump it took, as the account has been on 503 since.
+
     * boa cleanup purge removes the account's two folders of upgrade
       markers under /opt/tmp/state, which kept its user and group numbers
       for the next account given them.
