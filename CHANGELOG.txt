@@ -205,6 +205,14 @@
       by its agent on the whole vhost, as an outdated Chrome is.
       Self-declared crawlers keep their own scope.
 
+    * The crawler fleet refusal no longer misses a fleet while the localized
+      in-flight cap sheds part of it. A fleet was not declared when more
+      than 5% of its requests were answered 444 or 5xx, so a fleet that
+      filled the cap, or pushed its site into 502s, stayed undeclared for as
+      long as it did the most harm. _NGINX_FLEET_BAD_PCT now defaults to 90:
+      only a cohort almost all refused already, such as banned members or a
+      scanner the bad-path rules answer, is left undeclared.
+
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
       imagettfbbox() and the other functions that draw text with a font
       file. Their configure looks for FreeType with the freetype-config
