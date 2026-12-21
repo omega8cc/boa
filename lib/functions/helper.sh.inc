@@ -2990,6 +2990,34 @@ _dbctl_sudo_line() {
   _sudoers_commit "${_file}" "${_tmp}"
 }
 
+# The names broker's (ngxname) sudo line for account $1, or for the master's
+# backend user, in /etc/sudoers.d/boa-ngxname, as _dbctl_sudo_line writes
+# its own. A task asks the broker, before it writes a vhost, whether another
+# account or the server's own config serves a host name; the broker takes
+# the caller from sudo and answers FREE, HELD or UNREAD only.
+_ngxname_sudo_line() {
+  local _u="${1}"
+  local _file="/etc/sudoers.d/boa-ngxname"
+  local _line _tmp
+  [[ "${_u}" =~ ^[a-z][a-z0-9_]{0,31}$ ]] || return 1
+  _line="${_u} ALL=NOPASSWD: /usr/local/bin/ngxname"
+  if [[ -e "${_file}" ]] && grep -qxF -- "${_line}" "${_file}" 2> /dev/null; then
+    return 0
+  fi
+  if ! command -v visudo > /dev/null 2>&1; then
+    echo "${_line}" >> "${_file}"
+    chmod 0440 "${_file}" 2> /dev/null
+    return 0
+  fi
+  _tmp=$(mktemp "/etc/sudoers.d/.sudoers.boa.XXXXXX" 2> /dev/null)
+  if [[ -z "${_tmp}" || ! -e "${_tmp}" ]]; then
+    return 1
+  fi
+  [[ -e "${_file}" ]] && cat "${_file}" > "${_tmp}" 2> /dev/null
+  echo "${_line}" >> "${_tmp}"
+  _sudoers_commit "${_file}" "${_tmp}"
+}
+
 # The shell login's build program's sudo line for one account: written only
 # while root allows the build on this server (/root/.allow.shell.build.cnf),
 # and taken out again once it does not. What the build installs is what the
@@ -3067,8 +3095,13 @@ _dbctl_sudo_lines() {
     [[ "${_home%/}" == "/data/disk/${_u}" ]] || continue
     [[ -d "/data/disk/${_u}" && ! -L "/data/disk/${_u}" ]] || continue
     _dbctl_sudo_line "${_u}"
+    _ngxname_sudo_line "${_u}"
     _ftpbuild_sudo_line "${_u}"
   done
+  # the master's control panel asks the names broker too, as its backend user
+  if [[ "$(getent passwd aegir 2> /dev/null | cut -d: -f6)" == "/var/aegir" ]]; then
+    _ngxname_sudo_line aegir
+  fi
   return 0
 }
 
