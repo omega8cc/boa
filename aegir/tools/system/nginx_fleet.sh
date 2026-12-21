@@ -9,32 +9,42 @@
 # vhost, from many addresses at once, without a Referer and with a different
 # URL on almost every request. Each run reads the last few minutes of the
 # access log, declares a (vhost, user agent) fingerprint when one route class
-# passes every gate, records the addresses seen acting as members, and
-# renders four exact-match include fragments consumed by the $boa_fleet_*
-# maps in /etc/nginx/conf.d/limit-req-zones-boa.conf.
+# passes every gate, records each route class that passed and the addresses
+# seen acting as members, and renders five exact-match include fragments
+# consumed by the $boa_fleet_* maps in
+# /etc/nginx/conf.d/limit-req-zones-boa.conf.
 #
 # The block is deliberately narrow. A browser-shaped (or any non-crawler)
-# agent is refused only from an address already seen acting as a member, only
-# with that exact agent, only without a Referer and only when no session
-# cookie is present, so a real visitor sharing the string passes by following
-# any link or by logging in. Only an agent that names itself a crawler and is
-# not browser-shaped is refused per /16 of its observed members, because no
-# human browses with it. Keys are exact strings (nginx compares them case
-# insensitively), never regexes built from a user agent.
+# agent is refused only with that exact agent, only without a Referer and
+# only when no session cookie is present, so a real visitor sharing the
+# string passes by following any link or by logging in. Only an agent that
+# names itself a crawler and is not browser-shaped is refused per /16 of its
+# observed members with any Referer or cookie, because no human browses with
+# it. Keys are exact strings (nginx compares them case insensitively), never
+# regexes built from a user agent.
 #
 # A residential-proxy fleet sends about one request per address, so an
-# address is almost never seen twice and the member list refuses only the
-# rare repeat. When the declared agent is a stale browser -- a plain Chrome or
-# Edge whose major reached stable more than a year ago and is not the last
-# release of any old system, or a Firefox before 100 -- the fingerprint itself
-# is refused on that vhost from any address, under the same Referer and
-# cookie conditions: a real visitor does not run that exact stale string in
-# volume, and one who does still passes by following a link. Such an agent is
-# also declared over all its routes on the vhost, not only per route class,
-# because these fleets spread one agent over every route. iOS browsers,
-# webviews, Chromebooks, TVs and Chromium-based browsers other than Chrome and
-# Edge are never stale here: their versions follow their device, not the
-# user.
+# address is almost never seen twice and a member list alone refuses only the
+# rare repeat. So the fingerprint itself is refused, from any address, on
+# each route class it was declared on: a real visitor seldom opens that one
+# class of that site with neither a Referer nor a session while the fleet is
+# live, and passes by following a link. The front page, in any language, is
+# never such a class: a visitor who types the site's address lands there with
+# neither. There, and on a class no exact key can carry, the refusal stays
+# per member address, so a current browser never loses a first page view
+# site-wide.
+#
+# When the declared agent is a stale browser -- a plain Chrome or Edge whose
+# major reached stable more than a year ago and is not the last release of
+# any old system, a Firefox before 100, any Internet Explorer, or anything
+# on Windows XP or Server 2003 -- the fingerprint is refused on the whole
+# vhost from any address, under the same Referer and cookie conditions: a
+# real visitor does not run that exact stale string in volume, and one who
+# does still passes by following a link. Such an agent is also declared over
+# all its routes on the vhost, not only per route class, because these
+# fleets spread one agent over every route. iOS browsers, webviews,
+# Chromebooks, TVs and Chromium-based browsers other than Chrome and Edge are
+# never stale here: their versions follow their device, not the user.
 #
 # 429 because no scan_nginx scorer counts it: a fleet refusal must never feed
 # the per-address ban score, the UA-burst csf ban or the i18n shedding signal.
@@ -43,9 +53,13 @@
 # alone after a confirmed false positive (/root/.barracuda.cnf):
 #   _NGINX_FLEET_ACTION          address scope: browser-shaped agents and
 #                                every agent that does not name itself a
-#                                crawler (BAN or REPORT, default BAN)
-#   _NGINX_FLEET_CRAWLER_ACTION  network scope: self-declared crawler names
-#                                (BAN or REPORT; empty inherits the above)
+#                                crawler, refused per member address and on
+#                                their declared route classes (BAN or
+#                                REPORT, default BAN)
+#   _NGINX_FLEET_CRAWLER_ACTION  network scope: self-declared crawler names,
+#                                refused per member /16 and on their declared
+#                                route classes (BAN or REPORT; empty inherits
+#                                the above)
 #   _NGINX_FLEET_STALE_ACTION    stale scope: the fingerprint-wide refusal of
 #                                a stale browser agent (BAN or REPORT; empty
 #                                inherits the address scope). It only narrows:
@@ -62,10 +76,13 @@
 #   F|<expiry>|<host>|<A, N or S>|<b64 lower-cased agent>  fingerprint + scope
 #   A|<expiry>|<host>|<address>|<b64 agent>              member address
 #   N|<expiry>|<host>|<a.b or IPv6>|<b64 agent>          member network
+#   C|<expiry>|<host>|<route class>|<b64 agent>          declared route class
 # A stale (S) fingerprint keeps recording address members as well, so a box
 # whose zones file predates the stale map still refuses them as before.
-# Members are rendered only while their fingerprint is live, so a fingerprint
-# expiry releases all of its members in one reload.
+# Members and classes are rendered only while their fingerprint is live, so a
+# fingerprint expiry releases all of them in one reload. A class is rendered
+# for the address and network scopes; the stale scope already covers the
+# whole vhost.
 #
 # Usage:
 #   nginx_fleet.sh             one detection + render pass
@@ -354,6 +371,14 @@ my $HOSTRE = qr/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{
 # bracket, first byte alphanumeric (never ~regex or \escape), no trailing
 # space (nginx trims header values, so such a key could never match).
 my $UARE   = qr/\A[a-z0-9][a-z0-9 ()\/;:.,_+=*!?~\@%&\[\]-]{0,173}(?<! )\z/;
+# Map-safe route class: plain path text only, so a class with a space, a quote
+# or a byte outside ASCII stays on the address refusal. A class that is only a
+# language code is a front page (route_class shifts the code off any longer
+# path), and the front page itself has no class text at all.
+my $CLSRE  = qr/\A[a-z0-9_][a-z0-9._~+-]{0,63}\z/;
+my $LANGRE = qr/\A[a-z]{2}(?:-[a-z]+)?\z/;
+# The most route classes one fingerprint keeps, newest first.
+my $CLS_MAX = 16;
 my $LRE    = qr/\A"([^"]*)" (\S+) \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) \d+ \d+ \d+ "([^"]*)" "([^"]*)"/;
 my %MON = (Jan=>1,Feb=>2,Mar=>3,Apr=>4,May=>5,Jun=>6,Jul=>7,Aug=>8,Sep=>9,Oct=>10,Nov=>11,Dec=>12);
 
@@ -530,7 +555,9 @@ sub internal_host {
 # Route class: the first path segment after an optional language prefix, on
 # the path nginx itself would route (percent-decoded, slashes merged, dot
 # segments resolved, lower-cased), so case or encoding games on the first
-# segment cannot split one crawl into many small classes.
+# segment cannot split one crawl into many small classes. The zones file's
+# $boa_fleet_cls map takes the same class from $uri, nginx's own normalised
+# path, to refuse a fingerprint by class: keep the two in step.
 sub route_class {
   my $p = shift;
   $p =~ s/[?#].*\z//s;
@@ -546,7 +573,7 @@ sub route_class {
     if ($s eq '..') { pop @out; next; }
     push @out, $s;
   }
-  shift @out if @out && $out[0] =~ /\A[a-z]{2}(?:-[a-z]+)?\z/ && (@out > 1 || $trail);
+  shift @out if @out && $out[0] =~ $LANGRE && (@out > 1 || $trail);
   my $c = substr($out[0] // '', 0, 64);
   # Dot names and machine-standard files belong to other controls.
   return undef if $c =~ /\A\./ || $c =~ /\A(?:robots\.txt|sitemap\.xml|favicon\.ico|ads\.txt|apple-app-site-association)\z/;
@@ -612,20 +639,30 @@ for my $p (split ' ', $CHROME_STABLE) {
   $CHROME_FIRST = $m if !defined $CHROME_FIRST || $m < $CHROME_FIRST;
 }
 # The last major each old system can run, so a machine that cannot update
-# further is never stale: Windows XP and Vista 49, 7 and 8.1 109; macOS
+# further is never stale: Windows Vista 49 (on XP it is stale by its
+# platform, below), 7 and 8.1 109; macOS
 # 10.9 67, 10.10 87 or 88 (Google's notes and the build disagree), 10.11 and
 # 10.12 103, 10.13 and 10.14 116, 10.15 128, 11 138, 12 150; Android 4.1 to
 # 4.3 71, 4.4 81, 5 95, 6 106, 7 119, 8 and 9 138. Pinned by major alone:
 # since Chrome 107 every desktop reports the same Windows and macOS version,
 # so the platform token cannot tell an old system from a current one.
 my %CHROME_PIN = map { $_ => 1 } qw(49 67 71 81 87 88 95 103 106 109 116 119 128 138 150);
-# Firefox: the last extended-support releases for old Windows and macOS.
+# Firefox: the last extended-support releases for old Windows (Vista; on XP
+# it is stale by its platform, below) and old macOS.
 my %FIREFOX_PIN = map { $_ => 1 } qw(52 78);
+# Long dead, so stale on any date: Internet Explorer, by its MSIE or Trident
+# token (the desktop app was retired on 15 June 2022), and anything on
+# Windows NT 5.x, XP and Server 2003 (extended support ended on 8 April 2014
+# and 14 July 2015; their last browsers, Chrome 49 and Firefox 52 ESR, had
+# their last updates in 2016 and 2018). No later date changes this, so it
+# needs no maintenance as Chrome's table above does.
+my $DEAD_RE = qr/\bmsie [0-9]|\btrident\/[0-9]|\bwindows nt 5\.[0-9]/;
 my %STALE_C;
 # Lower-cased agent: true for a desktop or Android Chrome or Edge more than a
 # year past its major's stable release, or a desktop Firefox before 100, on a
-# platform whose browser follows the user. $now is the pass's own clock, so a
-# replay judges each minute by its own date.
+# platform whose browser follows the user, and for any agent of the long-dead
+# browsers and systems above. A self-declared crawler is never stale. $now is
+# the pass's own clock, so a replay judges each minute by its own date.
 sub stale_agent {
   my ($u, $now) = @_;
   my $day = int($now / 86400);
@@ -633,7 +670,9 @@ sub stale_agent {
   return $STALE_C{$ck} if exists $STALE_C{$ck};
   %STALE_C = () if scalar(keys %STALE_C) > 100000;
   my $r = 0;
-  if ($u =~ m{\Amozilla/5\.0 \(([^()]+)\) (?:applewebkit/[0-9.]+ \(khtml, like gecko\)|gecko/[0-9]+ )}
+  if ($u =~ $DEAD_RE && $u !~ /bot|crawl|spider|slurp|scrap|headless|https?:/) {
+    $r = 1;
+  } elsif ($u =~ m{\Amozilla/5\.0 \(([^()]+)\) (?:applewebkit/[0-9.]+ \(khtml, like gecko\)|gecko/[0-9]+ )}
       && $u !~ /bot|crawl|spider|slurp|scrap|headless|https?:/) {
     my $plat = $1;
     if ($plat !~ /iphone|ipad|ipod|; wv\z|\bcros\b|smart-?tv|web0s|tizen|\btv\b/) {
@@ -667,6 +706,12 @@ sub eff_scope {
 }
 # Members are recorded per address for both browser scopes.
 sub member_kind { return $_[0] eq 'N' ? 'N' : 'A'; }
+# A route class the fingerprint may be refused on: one an exact key can
+# carry, never a front page.
+sub class_ok {
+  my $c = shift // return 0;
+  return ($c =~ $CLSRE && $c !~ $LANGRE) ? 1 : 0;
+}
 
 sub analyse {
   my ($recs, $cut, $now) = @_;
@@ -716,13 +761,18 @@ sub analyse {
     }
     return $stat;
   };
+  my %dcls;
   for my $k (keys %kn) {
     my ($host, $ual, $cls) = split /\x1f/, $k, 3;
     my $g = $host . "\x1f" . $ual;
     my $stat = $gates->($host, $g, '/' . show($cls), $kn{$k}, scalar(keys %{$kip{$k}}), $knr{$k},
       scalar(keys %{$kurl{$k}}), $kbad{$k} // 0, scalar(keys %{$kwl{$k} // {}})) // next;
+    $dcls{$g}{$cls} = 1;
     $decl{$g} = [$kn{$k}, $stat, 0] if !$decl{$g} || $kn{$k} > $decl{$g}[0];
   }
+  # Fourth field: every route class that passed, each refused by the
+  # fingerprint itself (store_apply). The log line names the busiest.
+  $decl{$_}[3] = [sort keys %{$dcls{$_}}] for keys %dcls;
   # A stale browser agent is also tested over all its routes on the vhost.
   # Third field 1 marks a declaration only this test made: it is honoured
   # only while the stale scope is armed (store_apply).
@@ -779,7 +829,8 @@ sub store_load {
       my $o = $S->{F}{"$host|$b"};
       $S->{F}{"$host|$b"} = [$exp, $x] if !$o || $exp > $o->[0];
     } elsif (($kind eq 'A' && ($x =~ $V4RE || defined v6bin($x)))
-          || ($kind eq 'N' && ($x =~ $NETRE || defined v6bin($x)))) {
+          || ($kind eq 'N' && ($x =~ $NETRE || defined v6bin($x)))
+          || ($kind eq 'C' && class_ok($x))) {
       my $mk = "$kind|$host|" . lc($x) . "|$b";
       $S->{M}{$mk} = $exp if !$S->{M}{$mk} || $exp > $S->{M}{$mk};
     }
@@ -819,6 +870,11 @@ sub store_apply {
       $host, $scope, $decl->{$g}[1], show($orig->{$g}));
     next unless $ban;
     $S->{F}{$fk} = [$now + $K{ttl}, $scope];
+    # Each class it passed on lives as long as the fingerprint would from
+    # now; a class it no longer passes on ages out on its own.
+    for my $c (@{$decl->{$g}[3] // []}) {
+      $S->{M}{"C|$host|$c|" . b64($ual)} = $now + $K{ttl} if class_ok($c);
+    }
   }
   return unless $K{ban_a} || $K{ban_n};
   for my $g (sort keys %$gip) {
@@ -848,10 +904,22 @@ sub store_prune {
       delete $S->{F}{$fk};
     }
   }
+  my %ncls;
   for my $mk (keys %{$S->{M}}) {
     my ($kind, $host, $x, $b) = split /\|/, $mk, 4;
     my $F = $S->{F}{"$host|$b"};
-    delete $S->{M}{$mk} unless $S->{M}{$mk} > $now && $F && member_kind($F->[1]) eq $kind;
+    unless ($S->{M}{$mk} > $now && $F && ($kind eq 'C' || member_kind($F->[1]) eq $kind)) {
+      delete $S->{M}{$mk};
+      next;
+    }
+    push @{$ncls{"$host|$b"}}, $mk if $kind eq 'C';
+  }
+  for my $fk (sort keys %ncls) {
+    my @c = sort { $S->{M}{$b} <=> $S->{M}{$a} || $a cmp $b } @{$ncls{$fk}};
+    next unless @c > $CLS_MAX;
+    my ($host) = split /\|/, $fk, 2;
+    push @LOG, "CAP host=$host keeps the newest $CLS_MAX of " . scalar(@c) . ' route classes of one fingerprint';
+    delete $S->{M}{$_} for @c[$CLS_MAX .. $#c];
   }
 }
 
@@ -872,7 +940,7 @@ sub store_text {
 my %UNBANNABLE_SEEN;
 sub render {
   my $S = shift;
-  my (%live, %idua, %uaid, %addr, %net, %fp);
+  my (%live, %idua, %uaid, %addr, %net, %fp, %cls);
   for my $fk (sort keys %{$S->{F}}) {
     my ($host, $b) = split /\|/, $fk, 2;
     my $ua = MIME::Base64::decode_base64($b);
@@ -894,6 +962,13 @@ sub render {
   for my $mk (keys %{$S->{M}}) {
     my ($kind, $host, $x, $b) = split /\|/, $mk, 4;
     my $L = $live{"$host|$b"} or next;
+    if ($kind eq 'C') {
+      # The stale scope already refuses the fingerprint on the whole vhost.
+      next if $L->[1] eq 'S';
+      my $key = "$host|$x|$L->[0]";
+      $cls{$key} = $S->{M}{$mk} if length($key) <= $KEY_MAX;
+      next;
+    }
     next unless member_kind($L->[1]) eq $kind;
     my $key = "$host|$x|$L->[0]";
     next if length($key) > $KEY_MAX;
@@ -907,6 +982,9 @@ sub render {
   # names, so it needs no cap of its own.
   $txt{fp} = $hdr . join('', map { "\"$_\" 1;\n" } sort keys %fp);
   $cnt{stale} = scalar keys %fp;
+  # Classes are bounded by _NGINX_FLEET_MAX_FP times $CLS_MAX.
+  $txt{cls} = $hdr . join('', map { "\"$_\" 1;\n" } sort keys %cls);
+  $cnt{cls} = scalar keys %cls;
   for my $spec (['addr', \%addr], ['net', \%net]) {
     my ($name, $h) = @$spec;
     my @k = sort { $h->{$b} <=> $h->{$a} || $a cmp $b } keys %$h;
@@ -974,9 +1052,10 @@ if ($MODE eq 'pass') {
   $ok &&= write_file($A{tmp_addr}, $txt->{addr});
   $ok &&= write_file($A{tmp_net}, $txt->{net});
   $ok &&= write_file($A{tmp_fp}, $txt->{fp});
+  $ok &&= write_file($A{tmp_cls}, $txt->{cls});
   print "LOG $_\n" for @LOG;
   exit 2 unless $ok;
-  printf "RESULT %d %d %d %d\n", $cnt->{fp}, $cnt->{addr}, $cnt->{net}, $cnt->{stale};
+  printf "RESULT %d %d %d %d %d\n", $cnt->{fp}, $cnt->{addr}, $cnt->{net}, $cnt->{stale}, $cnt->{cls};
   exit 0;
 }
 
@@ -987,9 +1066,9 @@ if ($MODE eq 'replay') {
   if (defined $A{flags} && length $A{flags}) { open $FLG, '>', $A{flags} or die "cannot write flags\n"; }
   my (@win, $lo, $next);
   my $S = { F => {}, M => {} };
-  my (%live_ua, %live_addr, %live_net, %live_fp, %prev, %ev);
+  my (%live_ua, %live_addr, %live_net, %live_fp, %live_cls, %prev, %ev);
   my ($last_reload, $reloads, $passes, $lines, $blocked) = (-1e12, 0, 0, 0, 0);
-  my %peak = (fp => 0, addr => 0, net => 0, stale => 0);
+  my %peak = (fp => 0, addr => 0, net => 0, stale => 0, cls => 0);
   my (%fp_first, %fp_passes, %fp_scope, %fp_blocked, %fp_orig);
   my $pass = sub {
     my $now = shift;
@@ -1015,23 +1094,26 @@ if ($MODE eq 'replay') {
     # Pass mode writes no fragment and reloads nothing while nothing has ever
     # been live, so the replay must not count that first header-only render.
     return if !%prev && !$cnt->{fp};
-    # Pass mode applies a new or expired fingerprint, or a scope change, at
-    # once; a member-only change waits for the reload gap.
-    my $fp_changed = $txt->{ua} ne ($prev{ua} // '') || $txt->{fp} ne ($prev{fp} // '');
+    # Pass mode applies a new or expired fingerprint, a scope change or a
+    # route class change at once; a member-only change waits for the reload
+    # gap.
+    my $fp_changed = $txt->{ua} ne ($prev{ua} // '') || $txt->{fp} ne ($prev{fp} // '')
+      || $txt->{cls} ne ($prev{cls} // '');
     my $changed = $fp_changed || $txt->{addr} ne ($prev{addr} // '') || $txt->{net} ne ($prev{net} // '');
     return unless $changed;
     return unless $fp_changed || $now - $last_reload >= $K{reload_gap};
     %prev = %$txt;
     $last_reload = $now;
     $reloads++;
-    %live_ua = (); %live_addr = (); %live_net = (); %live_fp = ();
+    %live_ua = (); %live_addr = (); %live_net = (); %live_fp = (); %live_cls = ();
     for my $l (split /\n/, $txt->{ua})   { $live_ua{lc $1} = $2 if $l =~ /\A"(.*)" (f[0-9a-f]{8});\z/; }
     for my $l (split /\n/, $txt->{addr}) { $live_addr{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
     for my $l (split /\n/, $txt->{net})  { $live_net{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
     for my $l (split /\n/, $txt->{fp})   { $live_fp{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
-    $peak{$_} = $cnt->{$_} > $peak{$_} ? $cnt->{$_} : $peak{$_} for qw(fp addr net stale);
+    for my $l (split /\n/, $txt->{cls})  { $live_cls{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
+    $peak{$_} = $cnt->{$_} > $peak{$_} ? $cnt->{$_} : $peak{$_} for qw(fp addr net stale cls);
     if (defined $A{dump_dir} && length $A{dump_dir} && $cnt->{addr} >= $peak{addr}) {
-      write_file("$A{dump_dir}/nginx_fleet_$_.conf", $txt->{$_}) for qw(ua addr net fp);
+      write_file("$A{dump_dir}/nginx_fleet_$_.conf", $txt->{$_}) for qw(ua addr net fp cls);
     }
   };
   for my $file (@FILES) {
@@ -1050,7 +1132,8 @@ if ($MODE eq 'replay') {
         my $nt = $r->[1] =~ /\A(\d+\.\d+)\./ ? $1 : $r->[1];
         # Replay has no cookies: every request is treated as anonymous.
         if ($live_net{"$r->[2]|$nt|$id"}
-            || (($live_addr{"$r->[2]|$r->[1]|$id"} || $live_fp{"$r->[2]|$id"}) && $r->[6])) {
+            || (($live_addr{"$r->[2]|$r->[1]|$id"} || $live_fp{"$r->[2]|$id"}
+                 || (defined $r->[5] && $live_cls{"$r->[2]|$r->[5]|$id"})) && $r->[6])) {
           $blk = 1;
           $blocked++;
           $fp_blocked{$r->[2] . "\x1f" . $r->[3]}++;
@@ -1065,8 +1148,8 @@ if ($MODE eq 'replay') {
     close $fh;
   }
   close $FLG if $FLG;
-  printf "REPLAY lines=%d passes=%d reloads=%d blocked=%d peak_fingerprints=%d peak_addresses=%d peak_networks=%d peak_stale=%d\n",
-    $lines, $passes, $reloads, $blocked, $peak{fp}, $peak{addr}, $peak{net}, $peak{stale};
+  printf "REPLAY lines=%d passes=%d reloads=%d blocked=%d peak_fingerprints=%d peak_addresses=%d peak_networks=%d peak_stale=%d peak_classes=%d\n",
+    $lines, $passes, $reloads, $blocked, $peak{fp}, $peak{addr}, $peak{net}, $peak{stale}, $peak{cls};
   printf "EVENTS %s\n", join(' ', map { "$_=$ev{$_}" } sort keys %ev);
   my (%sc_fp, %sc_passes, %sc_blocked);
   for my $g (keys %fp_first) {
@@ -1277,7 +1360,7 @@ trap 'rm -rf -- "${_WORK}"' EXIT
 # The analyser writes the new fragments into the work directory; the live ones
 # (_OUTN in /data/conf) are read, backed up (_BAKN) and replaced only through
 # the pinned helpers above.
-_NAMES=(ua addr net fp)
+_NAMES=(ua addr net fp cls)
 declare -A _TMP _OUT _OUTN _BAKN _LIVE
 for _F in "${_NAMES[@]}"; do
   _OUTN[${_F}]="nginx_fleet_${_F}.conf"
@@ -1289,7 +1372,7 @@ done
 _STORE_TMP="${_STORE}.tmp.$$"
 
 _fleet_cleanup() {
-  rm -f "${_TMP[ua]}" "${_TMP[addr]}" "${_TMP[net]}" "${_TMP[fp]}" "${_STORE_TMP}"
+  rm -f "${_TMP[ua]}" "${_TMP[addr]}" "${_TMP[net]}" "${_TMP[fp]}" "${_TMP[cls]}" "${_STORE_TMP}"
 }
 
 # True when none of the fragment names holds anything; a link or a
@@ -1335,13 +1418,14 @@ done < <(perl -e "${_FLT_PL}" -- mode=pass "${_ARGS[@]}" "now=${_NOW}" "since=${
   "ban_a=${_BAN_A}" "ban_n=${_BAN_N}" "ban_s=${_BAN_S}" "detect=${_DETECT}" \
   "log=${_ACCESS_LOG}" "store=${_STORE}" "store_tmp=${_STORE_TMP}" \
   "csf_allow=${_CSF_ALLOW}" "web6_allow=${_WEB6_ALLOW}" "tmp_ua=${_TMP[ua]}" \
-  "tmp_addr=${_TMP[addr]}" "tmp_net=${_TMP[net]}" "tmp_fp=${_TMP[fp]}" 2> /dev/null)
-if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+  "tmp_addr=${_TMP[addr]}" "tmp_net=${_TMP[net]}" "tmp_fp=${_TMP[fp]}" \
+  "tmp_cls=${_TMP[cls]}" 2> /dev/null)
+if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
   _fleet_note "ALERT: fleet analyser failed or could not write its temp files; store and live maps left untouched"
   _fleet_cleanup
   exit 1
 fi
-read -r _CNT_FP _CNT_ADDR _CNT_NET _CNT_STALE <<< "${_RESULT}"
+read -r _CNT_FP _CNT_ADDR _CNT_NET _CNT_STALE _CNT_CLS <<< "${_RESULT}"
 
 # No scope in BAN (or DETECT=NO) means no store at all, so a later switch back
 # to BAN starts from fresh evidence instead of resurrecting old members.
@@ -1385,12 +1469,13 @@ if (( _CHANGED == 0 )); then
   _fleet_cleanup
   exit 0
 fi
-# A live fleet adds members on most runs. A new or expired fingerprint, or
-# one moving to the stale scope, applies at once; a member-only change waits
-# for _NGINX_FLEET_RELOAD_GAP since the last reload, so a long fleet costs one
-# reload per gap, not one per minute.
+# A live fleet adds members on most runs. A new or expired fingerprint, one
+# moving to the stale scope, or a route class it gains or loses, applies at
+# once; a member-only change waits for _NGINX_FLEET_RELOAD_GAP since the last
+# reload, so a long fleet costs one reload per gap, not one per minute.
 if _fleet_names_plain && [[ -f "${_LIVE[ua]}" ]] && cmp -s "${_TMP[ua]}" "${_LIVE[ua]}" \
-  && [[ -f "${_LIVE[fp]}" ]] && cmp -s "${_TMP[fp]}" "${_LIVE[fp]}"; then
+  && [[ -f "${_LIVE[fp]}" ]] && cmp -s "${_TMP[fp]}" "${_LIVE[fp]}" \
+  && [[ -f "${_LIVE[cls]}" ]] && cmp -s "${_TMP[cls]}" "${_LIVE[cls]}"; then
   _LAST=0
   if [[ -f "${_RELOAD_STAMP}" ]]; then
     _LAST=$(tr -cd '0-9' 2> /dev/null < "${_RELOAD_STAMP}")
@@ -1416,7 +1501,7 @@ for _F in "${_NAMES[@]}"; do
   if [[ -f "${_LIVE[${_F}]}" ]] \
     && ! _acct_in_real_dir "${_OUT_DIR}" _conf_put_file_here "${_LIVE[${_F}]}" "${_BAKN[${_F}]}"; then
     _fleet_note "ALERT: cannot back up ${_OUT[${_F}]}; live maps left untouched"
-    _acct_in_real_dir "${_OUT_DIR}" rm -f -- "./${_BAKN[ua]}" "./${_BAKN[addr]}" "./${_BAKN[net]}" "./${_BAKN[fp]}"
+    _acct_in_real_dir "${_OUT_DIR}" rm -f -- "./${_BAKN[ua]}" "./${_BAKN[addr]}" "./${_BAKN[net]}" "./${_BAKN[fp]}" "./${_BAKN[cls]}"
     _fleet_cleanup
     exit 1
   fi
@@ -1448,5 +1533,5 @@ if ! service nginx reload > /dev/null 2>&1 8>&- 9>&-; then
   exit 1
 fi
 echo "${_NOW}" > "${_RELOAD_STAMP}"
-_fleet_note "RELOAD: fleet maps live (${_CNT_FP} fingerprints, ${_CNT_STALE} stale, ${_CNT_ADDR} addresses, ${_CNT_NET} networks)"
+_fleet_note "RELOAD: fleet maps live (${_CNT_FP} fingerprints, ${_CNT_STALE} stale, ${_CNT_CLS} classes, ${_CNT_ADDR} addresses, ${_CNT_NET} networks)"
 exit 0

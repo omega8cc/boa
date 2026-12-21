@@ -515,6 +515,11 @@ _daily_action() {
   if command -v _acct_unswept_sweep > /dev/null 2>&1; then
     _acct_unswept_sweep
   fi
+  # Skew-guarded likewise: the databases two accounts name, each such
+  # account's list of its own, which its tasks read before they drop one.
+  if command -v _shared_dbs_note > /dev/null 2>&1; then
+    _shared_dbs_note
+  fi
   # Skew-guarded likewise: the site Upgrade's operator digest, from the
   # reports the account passes above kept.
   if command -v _upgrade_due_digest > /dev/null 2>&1; then
