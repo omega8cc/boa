@@ -985,8 +985,21 @@ _local_ip_rg() {
 # can act on: with 12,600 unique archive IPs the walk of every IP took minutes
 # per pass, and guest-fire.sh and minute.sh hold their enforcement while the
 # sweep's /run/water.pid exists.
+#
+# Only the bans of the last _GUARD_DAYS days count. The archives are never
+# trimmed, so without a window every address that ever reached 12 bans would
+# stay escalated for good and the deny list would only grow; with it, an
+# address is escalated, and stays so, while 12 or more of its archived bans
+# are recent (_guard_prune below drops the rest). A line without the scorers'
+# yymmdd-HHMMSS stamp, or a box whose date cannot count back, counts as before.
+_GUARD_DAYS=90
+_GUARD_SINCE="$(date -d "-${_GUARD_DAYS} days" +%y%m%d 2> /dev/null)"
 _guard_candidates() {
-  awk '{ _c[$1]++ } END { for (_ip in _c) if (_c[_ip] >= 12) print _ip, _c[_ip] }' "${1}" 2>/dev/null \
+  awk -v c="${_GUARD_SINCE}" '
+    c != "" && $NF ~ /^[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]$/ \
+      && substr($NF, 1, 6) < c { next }
+    { _c[$1]++ }
+    END { for (_ip in _c) if (_c[_ip] >= 12) print _ip, _c[_ip] }' "${1}" 2>/dev/null \
     | sort
 }
 
@@ -1045,7 +1058,7 @@ _guard_stats() {
             echo "Deny ${_IP} permanently ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} do not delete Brute force SSH Server ${_NR_TEST} attacks ${_IP_RV}
           else
-            echo "Deny ${_IP} until limits rotation ${_NR_TEST} ${_IP_RV}"
+            echo "Deny ${_IP} while it has 12+ bans in ${_GUARD_DAYS} days ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} Brute force SSH Server ${_NR_TEST} attacks ${_IP_RV}
           fi
           _FW_MUTATED=YES
@@ -1102,7 +1115,7 @@ _guard_stats() {
             echo "Deny ${_IP} permanently ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} do not delete Brute force Web Server ${_NR_TEST} attacks ${_IP_RV}
           else
-            echo "Deny ${_IP} until limits rotation ${_NR_TEST} ${_IP_RV}"
+            echo "Deny ${_IP} while it has 12+ bans in ${_GUARD_DAYS} days ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} Brute force Web Server ${_NR_TEST} attacks ${_IP_RV}
           fi
           _FW_MUTATED=YES
@@ -1159,7 +1172,7 @@ _guard_stats() {
             echo "Deny ${_IP} permanently ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} do not delete Brute force FTP Server ${_NR_TEST} attacks ${_IP_RV}
           else
-            echo "Deny ${_IP} until limits rotation ${_NR_TEST} ${_IP_RV}"
+            echo "Deny ${_IP} while it has 12+ bans in ${_GUARD_DAYS} days ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} Brute force FTP Server ${_NR_TEST} attacks ${_IP_RV}
           fi
           _FW_MUTATED=YES
@@ -1171,6 +1184,47 @@ _guard_stats() {
       synproxy_reassert -p "443 80" --no-quic -q &> /dev/null
     fi
   fi
+}
+
+# The other side of the window above: the escalations this script wrote
+# without the "do not delete" mark whose address no archive supports any
+# more, and lfd's permanent address and network blocks written more than
+# _GUARD_DAYS days ago, leave csf.deny, under csf's own lock of the file. The
+# reload at the end of the run applies it. Lines marked "do not delete" and
+# every line of another shape (an operator's, a list's) stay.
+_guard_prune() {
+  local _a _keep _tmp _cut _cnt
+  [ -s "/etc/csf/csf.deny" ] || return 0
+  [ -n "${_GUARD_SINCE}" ] || return 0
+  _cut="$(date -d "-${_GUARD_DAYS} days" +%Y%m%d 2> /dev/null)"
+  [ -n "${_cut}" ] || return 0
+  _keep="$(mktemp /run/.water-keep.XXXXXX 2> /dev/null)" || return 1
+  _tmp="$(mktemp /run/.water-deny.XXXXXX 2> /dev/null)" || { rm -f "${_keep}"; return 1; }
+  for _a in "${_HA}" "${_WA}" "${_FA}"; do
+    [ -e "${_a}" ] && _guard_candidates "${_a}"
+  done | awk '{ print $1 }' | sort -u > "${_keep}"
+  {
+    if flock -w 60 8; then
+      _cnt=$(awk -v c="${_cut}" -v o="${_tmp}" '
+        BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", _m, " ")
+          for (i = 1; i <= 12; i++) _mn[_m[i]] = sprintf("%02d", i) }
+        FILENAME == ARGV[1] { _k[$1] = 1; next }
+        /^[0-9.]+ # Brute force (SSH|Web|FTP) Server [0-9]+ attacks/ && !($1 in _k) { _d++; next }
+        /^[0-9A-Fa-f:.]+(\/[0-9]+)? # lfd: \((PERMBLOCK|NETBLOCK)\) / && ($(NF-3) in _mn) \
+          && $NF ~ /^[0-9][0-9][0-9][0-9]$/ && $(NF-2) ~ /^[0-9][0-9]?$/ \
+          && ($NF _mn[$(NF-3)] sprintf("%02d", $(NF-2))) < c { _d++; next }
+        { print > o }
+        END { printf "%d\n", _d }' "${_keep}" /etc/csf/csf.deny 2> /dev/null)
+      if [ "${_cnt:-0}" -gt 0 ] && [ -s "${_tmp}" ]; then
+        cp -a /etc/csf/csf.deny /var/backups/csf/water/csf.deny-prune-$(date +%y%m%d-%H%M%S)
+        cat "${_tmp}" > /etc/csf/csf.deny
+        echo "pruned ${_cnt} escalations and lfd blocks older than ${_GUARD_DAYS} days"
+      fi
+    else
+      echo "csf.deny stayed locked, nothing pruned"
+    fi
+  } 8< /etc/csf/csf.deny
+  rm -f "${_keep}" "${_tmp}"
 }
 
 # The diff-guard's rollback used to be silent: one "NO" line in a csf.log
@@ -1777,6 +1831,7 @@ if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
 
   echo guard start $(date)
   _guard_stats
+  _guard_prune
   rm -f /var/xdrago/monitor/log/ssh.log
   rm -f /var/xdrago/monitor/log/web.log
   rm -f /var/xdrago/monitor/log/ftp.log
