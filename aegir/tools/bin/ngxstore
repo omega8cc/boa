@@ -3201,9 +3201,6 @@ sub cmd_map {
     my $p = "$O{master}/config/includes/$inc";
     $watch{$p} = 1 if -f $p;
   }
-  # the store itself: a new copy of it maps again at its next run
-  my $self = $ENV{NGXS_SELF} // '';
-  $watch{$self} = 1 if $self =~ m{^/} && -f $self;
   $watch{$_} = 1 for grep { -d } glob $O{poold};
   $watch{"$O{roothome}/.barracuda.cnf"} = 1 if -e "$O{roothome}/.barracuda.cnf";
   print one_line("WATCH $_") . "\n" for sort keys %watch;
@@ -3503,7 +3500,7 @@ _ngxs_hup() {
 # is a day old. Its own lock: a run that finds it held leaves the change to
 # the next run, which still finds it newer than the last map.
 _ngxs_map() {
-  local _force=NO _quiet=NO _a _st _wl _ml _nd _chg _rc _out _p
+  local _force=NO _quiet=NO _a _st _wl _ml _nd _chg _rc _out _p _self
   for _a in "$@"; do
     case "${_a}" in
       --force) _force=YES ;;
@@ -3517,6 +3514,9 @@ _ngxs_map() {
   _st="${_NGXS_MAPSTATE}/stamp"
   _wl="${_NGXS_MAPSTATE}/watch"
   _ml="${_NGXS_MAPSTATE}/maps"
+  # the store itself by inode and size: a fetch lays a new copy under its name
+  # (a new inode) with the source's time, often older than the last walk
+  _self=$(ls -iLn -- "$0" 2> /dev/null | awk '{ print $1 ":" $6; exit }')
   if [ "${_force}" = "NO" ] && [ -f "${_st}" ] && [ -s "${_wl}" ] && [ -f "${_ml}" ] \
     && [ -f "${_NGXS_MAPSTATE}/done" ] \
     && [ -z "$(find "${_st}" -mmin +1440 2> /dev/null)" ]; then
@@ -3525,6 +3525,8 @@ _ngxs_map() {
     _nd=$(sed -n '1s|/[^/]*$||p' "${_ml}")
     _chg=$(find -P "${_p[@]}" -maxdepth 1 ! -path "${_nd:-/nonexistent}" -newer "${_st}" -print -quit 2> /dev/null)
     _rc=$?
+    # a new copy of the store maps again
+    [ -n "${_self}" ] && [ "${_self}" = "$(cat "${_NGXS_MAPSTATE}/self" 2> /dev/null)" ] || _chg="$0"
     # a map removed since is made again, as is one whose mode, owner or bytes
     # changed after the last walk (its inode's change time)
     mapfile -t _p < "${_ml}"
@@ -3549,7 +3551,8 @@ _ngxs_map() {
   if [ "${_rc}" = "0" ]; then
     echo "${_out}" | sed -n 's/^KEEP //p' > "${_ml}.new" && mv -f "${_ml}.new" "${_ml}" \
       && echo "${_out}" | sed -n 's/^WATCH //p' > "${_wl}.new" && mv -f "${_wl}.new" "${_wl}" \
-      && mv -f "${_st}.new" "${_st}" && touch "${_NGXS_MAPSTATE}/done"
+      && mv -f "${_st}.new" "${_st}" && echo "${_self}" > "${_NGXS_MAPSTATE}/self" \
+      && touch "${_NGXS_MAPSTATE}/done"
   fi
   { echo "# ngxstore map $(date '+%F %T %Z') exit ${_rc}"; echo "${_out}" | grep -v '^WATCH \|^KEEP '; } \
     > "${_NGXS_MAPSTATE}/last" 2> /dev/null
