@@ -697,6 +697,14 @@
       the incident log and by mail. _CUSTOM_CONFIG_CSF=YES keeps csf.conf
       as it is.
 
+    * The abuse guard's ban archives keep the 90 days its escalations
+      count, where they grew by thousands of lines a month for good. The
+      daily guest-water run drops the older lines under the locks of the
+      monitors that write and read them, and moves the XDR9000 harvest's
+      place in each file with them, so no line is lost or read twice. The
+      escalations stay the same, and lines without a date stay, as the
+      count reads them too.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
