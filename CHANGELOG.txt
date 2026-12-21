@@ -741,6 +741,10 @@
       update hook updates number components safely, where 4.26.7's could
       corrupt their configuration, and warns of a component already corrupted.
 
+    * The control panel opens a site's domain aliases, on its page and its
+      edit form, in a new browser tab, so the panel's own tab stays open, as
+      the site's Go to link already did.
+
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
