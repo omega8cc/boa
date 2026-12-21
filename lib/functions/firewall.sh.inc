@@ -232,6 +232,15 @@ _csf_install() {
       wait
       sed -i "s/^CC_SRC .*/CC_SRC = \"2\"/g" /etc/csf/csf.conf
       wait
+      ### FASTSTART stays "1" only where BOA.sh.txt switched it with a
+      ### restart it checked (_csf_faststart, its on marker); elsewhere the
+      ### copy keeps "0" for that switch, and a box whose lists the batch
+      ### refused (its off marker) stays at "0".
+      if [ -e "/etc/boa/control/csf-faststart.off.pid" ] \
+        || [ ! -e "/etc/boa/control/csf-faststart.on.pid" ]; then
+        sed -i "s/^FASTSTART .*/FASTSTART = \"0\"/g" /etc/csf/csf.conf
+        wait
+      fi
       chmod 600 /etc/csf/csf.conf
     fi
     if [ -e "/etc/ssh/sshd_config" ]; then
