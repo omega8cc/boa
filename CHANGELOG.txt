@@ -685,6 +685,18 @@
       the window no longer supports, which bounds the list without the
       purge. Lines marked "do not delete" and operators' lines stay.
 
+    * A csf restart leaves the server without firewall rules for two to
+      three seconds instead of most of a minute. csf loaded csf.allow and
+      csf.deny one line at a time and kept the INPUT policy at ACCEPT until
+      the last line was in, 45 to 60 seconds with the provider ranges
+      allowed, and the daily guest-water run restarts it twice. csf's
+      FASTSTART, which loads each list in one batch with the same rules in
+      the same order, is now on: a server is switched once, outside a BOA
+      pass, with a restart whose result is checked. A server whose lists a
+      batch refuses goes back to the old load for good, with an alert in
+      the incident log and by mail. _CUSTOM_CONFIG_CSF=YES keeps csf.conf
+      as it is.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
