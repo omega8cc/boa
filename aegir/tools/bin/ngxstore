@@ -29,7 +29,8 @@
 ###                         each account control panel's names map (the names
 ###                         held against it, as digests), the store armed or
 ###                         not; made again only once what it reads changed,
-###                         a map is gone or was changed, and once a day.
+###                         the store itself is new, a map is gone or was
+###                         changed, and once a day.
 ###                         Cron's sync (--reload-if-changed) runs it first
 ###   ngxstore conflicts    every host name more than one holder serves on
 ###                         this server (the same name, or a name another
@@ -3063,6 +3064,11 @@ sub cmd_ask {
   return $held ? 1 : $unr ? 3 : 0;
 }
 
+# The master's includes that name the pool its vhosts pass PHP to by default:
+# the one its vhosts load, then the name an older server gave it (a barracuda
+# pass removes that one once the other is there).
+my @MASTER_POOL_INC = qw(nginx_vhost_common.conf nginx_advanced_include.conf);
+
 # The control panel pool's user of an account: the user its oN.hm pool names,
 # else <account>.web. The master's: the user of the pool its vhosts pass PHP
 # to by default (the master's own includes name it), else an aegir.hm pool's.
@@ -3072,8 +3078,12 @@ sub panel_web_uid {
   my $base = $acct eq '@master' ? 'aegir' : $acct;
   my @pools = ("$base.hm");
   if ($acct eq '@master') {
-    my $t = slurp("$O{master}/config/includes/nginx_advanced_include.conf") // '';
-    unshift @pools, $1 if $t =~ /^[ \t]*set[ \t]+\$user_socket[ \t]+"([A-Za-z0-9._-]+)";/m;
+    for my $inc (@MASTER_POOL_INC) {
+      my $t = slurp("$O{master}/config/includes/$inc") // next;
+      next unless $t =~ /^[ \t]*set[ \t]+\$user_socket[ \t]+"([A-Za-z0-9._-]+)";/m;
+      unshift @pools, $1;
+      last;
+    }
   }
   for my $pn (@pools) {
     for my $pf (sort glob "$O{poold}/$pn.conf") {
@@ -3185,6 +3195,15 @@ sub cmd_map {
     $watch{"$O{disk}/$o/config/server_master/nginx"} = 1;
     $watch{"$O{disk}/$o/config/server_master/nginx/vhost.d"} = 1;
   }
+  # the includes that name the master panel's pool: a switch of the server's
+  # PHP rewrites them, and the master's map then has a new owner
+  for my $inc (@MASTER_POOL_INC) {
+    my $p = "$O{master}/config/includes/$inc";
+    $watch{$p} = 1 if -f $p;
+  }
+  # the store itself: a new copy of it maps again at its next run
+  my $self = $ENV{NGXS_SELF} // '';
+  $watch{$self} = 1 if $self =~ m{^/} && -f $self;
   $watch{$_} = 1 for grep { -d } glob $O{poold};
   $watch{"$O{roothome}/.barracuda.cnf"} = 1 if -e "$O{roothome}/.barracuda.cnf";
   print one_line("WATCH $_") . "\n" for sort keys %watch;
