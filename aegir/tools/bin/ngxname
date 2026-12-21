@@ -33,6 +33,7 @@ cd / || exit 4
 _NGXN_TOOL="/opt/local/bin/ngxstore"
 _NGXN_LOG="/var/log/boa/ngxname.log"
 _NGXN_RUN="/run/ngxname"
+_NGXN_WAIT=50
 _NGXN_DISK="/data/disk"
 _NGXN_RHOME="/root"
 _NGXN_MASTER="/var/aegir"
@@ -43,6 +44,7 @@ if [ -z "${SUDO_UID:-}${SUDO_USER:-}" ] && [ "${NGXN_TEST:-}" = "1" ]; then
   _NGXN_TOOL="${NGXN_TOOL:-${_NGXN_TOOL}}"
   _NGXN_LOG="${NGXN_LOG:-${_NGXN_LOG}}"
   _NGXN_RUN="${NGXN_RUN:-${_NGXN_RUN}}"
+  [[ "${NGXN_WAIT:-}" =~ ^[0-9]{1,2}$ ]] && _NGXN_WAIT="${NGXN_WAIT}"
   _NGXN_DISK="${NGXN_DISK:-${_NGXN_DISK}}"
   _NGXN_RHOME="${NGXN_RHOME:-${_NGXN_RHOME}}"
   _NGXN_MASTER="${NGXN_MASTER:-${_NGXN_MASTER}}"
@@ -175,8 +177,8 @@ _turn_take() {
   command -v flock > /dev/null 2>&1 || return 0
   mkdir -p "${_NGXN_RUN}" 2> /dev/null
   exec 7>> "${_NGXN_RUN}/caller.${_CALLER//[^a-z0-9_]/_}.lock" || return 1
-  flock -w 50 7 || return 1
-  for (( _i = 0; _i < 50; _i++ )); do
+  flock -w "${_NGXN_WAIT}" 7 || return 1
+  for (( _i = 0; _i < _NGXN_WAIT; _i++ )); do
     for _n in 1 2 3 4; do
       exec 8>> "${_NGXN_RUN}/slot.${_n}.lock" || return 1
       flock -n 8 && return 0
