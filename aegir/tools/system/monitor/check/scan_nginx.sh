@@ -639,18 +639,42 @@ case "${_NGINX_DOS_STOP}" in
     _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}|${_NGINX_DOS_STOP}"
     ;;
 esac
+_STOP_NOTICE=""
 [[ "" =~ (${_NGINX_DOS_STOP_RE}) ]] 2> /dev/null
 case "$?" in
   1) : ;;
   0)
-    echo "CONFIG: _NGINX_DOS_STOP matches every line, scoring the built-in pattern alone"
+    _STOP_NOTICE="_NGINX_DOS_STOP matches every line, scoring the built-in pattern alone"
     _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
     ;;
   *)
-    echo "CONFIG: _NGINX_DOS_STOP is not a valid ERE, scoring the built-in pattern alone"
+    _STOP_NOTICE="_NGINX_DOS_STOP is not a valid ERE, scoring the built-in pattern alone"
     _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
     ;;
 esac
+# autoupboa never writes over _NGINX_DOS_STOP, so a dropped addition stays in
+# the cnf until the operator fixes it. Its notice goes to the general debug
+# log whatever _NGINX_DOS_LOG says, once per value and once more in each new
+# file after a rotation, so the live log holds it while the value is bad. The
+# marker keeps the log's inode and the value reported; a good value only
+# removes it. web.log and the archive log are parsed for addresses: never here.
+_STOP_NOTE_LOG="/var/log/scan_nginx_debug.log"
+_STOP_NOTE_MARK="/var/log/scan_nginx_stop_notice"
+if [[ -n "${_STOP_NOTICE}" ]]; then
+  echo "CONFIG: ${_STOP_NOTICE}"
+  _STOP_NOTE_INO=$(stat -c %i "${_STOP_NOTE_LOG}" 2> /dev/null)
+  _STOP_NOTE_LAST=""
+  [[ -e "${_STOP_NOTE_MARK}" ]] && _STOP_NOTE_LAST=$(< "${_STOP_NOTE_MARK}")
+  if [[ -z "${_STOP_NOTE_INO}" \
+    || "${_STOP_NOTE_LAST}" != "${_STOP_NOTE_INO} ${_NGINX_DOS_STOP}" ]]; then
+    printf "%s %s REASON: %s; the value in /root/.barracuda.cnf is: %s\n" \
+      "$(date)" "CONFIG" "${_STOP_NOTICE}" "${_NGINX_DOS_STOP}" >> "${_STOP_NOTE_LOG}"
+    _STOP_NOTE_INO=$(stat -c %i "${_STOP_NOTE_LOG}" 2> /dev/null)
+    printf "%s %s\n" "${_STOP_NOTE_INO}" "${_NGINX_DOS_STOP}" > "${_STOP_NOTE_MARK}"
+  fi
+elif [[ -e "${_STOP_NOTE_MARK}" ]]; then
+  rm -f "${_STOP_NOTE_MARK}"
+fi
 
 # Calculate increments with rounded division
 _INC_NR=$(_inc_round_division "${_NGINX_DOS_LIMIT}" "${_NGINX_DOS_DIV_INC_NR}")
