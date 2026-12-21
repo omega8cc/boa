@@ -158,6 +158,38 @@
 
 @=> Important Fixes
 
+    * The web abuse scorer scores BOA's built-in pattern of blind-timing
+      and encoded SQL-injection probes on every box. The pattern became the
+      default of _NGINX_DOS_STOP in April 2026, but a box whose one-time
+      reset of these keys had run before then kept its old value, foobar or
+      a token of its own, and scored no such probe. _NGINX_DOS_STOP now
+      adds to the built-in pattern instead of replacing it: empty, foobar
+      or the pattern itself add nothing, and a regex that is invalid or
+      matches every line is ignored. Like _NGINX_DOS_LOG, it is written
+      into /root/.barracuda.cnf only when missing, so a value set there is kept.
+
+    * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
+      every box at its next autoupboa run. The one-time reset that writes
+      them into /root/.barracuda.cnf now runs once for each set of default
+      values, not once per serial set by hand, and its marker in /root
+      holds the values it wrote. A box whose keys were last reset to the
+      current defaults keeps its own values: no default of these keys has
+      changed since that reset, so a box that ran it does not reset them
+      again with this change.
+
+    * The crawler fleet refusal stops a fleet that never uses an address
+      twice. Its agent is refused from any address on each route class it
+      was declared on, with no Referer and no session cookie, from the next
+      map reload; before, only the addresses already seen were refused, so
+      most of such a fleet reached PHP. The front page, in any language,
+      stays refused per member address, so a visitor typing the address
+      never loses a first page view to a current browser string.
+
+    * Internet Explorer of any version, and any agent on Windows XP or
+      Server 2003, counts as a stale browser: a fleet using one is refused
+      by its agent on the whole vhost, as an outdated Chrome is.
+      Self-declared crawlers keep their own scope.
+
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
       imagettfbbox() and the other functions that draw text with a font
       file. Their configure looks for FreeType with the freetype-config
@@ -528,6 +560,18 @@
       the commands of the way out. The name is read from the site's vhost
       when its drushrc.php is gone.
 
+    * A task no longer drops a database that sites of two accounts of the
+      server name, when the login each site records opens it. Such a pair
+      can stay from a move made before xoct and xcopy refused it, and a
+      Delete or a Migrate of either site dropped the other's live data. The
+      nightly finds each database two accounts name on one database server,
+      tells the operator once with the accounts and their sites, and leaves
+      each such account the list of its own, /data/conf/<user>_shared_dbs.txt,
+      which the account can read and cannot change. Its tasks keep a listed
+      database with its login: a Delete, a forced reinstall and a deploy
+      keep it and say so; a Backup holds the files alone; a Clone, a Migrate
+      and a Restore stop before they change anything.
+
     * xtrim shrink refuses to drop the databases of an account while a site
       of another account on the server uses one of them, and names both.
 
@@ -589,6 +633,23 @@
     * boa cleanup purge removes the account's two folders of upgrade
       markers under /opt/tmp/state, which kept its user and group numbers
       for the next account given them.
+
+    * Escalated bans and lfd's permanent blocks survive an ordinary
+      reboot. The shutdown empties the firewall's deny list to keep the
+      next boot fast, and that took the abuse guard's repeat offenders
+      with it until its next daily run, and lfd's permanent blocks for
+      good. They are now set aside before the purge and put back in the
+      background within seconds of boot, straight into csf's live deny
+      sets: no csf restart, which opens the firewall while the list
+      loads. The reboots of an automated OS upgrade are left as they were.
+
+    * An escalation of the abuse guard lasts while its address keeps 12
+      or more archived bans in the last 90 days, and lfd's permanent
+      blocks last 90 days. The ban archives are never trimmed, so every
+      address that ever reached 12 bans stayed on the deny list until a
+      reboot purged it; the daily guest-water run now removes the ones
+      the window no longer supports, which bounds the list without the
+      purge. Lines marked "do not delete" and operators' lines stay.
 
 @=> Changes and Upgrades
 
