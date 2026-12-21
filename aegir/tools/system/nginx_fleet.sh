@@ -118,7 +118,7 @@ _NGINX_FLEET_REQ_MIN=48
 _NGINX_FLEET_SHARE_PCT=8
 _NGINX_FLEET_NOREF_PCT=95
 _NGINX_FLEET_UNIQ_PCT=80
-_NGINX_FLEET_BAD_PCT=5
+_NGINX_FLEET_BAD_PCT=90
 _NGINX_FLEET_ALLOW_PCT=20
 _NGINX_FLEET_CAND_IPS=16
 _NGINX_FLEET_NET_MIN_IPS=2
@@ -252,7 +252,7 @@ _fleet_knobs() {
   _fleet_int _NGINX_FLEET_SHARE_PCT 8 2 100
   _fleet_int _NGINX_FLEET_NOREF_PCT 95 50 100
   _fleet_int _NGINX_FLEET_UNIQ_PCT 80 50 100
-  _fleet_int _NGINX_FLEET_BAD_PCT 5 0 100
+  _fleet_int _NGINX_FLEET_BAD_PCT 90 0 100
   _fleet_int _NGINX_FLEET_ALLOW_PCT 20 1 100
   _fleet_int _NGINX_FLEET_CAND_IPS 16 4 100000
   _fleet_int _NGINX_FLEET_NET_MIN_IPS 2 2 1000
@@ -750,6 +750,10 @@ sub analyse {
     return undef if 100 * $n < $K{share_pct} * $hn{$host};
     return undef if 100 * $nr < $K{noref_pct} * $n;
     return undef if 100 * $nu < $K{uniq_pct} * $n;
+    # A cohort almost all answered 444 or 5xx is already refused (banned
+    # members, a scanner the bad-path rules answer). A partial refusal, such
+    # as the localized in-flight cap shedding the fleet itself, or a backend
+    # it pushes into 502s, must not hide it while it still reaches PHP.
     return undef if 100 * $nb > $K{bad_pct} * $n;
     my $stat = sprintf('class=%s ips=%d reqs=%d share=%d%% noref=%d%% uniq=%d%% bad=%d%%',
       $label, $ni, $n, int(100 * $n / $hn{$host}), int(100 * $nr / $n),
