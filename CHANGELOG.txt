@@ -167,6 +167,9 @@
       or the pattern itself add nothing, and a regex that is invalid or
       matches every line is ignored. Like _NGINX_DOS_LOG, it is written
       into /root/.barracuda.cnf only when missing, so a value set there is kept.
+      An ignored value is reported in /var/log/scan_nginx_debug.log whatever
+      _NGINX_DOS_LOG says, once per value and once in each new file after a
+      rotation, so the current log shows it until the value is fixed.
 
     * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
       every box at its next autoupboa run. The one-time reset that writes
@@ -629,6 +632,18 @@
       for databases a purged account left there under the name of a site
       that moves, and refuse with the way to delete them. Only the import
       refused them, when the sites were on 503 already.
+
+    * An import by xoct or xcopy cut while it loads the databases, by
+      Ctrl-C, a TERM or a dropped ssh login, ends at once, keeps the
+      account's sites on 503 and says how to run it again. It could hang,
+      or end without a word while a half-loaded database served, and the
+      next run refused on what the cut load had left. The import run again
+      loads every database from the start.
+
+    * An xoct export that follows a failed xcopy export takes a new control
+      panel dump, so the sites added in the panel since then move with
+      their own records. An export run again after its own failure keeps
+      the dump it took, as the account has been on 503 since.
 
     * boa cleanup purge removes the account's two folders of upgrade
       markers under /opt/tmp/state, which kept its user and group numbers
