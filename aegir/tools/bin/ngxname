@@ -20,9 +20,12 @@
 ###
 ### and nothing else: no account, site or path. The caller is the one sudo
 ### names, never an argument. Root's log, /var/log/boa/ngxname.log, has each
-### HELD and UNREAD answer with what holds the name or what was not read.
+### HELD and UNREAD answer with what holds the name or what was not read,
+### and each call that found no turn (BUSY): calls take turns, one at a time
+### a caller and four on the server.
 ### Exit 0 all free, 1 some held, 3 some unread and none held, 2 a call it
-### does not take, 4 no answer (the store's tool missing or failing).
+### does not take, 4 no answer (the store's tool missing or failing, or no
+### turn within the wait).
 ###
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
 export SHELL=/bin/bash
@@ -44,7 +47,7 @@ if [ -z "${SUDO_UID:-}${SUDO_USER:-}" ] && [ "${NGXN_TEST:-}" = "1" ]; then
   _NGXN_TOOL="${NGXN_TOOL:-${_NGXN_TOOL}}"
   _NGXN_LOG="${NGXN_LOG:-${_NGXN_LOG}}"
   _NGXN_RUN="${NGXN_RUN:-${_NGXN_RUN}}"
-  [[ "${NGXN_WAIT:-}" =~ ^[0-9]{1,2}$ ]] && _NGXN_WAIT="${NGXN_WAIT}"
+  [[ "${NGXN_WAIT:-}" =~ ^[1-9][0-9]?$ ]] && _NGXN_WAIT="${NGXN_WAIT}"
   _NGXN_DISK="${NGXN_DISK:-${_NGXN_DISK}}"
   _NGXN_RHOME="${NGXN_RHOME:-${_NGXN_RHOME}}"
   _NGXN_MASTER="${NGXN_MASTER:-${_NGXN_MASTER}}"
@@ -123,7 +126,7 @@ _caller() {
 # One line to root's log, root's alone whatever made it first.
 _log() {
   local _d="${_NGXN_LOG%/*}"
-  mkdir -p "${_d}" 2> /dev/null
+  ( umask 022; mkdir -p "${_d}" ) 2> /dev/null
   [[ -e "${_NGXN_LOG}" ]] || : > "${_NGXN_LOG}" 2> /dev/null
   chmod 0600 "${_NGXN_LOG}" 2> /dev/null
   printf '%s %s %s\n' "$(date '+%F %T %Z')" "${_WHO}" "${1}" >> "${_NGXN_LOG}" 2> /dev/null

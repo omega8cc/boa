@@ -28,9 +28,9 @@
 ###   ngxstore map [--force]
 ###                         each account control panel's names map (the names
 ###                         held against it, as digests), the store armed or
-###                         not; made again only once what it reads changed
-###                         or a map is gone, and once a day.
-###                         Every sync runs it first
+###                         not; made again only once what it reads changed,
+###                         a map is gone or was changed, and once a day.
+###                         Cron's sync (--reload-if-changed) runs it first
 ###   ngxstore conflicts    every host name more than one holder serves on
 ###                         this server (the same name, or a name another
 ###                         holder's wildcard reaches), and the holder nginx
