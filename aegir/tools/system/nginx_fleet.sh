@@ -951,7 +951,7 @@ sub analyse_heavy {
     $t0{$hk} = $e if !defined $t0{$hk} || $e < $t0{$hk};
     $t1{$hk} = $e if !defined $t1{$hk} || $e > $t1{$hk};
   }
-  my (%decl, %hold);
+  my (%decl, %hold, %seen);
   for my $hk (sort keys %n) {
     my $nn = $n{$hk};
     next if $nn < $K{heavy_reqs} || $sec{$hk} < $K{heavy_php_s};
@@ -959,6 +959,7 @@ sub analyse_heavy {
     next if 100 * $nu < $K{heavy_uniq_pct} * $nn;
     my $span = $t1{$hk} - $t0{$hk};
     next if $span < $K{min_span};
+    $seen{$hk} = 1;
     my ($host, $ip) = split /\|/, $hk, 2;
     my ($top) = sort { $ua{$hk}{$b} <=> $ua{$hk}{$a} || $a cmp $b } keys %{$ua{$hk}};
     my $nua = scalar keys %{$uas{$hk} // {}};
@@ -981,7 +982,7 @@ sub analyse_heavy {
     $decl{$hk} = [$stat, $top];
   }
   for my $hk (sort keys %rn) {
-    next if $decl{$hk};
+    next if $seen{$hk};
     my $nn = $rn{$hk};
     next if $nn < $K{heavy_reqs};
     my $nu = scalar keys %{$ru{$hk}};
@@ -992,10 +993,12 @@ sub analyse_heavy {
     my ($host, $ip) = split /\|/, $hk, 2;
     my $stat = sprintf('host=%s ip=%s refused=%d uniq=%d%% span=%ds uas=%s', $host, $ip, $nn,
       int(100 * $nu / $nn), $span, show_uas($nua));
-    # The same two tests as at listing, in the same order. The held address's
-    # refused requests carry no upstream time, so they join the vhost's PHP
-    # requests in the edge share, as its PHP requests did at listing.
-    my $of = ($hall{$host} // 0) + $nn;
+    # The same two tests as at listing, in the same order; an address the
+    # listing tests judged in this pass keeps that verdict. Its refusals carry
+    # no upstream time and cost nothing (static files are refused too), so in
+    # the edge share the held address stands for the fewest PHP requests that
+    # could list it, never for its refusals.
+    my $of = ($hall{$host} // 0) + $K{heavy_reqs};
     if (100 * ($hlist{$host} // 0) >= $K{allow_pct} * $of) {
       push @LOG, "REALIP-SUSPECT heavy-hold $stat listed=" . ($hlist{$host} // 0) . " of=$of";
       next;
