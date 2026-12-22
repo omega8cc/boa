@@ -325,8 +325,8 @@ my %SRV_OK = map { $_ => 1 } qw(absolute_redirect access_log add_header alias al
   fastcgi_cache_lock_timeout fastcgi_cache_methods fastcgi_cache_min_uses
   fastcgi_cache_use_stale fastcgi_cache_valid fastcgi_ignore_headers fastcgi_index
   fastcgi_intercept_errors fastcgi_no_cache fastcgi_param fastcgi_pass fastcgi_pass_header
-  fastcgi_split_path_info flv gzip_http_version gzip_vary http2 http3 http3_hq if
-  if_modified_since include index internal limit_conn limit_conn_status limit_req
+  fastcgi_read_timeout fastcgi_send_timeout fastcgi_split_path_info flv gzip_http_version
+  gzip_vary http2 http3 http3_hq if if_modified_since include index internal limit_conn limit_conn_status limit_req
   limit_req_status listen location log_not_found mp4 mp4_buffer_size mp4_max_buffer_size
   open_file_cache proxy_buffering proxy_connect_timeout proxy_http_version proxy_pass
   proxy_pass_header proxy_read_timeout proxy_redirect proxy_send_timeout proxy_set_header
@@ -533,10 +533,36 @@ sub manual_refusal {
   return undef;
 }
 
+# The account's cron-only pools (<account>.c<ver>: two workers, 540 s) take
+# BOA's own scheduled cron call to a Drupal 9.5+ site and nothing else. nginx
+# picks one only through root's http-level map $boa_cron_socket, from the
+# cron locations BOA renders, so a file of the account names neither the
+# map's variables nor the request header it reads, but for these two lines in
+# a file BOA writes; and $user_socket is set by a plain set alone, which is
+# judged below (a named capture or another directive could set it to any
+# pool). nginx reads variable names in any case. The reason, else undef.
+my %CRON_LINE = map { $_ => 1 } ('set $boa_cron_pool $user_socket',
+  'fastcgi_pass unix:/run/$boa_cron_socket.fpm.socket');
+sub cron_refusal {
+  my ($n) = @_;
+  my @w = ($n->{name}, @{ $n->{args} });
+  if (grep { /boa_cron_|x[_-]boa[_-]cron[_-]long/i } @w) {
+    return undef if !$MANUAL && !$n->{block} && $CRON_LINE{join(' ', @w)};
+    return "a line naming the cron-only pools' route";
+  }
+  return 'a named capture setting $user_socket'
+    if grep { /\(\?(P?<|')user_socket[>']/i } @{ $n->{args} };
+  return "\"$n->{name}\" setting \$user_socket"
+    if lc($n->{name}) ne 'set' && @{ $n->{args} } && lc($n->{args}[0]) eq '$user_socket';
+  return undef;
+}
+
 sub judge_srv_node {
   my ($n) = @_;
   my $d = $n->{name};
   my @a = @{ $n->{args} };
+  my $cr = cron_refusal($n);
+  if (defined $cr) { why($n, $cr); return; }
   if ($n->{block}) {
     if (!$SRV_BLOCK{$d} && !$MANUAL) { why($n, "a \"$d\" block"); return; }
     if ($d eq 'types') {
@@ -594,6 +620,9 @@ sub judge_srv_node {
     why($n, "\"$d\" other than off") unless @a == 1 && $a[0] eq 'off';
   } elsif (!$MANUAL && $d =~ /^(proxy_buffering|recursive_error_pages|gzip_vary)$/) {
     why($n, "\"$d\" other than on or off") unless @a == 1 && $a[0] =~ /^(on|off)$/;
+  } elsif (!$MANUAL && $d =~ /^fastcgi_(send|read)_timeout$/) {
+    # BOA writes these in its cron locations alone, for the cron-only pools
+    why($n, "\"$d\" other than the cron locations' 550s") unless @a == 1 && $a[0] eq '550s';
   } elsif (!$MANUAL && $d =~ /^proxy_(connect|send|read)_timeout$/) {
     why($n, "\"$d\" other than a time") unless @a == 1 && $a[0] =~ /^\d+(ms|s|m|h)?$/;
   } elsif (!$MANUAL && $d eq 'proxy_http_version') {
@@ -612,9 +641,13 @@ sub judge_srv_node {
       unless @a == 2 && (($a[0] eq 'Options' && $a[1] eq 'KTLS')
         || ($a[0] eq 'NumTickets' && $a[1] eq '0'));
   } elsif ($d eq 'fastcgi_pass') {
+    # the route to a cron-only pool passed cron_refusal (a file BOA writes)
     why($n, "a PHP-FPM socket not this account's own")
       unless @a == 1 && ($a[0] eq 'unix:/run/$user_socket.fpm.socket'
+        || $a[0] eq 'unix:/run/$boa_cron_socket.fpm.socket'
         || $a[0] =~ m{^unix:(/var)?/run/\Q$A\E(\.[a-z0-9]+)?\.fpm\.socket$});
+    why($n, "the socket of a cron-only pool")
+      if @a == 1 && $a[0] =~ m{^unix:(/var)?/run/\Q$A\E\.c[0-9]+\.fpm\.socket$};
   } elsif ($d eq 'fastcgi_param') {
     # a hand-written file may set its own pool's PHP values, never one that
     # widens open_basedir, the line between this account's PHP and the others
@@ -623,9 +656,10 @@ sub judge_srv_node {
         unless $MANUAL && join(' ', @a[1 .. $#a]) !~ /open_basedir/i;
     }
   } elsif ($d eq 'set') {
-    if (@a >= 1 && $a[0] eq '$user_socket') {
+    if (@a >= 1 && lc($a[0]) eq '$user_socket') {
       why($n, "a PHP-FPM pool not this account's own")
         unless @a == 2 && $a[1] =~ /^\Q$A\E(\.[a-z0-9]+)?$/;
+      why($n, 'a cron-only pool') if @a == 2 && $a[1] =~ /^\Q$A\E\.c[0-9]+$/;
     } elsif (@a >= 1 && $a[0] eq '$main_site_name') {
       # $server_name holds no slash: server_name below takes none
       why($n, '$main_site_name other than a host name')

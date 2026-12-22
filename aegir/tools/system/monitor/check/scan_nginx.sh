@@ -2894,6 +2894,9 @@ _check_fpm_saturation() {
   # is the site's own text: it is dropped before the pattern is matched. Not a
   # setting, so no cnf can turn the filter off.
   local _wl=' child [0-9]+ said into std(err|out): '
+  # A cron-only pool (<account>.c<ver>) has two workers by design and serves
+  # BOA's own scheduled cron calls alone: its lines are no visitor pool's.
+  local _cl='\[pool [a-z0-9][a-z0-9_-]*\.c[0-9]+\] '
   [[ -d "${_I18N_DIR}" ]] || mkdir -p "${_I18N_DIR}" 2>/dev/null
   declare -A _POS
   if [[ -f "${_posfile}" ]]; then
@@ -2923,7 +2926,8 @@ _check_fpm_saturation() {
     (( _sz < _off )) && _off=0
     if (( _sz > _off )); then
       _new="$(tail -c +$(( _off + 1 )) "${_f}" 2>/dev/null \
-        | LC_ALL=C grep -a -v -E "${_wl}" | LC_ALL=C grep -a -c -- "${_NGINX_FPM_SAT_PATTERN}")"
+        | LC_ALL=C grep -a -v -E "${_wl}" | LC_ALL=C grep -a -v -E "${_cl}" \
+        | LC_ALL=C grep -a -c -- "${_NGINX_FPM_SAT_PATTERN}")"
       [[ "${_new}" =~ ^[0-9]+$ ]] || _new=0
       if (( _new > 0 )); then
         _hits=$(( _hits + _new ))

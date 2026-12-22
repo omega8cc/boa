@@ -4,6 +4,15 @@
 
 @=> Security
 
+    * The account nginx store (ngxstore) refuses an account's nginx file
+      that names a cron-only pool, its socket, the variables of its route or
+      the panel's cron header, and keeps a FastCGI timeout in such a file
+      only as BOA's own cron locations write it.
+
+    * ngxstore keeps $user_socket only from a plain set naming one of the
+      account's own pools, in any letter case, and refuses every other
+      directive or named capture that would set it.
+
     * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, upstream's security
       releases of 17 December 2026, replace 8.2.36, 8.3.37, 8.4.28, 8.5.13
       and 8.6.0 wherever those versions are installed. A box takes them
@@ -113,6 +122,26 @@
       of them nginx answers it with.
 
 @=> New Features
+
+    * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
+      seconds, so a queued item that needs a few minutes can finish. Each
+      PHP-FPM pool of an Octopus account (PHP 7.3 and newer) gets a
+      cron-only twin, oN.c<ver>, with two workers and the pool's own
+      identity and settings. Only the control panel's own cron call to such
+      a site's cron route reaches it, through a route root writes while the
+      twin answers. Visitor requests, Drupal 7, Drupal 8 to 9.4 and Backdrop
+      keep 180 seconds. _PHP_CRON_POOL=NO in /root/.barracuda.cnf removes
+      the twins.
+
+    * A Migrate, Clone, Restore or Delete of a Drupal 9.5+ site waits up to
+      ten minutes for a long scheduled cron run of that site to end, and
+      says so in its task log.
+
+    * The monitors leave the cron-only pools out of their judgements: the
+      PHP worker-count notice and the FPM saturation check do not count
+      their two workers, and after a database start container_guard ends
+      their running requests instead of waiting 540 seconds, so its sweep
+      still waits 190 seconds.
 
     * Static copies of retired sites, off by default on every system. With
       _STATIC_COPIES=YES beside _GRAV_SUPPORT=YES in an account's
@@ -268,6 +297,16 @@
       that upgrade writes it again, with the line.
 
 @=> Important Fixes
+
+    * The control panel no longer sends a scheduled cron call again when
+      the first one was cut or answered an error page: a run that may have
+      started is never repeated, by name or by address, so a queue item is
+      never worked twice at once. A call is tried again only when no
+      connection opened.
+
+    * Two control panel cron runners at the same moment no longer call the
+      same site twice: each claims the site in the database before calling
+      it, and a site whose run is still going is not due again meanwhile.
 
     * The list of Drupal core lines that still get security fixes, which
       the catalogue build publishes for the servers, leaves out a line once

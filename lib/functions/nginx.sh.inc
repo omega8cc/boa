@@ -1453,6 +1453,14 @@ _nginx_wildcard_ssl_install() {
       fi
       _WILD_SSL_PROXY_UP=YES
     fi
+    ### The cron location waits for a Drupal 9.5+ site's cron in the
+    ### account's cron-only pool (540 s); a front without it cuts at 180 s.
+    if ! grep -qE '^[[:space:]]*proxy_read_timeout[[:space:]]+560;' ${_WILD_SSL_VHOST} 2> /dev/null; then
+      if [ "${_DEBUG_MODE}" = "YES" ]; then
+        _msg "INFO: nginx_wild_ssl.conf proxy needs cron timeout update..."
+      fi
+      _WILD_SSL_PROXY_UP=YES
+    fi
     ### Keep the crawler-fleet guard in step with the zones file both ways:
     ### redeploy to add it once the maps are declared, and redeploy (the gate
     ### then strips it) when they are not.
