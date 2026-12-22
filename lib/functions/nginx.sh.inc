@@ -2344,6 +2344,86 @@ _nginx_migration_proxy_client() {
   fi
   rm -rf "${_d}"
 }
+# The empty search key of the template $1 into the file $2: its set line and
+# the comment lines right above it. False when the template has no such line.
+_nginx_search_key_lines() {
+  awk '/^  ###/ { b = b $0 "\n"; next }
+    /^  set \$boa_search_anon_key "";$/ { printf "%s%s\n", b, $0; f = 1; exit }
+    { b = "" }
+    END { exit !f }' "${1}" > "${2}" 2> /dev/null
+}
+# Every site proxy vhost (plain or HTTPS) of the current (pinned) vhost.d $2
+# that proxies and still lacks the search key, read as _acct_read_here reads
+# it into the root-only dir $1, rewritten there and put back as
+# _nginx_sed_here puts it; each one changed leaves <n>.orig and <n>.path in
+# $1 for the rollback. The lines go where the template has them: after the
+# visitor block when the vhost carries it, else after log_not_found.
+_nginx_migration_proxy_search_key_here() {
+  local _d="${1}" _v="${2}" _f _k _blk
+  while LC_ALL=C IFS= read -r -d '' _f; do
+    [ -f "./${_f}" ] && [ ! -L "./${_f}" ] || continue
+    _k=$(mktemp "${_d}/v.XXXXXX" 2> /dev/null) || continue
+    _acct_read_here "${_f}" > "${_k}.orig"
+    _blk="${_d}/pln"
+    grep -q "Secure HTTPS proxy for " "${_k}.orig" && _blk="${_d}/ssl"
+    if grep -qE "Plain HTTP proxy \(START\)|Secure HTTPS proxy for " "${_k}.orig" \
+      && grep -q "proxy_pass" "${_k}.orig" \
+      && ! grep -q boa_search_anon_key "${_k}.orig" \
+      && [ "$(grep -c '^  log_not_found ' "${_k}.orig")" = "1" ] \
+      && [ "$(grep -c '^}$' "${_k}.orig")" = "1" ]; then
+      awk -v blk="${_blk}" '
+        { l[NR] = $0 }
+        !m && /^    set \$boa_mig_client \$http_x_real_ip;$/ { m = NR }
+        !a && /^  log_not_found / { a = NR }
+        END {
+          i = a
+          if (m && l[m + 1] == "  }") i = m + 1
+          if (!i) exit 1
+          for (n = 1; n <= NR; n++) {
+            print l[n]
+            if (n == i) while ((getline _l < blk) > 0) print _l
+          }
+        }' "${_k}.orig" > "${_k}.new"
+      if [ -s "${_k}.new" ] \
+        && [ "$(grep -c '^  set \$boa_search_anon_key "";$' "${_k}.new")" = "1" ] \
+        && _nginx_sed_here "${_f}" -e "1r ${_k}.new" -e d; then
+        printf '%s\n' "${_v}/${_f}" > "${_k}.path"
+        continue
+      fi
+    fi
+    rm -f -- "${_k}" "${_k}.orig" "${_k}.new"
+  done < <(_nginx_names_with_here "*" -F -e "Plain HTTP proxy (START)" -e "Secure HTTPS proxy for ")
+}
+
+_nginx_migration_proxy_search_key() {
+  ### A site proxy that xoct or xcopy wrote before its template set the
+  ### search key empty takes the http-level cap on anonymous searches in
+  ### flight under this box's own value, though the new host runs the PHP and
+  ### counts the search there. It gets the template's lines, taken from this
+  ### pass's build tree. The vhost dirs belong to the instance users, so each
+  ### vhost is read and rewritten only inside its real directory, as
+  ### _nginx_migration_proxy_client does it; every change is undone when the
+  ### config no longer tests clean.
+  local _cnf="${_bldPth}/aegir/tools/system/conf"
+  local _d _v _k _p
+  _d=$(mktemp -d /var/backups/.boa-mig-key.XXXXXX 2>/dev/null) || return 0
+  if ! _nginx_search_key_lines "${_cnf}/proxy.conf" "${_d}/pln" \
+    || ! _nginx_search_key_lines "${_cnf}/https_proxy_le.conf" "${_d}/ssl"; then
+    rm -rf "${_d}"
+    return 0
+  fi
+  while IFS= read -r -u 9 _v; do
+    _acct_in_real_dir "${_v}" _nginx_migration_proxy_search_key_here "${_d}" "${_v}"
+  done 9< <(_nginx_acct_dirs config/server_master/nginx/vhost.d)
+  if ls "${_d}"/*.path > /dev/null 2>&1 && ! nginx -t > /dev/null 2>&1; then
+    for _k in "${_d}"/*.path; do
+      _p=$(cat "${_k}")
+      _acct_in_real_dir "${_p%/*}" \
+        _nginx_sed_here "${_p##*/}" -e "1r ${_k%.path}.orig" -e d
+    done
+  fi
+  rm -rf "${_d}"
+}
 _nginx_config_update_fix() {
   local _tplDir _tpl _incDir _vhDir _preF
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -2457,6 +2537,7 @@ _nginx_config_update_fix() {
       _nginx_ssl_proxy_num_tickets
       _nginx_migration_proxy_client
       _nginx_migration_proxy_backend_drop
+      _nginx_migration_proxy_search_key
     fi
     if [ "${_NGINX_SPDY}" = "YES" ]; then
       sed -i "s/:443;/:443 ssl;/g" /var/aegir/config/server_*/nginx/pre.d/*.conf &> /dev/null

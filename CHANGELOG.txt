@@ -244,8 +244,11 @@
       site has moved from, the site proxies xoct and xcopy write from this
       release's templates leave the count to the new host, which runs the
       PHP; a proxy written earlier counts the search there too, under that
-      server's cap, until it is written again, as an xoct proxy run with
-      --repair does.
+      server's cap, until that server's next barracuda upgrade adds the
+      template's line to it. Raising _NGINX_SEARCH_ANON_CONN there lifts that
+      cap meanwhile. The upgrade leaves alone a proxy edited so that it no
+      longer has the template's shape; an xoct proxy run with --repair after
+      that upgrade writes it again, with the line.
 
 @=> Important Fixes
 
