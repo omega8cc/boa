@@ -220,6 +220,25 @@
       or held down on a replication standby, the tested file stays in place
       for nginx's next start.
 
+    * A site's anonymous searches in flight are capped, by default at a
+      quarter of the server's CPU cores and at least 2. A search is uncached
+      PHP, and an observed search crawl that sent each request from a new
+      address under a new agent stayed under every rate limit and filled
+      every core. The cap counts a request with no session cookie and no
+      Authorization header to a search path (/search, /de/search,
+      /zh-hans/search and the subdirectory forms) and refuses the next one
+      before it reaches PHP: with 429 on a site whose vhost was rendered by
+      this release's Provision, with 503 until then. It lives in the nginx
+      zones file and one line the script update writes from the cores it
+      counts at each run, /data/conf/nginx_search_anon_conn.conf, so a
+      server gets it within about an hour of the release, without a render;
+      on a server with _SKYNET_MODE=OFF the script update skips this step,
+      and nothing writes the line there, so it has no cap.
+      _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf sets the cap: 0 turns
+      it off, a whole number 1 to 65535 is used as it is, and anything else
+      gives the default. A site with heavy legitimate search shows 429 or
+      503 answers to ordinary visitors on search paths in its access log.
+
 @=> Important Fixes
 
     * The list of Drupal core lines that still get security fixes, which
