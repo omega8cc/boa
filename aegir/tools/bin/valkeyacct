@@ -867,13 +867,14 @@ _vka_drop_gone() {
 }
 
 # The account a pool file serves: the master (aegir) for its www<NN> pools,
-# else the account it is named after (<account>, <account>.<NN> or
-# <account>.hm).
+# else the account it is named after (<account>, <account>.<NN>,
+# <account>.hm or its cron-only pool <account>.c<NN>, which runs the
+# account's scheduled cron and needs its login as much as its own pools).
 _vka_pool_owner() {
   local _n="${1}"
   if [[ "${_n}" =~ ^www[0-9]+$ ]]; then
     echo "aegir"
-  elif [[ "${_n}" =~ ^([a-z0-9][a-z0-9_-]{0,31})(\.(hm|[0-9]+))?$ ]]; then
+  elif [[ "${_n}" =~ ^([a-z0-9][a-z0-9_-]{0,31})(\.(hm|c?[0-9]+))?$ ]]; then
     echo "${BASH_REMATCH[1]}"
   fi
 }
