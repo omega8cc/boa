@@ -211,6 +211,7 @@ _STORE="${_LOG_DIR}/fleet.tempban"
 _FLEET_LOG="${_LOG_DIR}/fleet.log"
 _CLEAR_STAMP="${_LOG_DIR}/.fleet.clear.stamp"
 _RELOAD_STAMP="${_LOG_DIR}/.fleet.reload.stamp"
+_ZONES_TRIED="${_LOG_DIR}/.fleet.zones.tried"
 _CSF_ALLOW="/etc/csf/csf.allow"
 _CSF_IGNORE="/etc/csf/csf.ignore"
 _WEB6_ALLOW="${_LOG_DIR}/web6.allow"
@@ -449,8 +450,9 @@ my $KEY_MAX = 174;
 my $MEM_MAX = 2000;
 my $MYIP = $A{myip} // '';
 my @LOG;
-# The live heavy fragment's keys and their level, read by heavy_live.
-my %LIVEHV;
+# The live heavy fragment's keys and their level, read by heavy_live, and the
+# stored keys it left waiting for a reload.
+my (%LIVEHV, %HVWAIT);
 
 my $EXEMPT;
 {
@@ -1162,12 +1164,14 @@ sub store_load {
 # When a listed address's listing went live: the first pass that finds its
 # key in the live heavy fragment, with a zones file whose heavy map reads it,
 # takes the fleet's last reload as that moment. A reload older than the
-# listing cannot have written it, and one older than the zones file's install
-# may not have loaded that file's heavy map (a barracuda pass installs it
-# without a reload), so such a key waits, as it does with no reload stamp at
-# all. The second stage counts its PHP requests from then on. A key listed
-# before the second stage existed, or listed again while its line was live,
-# takes the last reload.
+# listing cannot have written it, and one no later than the zones file's
+# install (whole seconds) may not have loaded that file's heavy map (a
+# barracuda pass installs it without a reload), so such a key waits, as it
+# does with no reload stamp at all. The second stage counts its PHP requests
+# from then on. A key listed before the second stage existed, or listed again
+# while its line was live, takes the last reload. A zones file with no heavy
+# map refuses nothing, so there no listing is live, and each one waits again
+# for a reload once the heavy map is back.
 sub heavy_live {
   my ($S, $now) = @_;
   if (defined $A{live_heavy} && length $A{live_heavy} && open my $fh, '<', $A{live_heavy}) {
@@ -1176,12 +1180,18 @@ sub heavy_live {
     }
     close $fh;
   }
-  return unless $K{hv_map};
+  unless ($K{hv_map}) {
+    $_->[4] = 0 for values %{$S->{H}};
+    return;
+  }
   for my $hk (keys %{$S->{H}}) {
     my $H = $S->{H}{$hk};
     next if $H->[4] || !$LIVEHV{$hk};
     my $at = $K{reload_at};
-    next if !$at || $at < $H->[3] || $K{zones_at} > $at;
+    if (!$at || $at < $H->[3] || $K{zones_at} >= $at) {
+      $HVWAIT{$hk} = 1;
+      next;
+    }
     $at = $now if $at > $now;
     $H->[4] = $at;
   }
@@ -1411,15 +1421,20 @@ sub render {
   # is written as 2 only for a zones file whose heavy map has a line for it:
   # an older one would map 2 to its default and refuse nothing, so there it
   # stays a 1, still refused without a session cookie, with a NOTE when its
-  # live line is not a 1 already (a zones file put back to an older one).
+  # live line is not a 1 already (a zones file put back to an older one that
+  # still has the heavy map; with none, nothing reads the fragment at all).
   my @hv = grep { length($_) <= $KEY_MAX } sort keys %{$S->{H}};
-  unless ($K{hv_two}) {
+  if ($K{hv_map} && !$K{hv_two}) {
     hv_two_note($_) for grep { ($S->{H}{$_}[2] // 1) == 2 && ($LIVEHV{$_} // 0) != 1 } @hv;
   }
   $txt{heavy} = $hdr . join('', map {
     "\"$_\" " . ((($S->{H}{$_}[2] // 1) == 2 && $K{hv_two}) ? 2 : 1) . ";\n"
   } @hv);
   $cnt{heavy} = scalar @hv;
+  # Listings heavy_live left waiting for a reload to go live: the bash makes
+  # one for them. One listed again this pass while its line was live is not
+  # among them: the next pass takes the last reload for it.
+  $cnt{hv_wait} = scalar grep { $HVWAIT{$_} } @hv;
   return (\%txt, \%cnt);
 }
 
@@ -1487,8 +1502,8 @@ if ($MODE eq 'pass') {
   $ok &&= write_file($A{tmp_heavy}, $txt->{heavy});
   print "LOG $_\n" for @LOG;
   exit 2 unless $ok;
-  printf "RESULT %d %d %d %d %d %d\n", $cnt->{fp}, $cnt->{addr}, $cnt->{net}, $cnt->{stale}, $cnt->{cls},
-    $cnt->{heavy};
+  printf "RESULT %d %d %d %d %d %d %d\n", $cnt->{fp}, $cnt->{addr}, $cnt->{net}, $cnt->{stale}, $cnt->{cls},
+    $cnt->{heavy}, $cnt->{hv_wait};
   exit 0;
 }
 
@@ -1956,12 +1971,12 @@ done < <(perl -e "${_FLT_PL}" -- mode=pass "${_ARGS[@]}" "now=${_NOW}" "since=${
   "tmp_cls=${_TMP[cls]}" "tmp_heavy=${_TMP[heavy]}" "hv_session=${_HV_SES}" "hv_map=${_HV_MAP}" \
   "hv_two=${_HV_TWO}" "reload_at=${_LIVE_AT}" "zones_at=${_ZONES_AT}" "live_heavy=${_LIVE[heavy]}" \
   "zones=${_ZONES_FILE}" 2> /dev/null)
-if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
   _fleet_note "ALERT: fleet analyser failed or could not write its temp files; store and live maps left untouched"
   _fleet_cleanup
   exit 1
 fi
-read -r _CNT_FP _CNT_ADDR _CNT_NET _CNT_STALE _CNT_CLS _CNT_HEAVY <<< "${_RESULT}"
+read -r _CNT_FP _CNT_ADDR _CNT_NET _CNT_STALE _CNT_CLS _CNT_HEAVY _CNT_HVWAIT <<< "${_RESULT}"
 
 # No scope in BAN (or DETECT=NO) means no store at all, so a later switch back
 # to BAN starts from fresh evidence instead of resurrecting old members.
@@ -2006,8 +2021,16 @@ done
 # barracuda pass installs it without a reload, and the script update's own
 # reload leaves no stamp here), so a listed heavy address waits for a fleet
 # reload before its second stage counts: one is made, within the reload gap.
-if (( _HV_SES && _HV_MAP && _CNT_HEAVY > 0 && _ZONES_AT > _LIVE_AT )); then
-  _CHANGED=1
+# An attempt that configtest or the reload refuses records the install, so a
+# configtest failing on another file does not bring it back every minute;
+# one that succeeds in the install's own second is made again after the gap.
+_FORCED=0
+if (( _HV_SES && _HV_MAP && _CNT_HVWAIT > 0 )); then
+  _TRIED=$(tr -cd '0-9' 2> /dev/null < "${_ZONES_TRIED}")
+  if [[ "${_TRIED}" != "${_ZONES_AT}" ]]; then
+    _CHANGED=1
+    _FORCED=1
+  fi
 fi
 if (( _CHANGED == 0 )); then
   _fleet_cleanup
@@ -2035,6 +2058,11 @@ if _fleet_names_plain && [[ -f "${_LIVE[ua]}" ]] && cmp -s "${_TMP[ua]}" "${_LIV
   fi
 fi
 
+# A forced reload lands in a later second than the install it is made for,
+# so its stamp tells the two apart.
+if (( _FORCED )) && (( $(date +%s) <= _ZONES_AT )); then
+  sleep 1
+fi
 exec 9> "${_NGX_LOCK}"
 if ! flock -w 30 9; then
   _fleet_note "NOTE: shared nginx-config lock busy; fleet maps deferred to the next run"
@@ -2073,12 +2101,14 @@ if (( _RC != 0 )); then
   _REASON=$(printf '%s\n' "${_CONFIGTEST}" | grep -m1 -E '\[(emerg|crit|error)\]')
   [[ -n "${_REASON}" ]] || _REASON="${_CONFIGTEST}"
   _fleet_note "ALERT: nginx configtest rejected the fleet maps, last good set restored: $(printf '%s' "${_REASON}" | tr -cd '[:print:]' | cut -c1-300)"
+  (( _FORCED )) && echo "${_ZONES_AT}" > "${_ZONES_TRIED}"
   exit 1
 fi
 if ! service nginx reload > /dev/null 2>&1 8>&- 9>&-; then
   _fleet_revert
   service nginx reload > /dev/null 2>&1 8>&- 9>&-
   _fleet_note "ALERT: nginx reload failed, last good fleet maps restored"
+  (( _FORCED )) && echo "${_ZONES_AT}" > "${_ZONES_TRIED}"
   exit 1
 fi
 # The moment the maps went live, not the run's start: the heavy scope's
