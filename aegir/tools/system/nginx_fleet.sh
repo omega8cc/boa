@@ -1808,10 +1808,11 @@ if ! grep -qF 'map $boa_fleet_uaid $boa_fleet_block {' "${_ZONES_FILE}" 2> /dev/
   exit 0
 fi
 # A zones file from before the heavy map lists a heavy address but cannot
-# refuse it until a barracuda upgrade installs the new one.
+# refuse it until the new one is installed: the script update installs it
+# within the hour of a publish, a barracuda pass on its next run.
 if (( _CNT_HEAVY > 0 )) && _fleet_heavy_added \
   && ! grep -qF 'include  /data/conf/nginx_fleet_heavy.con[f];' "${_ZONES_FILE}" 2> /dev/null; then
-  _fleet_note "NOTE: ${_ZONES_FILE} has no heavy map yet: a heavy address is listed, and refused only once a barracuda upgrade installs it"
+  _fleet_note "NOTE: ${_ZONES_FILE} has no heavy map yet: a heavy address is listed, and refused once the script update or a barracuda pass installs the new zones file"
 fi
 
 _CHANGED=0

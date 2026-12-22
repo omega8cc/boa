@@ -193,7 +193,67 @@
       and logs it only. The fleet scopes now also leave out addresses in
       csf.ignore and every address of the server, not only its main one.
 
+    * The script update installs the nginx zones file
+      (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
+      a release and reloads nginx, so a new zone or map, such as the
+      heavy-address refusal, no longer waits for the server's next
+      barracuda upgrade. It travels with nginx_fleet.sh: a server with
+      _SKYNET_MODE=OFF gets neither from the script update, and its next
+      barracuda upgrade installs both. The barracuda upgrade and the script
+      update install the file the same way, under the nginx config lock the
+      other nginx writers take: the new file is tested with nginx -t, and
+      when nginx rejects it the previous file is put back and one ALERT
+      names nginx's first error. The script update logs to
+      /var/log/boa/nginx-zones.log and tries a rejected file again only
+      when a different one is published. When nginx -t fails with the
+      previous file back too, the file is not judged. Such a file, like one
+      that could not be put in place, is tried again an hour later at the
+      earliest, and only once nginx -t passes without it or fails there on
+      another first error, so a server broken elsewhere sees it put in
+      place once for each first error it shows. A file that itself changes
+      the first error nginx -t names, where the error without it is a
+      variable or zone the file declares and the error with it is not the
+      file's own, is tried every hour while that stays so, until it goes
+      in, is refused or another file is published; a file whose own lines
+      nginx names, or one using a variable or zone the server lacks, waits
+      like any held file. When the reload fails, because nginx is stopped
+      or held down on a replication standby, the tested file stays in place
+      for nginx's next start.
+
+    * A site's anonymous searches in flight are capped, by default at a
+      quarter of the server's CPU cores and at least 2. A search is uncached
+      PHP, and an observed search crawl that sent each request from a new
+      address under a new agent stayed under every rate limit and filled
+      every core. The cap counts a request with no session cookie and no
+      Authorization header to a search path (/search, /de/search,
+      /zh-hans/search and the subdirectory forms) and refuses the next one
+      before it reaches PHP: with 429 on a site whose vhost was rendered by
+      this release's Provision, with 503 until then. It lives in the nginx
+      zones file and one line the script update writes from the cores it
+      counts at each run, /data/conf/nginx_search_anon_conn.conf, so a
+      server gets it within about an hour of the release, without a render;
+      on a server with _SKYNET_MODE=OFF the script update skips this step,
+      and nothing writes the line there, so it has no cap.
+      _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf sets the cap: 0 turns
+      it off, a whole number 1 to 65535 is used as it is, and anything else
+      gives the default. A site with heavy legitimate search shows 429 or
+      503 answers to ordinary visitors on search paths in its access log.
+
 @=> Important Fixes
+
+    * The list of Drupal core lines that still get security fixes, which
+      the catalogue build publishes for the servers, leaves out a line once
+      its announced end of life has come, even while drupal.org still names
+      it. drupal.org kept 10.6 listed after Drupal 10 ended, so the control
+      panel told Drupal 10.6 sites they still get security fixes, the
+      nightly upgrade report sent their owners no notice, and eolreport
+      counted them as supported. Servers take the corrected list with their
+      daily tools refresh once the core files are next published.
+
+    * staticbuild's advisories check lists BOA's own contrib outside
+      Composer for the Drupal 12 bundle too, and lists the Redis module of
+      every bundle again, with the version its pin sets, so each can be
+      checked against drupal.org's advisories.
 
     * The web abuse scorer scores BOA's built-in pattern of blind-timing
       and encoded SQL-injection probes on every box. The pattern became the
@@ -207,6 +267,15 @@
       An ignored value is reported in /var/log/scan_nginx_debug.log whatever
       _NGINX_DOS_LOG says, once per value and once in each new file after a
       rotation, so the current log shows it until the value is fixed.
+
+    * The web abuse scorer reports a harvest setting it cannot use in
+      /var/log/scan_nginx_debug.log the same way: an _NGINX_HARVEST_UA_EXEMPT
+      that is no valid regex (the shipped list is used), an
+      _NGINX_HARVEST_BAN_UA that is no valid regex (named bans are off), and
+      _NGINX_HARVEST_ACTION=BAN_NAMED without _NGINX_HARVEST_BAN_UA (the
+      action falls back to REPORT). These notices reached only the scorer's
+      own output, which nobody reads, so a bad value could switch a
+      protection off unseen.
 
     * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
       every box at its next autoupboa run. The one-time reset that writes
@@ -739,6 +808,12 @@
       place in each file with them, so no line is lost or read twice. The
       escalations stay the same, and lines without a date stay, as the
       count reads them too.
+
+    * The search guards of a vhost, the bot and facet checks and the search
+      rate limits, cover a language prefix with a script or region suffix,
+      such as /zh-hans/search and /pt-br/search. Such a search went to the
+      general location without them. A site gets it when its vhost is
+      rendered again by this release's Provision.
 
 @=> Changes and Upgrades
 

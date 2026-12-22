@@ -9,9 +9,11 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 # drupal.org no longer supports (READ-ONLY).
 #
 # The supported minors come from the mirror, never from drupal.org: the
-# catalogue build records updates.drupal.org's supported branches as
-# core/drupal-supported.txt beside the core tarballs, and the daily tools
-# refresh keeps the last good copy of that file on the box. A minor outside
+# catalogue build records updates.drupal.org's supported branches, less the
+# lines whose announced end of life has come (drupal.org can keep a line
+# listed after its end), as core/drupal-supported.txt beside the core
+# tarballs, and the daily tools refresh keeps the last good copy of that
+# file on the box. A minor outside
 # the list gets no routine security fix. drupal.org sometimes adds a
 # best-effort fix for an older minor when a flaw is highly critical, which
 # does not put that minor back on the list.
