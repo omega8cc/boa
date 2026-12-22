@@ -168,6 +168,31 @@
       lends to the fetchers people start, and the server's own probes, are
       counted apart. The group is passed over as before.
 
+    * The crawler fleet guard also refuses one address that keeps a PHP
+      worker busy on one site on its own. When, over its five-minute window,
+      a single address sent at least 60 requests to a site's PHP, kept PHP
+      busy for at least 180 seconds in all, asked for a different URL with at
+      least 80% of them and kept at it for three minutes or more,
+      nginx_fleet.sh lists that site and address, and nginx answers 429 to
+      its requests that carry no session cookie, whatever agent or Referer
+      they send. A logged-in visitor behind the same address passes. An
+      address in csf.allow or csf.ignore, the server's own addresses, and
+      the search and monitoring agents the guard exempts are never listed.
+      Nor is an address that sent the site more than four different user
+      agents in the window: an office, a campus or a carrier NAT, whose
+      people browse with many browsers and phones, is left to the other
+      guards (_NGINX_FLEET_HEAVY_MAX_UAS, 0 turns this off). A managed fleet
+      of desktops that all send one browser string behind one address is
+      still listed: put its address in csf.allow or csf.ignore. A request
+      counts as PHP only when its log line carries an upstream time. The
+      listing lasts while the address keeps coming and ends an hour after
+      it slows down, or at the next run once its address is added to
+      csf.allow or csf.ignore. _NGINX_FLEET_HEAVY_ACTION=REPORT logs the
+      address without refusing it. nginx refuses it once the server has the
+      zones file of its next barracuda upgrade; until then the guard lists
+      and logs it only. The fleet scopes now also leave out addresses in
+      csf.ignore and every address of the server, not only its main one.
+
 @=> Important Fixes
 
     * The web abuse scorer scores BOA's built-in pattern of blind-timing

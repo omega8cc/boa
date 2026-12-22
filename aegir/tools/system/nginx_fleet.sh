@@ -10,9 +10,11 @@
 # URL on almost every request. Each run reads the last few minutes of the
 # access log, declares a (vhost, user agent) fingerprint when one route class
 # passes every gate, records each route class that passed and the addresses
-# seen acting as members, and renders five exact-match include fragments
+# seen acting as members, and renders six exact-match include fragments
 # consumed by the $boa_fleet_* maps in
-# /etc/nginx/conf.d/limit-req-zones-boa.conf.
+# /etc/nginx/conf.d/limit-req-zones-boa.conf. No scope counts or lists the
+# server's own addresses (every interface address and the found one) or an
+# address in csf.allow, csf.ignore or web6.allow.
 #
 # The block is deliberately narrow. A browser-shaped (or any non-crawler)
 # agent is refused only with that exact agent, only without a Referer and
@@ -46,6 +48,30 @@
 # Chromebooks, TVs and Chromium-based browsers other than Chrome and Edge are
 # never stale here: their versions follow their device, not the user.
 #
+# One address can keep PHP busy on its own: a crawler on a hosting network
+# pulling an uncached page every second, any agent, any Referer. The per-
+# address scorer weighs a plain 200 at a fraction by design, and a fleet is
+# never one address, so neither refuses it. The heavy scope does: an address
+# whose PHP requests on one vhost in the window add up to at least
+# _NGINX_FLEET_HEAVY_PHP_S seconds of upstream time, number at least
+# _NGINX_FLEET_HEAVY_REQS, hit distinct URLs on at least
+# _NGINX_FLEET_HEAVY_UNIQ_PCT percent of them, and span at least
+# _NGINX_FLEET_MIN_SPAN, is refused on that vhost for a request without a
+# session cookie, whatever its agent or Referer. A PHP request is a logged line
+# whose ut field holds an upstream time; a line without one is never counted,
+# so a log format older than the field lists nothing. Never declared: the
+# server's own addresses, an address in csf.allow, csf.ignore or web6.allow,
+# an agent on the exemption roster, and every address of a vhost where
+# listed addresses carry _NGINX_FLEET_ALLOW_PCT percent or more of the PHP
+# requests (an edge network whose real-client header is not trusted). Nor an
+# address that sent that vhost more than _NGINX_FLEET_HEAVY_MAX_UAS distinct
+# agent strings in the window: a shared address (an office, a campus or a
+# carrier NAT) whose people browse together, logged HEAVY-SHARED. The key
+# lives _NGINX_FLEET_TTL and is renewed while the address still passes, or,
+# once refused, while its refused requests alone still pass the request and
+# distinct-URL gates. The refusal needs the zones file's heavy map: with an
+# older zones file the address is listed and logged but not refused.
+#
 # 429 because no scan_nginx scorer counts it: a fleet refusal must never feed
 # the per-address ban score, the UA-burst csf ban or the i18n shedding signal.
 #
@@ -65,10 +91,18 @@
 #                                inherits the address scope). It only narrows:
 #                                with the address scope in REPORT the stale
 #                                scope refuses nothing either.
+#   _NGINX_FLEET_HEAVY_ACTION    heavy scope: one address that keeps PHP busy
+#                                on one vhost (BAN or REPORT, default BAN; it
+#                                inherits nothing)
+#   _NGINX_FLEET_HEAVY_MAX_UAS   heavy scope: the most distinct agent strings
+#                                an address may send a vhost in the window
+#                                and still be declared (default 4; 0 turns
+#                                the shared-address exemption off)
 # A scope in REPORT logs WOULD-BAN and neither stores nor renders its
 # fingerprints or members; a scope in BAN stores and renders them. Moving a
 # scope from BAN to REPORT releases it on the next run. A stale fingerprint
-# whose scope is in REPORT falls back to the address scope.
+# whose scope is in REPORT falls back to the address scope. The heavy scope
+# logs HEAVY in either action, with action=BAN or action=REPORT.
 #
 # Sole writer of the store and the fragments. Runs every minute from root cron.
 #
@@ -77,6 +111,9 @@
 #   A|<expiry>|<host>|<address>|<b64 agent>              member address
 #   N|<expiry>|<host>|<a.b or IPv6>|<b64 agent>          member network
 #   C|<expiry>|<host>|<route class>|<b64 agent>          declared route class
+#   H|<expiry>|<host>|<address>|<b64 agent>              heavy address (its
+#                                                        busiest agent, for
+#                                                        the log only)
 # A stale (S) fingerprint keeps recording address members as well, so a box
 # whose zones file predates the stale map still refuses them as before.
 # Members and classes are rendered only while their fingerprint is live, so a
@@ -87,16 +124,20 @@
 # Usage:
 #   nginx_fleet.sh             one detection + render pass
 #   nginx_fleet.sh --replay [--action REPORT|BAN] [--crawler-action REPORT|BAN]
-#                  [--stale-action REPORT|BAN] [--flags FILE] [--allow CSF]
-#                  [--dump DIR] LOG...
+#                  [--stale-action REPORT|BAN] [--heavy-action REPORT|BAN]
+#                  [--flags FILE] [--allow CSF] [--ignore CSF] [--dump DIR]
+#                  LOG...
 #       read-only chronological replay of saved logs: prints what would have
-#       been declared and refused, per fingerprint and per scope. Every scope
-#       replays as BAN unless --action / --crawler-action / --stale-action say
-#       otherwise (an empty --crawler-action or --stale-action inherits
-#       --action); the action knobs in the cnf are not applied, so a replay on
-#       a loosened box still shows what BAN would refuse. Staleness is judged
-#       at each replayed minute, not today. --flags writes one 0/1 line per
-#       input line, --dump writes the peak map fragments.
+#       been declared and refused, per fingerprint, per heavy address and per
+#       scope. Every scope replays as BAN unless --action / --crawler-action /
+#       --stale-action / --heavy-action say otherwise (an empty
+#       --crawler-action or --stale-action inherits --action); the action
+#       knobs in the cnf are not applied, so a replay on a loosened box still
+#       shows what BAN would refuse. Staleness is judged at each replayed
+#       minute, not today. --allow and --ignore stand in for csf.allow and
+#       csf.ignore; the server's own addresses are the replaying host's.
+#       --flags writes one 0/1 line per input line, --dump writes the peak
+#       map fragments.
 #   nginx_fleet.sh -h | --help
 
 export HOME='/root'
@@ -110,6 +151,7 @@ _NGINX_FLEET_DETECT="YES"
 _NGINX_FLEET_ACTION="BAN"
 _NGINX_FLEET_CRAWLER_ACTION=""
 _NGINX_FLEET_STALE_ACTION=""
+_NGINX_FLEET_HEAVY_ACTION="BAN"
 _NGINX_FLEET_WINDOW=300
 _NGINX_FLEET_MIN_SPAN=180
 _NGINX_FLEET_TAIL_MB=64
@@ -127,6 +169,10 @@ _NGINX_FLEET_MEMBER_TTL=21600
 _NGINX_FLEET_RELOAD_GAP=600
 _NGINX_FLEET_MAX_FP=16
 _NGINX_FLEET_MAX_ENTRIES=20000
+_NGINX_FLEET_HEAVY_PHP_S=180
+_NGINX_FLEET_HEAVY_REQS=60
+_NGINX_FLEET_HEAVY_UNIQ_PCT=80
+_NGINX_FLEET_HEAVY_MAX_UAS=4
 _NGINX_FLEET_UA_EXEMPT=""
 
 if [[ -e "${_CONFIG_FILE}" ]]; then
@@ -143,6 +189,7 @@ _FLEET_LOG="${_LOG_DIR}/fleet.log"
 _CLEAR_STAMP="${_LOG_DIR}/.fleet.clear.stamp"
 _RELOAD_STAMP="${_LOG_DIR}/.fleet.reload.stamp"
 _CSF_ALLOW="/etc/csf/csf.allow"
+_CSF_IGNORE="/etc/csf/csf.ignore"
 _WEB6_ALLOW="${_LOG_DIR}/web6.allow"
 _MYIP_FILE="/root/.found_correct_ipv4.cnf"
 _ZONES_FILE="/etc/nginx/conf.d/limit-req-zones-boa.conf"
@@ -182,10 +229,12 @@ _fleet_note() {
 
 _REPLAY_FLAGS=""
 _REPLAY_ALLOW="${_CSF_ALLOW}"
+_REPLAY_IGNORE="${_CSF_IGNORE}"
 _REPLAY_DUMP=""
 _REPLAY_ACTION="BAN"
 _REPLAY_CRAWLER_ACTION=""
 _REPLAY_STALE_ACTION=""
+_REPLAY_HEAVY_ACTION="BAN"
 _REPLAY_OPTS=0
 _REPLAY_FILES=()
 while (( $# )); do
@@ -194,7 +243,7 @@ while (( $# )); do
       _MODE="replay"
       shift
       ;;
-    --flags|--allow|--dump|--action|--crawler-action|--stale-action)
+    --flags|--allow|--ignore|--dump|--action|--crawler-action|--stale-action|--heavy-action)
       if (( $# < 2 )); then
         echo "ERROR: $1 needs a value" >&2
         exit 1
@@ -202,10 +251,12 @@ while (( $# )); do
       case "$1" in
         --flags)          _REPLAY_FLAGS="$2" ;;
         --allow)          _REPLAY_ALLOW="$2" ;;
+        --ignore)         _REPLAY_IGNORE="$2" ;;
         --dump)           _REPLAY_DUMP="$2" ;;
         --action)         _REPLAY_ACTION="$2" ;;
         --crawler-action) _REPLAY_CRAWLER_ACTION="$2" ;;
         --stale-action)   _REPLAY_STALE_ACTION="$2" ;;
+        --heavy-action)   _REPLAY_HEAVY_ACTION="$2" ;;
       esac
       _REPLAY_OPTS=1
       shift 2
@@ -225,7 +276,7 @@ while (( $# )); do
   esac
 done
 if [[ "${_MODE}" = "pass" ]] && (( _REPLAY_OPTS )); then
-  echo "ERROR: --flags, --allow, --dump, --action, --crawler-action and --stale-action need --replay" >&2
+  echo "ERROR: --flags, --allow, --ignore, --dump, --action, --crawler-action, --stale-action and --heavy-action need --replay" >&2
   exit 1
 fi
 
@@ -261,6 +312,10 @@ _fleet_knobs() {
   _fleet_int _NGINX_FLEET_RELOAD_GAP 600 0 3600
   _fleet_int _NGINX_FLEET_MAX_FP 16 1 64
   _fleet_int _NGINX_FLEET_MAX_ENTRIES 20000 100 100000
+  _fleet_int _NGINX_FLEET_HEAVY_PHP_S 180 60 100000
+  _fleet_int _NGINX_FLEET_HEAVY_REQS 60 20 1000000
+  _fleet_int _NGINX_FLEET_HEAVY_UNIQ_PCT 80 50 100
+  _fleet_int _NGINX_FLEET_HEAVY_MAX_UAS 4 0 1000
   if (( _NGINX_FLEET_MIN_SPAN > _NGINX_FLEET_WINDOW )); then
     _fleet_note "CONFIG: _NGINX_FLEET_MIN_SPAN exceeds _NGINX_FLEET_WINDOW, using 180"
     _NGINX_FLEET_MIN_SPAN=180
@@ -277,7 +332,7 @@ _fleet_knobs() {
   # back to the shipped BAN with a CONFIG line, and an invalid crawler action
   # inherits the (already validated) address action.
   local _act="${_NGINX_FLEET_ACTION^^}" _cract="${_NGINX_FLEET_CRAWLER_ACTION^^}"
-  local _stact="${_NGINX_FLEET_STALE_ACTION^^}"
+  local _stact="${_NGINX_FLEET_STALE_ACTION^^}" _hvact="${_NGINX_FLEET_HEAVY_ACTION^^}"
   case "${_act}" in
     REPORT|BAN) _NGINX_FLEET_ACTION="${_act}" ;;
     *)
@@ -303,6 +358,16 @@ _fleet_knobs() {
     *)
       _fleet_note "CONFIG: _NGINX_FLEET_STALE_ACTION=$(_fleet_show "${_NGINX_FLEET_STALE_ACTION}") must be BAN, REPORT or empty, inheriting _NGINX_FLEET_ACTION=${_NGINX_FLEET_ACTION}"
       _NGINX_FLEET_STALE_ACTION="${_NGINX_FLEET_ACTION}"
+      ;;
+  esac
+  # The heavy scope inherits nothing: empty is the shipped BAN, and so is an
+  # invalid value, with a CONFIG line.
+  case "${_hvact}" in
+    REPORT|BAN) _NGINX_FLEET_HEAVY_ACTION="${_hvact}" ;;
+    "") _NGINX_FLEET_HEAVY_ACTION="BAN" ;;
+    *)
+      _fleet_note "CONFIG: _NGINX_FLEET_HEAVY_ACTION=$(_fleet_show "${_NGINX_FLEET_HEAVY_ACTION}") must be BAN or REPORT, using BAN"
+      _NGINX_FLEET_HEAVY_ACTION="BAN"
       ;;
   esac
   # The stale scope widens the address scope's own refusal, so it is never
@@ -337,7 +402,8 @@ my $MODE = $A{mode} // 'pass';
 my %K;
 for my $k (qw(now window min_span tail_bytes ip_min req_min share_pct noref_pct uniq_pct
               bad_pct allow_pct cand_ips net_min_ips ttl member_ttl reload_gap max_fp
-              max_entries since ban_a ban_n ban_s detect)) {
+              max_entries since ban_a ban_n ban_s ban_h detect heavy_php_s heavy_reqs
+              heavy_uniq_pct heavy_max_uas)) {
   my $v = $A{$k} // '0';
   $K{$k} = ($v =~ /\A[0-9]{1,12}\z/) ? $v + 0 : 0;
 }
@@ -361,7 +427,10 @@ my $EXEMPT;
   }
 }
 
-my $B64RE  = qr/\A[A-Za-z0-9+\/]{4,260}={0,2}\z/;
+# A canonical base64 text (whole groups of four): an agent of one or two bytes,
+# "-" for a heavy address that sent none, is two or three characters before
+# its padding.
+my $B64RE  = qr/\A(?=(?:.{4})+\z)[A-Za-z0-9+\/]{2,260}={0,2}\z/;
 my $OCT    = qr/(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/;
 my $V4RE   = qr/\A$OCT\.$OCT\.$OCT\.$OCT\z/;
 my $NETRE  = qr/\A$OCT\.$OCT\z/;
@@ -474,10 +543,33 @@ sub client_ip {
   return lc $ip;
 }
 
+# The server's own addresses: the found address and every address an
+# interface holds, as the bash side listed them.
+my (%OWN4, %OWN6);
+sub load_own {
+  for my $t ($MYIP, split /,/, shift // '') {
+    next unless defined $t && length $t;
+    if ($t =~ $V4RE) { $OWN4{$t} = 1; next; }
+    my $b = v6bin($t);
+    $OWN6{$b} = 1 if defined $b;
+  }
+}
+sub is_own {
+  my $ip = shift;
+  return 1 if $OWN4{$ip};
+  return 0 unless %OWN6 && $ip =~ /:/;
+  my $b = v6bin($ip);
+  return (defined $b && $OWN6{$b}) ? 1 : 0;
+}
+
 my (%WL4, %WL16, @WLC4, @WL6, %WLC);
 sub load_allow {
-  my ($csf, $w6) = @_;
-  if (defined $csf && length $csf && open my $fh, '<', $csf) {
+  my ($csf, $w6, $ign) = @_;
+  # csf.ignore lists the addresses lfd never blocks, one address or CIDR a
+  # line: the same first-field form, trusted alike.
+  for my $list ($csf, $ign) {
+    next unless defined $list && length $list;
+    open my $fh, '<', $list or next;
     while (my $l = <$fh>) {
       next if $l =~ /\A\s*#/;
       # An address named only in a comment is not an allow.
@@ -517,9 +609,9 @@ sub load_allow {
     close $fh;
   }
 }
-sub is_wl {
+# An address listed in csf.allow, csf.ignore or web6.allow.
+sub is_listed {
   my $ip = shift;
-  return 1 if $ip eq $MYIP;
   return $WLC{$ip} if exists $WLC{$ip};
   my $r = 0;
   if ($ip =~ /:/) {
@@ -534,6 +626,10 @@ sub is_wl {
   }
   %WLC = () if scalar(keys %WLC) > 500000;
   return $WLC{$ip} = $r;
+}
+sub is_wl {
+  my $ip = shift;
+  return (is_own($ip) || is_listed($ip)) ? 1 : 0;
 }
 # A /16 that holds any trusted entry is never banned as a network.
 sub net_trusted {
@@ -586,21 +682,38 @@ sub exempt_ua {
   %EXC = () if scalar(keys %EXC) > 100000;
   return $EXC{$u} = (defined $EXEMPT && $u =~ $EXEMPT) ? 1 : 0;
 }
-# Record: [epoch, ip, host, ua_lc, ua, class, noref, status, target, exempt]
+# Record: [epoch, ip, host, ua_lc, ua, class, noref, status, target, exempt,
+# php, php_s, heavy, heavy_exempt]
 # ip is '' and class undef when the line may be enforced but never counted.
+# heavy is 1 when the line may count toward the heavy scope: a public client
+# on a valid vhost, any agent, even none.
+# php and php_s: an upstream time in ut makes a PHP request costing the sum of
+# its times; "-" (nginx answered it itself) none, and so does a line without
+# the field, whose request time cannot tell a refusal or a 404 from PHP.
+# Both are read only after the agent field: every earlier byte is the
+# client's, and a value is taken only in the form nginx writes it.
+my $UTRE = qr/ ut="([0-9.,: -]*)"/;
 sub build_rec {
   my $l = shift;
   my ($ipf, $host, $ts, undef, $target, $st, $ref, $ua) = $l =~ $LRE or return undef;
+  my $rest = substr($l, $+[0]);
   my $e = ts_epoch($ts) or return undef;
   $host = lc $host;
   my $ip = client_ip($ipf) // '';
+  my $hv = ($ip ne '' && length($host) <= 120 && $host =~ $HOSTRE && !internal_host($host)) ? 1 : 0;
   my $cls;
-  if ($ip ne '' && length($host) <= 120 && $host =~ $HOSTRE && !internal_host($host)
-      && $ua ne '' && $ua ne '-') {
+  if ($hv && $ua ne '' && $ua ne '-') {
     $cls = route_class($target);
   }
+  my ($php, $sec) = (0, 0);
+  if ($hv) {
+    if ($rest =~ $UTRE) {
+      my $u = $1;
+      for my $t ($u =~ /([0-9]{1,6}\.[0-9]{1,6})/g) { $sec += $t; $php = 1; }
+    }
+  }
   return [$e, $ip, $host, lc $ua, $ua, $cls, ($ref eq '-' || $ref eq '') ? 1 : 0, $st, $target,
-          defined $cls ? exempt_ua($ua) : 0];
+          defined $cls ? exempt_ua($ua) : 0, $php, $sec, $hv, $hv ? exempt_ua($ua) : 0];
 }
 # Scope from the lower-cased agent. Anything browser-shaped, and anything that
 # does not name itself a crawler, gets the per-address scope; only a
@@ -791,6 +904,114 @@ sub analyse {
   return (\%decl, \%gip, \%gnr, \%gwl, \%orig);
 }
 
+# The heavy scope, per vhost and address: its PHP requests, their PHP seconds,
+# its distinct URLs and the time they span. Returns the declarations and the
+# holds, both keyed "host|address". A hold is an address already refused
+# ($held: live in the store), whose refused requests alone still pass the
+# request and distinct-URL gates over the span: refused, it reaches no PHP,
+# so its PHP seconds cannot pass again while it keeps crawling.
+# The agent count as logged: counted only up to one past the limit, and not
+# at all with the shared-address exemption off.
+sub show_uas {
+  my ($nua) = @_;
+  my $mu = $K{heavy_max_uas};
+  return '-' unless $mu;
+  return $nua > $mu ? ($mu + 1) . '+' : $nua;
+}
+
+sub analyse_heavy {
+  my ($recs, $cut, $now, $held) = @_;
+  my (%hall, %hlist, %n, %sec, %u, %ua, %t0, %t1, %rn, %ru, %r0, %r1, %uas);
+  # Distinct agent strings per (vhost, address) over all its lines in the
+  # window, counted only up to one past the limit.
+  my $mu = $K{heavy_max_uas};
+  for my $r (@$recs) {
+    next if $r->[0] < $cut || $r->[0] > $now || !$r->[12];
+    my ($host, $ip, $e) = ($r->[2], $r->[1], $r->[0]);
+    next if is_own($ip);
+    my $hk = "$host|$ip";
+    $uas{$hk}{$r->[4]} = 1 if $mu && !($uas{$hk} && scalar(keys %{$uas{$hk}}) > $mu);
+    my $lst = is_listed($ip);
+    # A refusal renews only what could be declared: never a listed address
+    # nor an exempt agent's request.
+    if ($r->[7] eq '429' && $held->{$hk} && !$lst && !$r->[13]) {
+      $rn{$hk}++;
+      $ru{$hk}{$r->[8]} = 1;
+      $r0{$hk} = $e if !defined $r0{$hk} || $e < $r0{$hk};
+      $r1{$hk} = $e if !defined $r1{$hk} || $e > $r1{$hk};
+    }
+    next unless $r->[10];
+    $hall{$host}++;
+    if ($lst) { $hlist{$host}++; next; }
+    next if $r->[13];
+    $n{$hk}++;
+    $sec{$hk} += $r->[11];
+    $u{$hk}{$r->[8]} = 1;
+    $ua{$hk}{$r->[4]}++;
+    $t0{$hk} = $e if !defined $t0{$hk} || $e < $t0{$hk};
+    $t1{$hk} = $e if !defined $t1{$hk} || $e > $t1{$hk};
+  }
+  my (%decl, %hold, %seen);
+  for my $hk (sort keys %n) {
+    my $nn = $n{$hk};
+    next if $nn < $K{heavy_reqs} || $sec{$hk} < $K{heavy_php_s};
+    my $nu = scalar keys %{$u{$hk}};
+    next if 100 * $nu < $K{heavy_uniq_pct} * $nn;
+    my $span = $t1{$hk} - $t0{$hk};
+    next if $span < $K{min_span};
+    $seen{$hk} = 1;
+    my ($host, $ip) = split /\|/, $hk, 2;
+    my ($top) = sort { $ua{$hk}{$b} <=> $ua{$hk}{$a} || $a cmp $b } keys %{$ua{$hk}};
+    my $nua = scalar keys %{$uas{$hk} // {}};
+    my $stat = sprintf('host=%s ip=%s reqs=%d php_s=%d uniq=%d%% span=%ds uas=%s', $host, $ip, $nn,
+      int($sec{$hk}), int(100 * $nu / $nn), $span, show_uas($nua));
+    # Listed addresses carrying this share of a vhost's PHP requests mean its
+    # clients are an edge network's addresses, not its visitors' (a real-client
+    # header nginx does not trust): no address of it is declared.
+    my $nl = $hlist{$host} // 0;
+    if (100 * $nl >= $K{allow_pct} * $hall{$host}) {
+      push @LOG, "REALIP-SUSPECT heavy $stat listed=$nl of=$hall{$host} ua=" . show($top);
+      next;
+    }
+    # More agents than one client sends: a shared address whose people browse
+    # together, left to the other guards.
+    if ($mu && $nua > $mu) {
+      push @LOG, "HEAVY-SHARED $stat ua=" . show($top);
+      next;
+    }
+    $decl{$hk} = [$stat, $top];
+  }
+  for my $hk (sort keys %rn) {
+    next if $seen{$hk};
+    my $nn = $rn{$hk};
+    next if $nn < $K{heavy_reqs};
+    my $nu = scalar keys %{$ru{$hk}};
+    next if 100 * $nu < $K{heavy_uniq_pct} * $nn;
+    my $span = $r1{$hk} - $r0{$hk};
+    next if $span < $K{min_span};
+    my $nua = scalar keys %{$uas{$hk} // {}};
+    my ($host, $ip) = split /\|/, $hk, 2;
+    my $stat = sprintf('host=%s ip=%s refused=%d uniq=%d%% span=%ds uas=%s', $host, $ip, $nn,
+      int(100 * $nu / $nn), $span, show_uas($nua));
+    # The same two tests as at listing, in the same order; an address the
+    # listing tests judged in this pass keeps that verdict. Its refusals carry
+    # no upstream time and cost nothing (static files are refused too), so in
+    # the edge share the held address stands for the fewest PHP requests that
+    # could list it, never for its refusals.
+    my $of = ($hall{$host} // 0) + $K{heavy_reqs};
+    if (100 * ($hlist{$host} // 0) >= $K{allow_pct} * $of) {
+      push @LOG, "REALIP-SUSPECT heavy-hold $stat listed=" . ($hlist{$host} // 0) . " of=$of";
+      next;
+    }
+    if ($mu && $nua > $mu) {
+      push @LOG, "HEAVY-SHARED $stat";
+      next;
+    }
+    $hold{$hk} = $stat;
+  }
+  return (\%decl, \%hold);
+}
+
 sub members {
   my ($g, $scope, $gip, $gnr, $gwl) = @_;
   my $ips = $gip->{$g} // {};
@@ -820,7 +1041,7 @@ sub members {
 # from BAN to REPORT drops it and store_prune then drops its members.
 sub store_load {
   my ($path, $now) = @_;
-  my $S = { F => {}, M => {} };
+  my $S = { F => {}, M => {}, H => {} };
   return $S unless defined $path && length $path && open my $fh, '<', $path;
   while (my $l = <$fh>) {
     chomp $l;
@@ -832,6 +1053,12 @@ sub store_load {
       next unless ($x eq 'A' || $x eq 'N' || $x eq 'S') && scope_ban($x);
       my $o = $S->{F}{"$host|$b"};
       $S->{F}{"$host|$b"} = [$exp, $x] if !$o || $exp > $o->[0];
+    } elsif ($kind eq 'H') {
+      # Independent of any fingerprint; dropped while the heavy scope is in
+      # REPORT, so a move to REPORT releases it.
+      next unless $K{ban_h} && ($x =~ $V4RE || defined v6bin($x));
+      my $hk = "$host|" . lc($x);
+      $S->{H}{$hk} = [$exp, $b] if !$S->{H}{$hk} || $exp > $S->{H}{$hk}[0];
     } elsif (($kind eq 'A' && ($x =~ $V4RE || defined v6bin($x)))
           || ($kind eq 'N' && ($x =~ $NETRE || defined v6bin($x)))
           || ($kind eq 'C' && class_ok($x))) {
@@ -895,6 +1122,23 @@ sub store_apply {
   }
 }
 
+# HEAVY is logged in either action; only BAN stores (or renews) the address.
+# A hold renews an address already stored and logs HEAVY-HOLD.
+sub store_apply_heavy {
+  my ($S, $now, $hdecl, $hhold) = @_;
+  for my $hk (sort keys %$hdecl) {
+    my ($stat, $ua) = @{$hdecl->{$hk}};
+    push @LOG, sprintf('HEAVY %s action=%s ua=%s', $stat, $K{ban_h} ? 'BAN' : 'REPORT', show($ua));
+    next unless $K{ban_h};
+    $S->{H}{$hk} = [$now + $K{ttl}, b64(length $ua ? substr($ua, 0, 180) : '-')];
+  }
+  for my $hk (sort keys %$hhold) {
+    my $H = $S->{H}{$hk} or next;
+    $H->[0] = $now + $K{ttl};
+    push @LOG, "HEAVY-HOLD $hhold->{$hk}";
+  }
+}
+
 sub store_prune {
   my ($S, $now) = @_;
   for my $fk (keys %{$S->{F}}) {
@@ -925,6 +1169,22 @@ sub store_prune {
     push @LOG, "CAP host=$host keeps the newest $CLS_MAX of " . scalar(@c) . ' route classes of one fingerprint';
     delete $S->{M}{$_} for @c[$CLS_MAX .. $#c];
   }
+  # An address trusted since it was listed (csf.allow, csf.ignore, one of the
+  # server's own) is released on the next run.
+  for my $hk (sort keys %{$S->{H}}) {
+    my (undef, $ip) = split /\|/, $hk, 2;
+    if (is_wl($ip)) {
+      push @LOG, "HEAVY-RELEASE $hk now trusted";
+      delete $S->{H}{$hk};
+      next;
+    }
+    delete $S->{H}{$hk} unless $S->{H}{$hk}[0] > $now && $K{ban_h};
+  }
+  my @hk = sort { $S->{H}{$b}[0] <=> $S->{H}{$a}[0] || $a cmp $b } keys %{$S->{H}};
+  if (@hk > $K{max_entries}) {
+    push @LOG, "CAP heavy map holds the newest $K{max_entries} of " . scalar(@hk) . ' addresses';
+    delete $S->{H}{$_} for @hk[$K{max_entries} .. $#hk];
+  }
 }
 
 sub store_text {
@@ -937,6 +1197,10 @@ sub store_text {
   for my $mk (sort keys %{$S->{M}}) {
     my ($kind, $host, $x, $b) = split /\|/, $mk, 4;
     push @o, "$kind|$S->{M}{$mk}|$host|$x|$b\n";
+  }
+  for my $hk (sort keys %{$S->{H}}) {
+    my ($host, $ip) = split /\|/, $hk, 2;
+    push @o, "H|$S->{H}{$hk}[0]|$host|$ip|$S->{H}{$hk}[1]\n";
   }
   return join '', @o;
 }
@@ -999,6 +1263,11 @@ sub render {
     $txt{$name} = $hdr . join('', map { "\"$_\" 1;\n" } sort @k);
     $cnt{$name} = scalar @k;
   }
+  # Bounded by _NGINX_FLEET_MAX_ENTRIES in store_prune. A key is a valid
+  # vhost name and a valid address, so it is map-safe by construction.
+  my @hv = grep { length($_) <= $KEY_MAX } sort keys %{$S->{H}};
+  $txt{heavy} = $hdr . join('', map { "\"$_\" 1;\n" } @hv);
+  $cnt{heavy} = scalar @hv;
   return (\%txt, \%cnt);
 }
 
@@ -1010,10 +1279,14 @@ sub write_file {
 }
 
 if ($MODE eq 'pass') {
-  load_allow($A{csf_allow}, $A{web6_allow});
+  load_allow($A{csf_allow}, $A{web6_allow}, $A{csf_ignore});
+  load_own($A{own});
   my $now = $K{now};
-  my $any_ban = ($K{ban_a} || $K{ban_n}) ? 1 : 0;
+  my $any_ban = ($K{ban_a} || $K{ban_n} || $K{ban_h}) ? 1 : 0;
+  # Loaded first: the heavy scope's holds read the addresses already stored.
+  my $S = $any_ban ? store_load($A{store}, $now) : { F => {}, M => {}, H => {} };
   my ($decl, $gip, $gnr, $gwl, $orig) = ({}, {}, {}, {}, {});
+  my ($hdecl, $hhold) = ({}, {});
   if ($K{detect} && defined $A{log} && open my $fh, '<', $A{log}) {
     my $size = -s $fh;
     my $start = $size > $K{tail_bytes} ? $size - $K{tail_bytes} : 0;
@@ -1041,13 +1314,14 @@ if ($MODE eq 'pass') {
     close $fh;
     if (defined $lo && $now - $lo >= $K{min_span}) {
       ($decl, $gip, $gnr, $gwl, $orig) = analyse(\@recs, $cut, $now);
+      ($hdecl, $hhold) = analyse_heavy(\@recs, $cut, $now, $S->{H});
     } elsif ($start > 0) {
       push @LOG, 'NOTE: the last ' . int($K{tail_bytes} / 1048576) . ' MB of the log span under '
         . "$K{min_span}s, detection skipped this run (raise _NGINX_FLEET_TAIL_MB)";
     }
   }
-  my $S = $any_ban ? store_load($A{store}, $now) : { F => {}, M => {} };
   store_apply($S, $now, $decl, $gip, $gnr, $gwl, $orig);
+  store_apply_heavy($S, $now, $hdecl, $hhold);
   store_prune($S, $now);
   my ($txt, $cnt) = render($S);
   my $ok = 1;
@@ -1057,30 +1331,43 @@ if ($MODE eq 'pass') {
   $ok &&= write_file($A{tmp_net}, $txt->{net});
   $ok &&= write_file($A{tmp_fp}, $txt->{fp});
   $ok &&= write_file($A{tmp_cls}, $txt->{cls});
+  $ok &&= write_file($A{tmp_heavy}, $txt->{heavy});
   print "LOG $_\n" for @LOG;
   exit 2 unless $ok;
-  printf "RESULT %d %d %d %d %d\n", $cnt->{fp}, $cnt->{addr}, $cnt->{net}, $cnt->{stale}, $cnt->{cls};
+  printf "RESULT %d %d %d %d %d %d\n", $cnt->{fp}, $cnt->{addr}, $cnt->{net}, $cnt->{stale}, $cnt->{cls},
+    $cnt->{heavy};
   exit 0;
 }
 
 if ($MODE eq 'replay') {
-  load_allow($A{csf_allow}, $A{web6_allow});
+  load_allow($A{csf_allow}, $A{web6_allow}, $A{csf_ignore});
+  load_own($A{own});
   print "$_\n" for @LOG;
   my $FLG;
   if (defined $A{flags} && length $A{flags}) { open $FLG, '>', $A{flags} or die "cannot write flags\n"; }
   my (@win, $lo, $next);
-  my $S = { F => {}, M => {} };
-  my (%live_ua, %live_addr, %live_net, %live_fp, %live_cls, %prev, %ev);
+  my $S = { F => {}, M => {}, H => {} };
+  my (%live_ua, %live_addr, %live_net, %live_fp, %live_cls, %live_heavy, %prev, %ev);
   my ($last_reload, $reloads, $passes, $lines, $blocked) = (-1e12, 0, 0, 0, 0);
-  my %peak = (fp => 0, addr => 0, net => 0, stale => 0, cls => 0);
+  my %peak = (fp => 0, addr => 0, net => 0, stale => 0, cls => 0, heavy => 0);
   my (%fp_first, %fp_passes, %fp_scope, %fp_blocked, %fp_orig);
+  my (%hv_first, %hv_passes, %hv_holds, %hv_blocked, %hv_ua);
   my $pass = sub {
     my $now = shift;
     $passes++;
     @LOG = ();
     my ($decl, $gip, $gnr, $gwl, $orig) = ({}, {}, {}, {}, {});
-    ($decl, $gip, $gnr, $gwl, $orig) = analyse(\@win, $now - $K{window}, $now)
-      if $now - $lo >= $K{min_span};
+    my ($hdecl, $hhold) = ({}, {});
+    if ($now - $lo >= $K{min_span}) {
+      ($decl, $gip, $gnr, $gwl, $orig) = analyse(\@win, $now - $K{window}, $now);
+      ($hdecl, $hhold) = analyse_heavy(\@win, $now - $K{window}, $now, $S->{H});
+    }
+    for my $hk (keys %$hdecl) {
+      $hv_first{$hk} //= $now;
+      $hv_passes{$hk}++;
+      $hv_ua{$hk} //= $hdecl->{$hk}[1];
+    }
+    $hv_holds{$_}++ for grep { $S->{H}{$_} } keys %$hhold;
     for my $g (keys %$decl) {
       my ($host, $ual) = split /\x1f/, $g, 2;
       # An all-routes declaration with the stale scope unarmed stores nothing.
@@ -1092,32 +1379,34 @@ if ($MODE eq 'replay') {
       $fp_orig{$g} //= $orig->{$g};
     }
     store_apply($S, $now, $decl, $gip, $gnr, $gwl, $orig);
+    store_apply_heavy($S, $now, $hdecl, $hhold);
     store_prune($S, $now);
     my ($txt, $cnt) = render($S);
-    for my $l (@LOG) { $ev{$1}++ if $l =~ /\A(UNBANNABLE|CAP|REALIP-SUSPECT|EXEMPT|CONFIG)/; }
+    for my $l (@LOG) { $ev{$1}++ if $l =~ /\A(UNBANNABLE|CAP|REALIP-SUSPECT|EXEMPT|CONFIG|HEAVY-HOLD|HEAVY-SHARED|HEAVY-RELEASE|HEAVY)/; }
     # Pass mode writes no fragment and reloads nothing while nothing has ever
     # been live, so the replay must not count that first header-only render.
-    return if !%prev && !$cnt->{fp};
-    # Pass mode applies a new or expired fingerprint, a scope change or a
-    # route class change at once; a member-only change waits for the reload
-    # gap.
+    return if !%prev && !$cnt->{fp} && !$cnt->{heavy};
+    # Pass mode applies a new or expired fingerprint, a scope change, a route
+    # class change or a heavy address listed or released at once; a
+    # member-only change waits for the reload gap.
     my $fp_changed = $txt->{ua} ne ($prev{ua} // '') || $txt->{fp} ne ($prev{fp} // '')
-      || $txt->{cls} ne ($prev{cls} // '');
+      || $txt->{cls} ne ($prev{cls} // '') || $txt->{heavy} ne ($prev{heavy} // '');
     my $changed = $fp_changed || $txt->{addr} ne ($prev{addr} // '') || $txt->{net} ne ($prev{net} // '');
     return unless $changed;
     return unless $fp_changed || $now - $last_reload >= $K{reload_gap};
     %prev = %$txt;
     $last_reload = $now;
     $reloads++;
-    %live_ua = (); %live_addr = (); %live_net = (); %live_fp = (); %live_cls = ();
+    %live_ua = (); %live_addr = (); %live_net = (); %live_fp = (); %live_cls = (); %live_heavy = ();
     for my $l (split /\n/, $txt->{ua})   { $live_ua{lc $1} = $2 if $l =~ /\A"(.*)" (f[0-9a-f]{8});\z/; }
     for my $l (split /\n/, $txt->{addr}) { $live_addr{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
     for my $l (split /\n/, $txt->{net})  { $live_net{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
     for my $l (split /\n/, $txt->{fp})   { $live_fp{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
     for my $l (split /\n/, $txt->{cls})  { $live_cls{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
-    $peak{$_} = $cnt->{$_} > $peak{$_} ? $cnt->{$_} : $peak{$_} for qw(fp addr net stale cls);
+    for my $l (split /\n/, $txt->{heavy}) { $live_heavy{lc $1} = 1 if $l =~ /\A"(.*)" 1;\z/; }
+    $peak{$_} = $cnt->{$_} > $peak{$_} ? $cnt->{$_} : $peak{$_} for qw(fp addr net stale cls heavy);
     if (defined $A{dump_dir} && length $A{dump_dir} && $cnt->{addr} >= $peak{addr}) {
-      write_file("$A{dump_dir}/nginx_fleet_$_.conf", $txt->{$_}) for qw(ua addr net fp cls);
+      write_file("$A{dump_dir}/nginx_fleet_$_.conf", $txt->{$_}) for qw(ua addr net fp cls heavy);
     }
   };
   for my $file (@FILES) {
@@ -1143,17 +1432,25 @@ if ($MODE eq 'replay') {
           $fp_blocked{$r->[2] . "\x1f" . $r->[3]}++;
         }
       }
+      # Replay has no cookies: a heavy address is refused on every request.
+      if (!$blk && $r && $r->[1] ne '' && $live_heavy{"$r->[2]|$r->[1]"}) {
+        $blk = 1;
+        $blocked++;
+        $hv_blocked{"$r->[2]|$r->[1]"}++;
+      }
       print $FLG "$blk\n" if $FLG;
       next unless $r;
-      $r->[7] = '429' if $blk;
+      # A refused request never reaches PHP.
+      @$r[7, 10, 11] = ('429', 0, 0) if $blk;
       push @win, $r;
       shift @win while @win && $win[0][0] < $e - $K{window} - 120;
     }
     close $fh;
   }
   close $FLG if $FLG;
-  printf "REPLAY lines=%d passes=%d reloads=%d blocked=%d peak_fingerprints=%d peak_addresses=%d peak_networks=%d peak_stale=%d peak_classes=%d\n",
-    $lines, $passes, $reloads, $blocked, $peak{fp}, $peak{addr}, $peak{net}, $peak{stale}, $peak{cls};
+  printf "REPLAY lines=%d passes=%d reloads=%d blocked=%d peak_fingerprints=%d peak_addresses=%d peak_networks=%d peak_stale=%d peak_classes=%d peak_heavy=%d\n",
+    $lines, $passes, $reloads, $blocked, $peak{fp}, $peak{addr}, $peak{net}, $peak{stale}, $peak{cls},
+    $peak{heavy};
   printf "EVENTS %s\n", join(' ', map { "$_=$ev{$_}" } sort keys %ev);
   my (%sc_fp, %sc_passes, %sc_blocked);
   for my $g (keys %fp_first) {
@@ -1172,19 +1469,40 @@ if ($MODE eq 'replay') {
       $fp_passes{$g}, $fp_scope{$g}, scope_ban($fp_scope{$g}) ? 'BAN' : 'REPORT',
       $fp_blocked{$g} // 0, $host, show($fp_orig{$g});
   }
+  my ($hv_n, $hv_p, $hv_b) = (scalar(keys %hv_first), 0, 0);
+  $hv_p += $_ for values %hv_passes;
+  $hv_b += $_ for values %hv_blocked;
+  printf "SCOPE scope=H action=%s addresses=%d declaring_passes=%d blocked=%d\n",
+    $K{ban_h} ? 'BAN' : 'REPORT', $hv_n, $hv_p, $hv_b;
+  for my $hk (sort { $hv_first{$a} <=> $hv_first{$b} || $a cmp $b } keys %hv_first) {
+    my ($host, $ip) = split /\|/, $hk, 2;
+    printf "HEAVY-ADDRESS first=%d passes=%d holds=%d action=%s blocked=%d host=%s ip=%s ua=%s\n",
+      $hv_first{$hk}, $hv_passes{$hk}, $hv_holds{$hk} // 0, $K{ban_h} ? 'BAN' : 'REPORT',
+      $hv_blocked{$hk} // 0, $host, $ip, show($hv_ua{$hk});
+  }
   exit 0;
 }
 exit 1;
 _FLT_PERL_EOF
 
+# Every address an interface of this server holds, comma separated: the
+# heavy scope never declares the server itself, whatever address it calls its
+# own sites from.
+# Whole addresses only, so a cut never leaves part of one standing for another.
+_fleet_own_addrs() {
+  ip -o addr show 2> /dev/null | awk '{ print $4 }' | cut -d/ -f1 | tr -cd '0-9A-Fa-f:.\n' \
+    | awk 'length($0) && (_n += length($0) + 1) <= 4000' | paste -sd, -
+}
+
 # Fills _ARGS with the validated knobs every mode passes to the analyser.
 _fleet_common_args() {
-  local _exempt_b64 _exempt_def_b64 _myip=""
+  local _exempt_b64 _exempt_def_b64 _myip="" _own
   _exempt_b64=$(printf '%s' "${_NGINX_FLEET_UA_EXEMPT}" | base64 | tr -d '\n')
   _exempt_def_b64=$(printf '%s' "${_FLT_UA_EXEMPT_DEFAULT}" | base64 | tr -d '\n')
   if [[ -f "${_MYIP_FILE}" ]]; then
     _myip=$(tr -cd '0-9.' 2> /dev/null < "${_MYIP_FILE}")
   fi
+  _own=$(_fleet_own_addrs)
   _ARGS=(
     "window=${_NGINX_FLEET_WINDOW}" "min_span=${_NGINX_FLEET_MIN_SPAN}"
     "tail_bytes=$(( _NGINX_FLEET_TAIL_MB * 1048576 ))"
@@ -1195,7 +1513,10 @@ _fleet_common_args() {
     "net_min_ips=${_NGINX_FLEET_NET_MIN_IPS}" "ttl=${_NGINX_FLEET_TTL}"
     "member_ttl=${_NGINX_FLEET_MEMBER_TTL}" "reload_gap=${_NGINX_FLEET_RELOAD_GAP}"
     "max_fp=${_NGINX_FLEET_MAX_FP}" "max_entries=${_NGINX_FLEET_MAX_ENTRIES}"
+    "heavy_php_s=${_NGINX_FLEET_HEAVY_PHP_S}" "heavy_reqs=${_NGINX_FLEET_HEAVY_REQS}"
+    "heavy_uniq_pct=${_NGINX_FLEET_HEAVY_UNIQ_PCT}" "heavy_max_uas=${_NGINX_FLEET_HEAVY_MAX_UAS}"
     "exempt_b64=${_exempt_b64}" "exempt_default_b64=${_exempt_def_b64}" "myip=${_myip}"
+    "own=${_own}"
   )
 }
 
@@ -1205,6 +1526,7 @@ if [[ "${_MODE}" = "replay" ]]; then
   _REPLAY_ACTION="${_REPLAY_ACTION^^}"
   _REPLAY_CRAWLER_ACTION="${_REPLAY_CRAWLER_ACTION^^}"
   _REPLAY_STALE_ACTION="${_REPLAY_STALE_ACTION^^}"
+  _REPLAY_HEAVY_ACTION="${_REPLAY_HEAVY_ACTION^^}"
   case "${_REPLAY_ACTION}" in
     REPORT|BAN) : ;;
     *)
@@ -1226,6 +1548,13 @@ if [[ "${_MODE}" = "replay" ]]; then
       exit 1
       ;;
   esac
+  case "${_REPLAY_HEAVY_ACTION}" in
+    REPORT|BAN) : ;;
+    *)
+      echo "ERROR: --heavy-action must be BAN or REPORT" >&2
+      exit 1
+      ;;
+  esac
   if (( ${#_REPLAY_FILES[@]} == 0 )); then
     echo "ERROR: --replay needs at least one log file" >&2
     exit 1
@@ -1243,16 +1572,20 @@ if [[ "${_MODE}" = "replay" ]]; then
   _NGINX_FLEET_ACTION="${_REPLAY_ACTION}"
   _NGINX_FLEET_CRAWLER_ACTION="${_REPLAY_CRAWLER_ACTION}"
   _NGINX_FLEET_STALE_ACTION="${_REPLAY_STALE_ACTION}"
+  _NGINX_FLEET_HEAVY_ACTION="${_REPLAY_HEAVY_ACTION}"
   _fleet_knobs
   _fleet_common_args
   _BAN_A=0
   _BAN_N=0
   _BAN_S=0
+  _BAN_H=0
   [[ "${_NGINX_FLEET_ACTION}" = "BAN" ]] && _BAN_A=1
   [[ "${_NGINX_FLEET_CRAWLER_ACTION}" = "BAN" ]] && _BAN_N=1
   [[ "${_NGINX_FLEET_STALE_ACTION}" = "BAN" ]] && _BAN_S=1
-  perl -e "${_FLT_PL}" -- mode=replay "${_ARGS[@]}" "ban_a=${_BAN_A}" "ban_n=${_BAN_N}" "ban_s=${_BAN_S}" detect=1 \
-    "csf_allow=${_REPLAY_ALLOW}" "web6_allow=${_WEB6_ALLOW}" \
+  [[ "${_NGINX_FLEET_HEAVY_ACTION}" = "BAN" ]] && _BAN_H=1
+  perl -e "${_FLT_PL}" -- mode=replay "${_ARGS[@]}" "ban_a=${_BAN_A}" "ban_n=${_BAN_N}" "ban_s=${_BAN_S}" \
+    "ban_h=${_BAN_H}" detect=1 "csf_allow=${_REPLAY_ALLOW}" "csf_ignore=${_REPLAY_IGNORE}" \
+    "web6_allow=${_WEB6_ALLOW}" \
     "flags=${_REPLAY_FLAGS}" "dump_dir=${_REPLAY_DUMP}" "${_FILE_ARGS[@]}"
   exit $?
 fi
@@ -1294,13 +1627,15 @@ _DETECT=0
 _BAN_A=0
 _BAN_N=0
 _BAN_S=0
+_BAN_H=0
 if [[ "${_NGINX_FLEET_DETECT}" = "YES" ]]; then
   _DETECT=1
   [[ "${_NGINX_FLEET_ACTION}" = "BAN" ]] && _BAN_A=1
   [[ "${_NGINX_FLEET_CRAWLER_ACTION}" = "BAN" ]] && _BAN_N=1
   [[ "${_NGINX_FLEET_STALE_ACTION}" = "BAN" ]] && _BAN_S=1
+  [[ "${_NGINX_FLEET_HEAVY_ACTION}" = "BAN" ]] && _BAN_H=1
 fi
-_ANY_BAN=$(( _BAN_A | _BAN_N ))
+_ANY_BAN=$(( _BAN_A | _BAN_N | _BAN_H ))
 
 # /data/conf is root's, but an Octopus upgrade of an earlier release handed it
 # to the account it upgraded, so a name there can still be a link or a FIFO
@@ -1364,7 +1699,7 @@ trap 'rm -rf -- "${_WORK}"' EXIT
 # The analyser writes the new fragments into the work directory; the live ones
 # (_OUTN in /data/conf) are read, backed up (_BAKN) and replaced only through
 # the pinned helpers above.
-_NAMES=(ua addr net fp cls)
+_NAMES=(ua addr net fp cls heavy)
 declare -A _TMP _OUT _OUTN _BAKN _LIVE
 for _F in "${_NAMES[@]}"; do
   _OUTN[${_F}]="nginx_fleet_${_F}.conf"
@@ -1376,7 +1711,8 @@ done
 _STORE_TMP="${_STORE}.tmp.$$"
 
 _fleet_cleanup() {
-  rm -f "${_TMP[ua]}" "${_TMP[addr]}" "${_TMP[net]}" "${_TMP[fp]}" "${_TMP[cls]}" "${_STORE_TMP}"
+  rm -f "${_TMP[ua]}" "${_TMP[addr]}" "${_TMP[net]}" "${_TMP[fp]}" "${_TMP[cls]}" "${_TMP[heavy]}" \
+    "${_STORE_TMP}"
 }
 
 # True when none of the fragment names holds anything; a link or a
@@ -1401,6 +1737,15 @@ _fleet_names_plain() {
   return 0
 }
 
+# True when the new heavy fragment lists an address the live one lacks.
+_fleet_heavy_added() {
+  if [[ ! -f "${_LIVE[heavy]}" ]]; then
+    grep -q '^"' "${_TMP[heavy]}" 2> /dev/null
+    return $?
+  fi
+  grep -vxF -f "${_LIVE[heavy]}" "${_TMP[heavy]}" 2> /dev/null | grep -q '^"'
+}
+
 _fleet_revert() {
   local _f
   for _f in "${_NAMES[@]}"; do
@@ -1419,22 +1764,22 @@ while IFS= read -r _LINE; do
     "RESULT "*) _RESULT="${_LINE#RESULT }" ;;
   esac
 done < <(perl -e "${_FLT_PL}" -- mode=pass "${_ARGS[@]}" "now=${_NOW}" "since=${_SINCE}" \
-  "ban_a=${_BAN_A}" "ban_n=${_BAN_N}" "ban_s=${_BAN_S}" "detect=${_DETECT}" \
+  "ban_a=${_BAN_A}" "ban_n=${_BAN_N}" "ban_s=${_BAN_S}" "ban_h=${_BAN_H}" "detect=${_DETECT}" \
   "log=${_ACCESS_LOG}" "store=${_STORE}" "store_tmp=${_STORE_TMP}" \
-  "csf_allow=${_CSF_ALLOW}" "web6_allow=${_WEB6_ALLOW}" "tmp_ua=${_TMP[ua]}" \
-  "tmp_addr=${_TMP[addr]}" "tmp_net=${_TMP[net]}" "tmp_fp=${_TMP[fp]}" \
-  "tmp_cls=${_TMP[cls]}" 2> /dev/null)
-if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+  "csf_allow=${_CSF_ALLOW}" "csf_ignore=${_CSF_IGNORE}" "web6_allow=${_WEB6_ALLOW}" \
+  "tmp_ua=${_TMP[ua]}" "tmp_addr=${_TMP[addr]}" "tmp_net=${_TMP[net]}" "tmp_fp=${_TMP[fp]}" \
+  "tmp_cls=${_TMP[cls]}" "tmp_heavy=${_TMP[heavy]}" 2> /dev/null)
+if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
   _fleet_note "ALERT: fleet analyser failed or could not write its temp files; store and live maps left untouched"
   _fleet_cleanup
   exit 1
 fi
-read -r _CNT_FP _CNT_ADDR _CNT_NET _CNT_STALE _CNT_CLS <<< "${_RESULT}"
+read -r _CNT_FP _CNT_ADDR _CNT_NET _CNT_STALE _CNT_CLS _CNT_HEAVY <<< "${_RESULT}"
 
 # No scope in BAN (or DETECT=NO) means no store at all, so a later switch back
 # to BAN starts from fresh evidence instead of resurrecting old members.
 if (( _ANY_BAN )); then
-  if (( _CNT_FP == 0 )) && [[ ! -s "${_STORE}" ]]; then
+  if (( _CNT_FP == 0 && _CNT_HEAVY == 0 )) && [[ ! -s "${_STORE}" ]]; then
     # Nothing live and nothing recorded: leave no empty file behind, so a box
     # that has never seen a fleet keeps a clean state directory.
     rm -f "${_STORE}" "${_STORE_TMP}"
@@ -1453,7 +1798,7 @@ for _F in "${_NAMES[@]}"; do
 done
 
 # Nothing live and nothing stale to clear: leave the include globs empty.
-if (( _CNT_FP == 0 )) && _fleet_no_fragments; then
+if (( _CNT_FP == 0 && _CNT_HEAVY == 0 )) && _fleet_no_fragments; then
   _fleet_cleanup
   exit 0
 fi
@@ -1461,6 +1806,12 @@ fi
 if ! grep -qF 'map $boa_fleet_uaid $boa_fleet_block {' "${_ZONES_FILE}" 2> /dev/null; then
   _fleet_cleanup
   exit 0
+fi
+# A zones file from before the heavy map lists a heavy address but cannot
+# refuse it until a barracuda upgrade installs the new one.
+if (( _CNT_HEAVY > 0 )) && _fleet_heavy_added \
+  && ! grep -qF 'include  /data/conf/nginx_fleet_heavy.con[f];' "${_ZONES_FILE}" 2> /dev/null; then
+  _fleet_note "NOTE: ${_ZONES_FILE} has no heavy map yet: a heavy address is listed, and refused only once a barracuda upgrade installs it"
 fi
 
 _CHANGED=0
@@ -1474,12 +1825,16 @@ if (( _CHANGED == 0 )); then
   exit 0
 fi
 # A live fleet adds members on most runs. A new or expired fingerprint, one
-# moving to the stale scope, or a route class it gains or loses, applies at
+# moving to the stale scope, a route class it gains or loses, or a heavy
+# address listed or released (an expiry, REPORT, clearwebbans), applies at
 # once; a member-only change waits for _NGINX_FLEET_RELOAD_GAP since the last
-# reload, so a long fleet costs one reload per gap, not one per minute.
+# reload, so a long fleet costs one reload per gap, not one per minute. A
+# heavy listing's fragment line carries no expiry, so a renewal changes
+# nothing there.
 if _fleet_names_plain && [[ -f "${_LIVE[ua]}" ]] && cmp -s "${_TMP[ua]}" "${_LIVE[ua]}" \
   && [[ -f "${_LIVE[fp]}" ]] && cmp -s "${_TMP[fp]}" "${_LIVE[fp]}" \
-  && [[ -f "${_LIVE[cls]}" ]] && cmp -s "${_TMP[cls]}" "${_LIVE[cls]}"; then
+  && [[ -f "${_LIVE[cls]}" ]] && cmp -s "${_TMP[cls]}" "${_LIVE[cls]}" \
+  && [[ -f "${_LIVE[heavy]}" ]] && cmp -s "${_TMP[heavy]}" "${_LIVE[heavy]}"; then
   _LAST=0
   if [[ -f "${_RELOAD_STAMP}" ]]; then
     _LAST=$(tr -cd '0-9' 2> /dev/null < "${_RELOAD_STAMP}")
@@ -1505,7 +1860,8 @@ for _F in "${_NAMES[@]}"; do
   if [[ -f "${_LIVE[${_F}]}" ]] \
     && ! _acct_in_real_dir "${_OUT_DIR}" _conf_put_file_here "${_LIVE[${_F}]}" "${_BAKN[${_F}]}"; then
     _fleet_note "ALERT: cannot back up ${_OUT[${_F}]}; live maps left untouched"
-    _acct_in_real_dir "${_OUT_DIR}" rm -f -- "./${_BAKN[ua]}" "./${_BAKN[addr]}" "./${_BAKN[net]}" "./${_BAKN[fp]}" "./${_BAKN[cls]}"
+    _acct_in_real_dir "${_OUT_DIR}" rm -f -- "./${_BAKN[ua]}" "./${_BAKN[addr]}" "./${_BAKN[net]}" "./${_BAKN[fp]}" \
+      "./${_BAKN[cls]}" "./${_BAKN[heavy]}"
     _fleet_cleanup
     exit 1
   fi
@@ -1537,5 +1893,5 @@ if ! service nginx reload > /dev/null 2>&1 8>&- 9>&-; then
   exit 1
 fi
 echo "${_NOW}" > "${_RELOAD_STAMP}"
-_fleet_note "RELOAD: fleet maps live (${_CNT_FP} fingerprints, ${_CNT_STALE} stale, ${_CNT_CLS} classes, ${_CNT_ADDR} addresses, ${_CNT_NET} networks)"
+_fleet_note "RELOAD: fleet maps live (${_CNT_FP} fingerprints, ${_CNT_STALE} stale, ${_CNT_CLS} classes, ${_CNT_ADDR} addresses, ${_CNT_NET} networks, ${_CNT_HEAVY} heavy addresses)"
 exit 0
