@@ -809,6 +809,12 @@
       escalations stay the same, and lines without a date stay, as the
       count reads them too.
 
+    * The search guards of a vhost, the bot and facet checks and the search
+      rate limits, cover a language prefix with a script or region suffix,
+      such as /zh-hans/search and /pt-br/search. Such a search went to the
+      general location without them. A site gets it when its vhost is
+      rendered again by this release's Provision.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
