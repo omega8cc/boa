@@ -2973,6 +2973,156 @@ _nginx_zones_hotfix() {
   return 0
 }
 
+# Puts the search cap fragment's wanted state ($2: its one line, or empty for
+# none) at $1 under the lock BOA's nginx config writers share, tests it, and
+# reloads on a change: 0 done or nothing to do, 1 nginx -t rejected it while
+# the previous state tests clean (that state is back), 2 the lock stayed busy,
+# 3 not judged (a write failed, or nginx -t fails without it too).
+_nginx_search_anon_put() (
+  local _frg="$1" _want="$2" _log="$3" _bak="" _out="" _prv="" _what=""
+  if [ -n "${_want}" ]; then
+    _what="\"${_want}\" in ${_frg}"
+  else
+    _what="the removal of ${_frg}"
+  fi
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w 30 9; then
+    "${_log}" "NOTE: the nginx config lock stayed busy for 30 seconds; ${_frg} is left for the next run"
+    exit 2
+  fi
+  if [ -z "${_want}" ]; then
+    [ -e "${_frg}" ] || exit 0
+  elif [ -e "${_frg}" ] && printf '%s\n' "${_want}" | cmp -s - "${_frg}"; then
+    exit 0
+  fi
+  if [ -e "${_frg}" ]; then
+    _bak="${_frg}.pre.$$"
+    if ! cp -af "${_frg}" "${_bak}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot keep a copy of ${_frg}; it is left as it is"
+      exit 3
+    fi
+  fi
+  if [ -z "${_want}" ]; then
+    if ! rm -f "${_frg}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot remove ${_frg}; it is left as it is"
+      exit 3
+    fi
+  elif ! printf '%s\n' "${_want}" > "${_frg}.new" || ! chmod 644 "${_frg}.new" \
+    || ! chown root:root "${_frg}.new" || ! mv -f "${_frg}.new" "${_frg}"; then
+    rm -f "${_frg}.new"
+    [ -z "${_bak}" ] || rm -f "${_bak}"
+    "${_log}" "ALERT: cannot write ${_frg}; it is left as it is"
+    exit 3
+  fi
+  if command -v nginx > /dev/null 2>&1; then
+    _out=$(nginx -t 2>&1 9>&-)
+    if [ "$?" -ne 0 ]; then
+      if [ -n "${_bak}" ]; then
+        mv -f "${_bak}" "${_frg}"
+      else
+        rm -f "${_frg}"
+      fi
+      if _prv=$(nginx -t 2>&1 9>&-); then
+        _out=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]' \
+          || printf '%s\n' "${_out}" | head -n 1)
+        _out=$(printf '%s' "${_out:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
+        "${_log}" "ALERT: nginx -t rejected ${_what}; the previous state is back (${_out})"
+        exit 1
+      fi
+      ### The cause is then elsewhere: name the error nginx -t gives without it.
+      _prv=$(printf '%s\n' "${_prv}" | grep -m1 -E '\[(emerg|crit|error)\]' \
+        || printf '%s\n' "${_prv}" | head -n 1)
+      _prv=$(printf '%s' "${_prv:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
+      "${_log}" "ALERT: nginx -t fails without ${_what} too, so it is not judged; the previous state is back (${_prv})"
+      exit 3
+    fi
+  fi
+  [ -z "${_bak}" ] || rm -f "${_bak}"
+  if service nginx reload > /dev/null 2>&1 9>&-; then
+    "${_log}" "NOTE: ${_what} in place, nginx reloaded"
+  else
+    "${_log}" "NOTE: ${_what} in place; nginx did not reload, so it reads it at its next start or reload"
+  fi
+  exit 0
+)
+
+# The cap on anonymous searches in flight per site (zone boa_search_anon of
+# the zones file) lives in one line of a fragment the zones file includes, so
+# every box gets a value fitted to its own cores with the script update, and a
+# box without the fragment caps nothing. The value is a quarter of the cores,
+# at least 2, counted at each run as _count_cpu counts them, so a resized box
+# follows at the next run; _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf
+# sets it instead: 0 removes the cap, a whole number 1 to 65535 is used as it
+# is, anything else gives the default. Nothing is written while the fragment
+# is as wanted. A value nginx -t rejects is tried once, with one ALERT; a
+# value not judged because nginx -t fails without it too is held, and tried
+# again an hour on only once nginx's first error without it has changed, as
+# the zones file's own install does.
+_nginx_search_anon_write() {
+  local _frg="/data/conf/nginx_search_anon_conn.conf"
+  local _stp="${_pthLog}/nginx_search_anon_conn"
+  local _set="${_NGINX_SEARCH_ANON_CONN:-}" _cpu="" _nr="" _cap="" _want=""
+  local _hld="" _err=""
+  [ -d "/data/conf" ] && [ -d "/etc/nginx/conf.d" ] || return 0
+  _cpu="$(grep -c processor /proc/cpuinfo 2> /dev/null)"
+  _cpu="${_cpu//[^0-9]/}"
+  _nr="$(nproc 2> /dev/null)"
+  _nr="${_nr//[^0-9]/}"
+  [ -n "${_nr}" ] || _nr="${_cpu}"
+  if [ -n "${_nr}" ] && [ -n "${_cpu}" ] && [ "${_cpu}" -gt 0 ] \
+    && [ "${_nr}" -gt "${_cpu}" ]; then
+    _nr="${_cpu}"
+  fi
+  if [ -z "${_nr}" ] || [ "${_nr}" -lt 1 ]; then
+    _nr=1
+  fi
+  _cap=$(( _nr / 4 ))
+  [ "${_cap}" -ge 2 ] || _cap=2
+  if [[ "${_set}" =~ ^[0-9]+$ ]]; then
+    while [ "${_set#0}" != "${_set}" ]; do
+      _set="${_set#0}"
+    done
+    if [ -z "${_set}" ]; then
+      _cap=0
+    elif [ "${#_set}" -le 5 ] && [ "${_set}" -le 65535 ]; then
+      _cap="${_set}"
+    fi
+  fi
+  [ "${_cap}" -eq 0 ] || _want="limit_conn boa_search_anon ${_cap};"
+  if [ -z "${_want}" ]; then
+    [ -e "${_frg}" ] || return 0
+  elif [ -e "${_frg}" ] && printf '%s\n' "${_want}" | cmp -s - "${_frg}"; then
+    return 0
+  fi
+  [ -e "${_stp}.refused.${_cap}.pid" ] && return 0
+  _hld="${_stp}.held.${_cap}.pid"
+  if [ -e "${_hld}" ]; then
+    [ -n "$(find "${_hld}" -mmin +60 2> /dev/null)" ] || return 0
+    if ! _err=$(_nginx_zones_test_error) \
+      && [ "${_err}" = "$(cat "${_hld}" 2> /dev/null)" ]; then
+      touch "${_hld}"
+      return 0
+    fi
+  fi
+  _nginx_search_anon_put "${_frg}" "${_want}" _log_nginx_zones
+  case "$?" in
+    0)
+      rm -f "${_stp}.held."* "${_stp}.refused."*
+      ;;
+    1)
+      rm -f "${_stp}.held."*
+      touch "${_stp}.refused.${_cap}.pid"
+      ;;
+    3)
+      rm -f "${_stp}.held."*
+      _nginx_zones_test_error > "${_hld}"
+      ;;
+  esac
+  return 0
+}
+
 _update_agents() {
 
   _if_hosted_sys
@@ -3474,8 +3624,10 @@ _update_agents() {
     fi
     # The zones file whose maps read the fleet fragments, with the script that
     # writes them (see _nginx_zones_hotfix).
-    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f99 --mode 644
+    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f98 --mode 644
     _nginx_zones_hotfix /var/xdrago/conf/nginx_limit_req_zones.conf
+    # The search cap that file includes (see _nginx_search_anon_write).
+    _nginx_search_anon_write
     # The certificate mirror previously reached boxes only inside the full
     # up-* tar, so a source box that had not upgraded since it shipped had NO
     # mirror at all -- the exact box that needs it. The trust and realip tools
