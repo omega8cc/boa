@@ -1118,61 +1118,103 @@ _nginx_mime_check_fix() {
   fi
 }
 
+### The zones file's one installer: the same body in BOA.sh.txt and in
+### lib/functions/nginx.sh.inc (a tier1 pre-commit guard keeps the two equal).
+### The script update installs its fetched copy and reloads; a barracuda pass
+### installs its tree's copy and leaves the reload to the pass. $1 is the
+### source, $2 YES to reload once nginx -t accepts a change, $3 the function
+### that writes a message. Each step runs under the lock BOA's nginx config
+### writers share, so no other writer's change lands between this test and
+### this reload, or between theirs. A copy nginx rejects is taken out again:
+### the previous file back by rename, or none where there was none, so
+### rendered includes never trust a file the running nginx cannot load.
+### nginx -t's own first error is named: the file it fails on may be another
+### one, such as a broken line in a map file root keeps under /data/conf.
+### Without nginx installed yet (fresh INIT ordering) the file is put
+### untested: the shipped content is static and known-good on every nginx
+### BOA builds. Returns 0 when the installed file is the source, 1 when nginx
+### rejected it, 2 when nothing was done (the lock busy for 30 seconds, or a
+### copy that failed).
+_nginx_zones_put() (
+  local _src="$1" _rld="$2" _log="$3"
+  local _dst="/etc/nginx/conf.d/limit-req-zones-boa.conf"
+  local _tmp="/etc/nginx/conf.d/limit-req-zones-boa.conf.tmp.$$"
+  local _bak="" _out="" _why=""
+  [ -e "${_src}" ] || exit 0
+  [ -d "/etc/nginx/conf.d" ] || exit 0
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w 30 9; then
+    "${_log}" "NOTE: the nginx config lock stayed busy for 30 seconds; ${_dst} is left for the next run"
+    exit 2
+  fi
+  ### Another installer may have put the same file while this one waited.
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  if [ -e "${_dst}" ]; then
+    _bak="${_dst}.pre.$$"
+    if ! cp -af "${_dst}" "${_bak}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot keep a copy of ${_dst}; it is left as it is"
+      exit 2
+    fi
+  fi
+  if ! cp -af "${_src}" "${_tmp}" || ! chmod 644 "${_tmp}" \
+    || ! chown root:root "${_tmp}" || ! mv -f "${_tmp}" "${_dst}"; then
+    rm -f "${_tmp}"
+    [ -z "${_bak}" ] || rm -f "${_bak}"
+    "${_log}" "ALERT: cannot put ${_src} in place of ${_dst}; it is left as it is"
+    exit 2
+  fi
+  if command -v nginx > /dev/null 2>&1; then
+    _out=$(nginx -t 2>&1 9>&-)
+    if [ "$?" -ne 0 ]; then
+      if [ -n "${_bak}" ]; then
+        mv -f "${_bak}" "${_dst}"
+      else
+        rm -f "${_dst}"
+      fi
+      _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
+      [ -n "${_why}" ] || _why=$(printf '%s\n' "${_out}" | head -n 1)
+      "${_log}" "ALERT: nginx -t rejected ${_src} as ${_dst}; the previous state is back ($(printf '%s' "${_why:-no reason given}" | tr -cd '[:print:]' | cut -c1-300))"
+      exit 1
+    fi
+  fi
+  [ -z "${_bak}" ] || rm -f "${_bak}"
+  if [ "${_rld}" = "YES" ]; then
+    if service nginx reload > /dev/null 2>&1 9>&-; then
+      "${_log}" "NOTE: ${_dst} installed from ${_src}, nginx reloaded"
+    else
+      "${_log}" "NOTE: ${_dst} installed from ${_src}; nginx did not reload, so it reads the file at its next start or reload"
+    fi
+  fi
+  exit 0
+)
+
 _nginx_limit_req_zones_update() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _nginx_limit_req_zones_update"
   fi
-  local _zones_src="${_locCnf}/nginx/nginx_limit_req_zones.conf"
-  local _zones_dst="/etc/nginx/conf.d/limit-req-zones-boa.conf"
-  [ -e "${_zones_src}" ] || return 0
-  [ -d "/etc/nginx/conf.d" ] || return 0
-  if [ -e "${_zones_dst}" ] && cmp -s "${_zones_src}" "${_zones_dst}"; then
-    return 0
-  fi
   ### Provision vhost includes render their limit_req consumers only when
   ### this file is present with the expected zone, so on-disk presence is
-  ### the contract; no reload is needed here — the next configtest-gated
+  ### the contract; no reload is needed here: the next configtest-gated
   ### reload activates the zones together with any consumer that needs them.
-  local _zones_bak=""
-  if [ -e "${_zones_dst}" ]; then
-    _zones_bak="${_zones_dst}.pre-${_NOW}"
-    cp -af "${_zones_dst}" "${_zones_bak}"
-  fi
-  cp -af "${_zones_src}" "${_zones_dst}.tmp"
-  chmod 644 "${_zones_dst}.tmp"
-  chown root:root "${_zones_dst}.tmp"
-  mv -f "${_zones_dst}.tmp" "${_zones_dst}"
-  ### Fail closed on a box whose nginx rejects the zones: rendered includes
-  ### must never be able to trust a file the running nginx cannot load.
-  ### Skip the test where nginx is not installed yet (fresh INIT ordering);
-  ### the shipped content is static and known-good on every nginx BOA builds.
-  ### nginx -t's own first error is named: the file it fails on may be another
-  ### one, such as a broken line in a map file root keeps under /data/conf.
-  if command -v nginx > /dev/null 2>&1; then
-    if ! nginx -t > /dev/null 2>&1; then
-      local _why
-      _why=$(nginx -t 2>&1 | grep -m1 -E '\[(emerg|alert|crit)\]' | cut -c1-300)
-      if [ -n "${_zones_bak}" ] && [ -e "${_zones_bak}" ]; then
-        mv -f "${_zones_bak}" "${_zones_dst}"
-      else
-        rm -f "${_zones_dst}"
-      fi
-      _msg "ALERT: nginx -t rejected ${_zones_dst}; previous state restored (${_why:-no reason given})"
-      return 0
-    fi
-  fi
-  if [ -n "${_zones_bak}" ]; then
-    rm -f "${_zones_bak}"
-  fi
+  _nginx_zones_put "${_locCnf}/nginx/nginx_limit_req_zones.conf" NO _msg
   return 0
 }
 
 ### The wild-ssl front is a static copy in the master render tree, and with a
 ### configuration nginx -t rejects no reload or restart brings in anything
 ### new, so its crawler-fleet guard may only exist while the installed zones
-### file declares the variable it reads. The range is anchored on the exact
-### marker lines, so text that merely quotes a marker can never widen what is
-### deleted.
+### file declares the variable it reads. Between passes the script update
+### installs the zones file too, through the same nginx -t gate, which refuses
+### a file that drops a variable the front reads: the front can lag behind the
+### file (no guard until the next pass), never run ahead of it. The range is
+### anchored on the exact marker lines, so text that merely quotes a marker
+### can never widen what is deleted.
 _nginx_wild_ssl_fleet_gate() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _nginx_wild_ssl_fleet_gate"

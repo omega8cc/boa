@@ -2740,6 +2740,118 @@ _dispatcher_write() {
   return 1
 }
 
+_log_nginx_zones() {
+  echo "$1"
+  echo "$(date 2> /dev/null) $1" >> "${_pthLog}/nginx-zones.log"
+}
+
+### The zones file's one installer: the same body in BOA.sh.txt and in
+### lib/functions/nginx.sh.inc (a tier1 pre-commit guard keeps the two equal).
+### The script update installs its fetched copy and reloads; a barracuda pass
+### installs its tree's copy and leaves the reload to the pass. $1 is the
+### source, $2 YES to reload once nginx -t accepts a change, $3 the function
+### that writes a message. Each step runs under the lock BOA's nginx config
+### writers share, so no other writer's change lands between this test and
+### this reload, or between theirs. A copy nginx rejects is taken out again:
+### the previous file back by rename, or none where there was none, so
+### rendered includes never trust a file the running nginx cannot load.
+### nginx -t's own first error is named: the file it fails on may be another
+### one, such as a broken line in a map file root keeps under /data/conf.
+### Without nginx installed yet (fresh INIT ordering) the file is put
+### untested: the shipped content is static and known-good on every nginx
+### BOA builds. Returns 0 when the installed file is the source, 1 when nginx
+### rejected it, 2 when nothing was done (the lock busy for 30 seconds, or a
+### copy that failed).
+_nginx_zones_put() (
+  local _src="$1" _rld="$2" _log="$3"
+  local _dst="/etc/nginx/conf.d/limit-req-zones-boa.conf"
+  local _tmp="/etc/nginx/conf.d/limit-req-zones-boa.conf.tmp.$$"
+  local _bak="" _out="" _why=""
+  [ -e "${_src}" ] || exit 0
+  [ -d "/etc/nginx/conf.d" ] || exit 0
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w 30 9; then
+    "${_log}" "NOTE: the nginx config lock stayed busy for 30 seconds; ${_dst} is left for the next run"
+    exit 2
+  fi
+  ### Another installer may have put the same file while this one waited.
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  if [ -e "${_dst}" ]; then
+    _bak="${_dst}.pre.$$"
+    if ! cp -af "${_dst}" "${_bak}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot keep a copy of ${_dst}; it is left as it is"
+      exit 2
+    fi
+  fi
+  if ! cp -af "${_src}" "${_tmp}" || ! chmod 644 "${_tmp}" \
+    || ! chown root:root "${_tmp}" || ! mv -f "${_tmp}" "${_dst}"; then
+    rm -f "${_tmp}"
+    [ -z "${_bak}" ] || rm -f "${_bak}"
+    "${_log}" "ALERT: cannot put ${_src} in place of ${_dst}; it is left as it is"
+    exit 2
+  fi
+  if command -v nginx > /dev/null 2>&1; then
+    _out=$(nginx -t 2>&1 9>&-)
+    if [ "$?" -ne 0 ]; then
+      if [ -n "${_bak}" ]; then
+        mv -f "${_bak}" "${_dst}"
+      else
+        rm -f "${_dst}"
+      fi
+      _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
+      [ -n "${_why}" ] || _why=$(printf '%s\n' "${_out}" | head -n 1)
+      "${_log}" "ALERT: nginx -t rejected ${_src} as ${_dst}; the previous state is back ($(printf '%s' "${_why:-no reason given}" | tr -cd '[:print:]' | cut -c1-300))"
+      exit 1
+    fi
+  fi
+  [ -z "${_bak}" ] || rm -f "${_bak}"
+  if [ "${_rld}" = "YES" ]; then
+    if service nginx reload > /dev/null 2>&1 9>&-; then
+      "${_log}" "NOTE: ${_dst} installed from ${_src}, nginx reloaded"
+    else
+      "${_log}" "NOTE: ${_dst} installed from ${_src}; nginx did not reload, so it reads the file at its next start or reload"
+    fi
+  fi
+  exit 0
+)
+
+# The zones file reaches a box with the script update too, within the hour of
+# a publish, not only with its next barracuda pass (weekly on a hosted box): a
+# guard whose refusal lives in those maps, such as the crawler fleet guard's,
+# is armed as soon as its script is. Fetched in the same step and under the
+# same condition as nginx_fleet.sh, so the two travel together; installed by
+# the body a barracuda pass uses, with a reload. Only a copy the fetch armed
+# for this tree and release is put, never one it kept back: not while a new
+# serial waits for a mirror that has not caught up, and not after a move that
+# failed. Such a copy is the previous one and could be older than the file
+# the last barracuda pass installed. A copy nginx rejects is tried once: its
+# refusal stamp, named by its md5, keeps the next runs from taking it in and
+# out again and writing the same ALERT every five minutes. Another copy (the
+# next serial) is tried at once, and a barracuda pass still tries its own.
+_nginx_zones_hotfix() {
+  local _src="$1" _cnm="${1##*/}" _sum="" _rfs=""
+  [ -s "${_src}" ] || return 0
+  ls "${_pthLog}/${_cnm}.ctrl."*".${_tRee}.${_xSrl}.pid" &> /dev/null || return 0
+  ls "${_pthLog}/${_cnm}.stale."* &> /dev/null && return 0
+  ls "${_pthLog}/${_cnm}.mvfail."* &> /dev/null && return 0
+  _sum=$(md5sum "${_src}" 2> /dev/null | cut -d' ' -f1)
+  [[ "${_sum}" =~ ^[0-9a-f]{32}$ ]] || return 0
+  _rfs="${_pthLog}/${_cnm}.refused.${_sum}.pid"
+  [ -e "${_rfs}" ] && return 0
+  _nginx_zones_put "${_src}" YES _log_nginx_zones
+  if [ "$?" -eq 1 ]; then
+    rm -f "${_pthLog}/${_cnm}.refused."*
+    touch "${_rfs}"
+  fi
+  return 0
+}
+
 _update_agents() {
 
   _if_hosted_sys
@@ -3226,7 +3338,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/ai_policy.sh "${_urlHmr}/tools/system/ai_policy.sh" f82
     _fetch_versioned /var/xdrago/nginx_deny.sh "${_urlHmr}/tools/system/nginx_deny.sh" f92
     _fetch_versioned /var/xdrago/nginx_deny6.sh "${_urlHmr}/tools/system/nginx_deny6.sh" f92
-    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f83
+    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f82
     # The per-minute line otherwise arrives only with the crontab template on a
     # full up-* run, so a fetched detector would sit idle until then; ensure it
     # whenever the script is present. A line an operator commented out still
@@ -3239,6 +3351,10 @@ _update_agents() {
       chmod 600 /var/spool/cron/crontabs/root &> /dev/null
       service cron reload &> /dev/null || /etc/init.d/cron reload &> /dev/null
     fi
+    # The zones file whose maps read the fleet fragments, with the script that
+    # writes them (see _nginx_zones_hotfix).
+    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f99 --mode 644
+    _nginx_zones_hotfix /var/xdrago/conf/nginx_limit_req_zones.conf
     # The certificate mirror previously reached boxes only inside the full
     # up-* tar, so a source box that had not upgraded since it shipped had NO
     # mirror at all -- the exact box that needs it. The trust and realip tools
