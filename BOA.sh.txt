@@ -3624,7 +3624,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/ai_policy.sh "${_urlHmr}/tools/system/ai_policy.sh" f82
     _fetch_versioned /var/xdrago/nginx_deny.sh "${_urlHmr}/tools/system/nginx_deny.sh" f92
     _fetch_versioned /var/xdrago/nginx_deny6.sh "${_urlHmr}/tools/system/nginx_deny6.sh" f92
-    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f82
+    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f78
     # The per-minute line otherwise arrives only with the crontab template on a
     # full up-* run, so a fetched detector would sit idle until then; ensure it
     # whenever the script is present. A line an operator commented out still
@@ -3639,7 +3639,7 @@ _update_agents() {
     fi
     # The zones file whose maps read the fleet fragments, with the script that
     # writes them (see _nginx_zones_hotfix).
-    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f97 --mode 644
+    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f96 --mode 644
     _nginx_zones_hotfix /var/xdrago/conf/nginx_limit_req_zones.conf
     # The search cap that file includes (see _nginx_search_anon_write).
     _nginx_search_anon_write

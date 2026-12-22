@@ -193,6 +193,23 @@
       and logs it only. The fleet scopes now also leave out addresses in
       csf.ignore and every address of the server, not only its main one.
 
+    * An address listed for keeping PHP busy on one vhost is refused
+      whatever its cookie once its listing has not stopped it. The first
+      listing still lets a request with a session cookie through, so a
+      logged-in visitor who trips the heavy gates once is not locked out.
+      A listed address whose requests still reach PHP once its listing is
+      live can only be sending a session cookie, and one observed crawler
+      kept the anonymous session a Drupal site hands every visitor, so it
+      was never refused. When those requests alone pass the request,
+      PHP-second and distinct-URL gates again, the address is listed a
+      second time, logged HEAVY-SESSION in fleet.log and refused on that
+      vhost with 429 whatever its cookie. Every exemption of the first
+      listing holds for it, and it is renewed and ends as the first
+      listing is. _NGINX_FLEET_HEAVY_SESSION=PASS keeps the cookie pass
+      for good. A server whose zones file is older refuses such an address
+      only without a session cookie, with a NOTE, until the script update
+      or its next barracuda upgrade installs the new zones file.
+
     * The script update installs the nginx zones file
       (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
       a release and reloads nginx, so a new zone or map, such as the
