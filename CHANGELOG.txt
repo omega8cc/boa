@@ -298,6 +298,12 @@
 
 @=> Important Fixes
 
+    * fpmreport no longer reports a full cron-only pool as a starving pool.
+      Such a pool has two workers by design and fills whenever two sites'
+      crons overlap; it is now one informational CRONFULL line, with the
+      times it was full and its queue peak, and in --json a finding of kind
+      cron_pool_full. An ordinary pool's report is as before.
+
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
       started is never repeated, by name or by address, so a queue item is
