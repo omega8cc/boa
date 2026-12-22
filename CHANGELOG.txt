@@ -208,6 +208,15 @@
       _NGINX_DOS_LOG says, once per value and once in each new file after a
       rotation, so the current log shows it until the value is fixed.
 
+    * The web abuse scorer reports a harvest setting it cannot use in
+      /var/log/scan_nginx_debug.log the same way: an _NGINX_HARVEST_UA_EXEMPT
+      that is no valid regex (the shipped list is used), an
+      _NGINX_HARVEST_BAN_UA that is no valid regex (named bans are off), and
+      _NGINX_HARVEST_ACTION=BAN_NAMED without _NGINX_HARVEST_BAN_UA (the
+      action falls back to REPORT). These notices reached only the scorer's
+      own output, which nobody reads, so a bad value could switch a
+      protection off unseen.
+
     * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
       every box at its next autoupboa run. The one-time reset that writes
       them into /root/.barracuda.cnf now runs once for each set of default

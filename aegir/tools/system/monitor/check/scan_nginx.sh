@@ -64,6 +64,39 @@ _inc_round_division() {
   echo $(( (numerator + (denominator / 2)) / denominator ))
 }
 
+# A cnf value the scorer drops or replaces stays in /root/.barracuda.cnf until
+# the operator fixes it: autoupboa never writes over these keys, and
+# nginx_guard runs this script with its output sent to /dev/null. So each such
+# notice also goes to the general debug log, whatever _NGINX_DOS_LOG says, once
+# per value and once more in each new file after a rotation, so the live log
+# holds it while the value is bad. The marker keeps the log's inode and the
+# value reported; a good value only removes it. web.log and the archive log
+# are parsed for addresses: never here. The path is fixed inside the function,
+# so nothing sourced from the cnf can move it.
+_config_notice() {
+  local _log="/var/log/scan_nginx_debug.log"
+  local _mark="$1"
+  local _notice="$2"
+  local _value="$3"
+  local _ino=""
+  local _last=""
+  if [[ -z "${_notice}" ]]; then
+    [[ -e "${_mark}" ]] && rm -f "${_mark}"
+    return 0
+  fi
+  echo "CONFIG: ${_notice}"
+  _ino=$(stat -c %i "${_log}" 2> /dev/null)
+  [[ -e "${_mark}" ]] && _last=$(< "${_mark}")
+  # Both sides go through command substitution, which strips trailing
+  # newlines alike, so a value ending in one still matches its marker.
+  if [[ -z "${_ino}" || "${_last}" != "$(printf "%s %s" "${_ino}" "${_value}")" ]]; then
+    printf "%s %s REASON: %s; the value in /root/.barracuda.cnf is: %s\n" \
+      "$(date)" "CONFIG" "${_notice}" "${_value}" >> "${_log}"
+    _ino=$(stat -c %i "${_log}" 2> /dev/null)
+    printf "%s %s\n" "${_ino}" "${_value}" > "${_mark}"
+  fi
+}
+
 # ==============================
 # Default Configuration Values
 # ==============================
@@ -652,29 +685,8 @@ case "$?" in
     _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
     ;;
 esac
-# autoupboa never writes over _NGINX_DOS_STOP, so a dropped addition stays in
-# the cnf until the operator fixes it. Its notice goes to the general debug
-# log whatever _NGINX_DOS_LOG says, once per value and once more in each new
-# file after a rotation, so the live log holds it while the value is bad. The
-# marker keeps the log's inode and the value reported; a good value only
-# removes it. web.log and the archive log are parsed for addresses: never here.
-_STOP_NOTE_LOG="/var/log/scan_nginx_debug.log"
-_STOP_NOTE_MARK="/var/log/scan_nginx_stop_notice"
-if [[ -n "${_STOP_NOTICE}" ]]; then
-  echo "CONFIG: ${_STOP_NOTICE}"
-  _STOP_NOTE_INO=$(stat -c %i "${_STOP_NOTE_LOG}" 2> /dev/null)
-  _STOP_NOTE_LAST=""
-  [[ -e "${_STOP_NOTE_MARK}" ]] && _STOP_NOTE_LAST=$(< "${_STOP_NOTE_MARK}")
-  if [[ -z "${_STOP_NOTE_INO}" \
-    || "${_STOP_NOTE_LAST}" != "${_STOP_NOTE_INO} ${_NGINX_DOS_STOP}" ]]; then
-    printf "%s %s REASON: %s; the value in /root/.barracuda.cnf is: %s\n" \
-      "$(date)" "CONFIG" "${_STOP_NOTICE}" "${_NGINX_DOS_STOP}" >> "${_STOP_NOTE_LOG}"
-    _STOP_NOTE_INO=$(stat -c %i "${_STOP_NOTE_LOG}" 2> /dev/null)
-    printf "%s %s\n" "${_STOP_NOTE_INO}" "${_NGINX_DOS_STOP}" > "${_STOP_NOTE_MARK}"
-  fi
-elif [[ -e "${_STOP_NOTE_MARK}" ]]; then
-  rm -f "${_STOP_NOTE_MARK}"
-fi
+# A dropped addition is reported by _config_notice (see there).
+_config_notice "/var/log/scan_nginx_stop_notice" "${_STOP_NOTICE}" "${_NGINX_DOS_STOP}"
 
 # Calculate increments with rounded division
 _INC_NR=$(_inc_round_division "${_NGINX_DOS_LIMIT}" "${_NGINX_DOS_DIV_INC_NR}")
@@ -768,29 +780,38 @@ fi
 ### An invalid exemption override reverts to the shipped list, never to an
 ### empty one: voiding every exemption fails toward banning the very crawlers
 ### and monitors the list protects.
+### Each notice is reported by _config_notice (see there), with its own marker.
+_HRV_NOTICE=""
+_HRV_VALUE="${_NGINX_HARVEST_UA_EXEMPT}"
 if [[ -n "${_NGINX_HARVEST_UA_EXEMPT}" ]]; then
   [[ "probe" =~ ${_NGINX_HARVEST_UA_EXEMPT} ]] 2> /dev/null
   if (( $? > 1 )); then
-    echo "CONFIG: _NGINX_HARVEST_UA_EXEMPT is not a valid ERE, using the shipped list"
+    _HRV_NOTICE="_NGINX_HARVEST_UA_EXEMPT is not a valid ERE, using the shipped list"
     _NGINX_HARVEST_UA_EXEMPT="${_HRV_UA_EXEMPT_SHIPPED}"
   fi
 fi
+_config_notice "/var/log/scan_nginx_harvest_exempt_notice" "${_HRV_NOTICE}" "${_HRV_VALUE}"
+_HRV_NOTICE=""
+_HRV_VALUE="${_NGINX_HARVEST_BAN_UA}"
 if [[ -n "${_NGINX_HARVEST_BAN_UA}" ]]; then
   [[ "probe" =~ ${_NGINX_HARVEST_BAN_UA} ]] 2> /dev/null
   if (( $? > 1 )); then
-    echo "CONFIG: _NGINX_HARVEST_BAN_UA is not a valid ERE, named bans disabled"
+    _HRV_NOTICE="_NGINX_HARVEST_BAN_UA is not a valid ERE, named bans disabled"
     _NGINX_HARVEST_BAN_UA=""
   fi
 fi
+_config_notice "/var/log/scan_nginx_harvest_ban_ua_notice" "${_HRV_NOTICE}" "${_HRV_VALUE}"
 case "${_NGINX_HARVEST_ACTION}" in
   REPORT|BAN_NAMED|BAN) : ;;
   *) _NGINX_HARVEST_ACTION="REPORT" ;;
 esac
 ### BAN_NAMED without a pattern would ban nothing; say so rather than pretend.
+_HRV_NOTICE=""
 if [[ "${_NGINX_HARVEST_ACTION}" = "BAN_NAMED" ]] && [[ -z "${_NGINX_HARVEST_BAN_UA}" ]]; then
-  echo "CONFIG: _NGINX_HARVEST_ACTION=BAN_NAMED needs _NGINX_HARVEST_BAN_UA, falling back to REPORT"
+  _HRV_NOTICE="_NGINX_HARVEST_ACTION=BAN_NAMED needs _NGINX_HARVEST_BAN_UA, falling back to REPORT"
   _NGINX_HARVEST_ACTION="REPORT"
 fi
+_config_notice "/var/log/scan_nginx_harvest_action_notice" "${_HRV_NOTICE}" "BAN_NAMED"
 _HRV_ON=0
 [[ "${_NGINX_HARVEST_DETECT}" = "YES" ]] && _HRV_ON=1
 
