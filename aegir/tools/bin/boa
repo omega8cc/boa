@@ -5087,7 +5087,14 @@ _octopus_cleanup() {
             rm -f /opt/php${e}/etc/pool.d/${_usEr}.hm.conf
             _dfltV="${_dfltV} ${e}"
           fi
+          # so does the cron-only pool of the version's pool
+          if [ -e "/opt/php${e}/etc/pool.d/${_usEr}.c${e}.conf" ]; then
+            rm -f /opt/php${e}/etc/pool.d/${_usEr}.c${e}.conf
+            _dfltV="${_dfltV} ${e}"
+          fi
         done
+        # root's line of the account in the cron-only pools' map
+        rm -f /data/conf/nginx_cron_pool.d/${_usEr}.map
         # Pool files gone, workers still up: deluser refuses a user with
         # running processes (the home is already removed by then), so the
         # web users (<account>.web of the default pool, <account>.NN.web of

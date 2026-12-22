@@ -138,6 +138,123 @@ function _hosting_cron_guard_header() {
 }
 
 /**
+ * Claims the site for this call, before it is made.
+ *
+ * Its last_cron becomes now only while its row still holds the value this
+ * runner read, so of two runners at once only one calls the site, and a site
+ * whose run is still going (stamped when it was called) is not due again
+ * meanwhile: a second runner starts once the queue's lock lapses after 900 s,
+ * and a run may last up to 540 s on Drupal 9.5+ and 180 s elsewhere. The
+ * site's other revision rows follow, as the stamp did when it came after the
+ * call. TRUE when this runner holds the site.
+ */
+function _hosting_cron_claim($site) {
+  $now = time();
+  $query = db_update('hosting_site')
+    ->fields(array('last_cron' => $now))
+    ->condition('nid', $site->nid)
+    ->condition('vid', $site->vid);
+  if (empty($site->last_cron)) {
+    $query->condition(db_or()->isNull('last_cron')->condition('last_cron', 0));
+  }
+  else {
+    $query->condition('last_cron', $site->last_cron);
+  }
+  if ($query->execute() < 1) {
+    return FALSE;
+  }
+  db_update('hosting_site')
+    ->fields(array('last_cron' => $now))
+    ->condition('nid', $site->nid)
+    ->condition('vid', $site->vid, '<>')
+    ->execute();
+  return TRUE;
+}
+
+/**
+ * Whether the Drupal core of the platform at $root is 9.5 or newer.
+ *
+ * Its queues run inside the core cron lock (900 s), so BOA's cron call may
+ * run in the account's cron-only pool for up to 540 s. Drupal 7, Drupal 8.0
+ * to 9.4 and Backdrop run their queues after that lock is released, where a
+ * longer run could process an item another call takes too: they keep 180 s.
+ */
+function _hosting_cron_long_ok($root) {
+  foreach (array('', '/docroot', '/html', '/web') as $sub) {
+    $file = $root . $sub . '/core/lib/Drupal.php';
+    if (!is_file($file) || !is_readable($file)) {
+      continue;
+    }
+    $text = @file_get_contents($file, FALSE, NULL, 0, 65536);
+    if (is_string($text) && preg_match("/const\\s+VERSION\\s*=\\s*'([0-9]+\\.[0-9]+[^']*)'/", $text, $match)) {
+      return version_compare($match[1], '9.5', '>=');
+    }
+    return FALSE;
+  }
+  return FALSE;
+}
+
+/**
+ * Calls a site's cron URL once and says how the call ended.
+ *
+ * A connection that never opened is tried again, three times, five seconds
+ * apart: no run started. An answer, an error page among them, and a transfer
+ * curl had to end itself are never sent again: the run may have started, a
+ * cut one too (a 502 or 504 when it reached its pool's limit), and on Drupal
+ * 7, Drupal 8.0 to 9.4 and Backdrop the queues run outside the cron lock, so
+ * a second call could process the same item twice.
+ *
+ * @param string $args
+ *   The request's own curl options and its URL, shell-quoted.
+ *
+ * @return array
+ *   'output': the answer's lines; 'code': its HTTP status, 0 when none came;
+ *   'exit': curl's exit status.
+ */
+function _hosting_cron_curl($args) {
+  $mark = 'BOA-CRON-HTTP-CODE:';
+  $cmd = 'curl -L --max-redirs 5 -k -s --max-time 600 -A iCabProXy -w '
+    . escapeshellarg('\n' . $mark . '%{http_code}')
+    . _hosting_cron_guard_header() . ' ' . $args;
+  $result = array('output' => array(), 'code' => 0, 'exit' => 0);
+  for ($try = 0; $try < 4; $try++) {
+    if ($try > 0) {
+      sleep(5);
+    }
+    $output = array();
+    $exit = 0;
+    exec($cmd, $output, $exit);
+    $result = array('output' => $output, 'code' => 0, 'exit' => (int) $exit);
+    // 6: the name did not resolve; 7: no connection opened; 35: the TLS
+    // handshake failed. No request went out.
+    if (!in_array($result['exit'], array(6, 7, 35), TRUE)) {
+      break;
+    }
+  }
+  $count = count($result['output']);
+  if ($count && strpos($result['output'][$count - 1], $mark) === 0) {
+    $result['code'] = (int) substr($result['output'][$count - 1], strlen($mark));
+    array_pop($result['output']);
+  }
+  // An empty answer stays empty: the line break before the status is curl's.
+  if (count($result['output']) == 1 && $result['output'][0] === '') {
+    $result['output'] = array();
+  }
+  return $result;
+}
+
+/**
+ * Whether a call may have started a run that did not end as it should.
+ *
+ * An answer of 500 or more (a 502 or 504 is the run cut at its pool's
+ * limit), or a transfer curl ended itself: its own time limit, or an empty or
+ * broken answer. Such a call is never sent again, by name or by address.
+ */
+function _hosting_cron_cut($result) {
+  return $result['code'] >= 500 || in_array($result['exit'], array(18, 28, 52, 56), TRUE);
+}
+
+/**
  * Queue callback (hosting_<QUEUE_NAME>_queue) for the advanced cron queue.
  *
  * This function is called by hosting_run_queue() whenever the "Advanced Cron"
@@ -153,6 +270,10 @@ function hosting_cron_queue($count = ADV_CRON_MAX_PLL) {
   // Get a list of sites for which to run cron.
   $sites = hosting_cron_get_sites($count);
   foreach ($sites as $site) {
+    // Claimed at call time, never stamped after it: see _hosting_cron_claim().
+    if (!_hosting_cron_claim($site)) {
+      continue;
+    }
     $site_name = hosting_context_name($site->nid);
     $this_name = ltrim($site_name, '@');
     $this_host = '-H "Host: ' . $this_name . '"';
@@ -176,6 +297,10 @@ function hosting_cron_queue($count = ADV_CRON_MAX_PLL) {
       else {
         $this_tmp = '/tmp/';
       }
+      // BOA's own cron call to a Drupal 9.5+ site carries a header nginx
+      // reads to send it to the account's cron-only pool (540 s).
+      $this_long = FALSE;
+      $this_hdr = '';
       $result = db_query("SELECT p.publish_path FROM {hosting_platform} p LEFT JOIN {hosting_site} s ON p.nid=s.platform WHERE platform = :platform", array(':platform' => $platform->nid));
       foreach ($result as $row) {
         $this_platform_root = $row->publish_path;
@@ -203,6 +328,10 @@ function hosting_cron_queue($count = ADV_CRON_MAX_PLL) {
           $url_own .= rawurlencode($site->cron_key);
           $url .= rawurlencode($site->cron_key);
         }
+        if (_hosting_cron_long_ok($this_platform_root)) {
+          $this_long = TRUE;
+          $this_hdr = ' -H ' . escapeshellarg('X-Boa-Cron-Long: 1');
+        }
       }
       else {
         $url_own = 'https://' . $this_name . '/cron.php';
@@ -215,59 +344,66 @@ function hosting_cron_queue($count = ADV_CRON_MAX_PLL) {
       }
       // Prepare the log file and command.
       $this_clog = $this_tmp . $this_cuid . '.log';
+      // While a long run is under way, a Migrate, Clone, Restore or Delete of
+      // the site waits for it (Provision's provision_cron_long_wait()).
+      $this_busy = '';
+      if ($this_long) {
+        $this_busy = $this_tmp . '.cron-long.' . $this_name . '.run';
+        @file_put_contents($this_busy, time() . "\n");
+      }
       // Add a date-stamped entry to the log.
       $date = date("Y-m-d H:i:s");
       if (!empty($use_proxy_mode)) {
-        $date = date("Y-m-d H:i:s");
         file_put_contents($this_clog, "\n$date cURL command via IP request\n", FILE_APPEND);
         file_put_contents($this_clog, "$date KEY $this_host KEY $url\n", FILE_APPEND);
-        $second_cmd = 'curl -L --max-redirs 5 -k -s --retry 3 --retry-delay 5 --max-time 600 -A iCabProXy' . _hosting_cron_guard_header() . ' ' . $this_host . ' ' . $url;
-        $second_output = [];
-        $second_return_var = 0;
-        exec($second_cmd, $second_output, $second_return_var);
+        $second = _hosting_cron_curl(ltrim($this_hdr . ' ' . $this_host . ' ' . $url));
+        $date = date("Y-m-d H:i:s");
         // Append curl response to the log.
-        if (!empty($second_output)) {
-          file_put_contents($this_clog, "$date First IP Response:\n" . implode("\n", $second_output) . "\n", FILE_APPEND);
-        } else {
+        if (!empty($second['output'])) {
+          file_put_contents($this_clog, "$date First IP Response:\n" . implode("\n", $second['output']) . "\n", FILE_APPEND);
+        }
+        else {
           file_put_contents($this_clog, "$date First IP request returned empty OK response.\n", FILE_APPEND);
         }
+        file_put_contents($this_clog, "$date HTTP " . $second['code'] . ", curl exit " . $second['exit'] . "\n", FILE_APPEND);
       }
       else {
         file_put_contents($this_clog, "\n$date cURL command via DOMAIN request\n", FILE_APPEND);
         file_put_contents($this_clog, "$date KEY $url_own\n", FILE_APPEND);
-        $cmd = 'curl -L --max-redirs 5 -k -s --retry 3 --retry-delay 5 --max-time 600 -A iCabProXy' . _hosting_cron_guard_header() . ' ' . $url_own;
-        $output = [];
-        $return_var = 0;
-        exec($cmd, $output, $return_var);
-        $response = implode("\n", $output);
-        if (!empty($response)) {
-          $date = date("Y-m-d H:i:s");
+        $first = _hosting_cron_curl(ltrim($this_hdr . ' ' . $url_own));
+        $response = implode("\n", $first['output']);
+        $date = date("Y-m-d H:i:s");
+        file_put_contents($this_clog, "$date HTTP " . $first['code'] . ", curl exit " . $first['exit'] . "\n", FILE_APPEND);
+        if (_hosting_cron_cut($first)) {
+          // A run that may have started is never sent again by address.
+          file_put_contents($this_clog, "$date The run was cut or may still run: not sent again\n", FILE_APPEND);
+          if (!empty($response)) {
+            file_put_contents($this_clog, $response . "\n", FILE_APPEND);
+          }
+        }
+        elseif (!empty($response)) {
           file_put_contents($this_clog, "$date NON-EMPTY-RESPONSE FOLLOWS\n", FILE_APPEND);
           file_put_contents($this_clog, $response . "\n", FILE_APPEND);
           file_put_contents($this_clog, "$date Another cURL command, this time via IP request\n", FILE_APPEND);
           file_put_contents($this_clog, "$date KEY $this_host KEY $url\n", FILE_APPEND);
-          $second_cmd = 'curl -L --max-redirs 5 -k -s --retry 3 --retry-delay 5 --max-time 600 -A iCabProXy' . _hosting_cron_guard_header() . ' ' . $this_host . ' ' . $url;
-          $second_output = [];
-          $second_return_var = 0;
-          exec($second_cmd, $second_output, $second_return_var);
-          if (!empty($second_output)) {
-            file_put_contents($this_clog, "$date Second IP Response:\n" . implode("\n", $second_output) . "\n", FILE_APPEND);
-          } else {
+          $second = _hosting_cron_curl(ltrim($this_hdr . ' ' . $this_host . ' ' . $url));
+          $date = date("Y-m-d H:i:s");
+          if (!empty($second['output'])) {
+            file_put_contents($this_clog, "$date Second IP Response:\n" . implode("\n", $second['output']) . "\n", FILE_APPEND);
+          }
+          else {
             file_put_contents($this_clog, "$date Second IP request returned empty OK response.\n", FILE_APPEND);
           }
+          file_put_contents($this_clog, "$date HTTP " . $second['code'] . ", curl exit " . $second['exit'] . "\n", FILE_APPEND);
         }
         else {
-          $date = date("Y-m-d H:i:s");
           file_put_contents($this_clog, "$date First DOMAIN request returned empty OK response.\n", FILE_APPEND);
         }
       }
+      if ($this_busy !== '') {
+        @unlink($this_busy);
+      }
     }
-    db_update('hosting_site')
-      ->fields(array(
-        'last_cron' => REQUEST_TIME,
-      ))
-      ->condition('nid', $site->nid)
-      ->execute();
     // A small trick to avoid high load when still too many crons are started at once.
     unset($site_name, $this_name, $this_host, $this_cuid, $this_clog, $profile, $platform, $this_tmp, $this_platform_root, $url);
     sleep(3);
