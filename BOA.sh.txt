@@ -2740,6 +2740,389 @@ _dispatcher_write() {
   return 1
 }
 
+_log_nginx_zones() {
+  echo "$1"
+  echo "$(date 2> /dev/null) $1" >> "${_pthLog}/nginx-zones.log"
+}
+
+### The zones file's one installer: the same body in BOA.sh.txt and in
+### lib/functions/nginx.sh.inc (a tier1 pre-commit guard keeps the two equal).
+### The script update installs its fetched copy and reloads; a barracuda pass
+### installs its tree's copy and leaves the reload to the pass. $1 is the
+### source, $2 YES to reload once nginx -t accepts a change, $3 the function
+### that writes a message. Each step runs under the lock BOA's nginx config
+### writers share, so no other writer's change lands between this test and
+### this reload, or between theirs. A copy nginx rejects is taken out again:
+### the previous file back by rename, or none where there was none, so
+### rendered includes never trust a file the running nginx cannot load.
+### nginx -t's own first error is named: the file it fails on may be another
+### one, such as a broken line in a map file root keeps under /data/conf.
+### Without nginx installed yet (fresh INIT ordering) the file is put
+### untested: the shipped content is static and known-good on every nginx
+### BOA builds. Returns 0 when the installed file is the source; 1 when nginx
+### rejected it while the previous state tests clean; 2 when the lock stayed
+### busy, for 30 seconds in the script update, which runs again five minutes
+### later, and for 600 in a barracuda pass, which has no such next run; 3
+### when nothing could be judged: a copy that failed, or nginx -t failing
+### without the new file too. A caller that names a file as the fourth
+### argument gets there, for a copy nginx -t did not judge, the first error
+### of the test with the copy and of the test without it, one a line.
+_nginx_zones_put() (
+  local _src="$1" _rld="$2" _log="$3" _rec="$4"
+  local _dst="/etc/nginx/conf.d/limit-req-zones-boa.conf"
+  local _tmp="/etc/nginx/conf.d/limit-req-zones-boa.conf.tmp.$$"
+  local _bak="" _out="" _prv="" _why="" _wth="" _wait=30
+  [ "${_rld}" = "YES" ] || _wait=600
+  [ -e "${_src}" ] || exit 0
+  [ -d "/etc/nginx/conf.d" ] || exit 0
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w "${_wait}" 9; then
+    "${_log}" "NOTE: the nginx config lock stayed busy for ${_wait} seconds; ${_dst} is left for the next run"
+    exit 2
+  fi
+  ### Another installer may have put the same file while this one waited.
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  if [ -e "${_dst}" ]; then
+    _bak="${_dst}.pre.$$"
+    if ! cp -af "${_dst}" "${_bak}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot keep a copy of ${_dst}; it is left as it is"
+      exit 3
+    fi
+  fi
+  if ! cp -af "${_src}" "${_tmp}" || ! chmod 644 "${_tmp}" \
+    || ! chown root:root "${_tmp}" || ! mv -f "${_tmp}" "${_dst}"; then
+    rm -f "${_tmp}"
+    [ -z "${_bak}" ] || rm -f "${_bak}"
+    "${_log}" "ALERT: cannot put ${_src} in place of ${_dst}; it is left as it is"
+    exit 3
+  fi
+  if command -v nginx > /dev/null 2>&1; then
+    _out=$(nginx -t 2>&1 9>&-)
+    if [ "$?" -ne 0 ]; then
+      if [ -n "${_bak}" ]; then
+        mv -f "${_bak}" "${_dst}"
+      else
+        rm -f "${_dst}"
+      fi
+      ### The first error a test names, as one printable line.
+      _zones_why() {
+        local _w=""
+        _w=$(printf '%s\n' "$1" | grep -m1 -E '\[(emerg|crit|error)\]')
+        [ -n "${_w}" ] || _w=$(printf '%s\n' "$1" | head -n 1)
+        printf '%s' "${_w:-no reason given}" | tr -cd '[:print:]' | cut -c1-300
+      }
+      _why=$(_zones_why "${_out}")
+      ### Judged against the previous state: a failure nginx -t shows
+      ### without this copy too is not this copy's to carry. The reason
+      ### given is then the one that test names, followed by the one the
+      ### test with the copy named where the copy changed it.
+      if _prv=$(nginx -t 2>&1 9>&-); then
+        "${_log}" "ALERT: nginx -t rejected ${_src} as ${_dst}; the previous state is back (${_why})"
+        exit 1
+      fi
+      _wth="${_why}"
+      _why=$(_zones_why "${_prv}")
+      [ -z "${_rec}" ] || printf '%s\n%s\n' "${_wth}" "${_why}" > "${_rec}"
+      [ "${_wth}" = "${_why}" ] || _why="${_why}; with the new file: ${_wth}"
+      "${_log}" "ALERT: nginx -t fails without ${_src} too, so it is not judged; the previous state of ${_dst} is back (${_why})"
+      exit 3
+    fi
+  fi
+  [ -z "${_bak}" ] || rm -f "${_bak}"
+  if [ "${_rld}" = "YES" ]; then
+    if service nginx reload > /dev/null 2>&1 9>&-; then
+      "${_log}" "NOTE: ${_dst} installed from ${_src}, nginx reloaded"
+    else
+      "${_log}" "NOTE: ${_dst} installed from ${_src}; nginx did not reload, so it reads the file at its next start or reload"
+    fi
+  fi
+  exit 0
+)
+
+# The zones file reaches a box with the script update too, within the hour of
+# a publish, not only with its next barracuda pass (weekly on a hosted box): a
+# guard whose refusal lives in those maps, such as the crawler fleet guard's,
+# is armed as soon as its script is. Fetched in the same step and under the
+# same condition as nginx_fleet.sh, so the two travel together; installed by
+# the body a barracuda pass uses, with a reload. Only a copy the fetch armed
+# for this tree and release is put, never one it kept back: not while a new
+# serial waits for a mirror that has not caught up, and not after a move that
+# failed. Such a copy is the previous one and could be older than the file
+# the last barracuda pass installed. A copy nginx rejects is tried once: its
+# refusal stamp, named by its md5, keeps the next runs from taking it in and
+# out again and writing the same ALERT every five minutes. Another copy (the
+# next serial) is tried at once, and a barracuda pass still tries its own.
+# A copy that could not be put, or not judged because nginx -t fails without
+# it too, is held: its stamp keeps the first error nginx -t names without it
+# (empty when the test passes). An hour on it is tried again, but only in a
+# state it was not tried in: nginx -t passing without it, or failing there on
+# another first error. Each try puts the copy in place for the length of a
+# test, and a site verify that reads the zones file in that moment could write
+# a vhost that needs what the revert takes away. So while a box's nginx fails
+# on another file with the same first error, the copy is put in place once
+# and one ALERT names that error; once the error is gone or changes, the copy
+# is tried again within the hour. Where the test with the copy names another
+# first error than the test without it, the copy changed what nginx sees. When
+# the error without it is an unknown variable or an undeclared shared memory
+# zone that the copy declares, as when a site verify that read the zones file
+# while a try had the copy in place wrote a vhost that needs it, the state
+# without the copy cannot show whether the other fault is gone: the stamp is
+# left empty, and the copy is tried every hour while that stays so, with one
+# ALERT naming both errors each time, until it goes in, is refused, or the
+# next copy is published; once it is not so, the stamp keeps the error
+# without the copy again. Not when the error with the copy is the copy's own,
+# naming the zones file or a variable or zone the copy uses: a bad copy waits
+# like any held copy, on the error without it. The test that records a state
+# waits up to 30 seconds for the nginx config lock, so it does not read
+# another writer's change half made; past that it tests anyway, and a state
+# misread then costs one more try.
+_nginx_zones_test_error() {
+  local _out="" _why=""
+  command -v nginx > /dev/null 2>&1 || return 0
+  _out=$(
+    { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+    command -v flock > /dev/null 2>&1 && flock -w 30 9 2> /dev/null
+    nginx -t 2>&1 9>&-
+  ) && return 0
+  _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
+  [ -n "${_why}" ] || _why=$(printf '%s\n' "${_out}" | head -n 1)
+  printf '%s' "${_why:-no reason given}" | tr -cd '[:print:]' | cut -c1-300
+  return 1
+}
+
+# The variable or shared memory zone an nginx -t error says is missing.
+_nginx_zones_name() {
+  printf '%s\n' "$1" \
+    | sed -n -e 's/.*unknown "\([^"]*\)" variable.*/\1/p' \
+      -e 's/.*zero size shared memory zone "\([^"]*\)".*/\1/p' | head -n 1
+}
+
+# True when the copy may be what answers the error nginx -t names without it
+# ($2), given the error it names with the copy in place ($3): the copy
+# declares, outside its comments, the variable or zone $2 says is missing, and
+# $3 is not the copy's own, naming the zones file or a variable or zone the
+# copy uses.
+_nginx_zones_cures() {
+  local _src="$1" _err="$2" _wth="$3" _nam="" _own="" _body=""
+  _nam=$(_nginx_zones_name "${_err}")
+  [ -n "${_nam}" ] || return 1
+  _body=$(grep -v '^[[:space:]]*#' "${_src}" 2> /dev/null)
+  printf '%s\n' "${_body}" | grep -qF -e "zone=${_nam}:" -e " \$${_nam} {" || return 1
+  case "${_wth}" in
+    *" in /etc/nginx/conf.d/limit-req-zones-boa.conf:"*) return 1 ;;
+  esac
+  _own=$(_nginx_zones_name "${_wth}")
+  if [ -n "${_own}" ] \
+    && printf '%s\n' "${_body}" | grep -qF -e "\$${_own}" -e "zone=${_own}"; then
+    return 1
+  fi
+  return 0
+}
+
+_nginx_zones_hotfix() {
+  local _src="$1" _cnm="${1##*/}" _sum="" _rfs="" _hld="" _err="" _rec="" _wth=""
+  [ -s "${_src}" ] || return 0
+  ls "${_pthLog}/${_cnm}.ctrl."*".${_tRee}.${_xSrl}.pid" &> /dev/null || return 0
+  ls "${_pthLog}/${_cnm}.stale."* &> /dev/null && return 0
+  ls "${_pthLog}/${_cnm}.mvfail."* &> /dev/null && return 0
+  _sum=$(md5sum "${_src}" 2> /dev/null | cut -d' ' -f1)
+  [[ "${_sum}" =~ ^[0-9a-f]{32}$ ]] || return 0
+  _rfs="${_pthLog}/${_cnm}.refused.${_sum}.pid"
+  [ -e "${_rfs}" ] && return 0
+  _hld="${_pthLog}/${_cnm}.held.${_sum}.pid"
+  if [ -e "${_hld}" ]; then
+    [ -n "$(find "${_hld}" -mmin +60 2> /dev/null)" ] || return 0
+    if ! _err=$(_nginx_zones_test_error) \
+      && [ "${_err}" = "$(cat "${_hld}" 2> /dev/null)" ]; then
+      touch "${_hld}"
+      return 0
+    fi
+  fi
+  _rec="${_pthLog}/${_cnm}.tests.$$"
+  rm -f "${_rec}"
+  _nginx_zones_put "${_src}" YES _log_nginx_zones "${_rec}"
+  case "$?" in
+    0)
+      rm -f "${_pthLog}/${_cnm}.held."*
+      ;;
+    1)
+      rm -f "${_pthLog}/${_cnm}.refused."* "${_pthLog}/${_cnm}.held."*
+      touch "${_rfs}"
+      ;;
+    3)
+      rm -f "${_pthLog}/${_cnm}.held."*
+      _wth=$(sed -n 1p "${_rec}" 2> /dev/null)
+      _err=$(sed -n 2p "${_rec}" 2> /dev/null)
+      if [ ! -s "${_rec}" ]; then
+        _nginx_zones_test_error > "${_hld}"
+      elif [ "${_wth}" != "${_err}" ] \
+        && _nginx_zones_cures "${_src}" "${_err}" "${_wth}"; then
+        : > "${_hld}"
+      else
+        printf '%s' "${_err}" > "${_hld}"
+      fi
+      ;;
+  esac
+  rm -f "${_rec}"
+  return 0
+}
+
+# Puts the search cap fragment's wanted state ($2: its one line, or empty for
+# none) at $1 under the lock BOA's nginx config writers share, tests it, and
+# reloads on a change: 0 done or nothing to do, 1 nginx -t rejected it while
+# the previous state tests clean (that state is back), 2 the lock stayed busy,
+# 3 not judged (a write failed, or nginx -t fails without it too).
+_nginx_search_anon_put() (
+  local _frg="$1" _want="$2" _log="$3" _bak="" _out="" _prv="" _what=""
+  if [ -n "${_want}" ]; then
+    _what="\"${_want}\" in ${_frg}"
+  else
+    _what="the removal of ${_frg}"
+  fi
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w 30 9; then
+    "${_log}" "NOTE: the nginx config lock stayed busy for 30 seconds; ${_frg} is left for the next run"
+    exit 2
+  fi
+  if [ -z "${_want}" ]; then
+    [ -e "${_frg}" ] || exit 0
+  elif [ -e "${_frg}" ] && printf '%s\n' "${_want}" | cmp -s - "${_frg}"; then
+    exit 0
+  fi
+  if [ -e "${_frg}" ]; then
+    _bak="${_frg}.pre.$$"
+    if ! cp -af "${_frg}" "${_bak}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot keep a copy of ${_frg}; it is left as it is"
+      exit 3
+    fi
+  fi
+  if [ -z "${_want}" ]; then
+    if ! rm -f "${_frg}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot remove ${_frg}; it is left as it is"
+      exit 3
+    fi
+  elif ! printf '%s\n' "${_want}" > "${_frg}.new" || ! chmod 644 "${_frg}.new" \
+    || ! chown root:root "${_frg}.new" || ! mv -f "${_frg}.new" "${_frg}"; then
+    rm -f "${_frg}.new"
+    [ -z "${_bak}" ] || rm -f "${_bak}"
+    "${_log}" "ALERT: cannot write ${_frg}; it is left as it is"
+    exit 3
+  fi
+  if command -v nginx > /dev/null 2>&1; then
+    _out=$(nginx -t 2>&1 9>&-)
+    if [ "$?" -ne 0 ]; then
+      if [ -n "${_bak}" ]; then
+        mv -f "${_bak}" "${_frg}"
+      else
+        rm -f "${_frg}"
+      fi
+      if _prv=$(nginx -t 2>&1 9>&-); then
+        _out=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]' \
+          || printf '%s\n' "${_out}" | head -n 1)
+        _out=$(printf '%s' "${_out:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
+        "${_log}" "ALERT: nginx -t rejected ${_what}; the previous state is back (${_out})"
+        exit 1
+      fi
+      ### The cause is then elsewhere: name the error nginx -t gives without it.
+      _prv=$(printf '%s\n' "${_prv}" | grep -m1 -E '\[(emerg|crit|error)\]' \
+        || printf '%s\n' "${_prv}" | head -n 1)
+      _prv=$(printf '%s' "${_prv:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
+      "${_log}" "ALERT: nginx -t fails without ${_what} too, so it is not judged; the previous state is back (${_prv})"
+      exit 3
+    fi
+  fi
+  [ -z "${_bak}" ] || rm -f "${_bak}"
+  if service nginx reload > /dev/null 2>&1 9>&-; then
+    "${_log}" "NOTE: ${_what} in place, nginx reloaded"
+  else
+    "${_log}" "NOTE: ${_what} in place; nginx did not reload, so it reads it at its next start or reload"
+  fi
+  exit 0
+)
+
+# The cap on anonymous searches in flight per site (zone boa_search_anon of
+# the zones file) lives in one line of a fragment the zones file includes, so
+# every box gets a value fitted to its own cores with the script update, and a
+# box without the fragment caps nothing. The value is a quarter of the cores,
+# at least 2, counted at each run as _count_cpu counts them, so a resized box
+# follows at the next run; _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf
+# sets it instead: 0 removes the cap, a whole number 1 to 65535 is used as it
+# is, anything else gives the default. Nothing is written while the fragment
+# is as wanted. A value nginx -t rejects is tried once, with one ALERT; a
+# value not judged because nginx -t fails without it too is held, and tried
+# again an hour on only once nginx's first error without it has changed, as
+# the zones file's own install does.
+_nginx_search_anon_write() {
+  local _frg="/data/conf/nginx_search_anon_conn.conf"
+  local _stp="${_pthLog}/nginx_search_anon_conn"
+  local _set="${_NGINX_SEARCH_ANON_CONN:-}" _cpu="" _nr="" _cap="" _want=""
+  local _hld="" _err=""
+  [ -d "/data/conf" ] && [ -d "/etc/nginx/conf.d" ] || return 0
+  _cpu="$(grep -c processor /proc/cpuinfo 2> /dev/null)"
+  _cpu="${_cpu//[^0-9]/}"
+  _nr="$(nproc 2> /dev/null)"
+  _nr="${_nr//[^0-9]/}"
+  [ -n "${_nr}" ] || _nr="${_cpu}"
+  if [ -n "${_nr}" ] && [ -n "${_cpu}" ] && [ "${_cpu}" -gt 0 ] \
+    && [ "${_nr}" -gt "${_cpu}" ]; then
+    _nr="${_cpu}"
+  fi
+  if [ -z "${_nr}" ] || [ "${_nr}" -lt 1 ]; then
+    _nr=1
+  fi
+  _cap=$(( _nr / 4 ))
+  [ "${_cap}" -ge 2 ] || _cap=2
+  if [[ "${_set}" =~ ^[0-9]+$ ]]; then
+    while [ "${_set#0}" != "${_set}" ]; do
+      _set="${_set#0}"
+    done
+    if [ -z "${_set}" ]; then
+      _cap=0
+    elif [ "${#_set}" -le 5 ] && [ "${_set}" -le 65535 ]; then
+      _cap="${_set}"
+    fi
+  fi
+  [ "${_cap}" -eq 0 ] || _want="limit_conn boa_search_anon ${_cap};"
+  if [ -z "${_want}" ]; then
+    [ -e "${_frg}" ] || return 0
+  elif [ -e "${_frg}" ] && printf '%s\n' "${_want}" | cmp -s - "${_frg}"; then
+    return 0
+  fi
+  [ -e "${_stp}.refused.${_cap}.pid" ] && return 0
+  _hld="${_stp}.held.${_cap}.pid"
+  if [ -e "${_hld}" ]; then
+    [ -n "$(find "${_hld}" -mmin +60 2> /dev/null)" ] || return 0
+    if ! _err=$(_nginx_zones_test_error) \
+      && [ "${_err}" = "$(cat "${_hld}" 2> /dev/null)" ]; then
+      touch "${_hld}"
+      return 0
+    fi
+  fi
+  _nginx_search_anon_put "${_frg}" "${_want}" _log_nginx_zones
+  case "$?" in
+    0)
+      rm -f "${_stp}.held."* "${_stp}.refused."*
+      ;;
+    1)
+      rm -f "${_stp}.held."*
+      touch "${_stp}.refused.${_cap}.pid"
+      ;;
+    3)
+      rm -f "${_stp}.held."*
+      _nginx_zones_test_error > "${_hld}"
+      ;;
+  esac
+  return 0
+}
+
 _update_agents() {
 
   _if_hosted_sys
@@ -3119,7 +3502,7 @@ _update_agents() {
   # existing build user (o8 unless -u says otherwise) and never guesses one
   # from /data/disk.
   if [ -e "/root/.stackbuild.cnf" ]; then
-    _fetch_versioned ${_optBin}/staticbuild "${_urlHmr}/tools/bin/staticbuild" f00 --mode 755 --symlink ${_usrBin}/staticbuild --guard /local/bin/staticbuild
+    _fetch_versioned ${_optBin}/staticbuild "${_urlHmr}/tools/bin/staticbuild" f98 --mode 755 --symlink ${_usrBin}/staticbuild --guard /local/bin/staticbuild
     _fetch_versioned ${_optBin}/stackbuild "${_urlHmr}/tools/bin/stackbuild" f83 --mode 755 --symlink ${_usrBin}/stackbuild --guard /local/bin/stackbuild
   else
     # A box that is not a build box carries no copy of either. Boxes that had
@@ -3164,7 +3547,7 @@ _update_agents() {
   fi
 
   if [ -e "/var/xdrago/monitor/check" ] && [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
-    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f82
+    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f83
     _fetch_versioned /var/xdrago/monitor/check/java.sh "${_urlHmr}/tools/system/monitor/check/java.sh" f74
     _fetch_versioned /var/xdrago/monitor/check/mysql.sh "${_urlHmr}/tools/system/monitor/check/mysql.sh" f44
     _fetch_versioned /var/xdrago/monitor/check/nginx.sh "${_urlHmr}/tools/system/monitor/check/nginx.sh" f48
@@ -3226,7 +3609,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/ai_policy.sh "${_urlHmr}/tools/system/ai_policy.sh" f82
     _fetch_versioned /var/xdrago/nginx_deny.sh "${_urlHmr}/tools/system/nginx_deny.sh" f92
     _fetch_versioned /var/xdrago/nginx_deny6.sh "${_urlHmr}/tools/system/nginx_deny6.sh" f92
-    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f83
+    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f82
     # The per-minute line otherwise arrives only with the crontab template on a
     # full up-* run, so a fetched detector would sit idle until then; ensure it
     # whenever the script is present. A line an operator commented out still
@@ -3239,6 +3622,12 @@ _update_agents() {
       chmod 600 /var/spool/cron/crontabs/root &> /dev/null
       service cron reload &> /dev/null || /etc/init.d/cron reload &> /dev/null
     fi
+    # The zones file whose maps read the fleet fragments, with the script that
+    # writes them (see _nginx_zones_hotfix).
+    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f98 --mode 644
+    _nginx_zones_hotfix /var/xdrago/conf/nginx_limit_req_zones.conf
+    # The search cap that file includes (see _nginx_search_anon_write).
+    _nginx_search_anon_write
     # The certificate mirror previously reached boxes only inside the full
     # up-* tar, so a source box that had not upgraded since it shipped had NO
     # mirror at all -- the exact box that needs it. The trust and realip tools
@@ -6427,8 +6816,10 @@ _if_boa_key_tools_update_allowed() {
   fi
 }
 
-# The Drupal core minors drupal.org supports, as the catalogue build recorded
-# them on the mirror beside the core tarballs (core/drupal-supported.txt);
+# The Drupal core minors that still get security fixes, as the catalogue build
+# recorded them on the mirror beside the core tarballs (drupal.org's supported
+# branches less the lines whose announced end of life has come, in
+# core/drupal-supported.txt);
 # eolreport reads the copy kept here. Taken from the mirror the box already
 # talks to, never from drupal.org. A fetch that fails, or that returns
 # anything but one line of minors, leaves the last good copy as it is; a
@@ -6627,7 +7018,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/linkguard "${_urlHmr}/${_tBn}/linkguard" f83 --guard /local/bin/linkguard
     _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f86 --guard /local/bin/ngxstore
     _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f96 --guard /local/bin/valkeyacct
-    _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f98 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
+    _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f97 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
     _fetch_core_coverage
     _fetch_versioned ${_optBin}/floodreport "${_urlHmr}/${_tBn}/floodreport" f99 --symlink ${_usrBin}/floodreport --guard /local/bin/floodreport
     _fetch_versioned ${_optBin}/fpmreport "${_urlHmr}/${_tBn}/fpmreport" f98 --symlink ${_usrBin}/fpmreport --guard /local/bin/fpmreport
