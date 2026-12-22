@@ -195,6 +195,15 @@
 
 @=> Important Fixes
 
+    * The list of Drupal core lines that still get security fixes, which
+      the catalogue build publishes for the servers, leaves out a line once
+      its announced end of life has come, even while drupal.org still names
+      it. drupal.org kept 10.6 listed after Drupal 10 ended, so the control
+      panel told Drupal 10.6 sites they still get security fixes, the
+      nightly upgrade report sent their owners no notice, and eolreport
+      counted them as supported. Servers take the corrected list with their
+      daily tools refresh once the core files are next published.
+
     * The web abuse scorer scores BOA's built-in pattern of blind-timing
       and encoded SQL-injection probes on every box. The pattern became the
       default of _NGINX_DOS_STOP in April 2026, but a box whose one-time

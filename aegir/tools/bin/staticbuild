@@ -221,8 +221,9 @@ _FARM_TAG=""
 # (extracting to backdrop/, the pre-versioning contract) is refreshed for
 # already-deployed BOA releases. The cores target also leaves
 # drupal-supported.txt on the core shelf: the core minors drupal.org supports,
-# read from the release history at build time; the boxes take it with their
-# daily tools refresh and eolreport reads it, so no box asks drupal.org.
+# read from the release history at build time, less the lines whose announced
+# end of life has come (_CORE_ENDED); the boxes take it with their daily tools
+# refresh and eolreport reads it, so no box asks drupal.org.
 _BACKDROP_REPO="backdrop/backdrop"
 _BACKDROP_TAG=""
 
@@ -410,11 +411,19 @@ _PHP_PINNED="${_PHP_83}"
 # >= _CORE_FLOOR, minus _CORE_EXCLUDE, so the newest minor is always built without
 # editing this file. Set an explicit space-separated list to pin a fixed matrix.
 _CORE_MINORS=""
-# The floor follows the catalogue: Drupal 10 ended on 9 December 2026 and 11.3 left
+# The floor follows the catalogue: Drupal 10 ended on 11 December 2026 and 11.3 left
 # security support with 11.5.0, so 11.4 is the oldest minor a new platform comes from;
 # 10.6 stays a legacy line below.
 _CORE_FLOOR="11.4"                               # oldest minor to build when auto-discovering
 _CORE_EXCLUDE=""                                 # minors to skip (short-lived/EOL), space-separated
+# Drupal lines whose end of life Drupal has announced, as line=YYYY-MM-DD, one blank
+# apart: a major (10 is every 10.x minor) or a minor (11.4). From that day the cores
+# target leaves the line out of drupal-supported.txt, which the boxes read as the lines
+# that still get security fixes, whatever drupal.org's supported_branches says: that
+# list kept 10.6 after Drupal 10 ended. A dated list rather than _CORE_FLOOR, because
+# the floor follows the catalogue, and a floor raised past a line Drupal still supports
+# would tell that line's sites they get no fixes. An end may go in before its day.
+_CORE_ENDED="10=2026-12-11"
 # The last minor of each earlier major, built beside the discovered minors so a site
 # still on it can be rehearsed through its upgrade on a BOA server: no new catalogue
 # platform comes from them (DL9 excepted), a tester registers the tarball. Each line
@@ -3088,6 +3097,27 @@ _drupal_supported_minors() {
     | sort -u -t. -k1,1n -k2,2n | tr '\n' ' ' | sed -E 's/ $//'
 }
 
+_drupal_supported_open() {
+  # $1 = supported core minors ("10.6 11.4 ..."), $2 = the day as YYYY-MM-DD (default
+  # today, UTC). Echoes the minors, in their order, without the lines _CORE_ENDED has
+  # ended by that day. Non-zero and silent when the day or an entry of _CORE_ENDED is
+  # malformed, so a typo never leaves an ended line listed unnoticed.
+  local _day="${2:-$(date -u '+%Y-%m-%d')}" _m _e _end _out=""
+  [[ "${_day}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  for _e in ${_CORE_ENDED}; do
+    [[ "${_e}" =~ ^[0-9]+(\.[0-9]+)?=[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+  done
+  for _m in $1; do
+    for _e in ${_CORE_ENDED}; do
+      [[ "${_m}" == "${_e%%=*}" || "${_m}" == "${_e%%=*}".* ]] || continue
+      _end="${_e#*=}"
+      (( 10#${_day//-/} < 10#${_end//-/} )) || continue 2
+    done
+    _out+="${_out:+ }${_m}"
+  done
+  printf '%s\n' "${_out}"
+}
+
 # ---------------------------------------------------------------------------
 # Per-distribution builds. Each records its own OK/FAIL/SKIP result.
 # ---------------------------------------------------------------------------
@@ -3798,22 +3828,29 @@ build_cores() {
     _record_fail "cores (no core minors)"
     return 1
   fi
-  local _pres _lines _sup
+  local _pres _lines _raw _sup
   _pres="$(_core_prereleases_due "${_minors}")"
   _lines="${_CORE_LEGACY:+${_CORE_LEGACY} }${_minors}${_pres:+ ${_pres}}"
   _msg "core lines: ${_lines}"
   # The supported minors, for the boxes (published with the cores by
-  # do_distribute). Written only when drupal.org answered with a list, so a
+  # do_distribute): drupal.org's list without the lines _CORE_ENDED has ended.
+  # Written only when drupal.org answered with a list and a line is left, so a
   # failed read leaves the published copy as it is.
-  _sup="$(_drupal_supported_minors)"
-  if [[ -n "${_sup}" ]]; then
-    if _run_as_o8 "cd '${_DAY_DIR}' && printf '%s\n' '${_sup}' > drupal-supported.txt"; then
+  _raw="$(_drupal_supported_minors)"
+  if [[ -z "${_raw}" ]]; then
+    _alrt "cores: supported_branches not read from drupal.org; drupal-supported.txt not written"
+  elif ! _sup="$(_drupal_supported_open "${_raw}")"; then
+    _alrt "cores: _CORE_ENDED holds an entry that is not line=YYYY-MM-DD; drupal-supported.txt not written"
+  elif [[ -z "${_sup}" ]]; then
+    _alrt "cores: every line drupal.org lists (${_raw}) has ended; drupal-supported.txt not written"
+  elif _run_as_o8 "cd '${_DAY_DIR}' && printf '%s\n' '${_sup}' > drupal-supported.txt"; then
+    if [[ "${_sup}" == "${_raw}" ]]; then
       _msg "supported core minors: ${_sup}"
     else
-      _alrt "cores: drupal-supported.txt not written"
+      _msg "supported core minors: ${_sup} (drupal.org lists ${_raw}; the others have ended)"
     fi
   else
-    _alrt "cores: supported_branches not read from drupal.org; drupal-supported.txt not written"
+    _alrt "cores: drupal-supported.txt not written"
   fi
   local _m _wd="${_DAY_DIR}/.build.core" _core _spec _php _drush _res
   for _m in ${_lines}; do
