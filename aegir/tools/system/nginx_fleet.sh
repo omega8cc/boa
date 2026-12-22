@@ -73,7 +73,8 @@
 # older zones file the address is listed and logged but not refused.
 #
 # The cookie pass holds for one listing only. A listed address whose requests
-# still reach PHP once its listing is live can only be sending a session
+# still reach PHP once its listing is live (from the first fleet reload after
+# both its listing and the zones file's install) can only be sending a session
 # cookie, such as the anonymous session a Drupal site hands every visitor.
 # When its PHP requests logged after that moment alone pass the request,
 # PHP-second and distinct-URL gates again (the span is not asked twice), it is
@@ -448,6 +449,8 @@ my $KEY_MAX = 174;
 my $MEM_MAX = 2000;
 my $MYIP = $A{myip} // '';
 my @LOG;
+# The live heavy fragment's keys and their level, read by heavy_live.
+my %LIVEHV;
 
 my $EXEMPT;
 {
@@ -1158,30 +1161,37 @@ sub store_load {
 
 # When a listed address's listing went live: the first pass that finds its
 # key in the live heavy fragment, with a zones file whose heavy map reads it,
-# takes the fleet's last reload, or the zones file's install if that came
-# later, as that moment. A reload older than the listing cannot have written
-# it, so such a key waits. The second stage counts its PHP requests from then
-# on. A key listed before the second stage existed takes the last reload.
+# takes the fleet's last reload as that moment. A reload older than the
+# listing cannot have written it, and one older than the zones file's install
+# may not have loaded that file's heavy map (a barracuda pass installs it
+# without a reload), so such a key waits, as it does with no reload stamp at
+# all. The second stage counts its PHP requests from then on. A key listed
+# before the second stage existed, or listed again while its line was live,
+# takes the last reload.
 sub heavy_live {
   my ($S, $now) = @_;
-  return unless $K{hv_map} && defined $A{live_heavy} && length $A{live_heavy};
-  my %live;
-  if (open my $fh, '<', $A{live_heavy}) {
+  if (defined $A{live_heavy} && length $A{live_heavy} && open my $fh, '<', $A{live_heavy}) {
     while (my $l = <$fh>) {
-      $live{lc $1} = 1 if $l =~ /\A"([^"]{1,180})" [12];\n?\z/;
+      $LIVEHV{lc $1} = $2 if $l =~ /\A"([^"]{1,180})" ([12]);\n?\z/;
     }
     close $fh;
   }
+  return unless $K{hv_map};
   for my $hk (keys %{$S->{H}}) {
     my $H = $S->{H}{$hk};
-    next if $H->[4] || !$live{$hk};
+    next if $H->[4] || !$LIVEHV{$hk};
     my $at = $K{reload_at};
-    next if $H->[3] && $at < $H->[3];
-    $at = $now unless $at;
-    $at = $K{zones_at} if $K{zones_at} > $at;
+    next if !$at || $at < $H->[3] || $K{zones_at} > $at;
     $at = $now if $at > $now;
     $H->[4] = $at;
   }
+}
+
+# Said when a 2 is refused only as a 1, for a zones file with no line for 2.
+sub hv_two_note {
+  my ($host, $ip) = split /\|/, shift, 2;
+  push @LOG, "NOTE: $A{zones} has no line for 2 in its heavy map yet: host=$host ip=$ip is refused only "
+    . 'without a session cookie until the script update or a barracuda pass installs the new zones file';
 }
 
 sub map_safe {
@@ -1250,7 +1260,10 @@ sub store_apply_heavy {
     if (my $H = $S->{H}{$hk}) {
       @$H[0, 1] = ($now + $K{ttl}, $b);
     } else {
-      $S->{H}{$hk} = [$now + $K{ttl}, $b, 1, $now, 0];
+      # A key whose line is live already, listed again in the pass its
+      # listing expired, writes no new line and so gets no reload: the last
+      # one loaded it, so it is taken as listed before then.
+      $S->{H}{$hk} = [$now + $K{ttl}, $b, 1, $LIVEHV{$hk} ? 0 : $now, 0];
     }
   }
   for my $hk (sort keys %$hhold) {
@@ -1263,10 +1276,7 @@ sub store_apply_heavy {
     next unless ($H->[2] // 1) == 1;
     @$H[0, 2] = ($now + $K{ttl}, 2);
     push @LOG, "HEAVY-SESSION $hsess->{$hk}";
-    next if $K{hv_two};
-    my ($host, $ip) = split /\|/, $hk, 2;
-    push @LOG, "NOTE: $A{zones} has no line for 2 in its heavy map yet: host=$host ip=$ip is refused only "
-      . 'without a session cookie until the script update or a barracuda pass installs the new zones file';
+    hv_two_note($hk) unless $K{hv_two};
   }
 }
 
@@ -1400,8 +1410,12 @@ sub render {
   # vhost name and a valid address, so it is map-safe by construction. A 2
   # is written as 2 only for a zones file whose heavy map has a line for it:
   # an older one would map 2 to its default and refuse nothing, so there it
-  # stays a 1, still refused without a session cookie.
+  # stays a 1, still refused without a session cookie, with a NOTE when its
+  # live line is not a 1 already (a zones file put back to an older one).
   my @hv = grep { length($_) <= $KEY_MAX } sort keys %{$S->{H}};
+  unless ($K{hv_two}) {
+    hv_two_note($_) for grep { ($S->{H}{$_}[2] // 1) == 2 && ($LIVEHV{$_} // 0) != 1 } @hv;
+  }
   $txt{heavy} = $hdr . join('', map {
     "\"$_\" " . ((($S->{H}{$_}[2] // 1) == 2 && $K{hv_two}) ? 2 : 1) . ";\n"
   } @hv);
@@ -1906,14 +1920,15 @@ for _F in "${_NAMES[@]}"; do
 done
 
 # What the heavy scope's second stage reads besides: when the fleet maps last
-# went live, when the zones file was installed, whether its heavy map reads
-# the fragment, and whether that map has a line for 2.
+# went live, when the zones file was installed (its change time: the install
+# keeps the source's modification time), whether its heavy map reads the
+# fragment, and whether that map has a line for 2.
 _LIVE_AT=0
 if [[ -f "${_RELOAD_STAMP}" ]]; then
   _LIVE_AT=$(tr -cd '0-9' 2> /dev/null < "${_RELOAD_STAMP}")
 fi
 [[ "${_LIVE_AT}" =~ ^[0-9]{1,12}$ ]] || _LIVE_AT=0
-_ZONES_AT=$(stat -c %Y "${_ZONES_FILE}" 2> /dev/null)
+_ZONES_AT=$(stat -c %Z "${_ZONES_FILE}" 2> /dev/null)
 [[ "${_ZONES_AT}" =~ ^[0-9]{1,12}$ ]] || _ZONES_AT=0
 _HV_MAP=0
 _HV_TWO=0
@@ -1987,6 +2002,13 @@ for _F in "${_NAMES[@]}"; do
     _CHANGED=1
   fi
 done
+# A zones file installed after the last fleet reload may not be loaded yet (a
+# barracuda pass installs it without a reload, and the script update's own
+# reload leaves no stamp here), so a listed heavy address waits for a fleet
+# reload before its second stage counts: one is made, within the reload gap.
+if (( _HV_SES && _HV_MAP && _CNT_HEAVY > 0 && _ZONES_AT > _LIVE_AT )); then
+  _CHANGED=1
+fi
 if (( _CHANGED == 0 )); then
   _fleet_cleanup
   exit 0
