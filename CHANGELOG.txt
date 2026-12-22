@@ -189,9 +189,26 @@
       it slows down, or at the next run once its address is added to
       csf.allow or csf.ignore. _NGINX_FLEET_HEAVY_ACTION=REPORT logs the
       address without refusing it. nginx refuses it once the server has the
-      zones file of its next barracuda upgrade; until then the guard lists
-      and logs it only. The fleet scopes now also leave out addresses in
-      csf.ignore and every address of the server, not only its main one.
+      new nginx zones file, which the script update installs within about
+      an hour of the release; until then the guard lists and logs it only.
+      The fleet scopes now also leave out addresses in csf.ignore and every
+      address of the server, not only its main one.
+
+    * The script update installs the nginx zones file
+      (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
+      a release and reloads nginx, so a new zone or map, such as the
+      heavy-address refusal, no longer waits for the server's next
+      barracuda upgrade. It travels with nginx_fleet.sh: a server with
+      _SKYNET_MODE=OFF gets neither from the script update, and its next
+      barracuda upgrade installs both. The barracuda upgrade and the script
+      update install the file the same way, under the nginx config lock
+      the other nginx writers take: the new file is tested with nginx -t,
+      and when nginx rejects it the previous file is put back and one
+      ALERT names nginx's first error. The script update logs to
+      /var/log/boa/nginx-zones.log and tries a rejected file again only
+      when a different one is published. When the reload fails, because
+      nginx is stopped or held down on a replication standby, the tested
+      file stays in place for nginx's next start.
 
 @=> Important Fixes
 
