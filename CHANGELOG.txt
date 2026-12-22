@@ -883,6 +883,16 @@
       edit form, in a new browser tab, so the panel's own tab stays open, as
       the site's Go to link already did.
 
+    * AI search crawlers (the search class, such as OAI-SearchBot,
+      PerplexityBot and ShapBot) are paced at 10 requests a minute per
+      vendor across the server, with a burst of 5, where they had one
+      request a second with a burst of 20. One such crawler held a whole PHP
+      worker on a site with costly uncached pages, three times that site's
+      Googlebot crawl. Requests over the pace are refused with 444, as
+      before. A server gets the new pace when its upgrade renders the main
+      nginx configuration, and the smaller burst when its accounts' shared
+      vhost include is rendered again by this release's Provision.
+
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
