@@ -2975,11 +2975,12 @@ _nginx_zones_hotfix() {
 
 # Puts the search cap fragment's wanted state ($2: its one line, or empty for
 # none) at $1 under the lock BOA's nginx config writers share, tests it, and
-# reloads on a change: 0 done or nothing to do, 1 nginx -t rejected it while
-# the previous state tests clean (that state is back), 2 the lock stayed busy,
-# 3 not judged (a write failed, or nginx -t fails without it too).
+# reloads on a change: 0 done or nothing to do, 1 nginx -t's first error names
+# the fragment while the previous state tests clean (that state is back), 2 the
+# lock stayed busy, 3 not judged (a write failed, nginx -t's first error does
+# not name the fragment, or nginx -t fails without it too).
 _nginx_search_anon_put() (
-  local _frg="$1" _want="$2" _log="$3" _bak="" _out="" _prv="" _what=""
+  local _frg="$1" _want="$2" _log="$3" _bak="" _out="" _prv="" _what="" _why=""
   if [ -n "${_want}" ]; then
     _what="\"${_want}\" in ${_frg}"
   else
@@ -3024,12 +3025,24 @@ _nginx_search_anon_put() (
       else
         rm -f "${_frg}"
       fi
+      _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
+      if [ -n "${_why}" ]; then
+        _out="${_why}"
+      else
+        _out=$(printf '%s\n' "${_out}" | head -n 1)
+      fi
+      _out=$(printf '%s' "${_out:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
       if _prv=$(nginx -t 2>&1 9>&-); then
-        _out=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]' \
-          || printf '%s\n' "${_out}" | head -n 1)
-        _out=$(printf '%s' "${_out:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
-        "${_log}" "ALERT: nginx -t rejected ${_what}; the previous state is back (${_out})"
-        exit 1
+        case "${_why}" in
+          *" in ${_frg}:"[0-9]*)
+            "${_log}" "ALERT: nginx -t rejected ${_what}; the previous state is back (${_out})"
+            exit 1
+            ;;
+        esac
+        ### Another writer changed the config between the two tests: a value
+        ### is refused only on an error nginx -t finds in the fragment itself.
+        "${_log}" "ALERT: nginx -t failed with ${_what} on an error outside it and passes without it, so it is not judged; the previous state is back (${_out})"
+        exit 3
       fi
       ### The cause is then elsewhere: name the error nginx -t gives without it.
       _prv=$(printf '%s\n' "${_prv}" | grep -m1 -E '\[(emerg|crit|error)\]' \
@@ -3056,10 +3069,12 @@ _nginx_search_anon_put() (
 # follows at the next run; _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf
 # sets it instead: 0 removes the cap, a whole number 1 to 65535 is used as it
 # is, anything else gives the default. Nothing is written while the fragment
-# is as wanted. A value nginx -t rejects is tried once, with one ALERT; a
-# value not judged because nginx -t fails without it too is held, and tried
-# again an hour on only once nginx's first error without it has changed, as
-# the zones file's own install does.
+# is as wanted. A value is refused, tried once with one ALERT, only when
+# nginx -t's first error names the fragment; any other failure (nginx -t fails
+# without it too, or another writer changed the config between the two tests)
+# is not judged: the value is held, and tried again an hour on only once
+# nginx's first error without it has changed or gone, as the zones file's own
+# install does.
 _nginx_search_anon_write() {
   local _frg="/data/conf/nginx_search_anon_conn.conf"
   local _stp="${_pthLog}/nginx_search_anon_conn"
