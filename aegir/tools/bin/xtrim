@@ -2360,6 +2360,10 @@ _restore_stage_a() {
       rm -f "${_p}"
       continue
     fi
+    ### So are the cron-only pools (oN.cNN.conf), from the pools they twin.
+    case "$(basename "${_p}")" in
+      "${_oN}".c[0-9]*.conf) rm -f "${_p}"; continue ;;
+    esac
     ### Multi pool oN.NN.conf encodes its tree in the filename; the single
     ### pool oN.conf is pinned by the ACCOUNT's static/control/fpm.info --
     ### the box-level _PHP_FPM_VERSION is a different knob and lands the
@@ -2532,6 +2536,10 @@ _stage_a() {
       _fail=1
     fi
   fi
+  ### root's line of the account in the cron-only pools' map goes with its
+  ### includes: nginx never names a pool parked below (the ltd worker writes
+  ### it again once the pools are back)
+  rm -f "/data/conf/nginx_cron_pool.d/${_oN}.map"
   _nginx_reload_locked || { _alrt "${_oN}: nginx reload after include removal FAILED"; _fail=1; }
   _AFFECTED_MASTERS=""
   for _p in /opt/php*/etc/pool.d/"${_oN}".conf /opt/php*/etc/pool.d/"${_oN}".*.conf; do
