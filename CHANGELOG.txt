@@ -205,9 +205,14 @@
       and when nginx rejects it the previous file is put back and one
       ALERT names nginx's first error. The script update logs to
       /var/log/boa/nginx-zones.log and tries a rejected file again only
-      when a different one is published. When the reload fails, because
-      nginx is stopped or held down on a replication standby, the tested
-      file stays in place for nginx's next start.
+      when a different one is published. When nginx -t fails with the
+      previous file back too, the file is not judged. Such a file, like one
+      that could not be put in place, is tried again an hour later at the
+      earliest, and only once nginx -t passes without it or fails there on
+      another first error, so a server broken elsewhere sees it put in
+      place once for each first error it shows. When the reload fails,
+      because nginx is stopped or held down on a replication standby, the
+      tested file stays in place for nginx's next start.
 
 @=> Important Fixes
 
