@@ -6184,7 +6184,7 @@ _ltd_fpm_socks_held() {
     _p="${_p##*/}"
     _p="${_p%.conf}"
     # a pool named after its version has a socket no other version uses
-    case "${_p}" in *".${1}"|"www${1}") continue ;; esac
+    case "${_p}" in *".${1}"|*".c${1}"|"www${1}") continue ;; esac
     [ -S "/run/${_p}.fpm.socket" ] || continue
     _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket" "${_ss}")
     [ -n "${_w}" ] && [ "${_w}" != "${1}" ] \
@@ -7723,14 +7723,14 @@ _ltd_fpm_plat_skip_put() {
     || _ltd_ctrl_put .fpm-per-platform-skipped.info "${_txt}"
 }
 #
-# The control panel's own PHP switches (docs/cnf/barracuda.cnf), read from
-# the box cnf as bash reads it (the last assignment wins; export, quotes
-# and a trailing comment tolerated); a key not there yet means the shipped
-# default, on. The floor is published to /data/conf/hm-cli-floor.txt for
+# The control panel's own PHP switches and the cron-only pools' switch
+# (docs/cnf/barracuda.cnf), read from the box cnf as bash reads it (the last
+# assignment wins; export, quotes and a trailing comment tolerated); a key
+# not there yet means the shipped default, on. The floor is published to /data/conf/hm-cli-floor.txt for
 # websh, which runs as the account user and cannot read /root.
 _ltd_hm_switches() {
   local _k _v
-  for _k in _HM_CLI_FLOOR _HM_FPM_POOL _HM_FPM_VERSION; do
+  for _k in _HM_CLI_FLOOR _HM_FPM_POOL _HM_FPM_VERSION _PHP_CRON_POOL; do
     _v=$(grep -iE "^[[:space:]]*(export[[:space:]]+)?${_k}=" /root/.barracuda.cnf 2>/dev/null \
       | tail -n 1 | sed -E 's/^[^=]*=//; s/[[:space:]]+#.*$//' | tr -d "\"' " | tr -d '\n')
     printf -v "${_k}" '%s' "${_v}"
@@ -7738,6 +7738,8 @@ _ltd_hm_switches() {
   [ -z "${_HM_CLI_FLOOR}" ] && _HM_CLI_FLOOR=7.4
   _HM_FPM_POOL=$(printf '%s' "${_HM_FPM_POOL}" | tr '[:lower:]' '[:upper:]')
   [ -z "${_HM_FPM_POOL}" ] && _HM_FPM_POOL=YES
+  _PHP_CRON_POOL=$(printf '%s' "${_PHP_CRON_POOL}" | tr '[:lower:]' '[:upper:]')
+  [ -z "${_PHP_CRON_POOL}" ] && _PHP_CRON_POOL=YES
   if [ -d /data/conf ] \
     && [ "$(head -c 8 /data/conf/hm-cli-floor.txt 2>/dev/null | tr -d '\n')" != "${_HM_CLI_FLOOR}" ]; then
     printf '%s\n' "${_HM_CLI_FLOOR}" > /data/conf/.hm-cli-floor.txt.new 2>/dev/null \
@@ -7999,6 +8001,237 @@ _ltd_hm_pool() {
     _chg=YES
   fi
   [ "${_chg}" = "YES" ] && _ltd_hm_pool_apply
+  return 0
+}
+
+#
+# nginx sent to the account's cron pools, or away from them. $1 is the new
+# text of the account's fragment of the http-level map $boa_cron_socket
+# (/data/conf/nginx_cron_pool.d/<account>.map; empty: no file). It stays only
+# with a config that passes its own test: otherwise the previous text is put
+# back and nginx keeps running what it read (status 1). With "wait" ($2),
+# nginx's old workers, which still send cron calls where the old text said,
+# are waited for (15 s at most) before the caller drops a cron pool.
+_ltd_cron_frag_apply() {
+  local _dir=/data/conf/nginx_cron_pool.d _frag _old="" _had=NO _ngx _ngxW="" _w _live _wt=0
+  _frag="${_dir}/${_USER}.map"
+  if [ -f "${_frag}" ]; then
+    _had=YES
+    _old=$(cat "${_frag}" 2> /dev/null)
+  fi
+  [ "${_had}" = "NO" ] && [ -z "${1}" ] && return 0
+  [ "${_had}" = "YES" ] && [ -n "${1}" ] && [ "${_old}" = "${1}" ] && return 0
+  [ -d /data/conf ] || return 1
+  if [ -n "${1}" ]; then
+    mkdir -p "${_dir}" && chmod 755 "${_dir}" || return 1
+    if ! { printf '%s\n' "${1}" > "${_frag}.new" && chmod 644 "${_frag}.new" \
+      && mv -f -- "${_frag}.new" "${_frag}"; }; then
+      rm -f -- "${_frag}.new"
+      return 1
+    fi
+  else
+    rm -f -- "${_frag}"
+  fi
+  if ! nginx -t &> /dev/null; then
+    _ltd_notice "nginx-configtest-${_USER}" \
+      "nginx -t FAILED after the cron pool map of ${_USER} changed -- NOT reloaded, the previous map kept" \
+      "$(nginx -t 2>&1 | tail -3 | tr '\n' ' ')"
+    if [ "${_had}" = "YES" ]; then
+      printf '%s\n' "${_old}" > "${_frag}.new" && chmod 644 "${_frag}.new" \
+        && mv -f -- "${_frag}.new" "${_frag}"
+    else
+      rm -f -- "${_frag}"
+    fi
+    return 1
+  fi
+  _ngx=$( { tr -dc '0-9' < /run/nginx.pid; } 2> /dev/null )
+  [ "${2:-}" = "wait" ] && [ -n "${_ngx}" ] && _ngxW=$(pgrep -P "${_ngx}" 2> /dev/null | tr '\n' ' ')
+  service nginx reload &> /dev/null
+  _ltd_ngx_read
+  while [ -n "${_ngxW}" ] && [ "${_wt}" -lt 30 ]; do
+    _live=""
+    for _w in ${_ngxW}; do
+      kill -0 "${_w}" 2> /dev/null && _live=YES && break
+    done
+    [ -z "${_live}" ] && break
+    sleep 0.5
+    _wt=$(( _wt + 1 ))
+  done
+  return 0
+}
+
+#
+# The account's lines of the map $boa_cron_socket: one for each pool in $1
+# ("<ver>|<pool> ...") whose cron pool file is there, is not in $2 (cron pool
+# files going) and answers, from "<header>|<cron route>|<pool>" to the cron
+# pool. The single pool is named once, on the version that serves its socket
+# (during a move two versions have its file).
+_ltd_cron_frag_text() {
+  local _e _v _p _t _srv="" _out="" _nl=$'\n'
+  for _e in ${1}; do
+    _v="${_e%%|*}"
+    _p="${_e#*|}"
+    _t="${_USER}.c${_v}"
+    case " ${2} " in *" /opt/php${_v}/etc/pool.d/${_t}.conf "*) continue ;; esac
+    [ -f "/opt/php${_v}/etc/pool.d/${_t}.conf" ] || continue
+    if [ "${_p}" = "${_USER}" ]; then
+      [ -n "${_srv}" ] || _srv=$(_ltd_fpm_sock_ver "/run/${_USER}.fpm.socket")
+      [ "${_srv:-x}" = "${_v}" ] || continue
+    fi
+    _ltd_hm_sock_ok "${_t}" "${_v}" || continue
+    _out="${_out}${_out:+${_nl}}\"1|1|${_p}\" ${_t};"
+  done
+  printf '%s' "${_out}"
+}
+
+#
+# The cron pool of pool $2 on version $1, made aside at $3 from that pool's
+# final file: its own name and socket, the identity named outright (the file
+# names it after the pool, as $pool.web), two workers, 540 s, and
+# max_execution_time 540 right above the common include, which sets 180: FPM
+# applies a pool's php_admin_value lines last first, so the first of a name
+# is the one that stands. The rest is the pool's own, line for line and in
+# its order, its Valkey login line included, so a line another writer puts in
+# both files (instgrp's web group, valkeyacct's include) leaves the pair alike
+# and the next pass changes nothing. Status 1, and nothing made, for a file
+# that does not read as expected.
+_ltd_cron_pool_make() {
+  local _v="${1}" _p="${2}" _new="${3}" _t="${_USER}.c${1}"
+  rm -f -- "${_new}"
+  cp -af -- "/opt/php${_v}/etc/pool.d/${_p}.conf" "${_new}" || return 1
+  if ! sed -i -e "s/^\[${_p//./\\.}\]\$/[${_t}]/" \
+    -e "s|^listen = .*|listen = /run/${_t}.fpm.socket|" \
+    -e "s/^user = .*/user = ${_p}.web/" \
+    -e "s/^pm\.max_children = .*/pm.max_children = 2/" \
+    -e "s/^request_terminate_timeout = .*/request_terminate_timeout = 540s/" \
+    -e '/^php_admin_value\[max_execution_time\]/d' "${_new}" &> /dev/null; then
+    rm -f -- "${_new}"
+    return 1
+  fi
+  if ! awk '!_d && /^include = \/opt\/etc\/fpm\/fpm-pool-common/ {
+      print "php_admin_value[max_execution_time] = 540"; _d = 1 }
+    { print }
+    END { exit (_d ? 0 : 1) }' "${_new}" > "${_new}.met" 2> /dev/null; then
+    rm -f -- "${_new}" "${_new}.met"
+    return 1
+  fi
+  cat "${_new}.met" > "${_new}"
+  rm -f -- "${_new}.met"
+  if ! grep -qxF "[${_t}]" "${_new}" || ! grep -qxF "user = ${_p}.web" "${_new}" \
+    || ! grep -qxF "listen = /run/${_t}.fpm.socket" "${_new}" \
+    || ! grep -qxF "pm.max_children = 2" "${_new}" \
+    || ! grep -qxF "php_admin_value[max_execution_time] = 540" "${_new}" \
+    || ! grep -qxF "request_terminate_timeout = 540s" "${_new}"; then
+    rm -f -- "${_new}"
+    return 1
+  fi
+  return 0
+}
+
+#
+# The cron-only pool of each of the account's pools (_PHP_CRON_POOL, on by
+# default): <account>.c<ver> (o1.c84) on the version of the pool it twins,
+# the single pool oN or a multi-FPM pool oN.<ver>, PHP 7.3 and newer (no
+# Drupal 9.5 runs below). It is a copy of that pool (_ltd_cron_pool_make), so
+# a scheduled cron run is the same web request in the same sandbox, only
+# allowed 540 s instead of 180 s; the pool's own settings (_CHILD_MAX_FPM,
+# _PHP_FPM_TIMEOUT) never reach it. nginx picks it only in the Drupal 8+ cron
+# locations, only for a call carrying the header BOA's panel adds to its own
+# cron call to a Drupal 9.5+ site, whose queues run inside the core cron lock
+# (900 s), through the http-level map $boa_cron_socket and the account's
+# root-only fragment, which names the account's own pools only and only cron
+# pools that answer: with no line, the call goes to the account's pool and
+# its 180 s, as before. ngxstore refuses the cron pool's name and the map's
+# variables in every file the account writes, so no visitor location reaches
+# it. Never reloaded on its own: one master per version loads every pool, and
+# a reload cuts every request older than 5 s in all of them; a version is
+# reloaded here only when a cron pool file of it changed or one is not up.
+# NO, or a pool gone, removes the fragment's line first, then the file.
+_ltd_cron_pool() {
+  local _multi=NO _pf _v _p _t _e _tFile _tNew _want=" " _gone="" _rld=" " _pWt _up
+  if [ "${_ltdFpmMulti:-}" = "YES" ] || { [ -z "${_ltdFpmMulti:-}" ] \
+    && [ -f "${_dscUsr}/static/control/multi-fpm.info" ] && [ -d "${_dscUsr}/tools/le" ]; }; then
+    _multi=YES
+  fi
+  if [ "${_PHP_CRON_POOL}" != "NO" ]; then
+    for _pf in /opt/php*/etc/pool.d/"${_USER}".conf /opt/php*/etc/pool.d/"${_USER}".[0-9]*.conf; do
+      [ -f "${_pf}" ] && [ ! -L "${_pf}" ] || continue
+      _v="${_pf#/opt/php}"
+      _v="${_v%%/*}"
+      [[ "${_v}" =~ ^[0-9][0-9]$ ]] && [ "${_v}" -ge 73 ] || continue
+      [ -x "/opt/php${_v}/bin/php" ] || continue
+      _p="${_pf##*/}"
+      _p="${_p%.conf}"
+      # the pools of the mode in force: the other mode's go with the switch
+      if [ "${_multi}" = "YES" ]; then
+        [ "${_p}" = "${_USER}.${_v}" ] || continue
+      else
+        [ "${_p}" = "${_USER}" ] || continue
+      fi
+      grep -qxF "[${_p}]" "${_pf}" || continue
+      _want="${_want}${_v}|${_p} "
+    done
+  fi
+  for _tFile in /opt/php*/etc/pool.d/"${_USER}".c[0-9]*.conf; do
+    [ -e "${_tFile}" ] || [ -L "${_tFile}" ] || continue
+    _v="${_tFile#/opt/php}"
+    _v="${_v%%/*}"
+    if [ "${_tFile##*/}" = "${_USER}.c${_v}.conf" ] && [ -f "${_tFile}" ] \
+      && [ ! -L "${_tFile}" ]; then
+      case "${_want}" in *" ${_v}|"*) continue ;; esac
+    fi
+    _gone="${_gone}${_tFile} "
+  done
+  if [ -n "${_gone}" ]; then
+    # nginx stops sending calls to them first; a config nginx refuses keeps
+    # them, as nginx keeps its running config, which may still name them
+    _ltd_cron_frag_apply "$(_ltd_cron_frag_text "${_want}" "${_gone}")" wait || return 0
+    for _tFile in ${_gone}; do
+      _e="${_tFile#/opt/php}"
+      _e="${_e%%/*}"
+      _ltd_fpm_owe "${_e}"
+      rm -f -- "${_tFile}"
+      case "${_rld}" in *" ${_e} "*) ;; *) _rld="${_rld}${_e} " ;; esac
+    done
+    for _e in ${_rld}; do
+      _ltd_fpm_reload "${_e}"
+    done
+    _rld=" "
+  fi
+  for _e in ${_want}; do
+    _v="${_e%%|*}"
+    _p="${_e#*|}"
+    _t="${_USER}.c${_v}"
+    _tFile="/opt/php${_v}/etc/pool.d/${_t}.conf"
+    _tNew="/opt/php${_v}/etc/pool.d/.${_t}.conf.new"
+    _ltd_cron_pool_make "${_v}" "${_p}" "${_tNew}" || continue
+    if [ -f "${_tFile}" ] && [ ! -L "${_tFile}" ] && cmp -s -- "${_tNew}" "${_tFile}"; then
+      rm -f -- "${_tNew}"
+      _ltd_hm_sock_ok "${_t}" "${_v}" && continue
+    else
+      _ltd_fpm_owe "${_v}"
+      mv -f -- "${_tNew}" "${_tFile}"
+    fi
+    case "${_rld}" in *" ${_v} "*) ;; *) _rld="${_rld}${_v} " ;; esac
+  done
+  for _e in ${_rld}; do
+    _ltd_fpm_reload "${_e}"
+  done
+  if [ "${_rld}" != " " ]; then
+    _pWt=0
+    while [ "${_pWt}" -lt 30 ]; do
+      _up=YES
+      for _e in ${_want}; do
+        _v="${_e%%|*}"
+        case "${_rld}" in *" ${_v} "*) ;; *) continue ;; esac
+        _ltd_hm_sock_ok "${_USER}.c${_v}" "${_v}" || { _up=NO; break; }
+      done
+      [ "${_up}" = "YES" ] && break
+      sleep 0.5
+      _pWt=$(( _pWt + 1 ))
+    done
+  fi
+  _ltd_cron_frag_apply "$(_ltd_cron_frag_text "${_want}" "")"
   return 0
 }
 
@@ -8438,8 +8671,9 @@ _switch_php() {
           _PHP_M_V="${_PHP_SV}"
           _pUp="/run/${_USER}.fpm.socket"
           for _pf in /opt/php*/etc/pool.d/"${_USER}".*.conf; do
-            # the control panel's own pool is not the other mode's
-            case "${_pf}" in */"${_USER}".hm.conf) continue ;; esac
+            # the control panel's own pool and the cron-only pools
+            # (_ltd_cron_pool) are not the other mode's
+            case "${_pf}" in */"${_USER}".hm.conf|*/"${_USER}".c[0-9]*.conf) continue ;; esac
             if [ -e "${_pf}" ] || [ -L "${_pf}" ]; then
               _pOld="${_pOld}${_pf} "
             fi
@@ -8636,6 +8870,8 @@ _switch_php() {
   _ltd_fpm_owed_reload
   # the control panel's own pool, after the account's pools are final
   _ltd_hm_pool
+  # the cron-only pools of the account's pools, after those are final
+  _ltd_cron_pool
 }
 
 #

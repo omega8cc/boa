@@ -372,8 +372,11 @@ _fpm_proc_max_detection() {
     if (( _sz > _off )); then
       # as bytes and text: a NUL a worker writes through its stderr made
       # grep read the rest as binary and miss every later hit
+      # a cron-only pool (<account>.c<ver>) has two workers by design and
+      # serves BOA's own scheduled cron calls alone: no capacity signal
       _new=$(tail -c +"$(( _off + 1 ))" "${_f}" 2>/dev/null \
         | LC_ALL=C grep -a -v -E "${_FPM_WORKER_LINE}" \
+        | LC_ALL=C grep -a -v -E '\[pool [a-z0-9][a-z0-9_-]*\.c[0-9]+\] ' \
         | LC_ALL=C grep -a -c -- "reached max_children setting")
       [[ "${_new}" =~ ^[0-9]+$ ]] || _new=0
       if (( _new > 0 )); then

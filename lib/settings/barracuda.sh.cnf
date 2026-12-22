@@ -2708,6 +2708,24 @@ _HM_FPM_VERSION=
 
 
 ###----------------------------------------###
+### SCHEDULED CRON OF DRUPAL 9.5+ SITES    ###
+###----------------------------------------###
+###
+### Every PHP-FPM pool of an Octopus account
+### (PHP 7.3 and newer) gets a cron-only twin,
+### oN.c<ver>, with two workers and a 540 s
+### limit. BOA's own scheduled cron call to a
+### Drupal 9.5 or newer site runs there, so a
+### queued item that needs up to about nine
+### minutes can finish; visitor requests keep
+### the 180 s pool. NO removes the twins: those
+### cron calls run in the account's pool again,
+### at 180 s.
+###
+_PHP_CRON_POOL=YES
+
+
+###----------------------------------------###
 ### XMASS REPLICATION PQ TUNNEL             ###
 ###----------------------------------------###
 ###

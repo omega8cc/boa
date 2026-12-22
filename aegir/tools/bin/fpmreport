@@ -226,16 +226,17 @@ function cfg_pool(ver, pool,   cf, line, val, inc) {
 }
 # Read the configured plan (_CLIENT_OPTION) and engines/cores for the Octopus
 # instance behind a pool, from its live control files — the same inputs the
-# sizing logic keys on. The instance name is the pool minus any .NN version
-# (e.g. o8.84 -> o8). cores.txt as root wrote it wins over the .octopus.cnf
-# value, matching the sizing path; its value comes in cores_map, read by the
-# shell.
+# sizing logic keys on. The instance name is the pool minus any .NN version,
+# .hm or .cNN (e.g. o8.84 -> o8). cores.txt as root wrote it wins over the
+# .octopus.cnf value, matching the sizing path; its value comes in cores_map,
+# read by the shell.
 # Returns via globals CFG_PLAN and CFG_CORES.
 function cfg_plan(pool,   user, cf, line, val) {
   CFG_PLAN = "-"; CFG_CORES = ""
   user = pool
   sub(/\.[0-9]+$/, "", user)
   sub(/\.hm$/, "", user)
+  sub(/\.c[0-9]+$/, "", user)
   cf = "/root/." user ".octopus.cnf"
   while ((getline line < cf) > 0) {
     if (line ~ /^[ \t]*_CLIENT_OPTION[ \t]*=/) {

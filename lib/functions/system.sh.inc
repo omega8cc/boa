@@ -4728,6 +4728,7 @@ _barracuda_cnf() {
     echo "_HM_CLI_FLOOR=${_HM_CLI_FLOOR:-7.4}"                >> ${_barCnf}
     echo "_HM_FPM_POOL=${_HM_FPM_POOL:-YES}"                  >> ${_barCnf}
     echo "_HM_FPM_VERSION=${_HM_FPM_VERSION}"                 >> ${_barCnf}
+    echo "_PHP_CRON_POOL=${_PHP_CRON_POOL:-YES}"              >> ${_barCnf}
     echo "_PHP_CLI_VERSION=${_PHP_CLI_VERSION}"               >> ${_barCnf}
     echo "_PHP_EXTRA_CONF=\"${_PHP_EXTRA_CONF}\""             >> ${_barCnf}
     echo "_PHP_FPM_VERSION=${_PHP_FPM_VERSION}"               >> ${_barCnf}
@@ -5123,6 +5124,11 @@ _barracuda_cnf() {
     _HM_FPM_VERSION_TEST=$(grep "^_HM_FPM_VERSION=" ${_barCnf} 2>&1)
     if [[ ! "${_HM_FPM_VERSION_TEST}" =~ "_HM_FPM_VERSION=" ]]; then
       echo "_HM_FPM_VERSION=${_HM_FPM_VERSION}" >> ${_barCnf}
+    fi
+    ### The cron-only pools of Drupal 9.5+ scheduled cron (on by default)
+    _PHP_CRON_POOL_TEST=$(grep "^_PHP_CRON_POOL=" ${_barCnf} 2>&1)
+    if [[ ! "${_PHP_CRON_POOL_TEST}" =~ "_PHP_CRON_POOL=" ]]; then
+      echo "_PHP_CRON_POOL=${_PHP_CRON_POOL:-YES}" >> ${_barCnf}
     fi
     _DENY_SOLR9_TEST=$(grep "^_DENY_SOLR9=" ${_barCnf} 2>&1)
     if [[ ! "${_DENY_SOLR9_TEST}" =~ "_DENY_SOLR9=" ]]; then
