@@ -1137,12 +1137,14 @@ _nginx_mime_check_fix() {
 ### busy, for 30 seconds in the script update, which runs again five minutes
 ### later, and for 600 in a barracuda pass, which has no such next run; 3
 ### when nothing could be judged: a copy that failed, or nginx -t failing
-### without the new file too.
+### without the new file too. A caller that names a file as the fourth
+### argument gets there, for a copy nginx -t did not judge, the first error
+### of the test with the copy and of the test without it, one a line.
 _nginx_zones_put() (
-  local _src="$1" _rld="$2" _log="$3"
+  local _src="$1" _rld="$2" _log="$3" _rec="$4"
   local _dst="/etc/nginx/conf.d/limit-req-zones-boa.conf"
   local _tmp="/etc/nginx/conf.d/limit-req-zones-boa.conf.tmp.$$"
-  local _bak="" _out="" _prv="" _why="" _code=1 _wait=30
+  local _bak="" _out="" _prv="" _why="" _wth="" _wait=30
   [ "${_rld}" = "YES" ] || _wait=600
   [ -e "${_src}" ] || exit 0
   [ -d "/etc/nginx/conf.d" ] || exit 0
@@ -1181,17 +1183,26 @@ _nginx_zones_put() (
       else
         rm -f "${_dst}"
       fi
+      ### The first error a test names, as one printable line.
+      _zones_why() {
+        local _w=""
+        _w=$(printf '%s\n' "$1" | grep -m1 -E '\[(emerg|crit|error)\]')
+        [ -n "${_w}" ] || _w=$(printf '%s\n' "$1" | head -n 1)
+        printf '%s' "${_w:-no reason given}" | tr -cd '[:print:]' | cut -c1-300
+      }
+      _why=$(_zones_why "${_out}")
       ### Judged against the previous state: a failure nginx -t shows
-      ### without this copy too is not this copy's to carry, and the
-      ### reason given is then the one that test names.
-      _prv=$(nginx -t 2>&1 9>&-) || { _code=3; _out="${_prv}"; }
-      _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
-      [ -n "${_why}" ] || _why=$(printf '%s\n' "${_out}" | head -n 1)
-      _why=$(printf '%s' "${_why:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
-      if [ "${_code}" -eq 1 ]; then
+      ### without this copy too is not this copy's to carry. The reason
+      ### given is then the one that test names, followed by the one the
+      ### test with the copy named where the copy changed it.
+      if _prv=$(nginx -t 2>&1 9>&-); then
         "${_log}" "ALERT: nginx -t rejected ${_src} as ${_dst}; the previous state is back (${_why})"
         exit 1
       fi
+      _wth="${_why}"
+      _why=$(_zones_why "${_prv}")
+      [ -z "${_rec}" ] || printf '%s\n%s\n' "${_wth}" "${_why}" > "${_rec}"
+      [ "${_wth}" = "${_why}" ] || _why="${_why}; with the new file: ${_wth}"
       "${_log}" "ALERT: nginx -t fails without ${_src} too, so it is not judged; the previous state of ${_dst} is back (${_why})"
       exit 3
     fi

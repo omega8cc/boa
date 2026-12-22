@@ -2764,12 +2764,14 @@ _log_nginx_zones() {
 ### busy, for 30 seconds in the script update, which runs again five minutes
 ### later, and for 600 in a barracuda pass, which has no such next run; 3
 ### when nothing could be judged: a copy that failed, or nginx -t failing
-### without the new file too.
+### without the new file too. A caller that names a file as the fourth
+### argument gets there, for a copy nginx -t did not judge, the first error
+### of the test with the copy and of the test without it, one a line.
 _nginx_zones_put() (
-  local _src="$1" _rld="$2" _log="$3"
+  local _src="$1" _rld="$2" _log="$3" _rec="$4"
   local _dst="/etc/nginx/conf.d/limit-req-zones-boa.conf"
   local _tmp="/etc/nginx/conf.d/limit-req-zones-boa.conf.tmp.$$"
-  local _bak="" _out="" _prv="" _why="" _code=1 _wait=30
+  local _bak="" _out="" _prv="" _why="" _wth="" _wait=30
   [ "${_rld}" = "YES" ] || _wait=600
   [ -e "${_src}" ] || exit 0
   [ -d "/etc/nginx/conf.d" ] || exit 0
@@ -2808,17 +2810,26 @@ _nginx_zones_put() (
       else
         rm -f "${_dst}"
       fi
+      ### The first error a test names, as one printable line.
+      _zones_why() {
+        local _w=""
+        _w=$(printf '%s\n' "$1" | grep -m1 -E '\[(emerg|crit|error)\]')
+        [ -n "${_w}" ] || _w=$(printf '%s\n' "$1" | head -n 1)
+        printf '%s' "${_w:-no reason given}" | tr -cd '[:print:]' | cut -c1-300
+      }
+      _why=$(_zones_why "${_out}")
       ### Judged against the previous state: a failure nginx -t shows
-      ### without this copy too is not this copy's to carry, and the
-      ### reason given is then the one that test names.
-      _prv=$(nginx -t 2>&1 9>&-) || { _code=3; _out="${_prv}"; }
-      _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
-      [ -n "${_why}" ] || _why=$(printf '%s\n' "${_out}" | head -n 1)
-      _why=$(printf '%s' "${_why:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
-      if [ "${_code}" -eq 1 ]; then
+      ### without this copy too is not this copy's to carry. The reason
+      ### given is then the one that test names, followed by the one the
+      ### test with the copy named where the copy changed it.
+      if _prv=$(nginx -t 2>&1 9>&-); then
         "${_log}" "ALERT: nginx -t rejected ${_src} as ${_dst}; the previous state is back (${_why})"
         exit 1
       fi
+      _wth="${_why}"
+      _why=$(_zones_why "${_prv}")
+      [ -z "${_rec}" ] || printf '%s\n%s\n' "${_wth}" "${_why}" > "${_rec}"
+      [ "${_wth}" = "${_why}" ] || _why="${_why}; with the new file: ${_wth}"
       "${_log}" "ALERT: nginx -t fails without ${_src} too, so it is not judged; the previous state of ${_dst} is back (${_why})"
       exit 3
     fi
@@ -2856,19 +2867,66 @@ _nginx_zones_put() (
 # a vhost that needs what the revert takes away. So while a box's nginx fails
 # on another file with the same first error, the copy is put in place once
 # and one ALERT names that error; once the error is gone or changes, the copy
-# is tried again within the hour.
+# is tried again within the hour. Where the test with the copy names another
+# first error than the test without it, the copy changed what nginx sees. When
+# the error without it is an unknown variable or an undeclared shared memory
+# zone that the copy declares, as when a site verify that read the zones file
+# while a try had the copy in place wrote a vhost that needs it, the state
+# without the copy cannot show whether the other fault is gone: the stamp is
+# left empty, and the copy is tried every hour while that stays so, with one
+# ALERT naming both errors each time, until it goes in, is refused, or the
+# next copy is published; once it is not so, the stamp keeps the error
+# without the copy again. Not when the error with the copy is the copy's own,
+# naming the zones file or a variable or zone the copy uses: a bad copy waits
+# like any held copy, on the error without it. The test that records a state
+# waits up to 30 seconds for the nginx config lock, so it does not read
+# another writer's change half made; past that it tests anyway, and a state
+# misread then costs one more try.
 _nginx_zones_test_error() {
   local _out="" _why=""
   command -v nginx > /dev/null 2>&1 || return 0
-  _out=$(nginx -t 2>&1) && return 0
+  _out=$(
+    { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+    command -v flock > /dev/null 2>&1 && flock -w 30 9 2> /dev/null
+    nginx -t 2>&1 9>&-
+  ) && return 0
   _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
   [ -n "${_why}" ] || _why=$(printf '%s\n' "${_out}" | head -n 1)
   printf '%s' "${_why:-no reason given}" | tr -cd '[:print:]' | cut -c1-300
   return 1
 }
 
+# The variable or shared memory zone an nginx -t error says is missing.
+_nginx_zones_name() {
+  printf '%s\n' "$1" \
+    | sed -n -e 's/.*unknown "\([^"]*\)" variable.*/\1/p' \
+      -e 's/.*zero size shared memory zone "\([^"]*\)".*/\1/p' | head -n 1
+}
+
+# True when the copy may be what answers the error nginx -t names without it
+# ($2), given the error it names with the copy in place ($3): the copy
+# declares, outside its comments, the variable or zone $2 says is missing, and
+# $3 is not the copy's own, naming the zones file or a variable or zone the
+# copy uses.
+_nginx_zones_cures() {
+  local _src="$1" _err="$2" _wth="$3" _nam="" _own="" _body=""
+  _nam=$(_nginx_zones_name "${_err}")
+  [ -n "${_nam}" ] || return 1
+  _body=$(grep -v '^[[:space:]]*#' "${_src}" 2> /dev/null)
+  printf '%s\n' "${_body}" | grep -qF -e "zone=${_nam}:" -e " \$${_nam} {" || return 1
+  case "${_wth}" in
+    *" in /etc/nginx/conf.d/limit-req-zones-boa.conf:"*) return 1 ;;
+  esac
+  _own=$(_nginx_zones_name "${_wth}")
+  if [ -n "${_own}" ] \
+    && printf '%s\n' "${_body}" | grep -qF -e "\$${_own}" -e "zone=${_own}"; then
+    return 1
+  fi
+  return 0
+}
+
 _nginx_zones_hotfix() {
-  local _src="$1" _cnm="${1##*/}" _sum="" _rfs="" _hld="" _err=""
+  local _src="$1" _cnm="${1##*/}" _sum="" _rfs="" _hld="" _err="" _rec="" _wth=""
   [ -s "${_src}" ] || return 0
   ls "${_pthLog}/${_cnm}.ctrl."*".${_tRee}.${_xSrl}.pid" &> /dev/null || return 0
   ls "${_pthLog}/${_cnm}.stale."* &> /dev/null && return 0
@@ -2886,7 +2944,9 @@ _nginx_zones_hotfix() {
       return 0
     fi
   fi
-  _nginx_zones_put "${_src}" YES _log_nginx_zones
+  _rec="${_pthLog}/${_cnm}.tests.$$"
+  rm -f "${_rec}"
+  _nginx_zones_put "${_src}" YES _log_nginx_zones "${_rec}"
   case "$?" in
     0)
       rm -f "${_pthLog}/${_cnm}.held."*
@@ -2897,9 +2957,19 @@ _nginx_zones_hotfix() {
       ;;
     3)
       rm -f "${_pthLog}/${_cnm}.held."*
-      _nginx_zones_test_error > "${_hld}"
+      _wth=$(sed -n 1p "${_rec}" 2> /dev/null)
+      _err=$(sed -n 2p "${_rec}" 2> /dev/null)
+      if [ ! -s "${_rec}" ]; then
+        _nginx_zones_test_error > "${_hld}"
+      elif [ "${_wth}" != "${_err}" ] \
+        && _nginx_zones_cures "${_src}" "${_err}" "${_wth}"; then
+        : > "${_hld}"
+      else
+        printf '%s' "${_err}" > "${_hld}"
+      fi
       ;;
   esac
+  rm -f "${_rec}"
   return 0
 }
 
