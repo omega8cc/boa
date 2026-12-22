@@ -204,6 +204,11 @@
       counted them as supported. Servers take the corrected list with their
       daily tools refresh once the core files are next published.
 
+    * staticbuild's advisories check lists BOA's own contrib outside
+      Composer for the Drupal 12 bundle too, and lists the Redis module of
+      every bundle again, with the version its pin sets, so each can be
+      checked against drupal.org's advisories.
+
     * The web abuse scorer scores BOA's built-in pattern of blind-timing
       and encoded SQL-injection probes on every box. The pattern became the
       default of _NGINX_DOS_STOP in April 2026, but a box whose one-time

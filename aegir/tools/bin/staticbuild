@@ -5529,9 +5529,10 @@ _audit_published() {
 
 _o_contrib_rows() {
   # $1 = tree. Emits "bundle<TAB>module<TAB>version" for every module the D8+
-  # o_contrib bundles fetch in the PUBLISHED tree: the _get_dev_contrib literals of
-  # satellite.sh.inc's _satellite_download_o_contrib_<n>, with ${_NAME} resolved
-  # against the same tree's OCTOPUS.sh.txt exports. Non-zero when unreadable.
+  # o_contrib bundles fetch in the PUBLISHED tree: the _get_dev_contrib literals and
+  # the _satellite_shared_module_update calls (the Redis modules) of satellite.sh.inc's
+  # _satellite_download_o_contrib_<n>, with ${_NAME} resolved against the same tree's
+  # OCTOPUS.sh.txt exports. Non-zero when unreadable.
   local _tree="$1" _tmp _rc=0
   _tmp="$(mktemp -d)" || return 1
   curl -fsSL -A "${_BOA_UA}" \
@@ -5559,7 +5560,7 @@ _o_contrib_rows() {
         }
       }
     }
-    /^_satellite_download_o_contrib_(eight|nine|ten|eleven)\(\)/ {
+    /^_satellite_download_o_contrib_(eight|nine|ten|eleven|twelve)\(\)/ {
       _b = $1
       sub(/^_satellite_download_/, "", _b)
       sub(/\(\).*$/, "", _b)
@@ -5576,6 +5577,17 @@ _o_contrib_rows() {
       _i = index(_f, "-")
       if (_i > 1) printf "%s\t%s\t%s\n", _b, substr(_f, 1, _i - 1), substr(_f, _i + 1)
     }
+    _b != "" && match($0, /_satellite_shared_module_update [A-Za-z0-9_]+ "[^"]+"/) {
+      _f = substr($0, RSTART + 32, RLENGTH - 33)
+      _i = index(_f, " ")
+      _m = substr(_f, 1, _i - 1)
+      _f = substr(_f, _i + 2)
+      while (match(_f, /\$\{_[A-Za-z0-9_]+\}/)) {
+        _k = substr(_f, RSTART + 2, RLENGTH - 3)
+        _f = substr(_f, 1, RSTART - 1) (_k in _V ? _V[_k] : "UNRESOLVED") substr(_f, RSTART + RLENGTH)
+      }
+      if (_m != "" && _f != "") printf "%s\t%s\t%s\n", _b, _m, _f
+    }
   ' "${_tmp}/satellite"
   rm -rf "${_tmp}"
 }
@@ -5583,12 +5595,14 @@ _o_contrib_rows() {
 _o_contrib_bundle() {
   # $1 = core version. The o_contrib bundle a platform on that core gets. The nightly
   # linker (night/20-sites.sh) picks it by core feature probe, and the eleven bundle
-  # needs workspaces_ui, which core ships from 11.1 on, so 11.0 takes the ten bundle.
+  # needs workspaces_ui, which core ships from 11.1 on, so 11.0 takes the ten bundle;
+  # a Drupal 12 core, claimed by its major version, takes the twelve bundle.
   case "$1" in
     8.*)        printf '%s\n' eight ;;
     9.*)        printf '%s\n' nine ;;
     10.*|11.0.*) printf '%s\n' ten ;;
     11.*)       printf '%s\n' eleven ;;
+    12.*)       printf '%s\n' twelve ;;
   esac
 }
 
@@ -5682,7 +5696,7 @@ do_advisories() {
     _msg ""
     _msg "  Outside Composer: BOA's own contrib in every D8+ platform; check it against drupal.org's advisories:"
     for _tree in ${_octrees}; do
-      for _bundle in eight nine ten eleven; do
+      for _bundle in eight nine ten eleven twelve; do
         _keys=""
         for _id in "${_order[@]}"; do
           _inoc=""
