@@ -2021,13 +2021,20 @@ done
 # barracuda pass installs it without a reload, and the script update's own
 # reload leaves no stamp here), so a listed heavy address waits for a fleet
 # reload before its second stage counts: one is made, within the reload gap.
-# An attempt that configtest or the reload refuses records the install, so a
-# configtest failing on another file does not bring it back every minute;
-# one that succeeds in the install's own second is made again after the gap.
+# An attempt that configtest or the reload refuses records the install and
+# is made again once the reload gap has passed since, ten minutes at the
+# least: a configtest failing on another file costs one ALERT a gap, not one
+# a minute, and a reload made by hand writes no stamp here, so the listing
+# still goes live after the fault is fixed. One that succeeds in the
+# install's own second is made again after the gap.
 _FORCED=0
 if (( _HV_SES && _HV_MAP && _CNT_HVWAIT > 0 )); then
   _TRIED=$(tr -cd '0-9' 2> /dev/null < "${_ZONES_TRIED}")
-  if [[ "${_TRIED}" != "${_ZONES_AT}" ]]; then
+  _TRIED_AT=$(stat -c %Y "${_ZONES_TRIED}" 2> /dev/null)
+  [[ "${_TRIED_AT}" =~ ^[0-9]{1,12}$ ]] || _TRIED_AT=0
+  _RETRY="${_NGINX_FLEET_RELOAD_GAP}"
+  (( _RETRY < 600 )) && _RETRY=600
+  if [[ "${_TRIED}" != "${_ZONES_AT}" ]] || (( _NOW - _TRIED_AT >= _RETRY )); then
     _CHANGED=1
     _FORCED=1
   fi
