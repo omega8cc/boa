@@ -57,10 +57,13 @@
 # asks no no-Referer share, because the network scope refuses the agent with a
 # Referer as well. It asks a cost instead: the agent's requests on the vhost
 # in the window must add up to _NGINX_FLEET_HEAVY_PHP_S seconds of upstream
-# time, so a crawler nginx answers from its cache is not declared here. Such a
-# declaration (DECLARE ... scope=N class=* ... php=) refuses the member
-# networks and stores no route class. An agent known only by a URL in it is
-# not tested so: an app or a service often names itself with one.
+# time, those PHP failed (5xx) left out, so a crawler nginx answers from its
+# cache is not declared here, nor is one for a single request that ran into
+# the time limit. Such a declaration (DECLARE ... scope=N class=* ... php=)
+# refuses the member networks and stores no route class; one with no network
+# to refuse is only reported (UNBANNABLE). An agent known only by a URL in it
+# is not tested so: an app or a service often names itself with one. Nor does
+# a crawler's word count in the host of that URL or inside another word.
 #
 # A crawl that walks paged listings fetches some pages again from other
 # addresses, so its distinct-URL share can stay under _NGINX_FLEET_UNIQ_PCT
@@ -84,9 +87,13 @@
 # requests on the vhost, not over the refused ones alone (always without a
 # Referer in the browser scopes), so visitors who browse with that string and
 # follow links stop the hold; the users of an app that never sends a Referer
-# do not. It is not asked of a self-declared crawler in the network scope,
-# which is refused with a Referer too: the images and scripts it fetches carry
-# one, and once refused it costs no PHP that could declare it again. A
+# do not. A self-declared crawler in the network scope is held by all its
+# requests on the vhost, refused or not, once some are refused: no visitor
+# sends its name, and its addresses alone in their /16 are not refused. It is
+# asked no no-Referer share (it is refused with a Referer too, and the images
+# and scripts it fetches carry one) and no distinct-URL share (many a crawler
+# asks again for what was refused). Refused, it costs no PHP that could
+# declare it again, so nothing else would keep it. A
 # declaration or a hold of a stale agent (stale scope, armed) or of
 # a self-declared crawler (network scope) that counts at least
 # _NGINX_FLEET_LARGE_IPS addresses keeps the fingerprint and those classes for
@@ -229,8 +236,9 @@
 #                                                        its cookie
 # A stale (S) fingerprint keeps recording address members as well, so a box
 # whose zones file predates the stale map still refuses them as before. Only a
-# hand stores a self-declared crawler as S, to refuse it from any address: it
-# stays S until it expires, and is never narrowed to N before.
+# hand stores an agent of the network scope as S, to refuse it from any
+# address, or as A: it keeps that scope until it expires, except that a crawler
+# stored as A becomes N when it is declared over all its routes.
 # Members and classes are rendered only while their fingerprint is live, so a
 # fingerprint expiry releases all of them in one reload. A class is rendered
 # for the address and network scopes; the stale scope already covers the
@@ -864,8 +872,16 @@ sub scope_of {
   return 'A';
 }
 # In the network scope by a crawler's name, not only by a URL in the agent: an
-# app or a service often names itself with one.
-sub names_crawler { return ($_[0] =~ $CRAWLRE && scope_of($_[0]) eq 'N') ? 1 : 0; }
+# app or a service often names itself with one. The word counts in a URL's path
+# (/bot.html) but not in its host or a mail domain (robotics.example), nor
+# inside another word (abbott, cubot, scrapbook).
+my $CRAWLNAME = qr/(?<!cu)bots?(?![a-z])|crawl|spider|slurp|scrap(?!book)|headless/;
+sub names_crawler {
+  my $u = shift;
+  return 0 unless scope_of($u) eq 'N';
+  $u =~ s{(?:https?://|\@)[^/\s;,()]*}{ }g;
+  return $u =~ $CRAWLNAME ? 1 : 0;
+}
 
 # Chrome desktop stable release dates by major, from Chrome's own release
 # schedule (the day it shipped where that was later than planned). A major
@@ -988,13 +1004,14 @@ sub stale_agent {
 # it is stale and that scope is armed, the address scope otherwise. A stored
 # scope is re-judged, so a fleet that outlives its agent's first year moves to
 # the stale scope without waiting for its fingerprint to expire. Only a hand
-# puts a crawler in the stale scope: that entry, refused from any address, is
-# kept as it is and never made narrower.
+# stores an agent of the network scope in another one: that entry is kept as
+# it is, so one refused from any address (S) is never made narrower.
 sub eff_scope {
   my ($ual, $now, $stored) = @_;
-  $stored //= '';
+  my $own = scope_of($ual);
+  $stored //= $own;
   return 'N' if $stored eq 'N';
-  return $stored eq 'S' ? 'S' : 'N' if scope_of($ual) eq 'N';
+  return $stored if $own eq 'N';
   return ($K{ban_s} && stale_agent($ual, $now)) ? 'S' : 'A';
 }
 # Members are recorded per address for both browser scopes.
@@ -1034,7 +1051,9 @@ sub analyse {
     $gnrt{$g} += $r->[6];
     $gurl{$g}{$r->[8]} = 1;
     $gbad{$g} += $bad;
-    $gphp{$g} += $r->[11];
+    # Not the seconds of a request PHP failed: one that ran into the time
+    # limit would be worth the whole cost asked below.
+    $gphp{$g} += $r->[11] unless $bad;
     $orig{$g} //= $r->[4];
     # The refused requests, counted again on their own for the holds below.
     if ($r->[7] eq '429') {
@@ -1048,20 +1067,23 @@ sub analyse {
   # Every gate but the agent key and the scope, shared by the per-class, the
   # all-routes and the hold tests. Returns the stat line, or undef with any
   # log line already written ($quiet writes none). $nd, when given, is the
-  # count of requests the no-Referer count $nr is out of; $anyref asks no
-  # no-Referer share, only prints it.
+  # count of requests the no-Referer count $nr is out of. $crawl is 1 in the
+  # test of a crawler over all its routes, which asks no no-Referer share, and
+  # 2 in its hold, which asks no distinct-URL share either.
+  my %said;
   my $gates = sub {
-    my ($host, $g, $label, $n, $ni, $nr, $nu, $nb, $wl, $nd, $quiet, $anyref) = @_;
+    my ($host, $g, $label, $n, $ni, $nr, $nu, $nb, $wl, $nd, $quiet, $crawl) = @_;
     $nd //= $n;
+    $crawl //= 0;
     return undef if $n < $K{req_min} || $ni < $K{ip_min};
     return undef if 100 * $n < $K{share_pct} * $hn{$host};
-    return undef if !$nd || (!$anyref && 100 * $nr < $K{noref_pct} * $nd);
+    return undef if !$nd || (!$crawl && 100 * $nr < $K{noref_pct} * $nd);
     # The distinct-URL share or, for a stale browser agent, that many distinct
     # URLs whatever their share: a crawl that revisits paged listings from
     # other addresses still asks for hundreds of pages. Never for a current
     # agent: every user of one app sends its one exact string with no Referer,
     # rereading the same listings while opening many items.
-    return undef if 100 * $nu < $K{uniq_pct} * $n
+    return undef if 100 * $nu < $K{uniq_pct} * $n && $crawl != 2
       && !($K{uniq_min} && $nu >= $K{uniq_min} && stale_agent((split /\x1f/, $g, 2)[1], $now));
     # A cohort almost all answered 444 or 5xx is already refused (banned
     # members, a scanner the bad-path rules answer). A partial refusal, such
@@ -1072,10 +1094,12 @@ sub analyse {
       $label, $ni, $n, int(100 * $n / $hn{$host}), int(100 * $nr / $nd),
       int(100 * $nu / $n), int(100 * $nb / $n), $nu);
     if ($gex{$g}) {
+      $said{$g} = 1;
       push @LOG, "EXEMPT host=$host $stat ua=" . show($orig{$g}) unless $quiet;
       return undef;
     }
     if (100 * $wl >= $K{allow_pct} * ($wl + $ni)) {
+      $said{$g} = 1;
       push @LOG, "REALIP-SUSPECT host=$host $stat whitelisted=$wl ua=" . show($orig{$g}) unless $quiet;
       return undef;
     }
@@ -1125,17 +1149,26 @@ sub analyse {
   # Referer too, so the share says nothing about whom that would hit. A cost
   # is asked in its place, the PHP seconds a heavy address needs: a crawler
   # nginx answers from its cache is busy but cheap. A hand entry that refuses
-  # it from any address is left as it is.
+  # it from any address is left as it is. It stores no class, so one with no
+  # network to list (each address alone in its /16) would refuse nothing: it
+  # is reported, never stored, for it would take the slot of a fleet that can
+  # be refused.
   for my $g (keys %gn) {
-    next if $decl{$g} || $gphp{$g} < $K{heavy_php_s};
+    next if $decl{$g} || ($gphp{$g} // 0) < $K{heavy_php_s};
     my ($host, $ual) = split /\x1f/, $g, 2;
     next unless names_crawler($ual);
     my $F = $stored->{"$host|" . b64($ual)};
     next if $F && $F->[0] > $now && $F->[1] eq 'S';
     my $ni = scalar keys %{$gip{$g}};
     my $stat = $gates->($host, $g, '*', $gn{$g}, $ni, $gnrt{$g}, scalar(keys %{$gurl{$g}}),
-      $gbad{$g} // 0, scalar(keys %{$gwl{$g} // {}}), undef, 0, 1) // next;
-    $decl{$g} = [$gn{$g}, $stat . ' php=' . int($gphp{$g}), 'N', undef, $ni];
+      $gbad{$g} // 0, scalar(keys %{$gwl{$g} // {}}), undef, $said{$g}, 1) // next;
+    $stat .= ' php=' . int($gphp{$g});
+    unless (@{(members($g, 'N', \%gip, \%gnr, \%gwl))[1]}) {
+      push @LOG, "UNBANNABLE host=$host scope=N $stat ua=" . show($orig{$g})
+        . ' -- no network of it to refuse, reported only';
+      next;
+    }
+    $decl{$g} = [$gn{$g}, $stat, 'N', undef, $ni];
   }
   # A stored fingerprint not declared again in this pass (or declared only
   # by an all-routes test whose scope is unarmed, which stores nothing) is
@@ -1144,9 +1177,13 @@ sub analyse {
   # it keeps coming. The no-Referer share alone is taken over all its
   # requests on the vhost: a browser-shaped agent is refused only without a
   # Referer, so over its refused requests that share is always whole, and
-  # the real visitors a refusal turns away would renew it. It is not asked of
-  # a crawler in the network scope, refused with a Referer too: its images and
-  # scripts carry one, and refused it costs no PHP, so nothing else keeps it.
+  # the real visitors a refusal turns away would renew it. A crawler in the
+  # network scope is held while all its requests on the vhost pass, with some
+  # refused: no visitor sends its name, and its addresses alone in their /16
+  # are not refused, so the refused ones can stay under a gate the crawl is
+  # well over. It is asked no no-Referer share, for it is refused with a
+  # Referer too, and no distinct-URL share, for many a crawler asks again for
+  # what was refused. Refused it costs no PHP, so nothing else keeps it.
   # Fourth field: the
   # classes those requests reached; fifth: their addresses. A fingerprint
   # declared again takes those classes along as its sixth field, and those
@@ -1160,10 +1197,12 @@ sub analyse {
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $F = $stored->{"$host|" . b64($ual)} or next;
     next unless $F->[0] > $now;
-    my $ni = scalar keys %{$rip{$g}};
-    my $stat = $gates->($host, $g, '*', $rn{$g}, $ni, $gnrt{$g}, scalar(keys %{$rurl{$g}}), 0,
-      scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again,
-      names_crawler($ual) && eff_scope($ual, $now, $F->[1]) eq 'N') // next;
+    my $crawl = ($F->[1] eq 'N' && names_crawler($ual)) ? 2 : 0;
+    my ($n, $ni, $nu, $nb) = $crawl
+      ? ($gn{$g}, scalar(keys %{$gip{$g}}), scalar(keys %{$gurl{$g}}), $gbad{$g} // 0)
+      : ($rn{$g}, scalar(keys %{$rip{$g}}), scalar(keys %{$rurl{$g}}), 0);
+    my $stat = $gates->($host, $g, '*', $n, $ni, $gnrt{$g}, $nu, $nb,
+      scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again, $crawl) // next;
     my $cls = [sort keys %{$rcls{$g}}];
     if ($again) {
       $decl{$g}[5] = $cls;
@@ -1173,7 +1212,7 @@ sub analyse {
       }
       next;
     }
-    $hold{$g} = [$rn{$g}, $stat, 0, $cls, $ni];
+    $hold{$g} = [$n, $stat, 0, $cls, $ni];
   }
   return (\%decl, \%gip, \%gnr, \%gwl, \%orig, \%hold, \%rip, \%gex, \%kip, \%rcls);
 }
@@ -1610,7 +1649,10 @@ sub store_apply {
   for my $g (sort keys %$decl) {
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $fk = "$host|" . b64($ual);
-    my $scope = eff_scope($ual, $now, $S->{F}{$fk} ? $S->{F}{$fk}[1] : undef);
+    # A crawler declared over all its routes leaves the address scope a hand
+    # stored it in: its networks are what this declaration refuses.
+    my $scope = $decl->{$g}[2] eq 'N' ? 'N'
+      : eff_scope($ual, $now, $S->{F}{$fk} ? $S->{F}{$fk}[1] : undef);
     # A declaration only an all-routes test made stands for that test's scope
     # alone. With the stale scope unarmed the agent falls to the address
     # scope, so it is reported here, never stored; an unarmed network scope
