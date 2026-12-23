@@ -3419,9 +3419,12 @@ _satellite_sub_satellite_force_advanced_nginx_config() {
       _PHP_SV=84
     fi
     if [ -e "/opt/php${_PHP_SV}/etc/php${_PHP_SV}-fpm.conf" ]; then
-      sed -i "s/set.*user_socket.*/set \$user_socket \"${_USER}\";/g" ${_octTpl}/Inc/vhost_include.tpl.php &> /dev/null
-      sed -i "s/set.*user_socket.*/set \$user_socket \"${_USER}\";/g" ${_octTpl}/subdir.tpl.php            &> /dev/null
-      sed -i "s/set.*user_socket.*/set \$user_socket \"${_USER}\";/g" ${_octInc}/nginx_vhost_common.conf   &> /dev/null
+      # Only the line that sets $user_socket, matched from its start: the Drupal
+      # 8+ cron locations set $boa_cron_pool from it, and a rewrite of that
+      # line leaves every scheduled cron call without a socket (502).
+      sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_USER}\";/" ${_octTpl}/Inc/vhost_include.tpl.php &> /dev/null
+      sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_USER}\";/" ${_octTpl}/subdir.tpl.php &> /dev/null
+      sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_USER}\";/" ${_octInc}/nginx_vhost_common.conf &> /dev/null
     fi
     if [ ! -z "${_CUSTOM_COLLATION_SQL}" ]; then
       _SITES_COLLATION_SQL=${_CUSTOM_COLLATION_SQL}
