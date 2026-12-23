@@ -51,6 +51,43 @@
 # and Edge are never stale here: their versions follow their device, not the
 # user.
 #
+# A fleet that sends many versions of one browser, a few requests with each,
+# keeps every exact agent under the gates. So the browser agents that differ
+# only in their version of Chrome, Edge, Firefox, Opera or Safari are one shape
+# and are also tested together on each route class, the refused requests
+# included. When the shape passes every gate, its members are declared there
+# (DECLARE ... via=shape, and one SHAPE line with the figures of the group; a
+# shape with no member a key can refuse is not reported): each exact agent with
+# _NGINX_FLEET_SHAPE_MIN_REQS requests on the class that looks like the fleet by
+# itself, without a Referer, from two addresses or more for every three
+# requests, on almost as many URLs as requests. What is refused is always an
+# exact agent, in the scope it would have alone: a current version on its
+# declared classes, an outdated one on the whole vhost. A shape declares nothing
+# unless one of them is an outdated version, and is only reported then (SHAPE
+# ... reported only): the visitors of a site whose pages send no Referer are a
+# shape too, on the versions of the day. An agent on the exemption roster, with
+# a crawler's word or with a URL in it is in no shape: the browser agents of
+# search engines change their versions as well.
+#
+# A member has too few requests to hold itself, so its shape renews it on the
+# classes it is refused on, on each pass in which the shape passes the gates but
+# those for distinct URLs and for requests without a Referer: a refused fleet
+# asks for the same pages again, and visitors on the versions of the day send
+# Referers. The member itself is asked for as many requests as a new one, nearly
+# all without a Referer, for addresses for two thirds of that least number, and
+# for one distinct page in four requests; the stored ones that still come are
+# asked for one in four together too. So a monitor of a page or two, or a crowd
+# that asks for each page more than four times in the window, is refused no
+# longer than the fleet before it. A crowd that never sends a Referer and reads
+# more pages than that cannot be told from it: so once a day, for the first
+# _NGINX_FLEET_TTL after midnight UTC, no shape renews any. They lapse, and what
+# still comes must pass as new. A member that stops coming lapses, and so does
+# one that visitors send with Referers in more than one request of twenty. On
+# another class it is a new member. A current version that its own requests
+# neither declare nor hold lists only the addresses that asked for a class it is
+# refused on (one stored without a class, for the front page alone, lists them
+# all).
+#
 # An agent that names itself a crawler is declared over all its routes too,
 # when it passed on no single one: a crawl spread over many routes can keep
 # each of them under the share gate while its sum keeps PHP busy. The test
@@ -131,7 +168,13 @@
 # first, the one last seen longest ago before the others, then the smallest
 # live ones (CAP ... dropped). So at a full cap an entry put in by hand that
 # refuses nothing can lose its slot, and it does not come back by itself:
-# raise _NGINX_FLEET_MAX_FP to keep it.
+# raise _NGINX_FLEET_MAX_FP to keep it. The members of a shape are placed after
+# the agents that passed alone. A shape gets no new member while its agents hold
+# half the slots, over all vhosts, those that passed alone counted, unless one
+# of them is idle or sends less than a third of the requests of the new one (ten
+# at least), which then takes its slot. Below that half a new member takes a
+# slot like any other, but from a live one of its own shape only with three
+# times its addresses.
 #
 # One address can keep PHP busy on its own: a crawler on a hosting network
 # pulling an uncached page every second, any agent, any Referer. The per-
@@ -214,6 +257,11 @@
 #                                address whose PHP requests pass the gates
 #                                again with a session cookie; PASS keeps the
 #                                cookie pass for good and lists no 2
+#   _NGINX_FLEET_SHAPE           YES (default) also tests the versions of one
+#                                browser together; NO tests each agent alone,
+#                                and members stored before lapse in their time
+#   _NGINX_FLEET_SHAPE_MIN_REQS  the requests on a class in the window that make
+#                                one of those versions a member (default 10)
 # A scope in REPORT logs WOULD-BAN and neither stores nor renders its
 # fingerprints or members; a scope in BAN stores and renders them. Moving a
 # scope from BAN to REPORT releases it on the next run. A stale fingerprint
@@ -305,6 +353,8 @@ _NGINX_FLEET_HEAVY_REQS=60
 _NGINX_FLEET_HEAVY_UNIQ_PCT=80
 _NGINX_FLEET_HEAVY_MAX_UAS=4
 _NGINX_FLEET_HEAVY_SESSION="REFUSE"
+_NGINX_FLEET_SHAPE="YES"
+_NGINX_FLEET_SHAPE_MIN_REQS=10
 _NGINX_FLEET_UA_EXEMPT=""
 
 if [[ -e "${_CONFIG_FILE}" ]]; then
@@ -452,6 +502,7 @@ _fleet_knobs() {
   _fleet_int _NGINX_FLEET_HEAVY_REQS 60 20 1000000
   _fleet_int _NGINX_FLEET_HEAVY_UNIQ_PCT 80 50 100
   _fleet_int _NGINX_FLEET_HEAVY_MAX_UAS 4 0 1000
+  _fleet_int _NGINX_FLEET_SHAPE_MIN_REQS 10 5 1000
   if (( _NGINX_FLEET_MIN_SPAN > _NGINX_FLEET_WINDOW )); then
     _fleet_note "CONFIG: _NGINX_FLEET_MIN_SPAN exceeds _NGINX_FLEET_WINDOW, using 180"
     _NGINX_FLEET_MIN_SPAN=180
@@ -461,6 +512,14 @@ _fleet_knobs() {
     *)
       _fleet_note "CONFIG: _NGINX_FLEET_DETECT=$(_fleet_show "${_NGINX_FLEET_DETECT}") must be YES or NO, using YES"
       _NGINX_FLEET_DETECT="YES"
+      ;;
+  esac
+  local _shp="${_NGINX_FLEET_SHAPE^^}"
+  case "${_shp}" in
+    YES|NO) _NGINX_FLEET_SHAPE="${_shp}" ;;
+    *)
+      _fleet_note "CONFIG: _NGINX_FLEET_SHAPE=$(_fleet_show "${_NGINX_FLEET_SHAPE}") must be YES or NO, using YES"
+      _NGINX_FLEET_SHAPE="YES"
       ;;
   esac
   # The refusal ships on everywhere, so a typo must never switch it off
@@ -551,7 +610,8 @@ for my $k (qw(now window min_span tail_bytes ip_min req_min share_pct noref_pct 
               uniq_min large_ips large_ttl
               bad_pct allow_pct cand_ips net_min_ips ttl member_ttl reload_gap max_fp
               max_entries since ban_a ban_n ban_s ban_h detect heavy_php_s heavy_reqs
-              heavy_uniq_pct heavy_max_uas hv_session hv_map hv_two reload_at zones_at)) {
+              heavy_uniq_pct heavy_max_uas hv_session hv_map hv_two reload_at zones_at
+              shape shape_min_reqs)) {
   my $v = $A{$k} // '0';
   $K{$k} = ($v =~ /\A[0-9]{1,12}\z/) ? $v + 0 : 0;
 }
@@ -563,6 +623,9 @@ my $KEY_MAX = 174;
 my $MEM_MAX = 2000;
 my $MYIP = $A{myip} // '';
 my @LOG;
+# The stored fingerprints whose slot analyse gave to a busier one of their
+# shape in this pass, for cap_fingerprints.
+my %GIVE;
 # The live heavy fragment's keys and their level, read by heavy_live, and the
 # stored keys it left waiting for a reload.
 my (%LIVEHV, %HVWAIT);
@@ -888,6 +951,25 @@ sub names_crawler {
   $u =~ s{(?:https?://|\@)[^/\s;,()]*}{ }g;
   return $u =~ $CRAWLNAME ? 1 : 0;
 }
+# The shape of a lower-cased browser agent: the agent with N for its version
+# of Chrome, Edge, Firefox, Opera or Safari and all else as sent, above all the
+# system it names. None ('') for an agent that is not browser-shaped, and none
+# for one with a crawler's word or a URL in it: the browser-shaped agent of a
+# search engine (Googlebot's for phones) rotates its version too. Only to group
+# agents by; what is refused is always an exact agent.
+my %SHAPE_C;
+sub shape_of {
+  my $u = shift;
+  return $SHAPE_C{$u} if exists $SHAPE_C{$u};
+  %SHAPE_C = () if scalar(keys %SHAPE_C) > 100000;
+  my $s = '';
+  if ($u =~ m{\Amozilla/5\.0 \([^()]+\) (?:applewebkit/[0-9.]+ \(khtml, like gecko\)|gecko/[0-9]+ )}
+      && $u !~ $CRAWLRE && $u !~ /https?:/) {
+    $s = $u;
+    $s =~ s{\b(chrome/|firefox/|version/|edg/|opr/|rv:)[0-9.]+}{$1N}g;
+  }
+  return $SHAPE_C{$u} = $s;
+}
 
 # Chrome desktop stable release dates by major, from Chrome's own release
 # schedule (the day it shipped where that was later than planned). A major
@@ -1030,11 +1112,24 @@ sub class_ok {
 }
 
 sub analyse {
-  my ($recs, $cut, $now, $stored) = @_;
+  my ($recs, $cut, $now, $stored, $mem) = @_;
   $stored //= {};
+  $mem //= {};
+  %GIVE = ();
   my (%hn, %kn, %kip, %knr, %kurl, %kbad, %kwl, %gip, %gnr, %gwl, %gex, %orig);
-  my (%gn, %gnrt, %gurl, %gbad, %gphp, %rn, %rip, %rurl, %rcls);
+  my (%gn, %gnrt, %gurl, %gbad, %gphp, %rn, %rip, %rurl, %rcls, %kref, %kown, %b64);
   my $rcap = $K{heavy_php_s} / 10;
+  # Whether its own stored fingerprint refuses an agent on a class: the stale
+  # scope on any, the address scope where the class is stored for it and, given
+  # the address, where that is listed.
+  my $own = sub {
+    my ($host, $ual, $cls, $ip) = @_;
+    my $b = $b64{$ual} //= b64($ual);
+    my $F = $stored->{"$host|$b"};
+    return 0 unless $F && $F->[0] > $now;
+    return 1 if $F->[1] eq 'S' || ($mem->{"C|$host|$cls|$b"} // 0) > $now;
+    return defined $ip && ($mem->{"A|$host|$ip|$b"} // 0) > $now ? 1 : 0;
+  };
   for my $r (@$recs) {
     next if $r->[0] < $cut || $r->[0] > $now;
     my $host = $r->[2];
@@ -1050,7 +1145,10 @@ sub analyse {
     $kn{$k}++;
     $kip{$k}{$ip} += $r->[6];
     $knr{$k} += $r->[6];
-    $kurl{$k}{$r->[8]} = 1;
+    # Asked of a shape below: 1 refused by its own fingerprint, 2 not.
+    my $mine = $K{shape} && $r->[7] eq '429' ? $own->($host, $r->[3], $r->[5], $ip) : 0;
+    $kown{$k} += $mine;
+    $kurl{$k}{$r->[8]} |= $mine ? 1 : 2;
     $kbad{$k} += $bad;
     $gip{$g}{$ip}++;
     $gnr{$g}{$ip} += $r->[6];
@@ -1068,6 +1166,7 @@ sub analyse {
       $rip{$g}{$ip} = 1;
       $rurl{$g}{$r->[8]} = 1;
       $rcls{$g}{$r->[5]} += $r->[6];
+      $kref{$k}++;
     }
   }
   my %decl;
@@ -1123,6 +1222,175 @@ sub analyse {
     $dips{$g} = $ni if $ni > ($dips{$g} // 0);
     $decl{$g} = [$kn{$k}, $stat, 0] if !$decl{$g} || $kn{$k} > $decl{$g}[0];
   }
+  # A fleet that sends many versions of one browser splits its requests over
+  # as many agents, each under the gates. So the agents of one shape
+  # (shape_of) are also tested together on each route class, whether or not
+  # one of them passed alone, and those that did not are declared by it. An
+  # exempt agent is none of them and counts for nothing here.
+  if ($K{shape}) {
+    my (%sk, %wk, %mem, %sum, %seat, @said);
+    for my $k (keys %kn, grep { !$kn{$_} } keys %kwl) {
+      my ($host, $ual, $cls) = split /\x1f/, $k, 3;
+      next if $gex{"$host\x1f$ual"};
+      my $sh = shape_of($ual);
+      push @{($kn{$k} ? \%sk : \%wk)->{"$host\x1f$sh\x1f$cls"}}, $k if length $sh;
+    }
+    for my $x (sort keys %sk) {
+      my @k = sort @{$sk{$x}};
+      next if @k < 2;
+      # Nothing to declare or renew without one that could be a member.
+      next unless grep { $kn{$_} >= $K{shape_min_reqs} && 100 * $knr{$_} >= $K{noref_pct} * $kn{$_} } @k;
+      my ($host, $sh, $cls) = split /\x1f/, $x, 3;
+      my ($n, $nr, $nb, $nf, $nref, $nheld) = (0) x 6;
+      my (%ip, %wl, %url, %furl, %hurl, %ourl, %is);
+      for my $k (@k) {
+        my (undef, $ual) = split /\x1f/, $k, 3;
+        my $old = stale_agent($ual, $now);
+        my $live = $own->($host, $ual, $cls);
+        # A stored one still comes when it is a member by its own requests, as
+        # below, and asks for one page in four.
+        my $held = $live && $kn{$k} >= $K{shape_min_reqs} && 100 * $knr{$k} >= $K{noref_pct} * $kn{$k}
+          && 4 * keys(%{$kurl{$k}}) >= $kn{$k} ? 1 : 0;
+        $is{$k} = [$old, $live, $held];
+        if ($held) {
+          $nheld += $kn{$k};
+          $hurl{$_} = 1 for keys %{$kurl{$k}};
+        }
+        $n += $kn{$k};
+        $nref += $kref{$k} // 0;
+        # What its own fingerprint refused is left out of the distinct URLs, for
+        # a refused fleet asks for the same pages again. What another guard
+        # refused is counted.
+        $nf += $kn{$k} - $kown{$k};
+        $nr += $knr{$k};
+        $nb += $kbad{$k} // 0;
+        $ip{$_} = 1 for keys %{$kip{$k}};
+        $url{$_} = 1 for keys %{$kurl{$k}};
+        $furl{$_} = 1 for grep { $kurl{$k}{$_} & 2 } keys %{$kurl{$k}};
+        next unless $old;
+        $ourl{$_} = 1 for keys %{$kurl{$k}};
+      }
+      $wl{$_} = 1 for map { keys %{$kwl{$_} // {}} } @k, @{$wk{$x} // []};
+      next if $n < $K{req_min};
+      # A member not stored for this class yet asks all the gates of the shape.
+      # The share of distinct URLs is that of the requests its stored members
+      # were not refused. The other way past that gate, a count of them, is
+      # open to outdated agents only, by their own. $new: 2 any member, 1 an
+      # outdated one, 0 none.
+      my $nu = scalar keys %url;
+      my $wide = 100 * keys(%furl) >= $K{uniq_pct} * $nf;
+      my $new = 100 * $nr < $K{noref_pct} * $n ? 0 : $wide ? 2 : $K{uniq_min} && keys(%ourl) >= $K{uniq_min} ? 1 : 0;
+      # A stored one is renewed while the shape passes the others and it is a
+      # member by itself: with every busy agent refused the rest is too little
+      # to judge by, and visitors on the versions of the day send Referers. But
+      # a refused fleet asks for a page two to four times in the window, and
+      # those who read a few pages, or watch one, would renew it for good: so
+      # those that still come must ask for one page in four together too.
+      my $keep = 4 * keys(%hurl) >= $nheld ? 1 : 0;
+      $orig{"$host\x1f$sh"} //= $sh;
+      my $stat = $gates->($host, "$host\x1f$sh", '/' . show($cls), $n, scalar(keys %ip), $nr, $nu, $nb,
+        scalar(keys %wl), undef, $new ? 0 : 1, 2) // next;
+      my ($old_in, @m) = (0);
+      for my $k (@k) {
+        my (undef, $ual) = split /\x1f/, $k, 3;
+        my $g = "$host\x1f$ual";
+        my ($old, $live, $held) = @{$is{$k}};
+        if ($dcls{$g} && $dcls{$g}{$cls}) { $old_in ||= $old; next; }
+        # What could be refused nowhere by its declaration takes no slot.
+        next unless map_safe($ual) && (class_ok($cls) || ($old && $K{ban_s}));
+        my $ni = scalar keys %{$kip{$k}};
+        my $w = scalar keys %{$kwl{$k} // {}};
+        my $ku = scalar keys %{$kurl{$k}};
+        # A member by its own requests: enough of them, hardly one with a
+        # Referer or from a trusted address and, if it is not stored for this
+        # class yet, from two addresses in three, as the gates ask at their
+        # least (32 for 48), and almost each for another URL. Visitors, an
+        # office and a monitor send such an agent too: they follow links, share
+        # an address or ask for one page again and again.
+        next if $kn{$k} < $K{shape_min_reqs} || 100 * $knr{$k} < $K{noref_pct} * $kn{$k}
+          || 3 * $ni < 2 * ($live ? $K{shape_min_reqs} : $kn{$k}) || 100 * $w >= $K{allow_pct} * ($w + $ni);
+        next unless $live ? $keep && $held : 100 * $ku >= $K{uniq_pct} * $kn{$k};
+        $old_in ||= $old;
+        # Once a day none is renewed for as long as an entry lasts: visitors who
+        # send no Referer and read enough pages look like the refused fleet, and
+        # would be refused for good. The fleet is declared again in minutes.
+        next unless $live ? $now % 86400 >= $K{ttl} : $new == 2 || ($new && $old);
+        push @m, [$g, $k, $cls, $ni, sprintf('class=/%s ips=%d reqs=%d share=%d%% noref=%d%% uniq=%d%% bad=%d%% urls=%d via=shape',
+          show($cls), $ni, $kn{$k}, int(100 * $kn{$k} / $hn{$host}), int(100 * $knr{$k} / $kn{$k}),
+          int(100 * $ku / $kn{$k}), int(100 * ($kbad{$k} // 0) / $kn{$k}), $ku)];
+      }
+      next unless @m;
+      push @said, [$host, $sh, $stat . ($nref ? " refused=$nref" : ''), $old_in, map { $_->[0] } @m];
+      # An outdated version must be one of them: the visitors of a site whose
+      # pages send no Referer are a shape too, on the versions of the day.
+      next unless $old_in;
+      for my $m (@m) {
+        my ($g, $k) = @$m;
+        $seat{$sh}{$g} = 1;
+        $sum{$g} += $kn{$k};
+        push @{$mem{$g}}, $m;
+      }
+    }
+    # One shape has half the slots at most, over all vhosts, for its busiest
+    # members. One that passed alone takes its slot first, and a stored one
+    # still refused keeps its own, whatever it sends now, unless a new one is
+    # more than three times as busy: such small counts double by chance from one
+    # minute to the next, and each change reloads nginx. One beyond the half is
+    # renewed all the same, but gives its slot to a new one if one needs it
+    # (%GIVE), and so does one that refuses nothing, though a visitor may send
+    # it elsewhere on the site or with a Referer.
+    my $rq = sub { my $c = 0; $c += $_ for values %{$rcls{$_[0]} // {}}; return $c; };
+    for my $g (%seat ? keys %gn : ()) {
+      my ($host, $ual) = split /\x1f/, $g, 2;
+      my $sh = shape_of($ual);
+      next if !$seat{$sh} || $seat{$sh}{$g};
+      my $F = $stored->{"$host|" . b64($ual)};
+      my $live = $F && $F->[0] > $now ? 1 : 0;
+      $seat{$sh}{$g} = 0 if $dcls{$g} || ($live && $rq->($g));
+      $GIVE{"$host|" . b64($ual)} = 1 if $live && !exists $seat{$sh}{$g};
+    }
+    my %take;
+    for my $sh (keys %seat) {
+      my %rk;
+      for my $g (keys %{$seat{$sh}}) {
+        my ($host, $ual) = split /\x1f/, $g, 2;
+        my $F = $stored->{"$host|" . b64($ual)};
+        my $r = $sum{$g} // 0;
+        if ($F && $F->[0] > $now) {
+          for ($rq->($g), $K{shape_min_reqs}) { $r = $_ if $_ > $r; }
+          $r = 3 * $r + 0.5;
+          $GIVE{"$host|" . b64($ual)} = 1;
+        }
+        $rk{$g} = $dcls{$g} ? 9e15 : $r;
+      }
+      my $half = int($K{max_fp} / 2) || 1;
+      for my $g (sort { $rk{$b} <=> $rk{$a} || $a cmp $b } keys %rk) {
+        my ($host, $ual) = split /\x1f/, $g, 2;
+        my $fk = "$host|" . b64($ual);
+        my $in = $half-- > 0 || $dcls{$g} ? 1 : 0;
+        $take{$g} = 1 if $in || $GIVE{$fk};
+        delete $GIVE{$fk} if $in;
+      }
+    }
+    for my $g (keys %mem) {
+      next unless $take{$g};
+      for my $m (@{$mem{$g}}) {
+        my (undef, $k, $cls, $ni, $stat) = @$m;
+        $dcls{$g}{$cls} = 1;
+        # Eighth field: a declaration only its shape made. One it made itself
+        # keeps the expiry its own test gives.
+        $dips{$g} = $ni if $ni > ($dips{$g} // 0) && (!$decl{$g} || $decl{$g}[7]);
+        $decl{$g} = [$kn{$k}, $stat, 0, (undef) x 4, 1] if !$decl{$g} || ($decl{$g}[7] && $kn{$k} > $decl{$g}[0]);
+      }
+    }
+    for my $q (@said) {
+      my ($host, $sh, $stat, $old_in, @g) = @$q;
+      my @d = $old_in ? grep { $take{$_} } @g : ();
+      push @LOG, sprintf('SHAPE host=%s %s members=%d declared=%d versions=%s ua=%s%s', $host, $stat, scalar(@g),
+        scalar(@d), join(',', map { join('+', (split /\x1f/, $_, 2)[1] =~ m{\b(?:chrome|firefox|version|edg|opr)/([0-9.]+)}g) } @d) || '-',
+        show($sh), $old_in ? '' : ' -- no outdated version among them, reported only');
+    }
+  }
   # Fourth field: every route class that passed, each refused by the
   # fingerprint itself (store_apply). The log line names the busiest. Fifth:
   # the most addresses a passing test counted, which sets the expiry (fp_ttl).
@@ -1141,6 +1409,13 @@ sub analyse {
     my $ni = scalar keys %{$gip{$g}};
     my $stat = $gates->($host, $g, '*', $gn{$g}, $ni, $gnrt{$g}, scalar(keys %{$gurl{$g}}),
       $gbad{$g} // 0, scalar(keys %{$gwl{$g} // {}}), undef, $decl{$g} ? 1 : 0) // next;
+    # One of a shape that passes here by itself is its own declaration, and
+    # gives its slot to none.
+    delete $GIVE{"$host|" . b64($ual)} if $K{ban_s};
+    if ($decl{$g} && $decl{$g}[7]) {
+      $decl{$g} = [$gn{$g}, $stat, 0, $decl{$g}[3], $ni];
+      next;
+    }
     if ($decl{$g}) {
       if ($ni > ($decl{$g}[4] // 0)) {
         $decl{$g}[4] = $ni;
@@ -1220,6 +1495,8 @@ sub analyse {
       scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again || $said{$g}, $crawl) // next;
     my $cls = [sort keys %{$rcls{$g}}];
     if ($again) {
+      # It holds itself, whether or not its shape declares it as well.
+      $decl{$g}[7] = undef;
       $decl{$g}[5] = $cls;
       if ($ni > ($decl{$g}[4] // 0)) {
         $decl{$g}[4] = $ni;
@@ -1401,6 +1678,12 @@ sub analyse_heavy {
     my $top = $decl{$hk}[1];
     next unless stale_agent(lc $top, $now);
     my $g = $host . "\x1f" . lc $top;
+    # Declared by its shape alone, it is by this address too, and gives its
+    # slot to none.
+    if ($K{ban_s}) {
+      $fdecl->{$g}[7] = undef if $fdecl->{$g};
+      delete $GIVE{"$host|" . b64(lc $top)};
+    }
     next if $fdecl->{$g} || $fhold->{$g} || $gex->{$g};
     $orig->{$g} //= $top;
     $fa{$g}[0]++;
@@ -1677,8 +1960,11 @@ sub store_apply {
     my $fk = "$host|" . b64($ual);
     # A crawler declared over all its routes leaves the address scope a hand
     # stored it in: its networks are what this declaration refuses.
-    my $scope = $decl->{$g}[2] eq 'N' ? 'N'
-      : eff_scope($ual, $now, $S->{F}{$fk} ? $S->{F}{$fk}[1] : undef);
+    my $o = $S->{F}{$fk};
+    my $scope = $decl->{$g}[2] eq 'N' ? 'N' : eff_scope($ual, $now, $o ? $o->[1] : undef);
+    # A current version a hand stored in the stale scope stays there while that
+    # entry has more time left than its shape would give it.
+    $scope = 'S' if $decl->{$g}[7] && $o && $o->[1] eq 'S' && $o->[0] > $now + $K{ttl};
     # A declaration only an all-routes test made stands for that test's scope
     # alone. With the stale scope unarmed the agent falls to the address
     # scope, so it is reported here, never stored; an unarmed network scope
@@ -1703,11 +1989,10 @@ sub store_apply {
     next unless $ban;
     $stored{$g} = 1;
     my $exp = $now + $ttl;
-    my $o = $S->{F}{$fk};
     # Never none: the address that declared a stale agent may send a Referer.
     $S->{W}{$fk} = $weigh->($g, $fk, $scope, $decl->{$g}[3]) || 1;
     $S->{F}{$fk} = [($o && $o->[0] > $exp) ? $o->[0] : $exp, $scope];
-    $S->{NEW}{$fk} = 1 unless $o && $o->[0] > $now;
+    $S->{NEW}{$fk} = $decl->{$g}[7] ? 2 : 1 unless $o && $o->[0] > $now;
     # Each class it passed on lives as long as the fingerprint would from
     # now, and so does a stored one its refused requests still reach; a class
     # none of them reaches ages out on its own.
@@ -1749,6 +2034,14 @@ sub store_apply {
     next unless $lists{$g} || scalar(keys %{$gip->{$g}}) >= $K{cand_ips};
     my $kind = member_kind($F->[1]);
     my ($addr, $net) = members($g, $kind, $gip, $gnr, $gwl);
+    # A current browser string that its own requests neither declared nor hold
+    # in this pass, one of a shape above all, lists only the addresses that
+    # asked for a class it is refused on: the others are as well its visitors
+    # elsewhere on the site.
+    if ($K{shape} && $F->[1] eq 'A' && !$hold->{$g} && (!$decl->{$g} || $decl->{$g}[7]) && length shape_of($ual)) {
+      my @c = map { $kip->{"$g\x1f$_"} // {} } @{$scls{"$host|$b"} // []}, @{$decl->{$g} ? $decl->{$g}[3] : []};
+      @$addr = grep { my $ip = $_; grep { $_->{$ip} } @c } @$addr if @c;
+    }
     for my $x ($kind eq 'A' ? @$addr : @$net) {
       keep_later($S->{M}, "$kind|$host|$x|$b", $now + $K{member_ttl});
     }
@@ -1803,7 +2096,7 @@ sub store_apply_heavy {
 sub cap_fingerprints {
   my ($S, $now, $L, $W) = @_;
   my ($F, $NEW, $max) = ($S->{F}, $S->{NEW} // {}, $K{max_fp});
-  return if keys(%$F) <= $max;
+  return if keys(%$F) <= $max && !grep { $_ == 2 } values %$NEW;
   my $w = sub { return $W->{$_[0]} // 0; };
   my $name = sub {
     my ($host, $b) = split /\|/, shift, 2;
@@ -1822,26 +2115,40 @@ sub cap_fingerprints {
     delete $F->{$fk};
   }
   my $free = $max - @old;
-  my @placed;
-  my @new = sort { $w->($b) <=> $w->($a) || $a cmp $b } grep { $F->{$_} } keys %$NEW;
+  # A member its shape declared (2) comes after the ones that passed alone, and
+  # finds a slot only while the shape has under half of them, those counted. At
+  # that half it takes the slot of an idle one of its shape or of the one that
+  # gave it up, or none. Below the half, at a full store, a live one of its own
+  # shape gives way only to three times its addresses: members count tens of
+  # them, not hundreds, and would trade slots by chance.
+  my $half = int($max / 2) || 1;
+  my $shape = sub { return shape_of(MIME::Base64::decode_base64((split /\|/, shift, 2)[1])); };
+  my %in;
+  my @new = sort { $NEW->{$a} <=> $NEW->{$b} || $w->($b) <=> $w->($a) || $a cmp $b } grep { $F->{$_} } keys %$NEW;
   for my $fk (@new) {
-    if ($free > 0) { $free--; push @placed, $fk; next; }
+    my $sh = $NEW->{$fk} == 2 ? $shape->($fk) : undef;
+    my @own = defined $sh ? grep { $shape->($_) eq $sh } @old : ();
+    my $most = defined $sh && @own + (grep { $shape->($_) eq $sh } keys %in) >= $half ? 1 : 0;
+    if ($free > 0 && !$most) { $free--; $in{$fk} = 1; next; }
     my ($host, $ua) = $name->($fk);
-    my $out = $old[0];
+    my ($give) = grep { $GIVE{$_} || !$w->($_) } @own;
+    my $out = $most ? $give : $old[0];
+    my $x = $most ? 0 : defined $out && grep({ $_ eq $out } @own) ? 6 : 3;
+    my $cap = ($most ? 'half of ' : '') . "_NGINX_FLEET_MAX_FP=$max";
     # An idle one weighs nothing, so any new one takes its slot.
-    if (defined $out && 2 * $w->($fk) >= 3 * $w->($out)) {
-      shift @old;
+    if (defined $out && 2 * $w->($fk) >= $x * $w->($out)) {
+      @old = grep { $_ ne $out } @old;
       my ($ohost, $oua) = $name->($out);
-      push @LOG, sprintf('CAP host=%s fingerprint replaced, _NGINX_FLEET_MAX_FP=%d reached: ips=%d by ips=%d of host=%s, last seen %ds ago ua=%s new ua=%s',
-        $ohost, $max, $w->($out), $w->($fk), $host, $now - ($L->{$out} // 0), $oua, $ua);
+      push @LOG, sprintf('CAP host=%s fingerprint replaced, %s reached: ips=%d by ips=%d of host=%s, last seen %ds ago ua=%s new ua=%s',
+        $ohost, $cap, $w->($out), $w->($fk), $host, $now - ($L->{$out} // 0), $oua, $ua);
       delete $F->{$out};
-      push @placed, $fk;
+      $in{$fk} = 1;
       next;
     }
     delete $F->{$fk};
-    my ($least) = sort { $a <=> $b } map { $w->($_) } @old, @placed;
-    push @LOG, sprintf('CAP host=%s fingerprint not stored, _NGINX_FLEET_MAX_FP=%d reached: ips=%d smallest stored ips=%d ua=%s',
-      $host, $max, $w->($fk), $least, $ua);
+    my ($least) = sort { $a <=> $b } map { $w->($_) } @old, keys %in;
+    push @LOG, sprintf('CAP host=%s fingerprint not stored, %s reached: ips=%d smallest stored ips=%d ua=%s',
+      $host, $cap, $w->($fk), $least, $ua);
   }
 }
 
@@ -2037,7 +2344,7 @@ if ($MODE eq 'pass') {
     }
     close $fh;
     if (defined $lo && $now - $lo >= $K{min_span}) {
-      ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@recs, $cut, $now, $S->{F});
+      ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@recs, $cut, $now, $S->{F}, $S->{M});
       ($hdecl, $hhold, $hsess) = analyse_heavy(\@recs, $cut, $now, $S, $decl, $hold, $orig, $gex);
     } elsif ($start > 0) {
       push @LOG, 'NOTE: the last ' . int($K{tail_bytes} / 1048576) . ' MB of the log span under '
@@ -2083,7 +2390,7 @@ if ($MODE eq 'replay') {
     my ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = ({}, {}, {}, {}, {}, {}, {}, {}, {}, {});
     my ($hdecl, $hhold) = ({}, {});
     if ($now - $lo >= $K{min_span}) {
-      ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@win, $now - $K{window}, $now, $S->{F});
+      ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@win, $now - $K{window}, $now, $S->{F}, $S->{M});
       ($hdecl, $hhold) = analyse_heavy(\@win, $now - $K{window}, $now, $S, $decl, $hold, $orig, $gex);
     }
     $fp_holds{$_}++ for keys %$hold;
@@ -2107,7 +2414,7 @@ if ($MODE eq 'replay') {
     store_apply_heavy($S, $now, $hdecl, $hhold);
     store_prune($S, $now);
     my ($txt, $cnt) = render($S);
-    for my $l (@LOG) { $ev{$1}++ if $l =~ /\A(UNBANNABLE|CAP|RELEASE|REALIP-SUSPECT|EXEMPT|CONFIG|HEAVY-HOLD|HEAVY-SHARED|HEAVY-RELEASE|HEAVY-SESSION|HEAVY|HOLD)/; }
+    for my $l (@LOG) { $ev{$1}++ if $l =~ /\A(SHAPE|UNBANNABLE|CAP|RELEASE|REALIP-SUSPECT|EXEMPT|CONFIG|HEAVY-HOLD|HEAVY-SHARED|HEAVY-RELEASE|HEAVY-SESSION|HEAVY|HOLD)/; }
     # Pass mode writes no fragment and reloads nothing while nothing has ever
     # been live, so the replay must not count that first header-only render.
     return if !%prev && !$cnt->{fp} && !$cnt->{heavy};
@@ -2222,13 +2529,14 @@ _fleet_own_addrs() {
 
 # Fills _ARGS with the validated knobs every mode passes to the analyser.
 _fleet_common_args() {
-  local _exempt_b64 _exempt_def_b64 _myip="" _own
+  local _exempt_b64 _exempt_def_b64 _myip="" _own _shape=1
   _exempt_b64=$(printf '%s' "${_NGINX_FLEET_UA_EXEMPT}" | base64 | tr -d '\n')
   _exempt_def_b64=$(printf '%s' "${_FLT_UA_EXEMPT_DEFAULT}" | base64 | tr -d '\n')
   if [[ -f "${_MYIP_FILE}" ]]; then
     _myip=$(tr -cd '0-9.' 2> /dev/null < "${_MYIP_FILE}")
   fi
   _own=$(_fleet_own_addrs)
+  [[ "${_NGINX_FLEET_SHAPE}" = "NO" ]] && _shape=0
   _ARGS=(
     "window=${_NGINX_FLEET_WINDOW}" "min_span=${_NGINX_FLEET_MIN_SPAN}"
     "tail_bytes=$(( _NGINX_FLEET_TAIL_MB * 1048576 ))"
@@ -2243,6 +2551,7 @@ _fleet_common_args() {
     "max_fp=${_NGINX_FLEET_MAX_FP}" "max_entries=${_NGINX_FLEET_MAX_ENTRIES}"
     "heavy_php_s=${_NGINX_FLEET_HEAVY_PHP_S}" "heavy_reqs=${_NGINX_FLEET_HEAVY_REQS}"
     "heavy_uniq_pct=${_NGINX_FLEET_HEAVY_UNIQ_PCT}" "heavy_max_uas=${_NGINX_FLEET_HEAVY_MAX_UAS}"
+    "shape=${_shape}" "shape_min_reqs=${_NGINX_FLEET_SHAPE_MIN_REQS}"
     "exempt_b64=${_exempt_b64}" "exempt_default_b64=${_exempt_def_b64}" "myip=${_myip}"
     "own=${_own}"
   )

@@ -271,8 +271,7 @@
       replaced; otherwise it stays out, logged CAP ... not stored, and is
       tried again on the next run. Fleets of about one size so never trade
       slots from minute to minute, which would reload nginx each time. An
-      entry put in by hand that refuses nothing can lose its slot at a full
-      cap.
+      entry put in by hand that refuses nothing can lose its slot at a full cap.
 
     * The crawler fleet guard judges Firefox by its age. A desktop Firefox
       whose version came out more than a year ago now counts as an outdated
@@ -308,13 +307,35 @@
       whatever share of its requests carry a Referer or ask again for a
       refused page. One that sends a single address from each /16 has no
       network to refuse and is only logged (UNBANNABLE), unless a kind of
-      page it was declared on refuses it. At a full store it counts with
-      the addresses its refusal covers, so one that is hardly refused does
-      not take the place of a fleet that is. The agents the guard exempts stay exempt, an agent known
-      only by a URL in it is not judged so, and
+      page it was declared on refuses it. At a full store it counts with the
+      addresses its refusal covers, so one that is hardly refused does not
+      take the place of a fleet that is. The agents the guard exempts stay
+      exempt, an agent known only by a URL in it is not judged so, and
       _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it. An entry put in by
       hand that refuses a crawler from any address is no longer narrowed to
       single addresses.
+
+    * A crawler fleet that rotates its browser version is judged as one
+      fleet. One observed fleet sent about 15 version numbers of the same
+      browser string, a handful of requests with each, so no exact string
+      passed the guard's gates. The browser strings that differ only in
+      their version numbers, on the same system, are now also tested
+      together on each route class, the refused requests included. When they
+      pass, each version with at least 10 requests there in the five-minute
+      window (_NGINX_FLEET_SHAPE_MIN_REQS), nearly all without a Referer and
+      from many addresses, is refused by its exact string for an hour, and
+      for as long as the fleet keeps sending it (once a day it has to pass
+      as new again): an outdated version on the whole site, a current one on
+      the kinds of page it walked. A group is refused only when an outdated
+      version is among its members, because the visitors of a site whose
+      pages send no Referer look alike too; one without is logged and left
+      alone. Visitors who come with a Referer or a session pass, and the
+      browser strings of search engines and of any exempt agent are never
+      grouped. One group gets no new version while it holds half of the
+      guard's slots (_NGINX_FLEET_MAX_FP), unless one of its own gives way.
+      fleet.log has a SHAPE line with the figures of the group and its
+      versions, and DECLARE ... via=shape for each. _NGINX_FLEET_SHAPE=NO
+      switches it off.
 
     * The script update installs the nginx zones file
       (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
