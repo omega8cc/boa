@@ -1053,11 +1053,11 @@
       refused crawlers held DBot without word boundaries, so it also
       matched Discordbot, FeedBot and GravGuardBot and every site answered
       them with 444. It now matches DBot as a whole word only; the rest of
-      the list is unchanged. The script update sets this on every server, in
-      the templates of the Aegir master and of each account and in the files
-      rendered from them, so no upgrade is needed. In a list edited by hand
-      only that token changes. A replication standby takes it once it is
-      promoted.
+      the list is unchanged. The script update sets this on every server,
+      in the templates of the Aegir master and of each account and in the
+      files rendered from them, so no upgrade is needed. In a list edited
+      by hand only that token changes. A replication standby takes it once
+      it is promoted.
 
 @=> Changes and Upgrades
 
