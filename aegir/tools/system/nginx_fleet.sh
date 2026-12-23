@@ -51,6 +51,17 @@
 # and Edge are never stale here: their versions follow their device, not the
 # user.
 #
+# An agent that names itself a crawler is declared over all its routes too,
+# when it passed on no single one: a crawl spread over many routes can keep
+# each of them under the share gate while its sum keeps PHP busy. The test
+# asks no no-Referer share, because the network scope refuses the agent with a
+# Referer as well. It asks a cost instead: the agent's requests on the vhost
+# in the window must add up to _NGINX_FLEET_HEAVY_PHP_S seconds of upstream
+# time, so a crawler nginx answers from its cache is not declared here. Such a
+# declaration (DECLARE ... scope=N class=* ... php=) refuses the member
+# networks and stores no route class. An agent known only by a URL in it is
+# not tested so: an app or a service often names itself with one.
+#
 # A crawl that walks paged listings fetches some pages again from other
 # addresses, so its distinct-URL share can stay under _NGINX_FLEET_UNIQ_PCT
 # while it asks for hundreds of different pages. For a stale browser agent
@@ -73,7 +84,10 @@
 # requests on the vhost, not over the refused ones alone (always without a
 # Referer in the browser scopes), so visitors who browse with that string and
 # follow links stop the hold; the users of an app that never sends a Referer
-# do not. A declaration or a hold of a stale agent (stale scope, armed) or of
+# do not. It is not asked of a self-declared crawler in the network scope,
+# which is refused with a Referer too: the images and scripts it fetches carry
+# one, and once refused it costs no PHP that could declare it again. A
+# declaration or a hold of a stale agent (stale scope, armed) or of
 # a self-declared crawler (network scope) that counts at least
 # _NGINX_FLEET_LARGE_IPS addresses keeps the fingerprint and those classes for
 # _NGINX_FLEET_LARGE_TTL instead of _NGINX_FLEET_TTL (members keep
@@ -89,8 +103,8 @@
 # At most _NGINX_FLEET_MAX_FP fingerprints are stored. Each weighs, in a
 # pass, the addresses of the window its refusal covers: those that sent its
 # agent without a Referer to the route classes it is refused on (to the
-# vhost when the agent is stale), whatever they were answered, and every
-# address a stored crawler refused. A stored one neither declared nor
+# vhost when the agent is stale), and in the network scope every address that
+# sent it, whatever they were answered. A stored one neither declared nor
 # refusing a request in the window weighs nothing, it is idle. The stored
 # ones keep their slots, and the new ones of the pass are placed largest
 # first, each in a free slot, else in place of the idle one last seen
@@ -214,7 +228,9 @@
 #                                                        is refused whatever
 #                                                        its cookie
 # A stale (S) fingerprint keeps recording address members as well, so a box
-# whose zones file predates the stale map still refuses them as before.
+# whose zones file predates the stale map still refuses them as before. Only a
+# hand stores a self-declared crawler as S, to refuse it from any address: it
+# stays S until it expires, and is never narrowed to N before.
 # Members and classes are rendered only while their fingerprint is live, so a
 # fingerprint expiry releases all of them in one reload. A class is rendered
 # for the address and network scopes; the stale scope already covers the
@@ -840,12 +856,16 @@ sub build_rec {
 # Scope from the lower-cased agent. Anything browser-shaped, and anything that
 # does not name itself a crawler, gets the per-address scope; only a
 # self-declared crawler that is not browser-shaped gets the /16 scope.
+my $CRAWLRE = qr/bot|crawl|spider|slurp|scrap|headless/;
 sub scope_of {
   my $u = shift;
   return 'A' if $u =~ m{\Amozilla/5\.0 \([^()]+\) (?:applewebkit/[0-9.]+ \(khtml, like gecko\)|gecko/[0-9]+ )};
-  return 'N' if $u =~ /bot|crawl|spider|slurp|scrap|headless|https?:/;
+  return 'N' if $u =~ $CRAWLRE || $u =~ /https?:/;
   return 'A';
 }
+# In the network scope by a crawler's name, not only by a URL in the agent: an
+# app or a service often names itself with one.
+sub names_crawler { return ($_[0] =~ $CRAWLRE && scope_of($_[0]) eq 'N') ? 1 : 0; }
 
 # Chrome desktop stable release dates by major, from Chrome's own release
 # schedule (the day it shipped where that was later than planned). A major
@@ -967,11 +987,14 @@ sub stale_agent {
 # crawler keeps the network scope; any other agent takes the stale scope while
 # it is stale and that scope is armed, the address scope otherwise. A stored
 # scope is re-judged, so a fleet that outlives its agent's first year moves to
-# the stale scope without waiting for its fingerprint to expire.
+# the stale scope without waiting for its fingerprint to expire. Only a hand
+# puts a crawler in the stale scope: that entry, refused from any address, is
+# kept as it is and never made narrower.
 sub eff_scope {
   my ($ual, $now, $stored) = @_;
-  my $base = $stored // scope_of($ual);
-  return 'N' if $base eq 'N';
+  $stored //= '';
+  return 'N' if $stored eq 'N';
+  return $stored eq 'S' ? 'S' : 'N' if scope_of($ual) eq 'N';
   return ($K{ban_s} && stale_agent($ual, $now)) ? 'S' : 'A';
 }
 # Members are recorded per address for both browser scopes.
@@ -987,7 +1010,7 @@ sub analyse {
   my ($recs, $cut, $now, $stored) = @_;
   $stored //= {};
   my (%hn, %kn, %kip, %knr, %kurl, %kbad, %kwl, %gip, %gnr, %gwl, %gex, %orig);
-  my (%gn, %gnrt, %gurl, %gbad, %rn, %rip, %rurl, %rcls);
+  my (%gn, %gnrt, %gurl, %gbad, %gphp, %rn, %rip, %rurl, %rcls);
   for my $r (@$recs) {
     next if $r->[0] < $cut || $r->[0] > $now;
     my $host = $r->[2];
@@ -1011,6 +1034,7 @@ sub analyse {
     $gnrt{$g} += $r->[6];
     $gurl{$g}{$r->[8]} = 1;
     $gbad{$g} += $bad;
+    $gphp{$g} += $r->[11];
     $orig{$g} //= $r->[4];
     # The refused requests, counted again on their own for the holds below.
     if ($r->[7] eq '429') {
@@ -1022,15 +1046,16 @@ sub analyse {
   }
   my %decl;
   # Every gate but the agent key and the scope, shared by the per-class, the
-  # stale all-routes and the hold test. Returns the stat line, or undef with
-  # any log line already written ($quiet writes none). $nd, when given, is
-  # the count of requests the no-Referer count $nr is out of.
+  # all-routes and the hold tests. Returns the stat line, or undef with any
+  # log line already written ($quiet writes none). $nd, when given, is the
+  # count of requests the no-Referer count $nr is out of; $anyref asks no
+  # no-Referer share, only prints it.
   my $gates = sub {
-    my ($host, $g, $label, $n, $ni, $nr, $nu, $nb, $wl, $nd, $quiet) = @_;
+    my ($host, $g, $label, $n, $ni, $nr, $nu, $nb, $wl, $nd, $quiet, $anyref) = @_;
     $nd //= $n;
     return undef if $n < $K{req_min} || $ni < $K{ip_min};
     return undef if 100 * $n < $K{share_pct} * $hn{$host};
-    return undef if !$nd || 100 * $nr < $K{noref_pct} * $nd;
+    return undef if !$nd || (!$anyref && 100 * $nr < $K{noref_pct} * $nd);
     # The distinct-URL share or, for a stale browser agent, that many distinct
     # URLs whatever their share: a crawl that revisits paged listings from
     # other addresses still asks for hundreds of pages. Never for a current
@@ -1073,8 +1098,9 @@ sub analyse {
   $decl{$_}[3] = [sort keys %{$dcls{$_}}] for keys %dcls;
   $decl{$_}[4] = $dips{$_} for keys %dips;
   # A stale browser agent is also tested over all its routes on the vhost.
-  # Third field 1 marks a declaration only this test made: it is honoured
-  # only while the stale scope is armed (store_apply). With that scope armed
+  # The third field marks a declaration only an all-routes test made, by the
+  # scope it stands for: it is honoured only while that scope is armed
+  # (store_apply). With the stale scope armed
   # one declared on a route class is refused on the whole vhost too, so
   # there the addresses this test counts, when it passes, set the expiry.
   for my $g (keys %gn) {
@@ -1091,16 +1117,37 @@ sub analyse {
       }
       next;
     }
-    $decl{$g} = [$gn{$g}, $stat, 1, undef, $ni];
+    $decl{$g} = [$gn{$g}, $stat, 'S', undef, $ni];
+  }
+  # So is an agent that names itself a crawler, when no route class declared
+  # it: a crawl spread over many routes can keep each of them under the share
+  # gate. No no-Referer share is asked: the network scope refuses it with a
+  # Referer too, so the share says nothing about whom that would hit. A cost
+  # is asked in its place, the PHP seconds a heavy address needs: a crawler
+  # nginx answers from its cache is busy but cheap. A hand entry that refuses
+  # it from any address is left as it is.
+  for my $g (keys %gn) {
+    next if $decl{$g} || $gphp{$g} < $K{heavy_php_s};
+    my ($host, $ual) = split /\x1f/, $g, 2;
+    next unless names_crawler($ual);
+    my $F = $stored->{"$host|" . b64($ual)};
+    next if $F && $F->[0] > $now && $F->[1] eq 'S';
+    my $ni = scalar keys %{$gip{$g}};
+    my $stat = $gates->($host, $g, '*', $gn{$g}, $ni, $gnrt{$g}, scalar(keys %{$gurl{$g}}),
+      $gbad{$g} // 0, scalar(keys %{$gwl{$g} // {}}), undef, 0, 1) // next;
+    $decl{$g} = [$gn{$g}, $stat . ' php=' . int($gphp{$g}), 'N', undef, $ni];
   }
   # A stored fingerprint not declared again in this pass (or declared only
-  # by the all-routes test with the stale scope unarmed, which stores
-  # nothing) is held while its refused requests alone pass the same gates
+  # by an all-routes test whose scope is unarmed, which stores nothing) is
+  # held while its refused requests alone pass the same gates
   # over all its routes on the vhost: refused, a fleet reaches no PHP, and
   # it keeps coming. The no-Referer share alone is taken over all its
   # requests on the vhost: a browser-shaped agent is refused only without a
   # Referer, so over its refused requests that share is always whole, and
-  # the real visitors a refusal turns away would renew it. Fourth field: the
+  # the real visitors a refusal turns away would renew it. It is not asked of
+  # a crawler in the network scope, refused with a Referer too: its images and
+  # scripts carry one, and refused it costs no PHP, so nothing else keeps it.
+  # Fourth field: the
   # classes those requests reached; fifth: their addresses. A fingerprint
   # declared again takes those classes along as its sixth field, and those
   # addresses when they are more: the busiest class alone can pass a
@@ -1109,13 +1156,14 @@ sub analyse {
   my %hold;
   for my $g (sort keys %rn) {
     next if $gex{$g};
-    my $again = $decl{$g} && !($decl{$g}[2] && !$K{ban_s}) ? 1 : 0;
+    my $again = $decl{$g} && (!$decl{$g}[2] || scope_ban($decl{$g}[2])) ? 1 : 0;
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $F = $stored->{"$host|" . b64($ual)} or next;
     next unless $F->[0] > $now;
     my $ni = scalar keys %{$rip{$g}};
     my $stat = $gates->($host, $g, '*', $rn{$g}, $ni, $gnrt{$g}, scalar(keys %{$rurl{$g}}), 0,
-      scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again) // next;
+      scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again,
+      names_crawler($ual) && eff_scope($ual, $now, $F->[1]) eq 'N') // next;
     my $cls = [sort keys %{$rcls{$g}}];
     if ($again) {
       $decl{$g}[5] = $cls;
@@ -1304,7 +1352,7 @@ sub analyse_heavy {
     $fa{$g}[0]++;
     $fa{$g}[1] += $n{$hk};
   }
-  $fdecl->{$_} = [$fa{$_}[1], "class=* ips=$fa{$_}[0] reqs=$fa{$_}[1] via=heavy", 1, undef,
+  $fdecl->{$_} = [$fa{$_}[1], "class=* ips=$fa{$_}[0] reqs=$fa{$_}[1] via=heavy", 'S', undef,
     undef, undef, 1] for keys %fa;
   # A stored stale agent, whichever scope declared it, whose refused requests
   # go on, an address after another: the requests of a shared address left
@@ -1511,7 +1559,8 @@ sub store_apply {
   # the addresses of the window its refusal covers: those that sent its agent
   # without a Referer, whatever they were answered, to the route classes
   # stored for it, declared in this pass or refused in the window (a stale
-  # agent: to the vhost), and every address a stored crawler refused. Its
+  # agent: to the vhost); in the network scope every address, for its networks
+  # are refused on the whole vhost with a Referer too. Its
   # visitors elsewhere on the site weigh nothing. One measure for a stored
   # fingerprint and a new one: the counts of a declaration (the largest class
   # that passed) and of the refused requests (part of the window, just after a
@@ -1530,9 +1579,10 @@ sub store_apply {
   }
   my $weigh = sub {
     my ($g, $fk, $scope, $cls) = @_;
+    return scalar keys %{$gip->{$g} // {}} if $scope eq 'N';
     # What a new fingerprint was refused, another guard refused.
     my $live = ($S->{F}{$fk} && $S->{F}{$fk}[0] > $now) ? 1 : 0;
-    my %a = map { $_ => 1 } $live && $scope eq 'N' ? keys %{$rip->{$g} // {}} : ();
+    my %a;
     my %c = map { $_ => 1 } @{$scls{$fk} // []}, @{$cls // []};
     if ($live) { $c{$_} = 1 for grep { $rcls->{$g}{$_} } keys %{$rcls->{$g} // {}}; }
     for my $x ($scope eq 'S' ? $gnr->{$g} : map { $kip->{"$g\x1f$_"} } keys %c) {
@@ -1561,10 +1611,13 @@ sub store_apply {
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $fk = "$host|" . b64($ual);
     my $scope = eff_scope($ual, $now, $S->{F}{$fk} ? $S->{F}{$fk}[1] : undef);
-    # A declaration only the all-routes stale test made stands for the stale
-    # scope alone; with that scope unarmed it is reported, never stored.
-    if ($decl->{$g}[2] && $scope ne 'S') {
-      push @LOG, sprintf('WOULD-BAN host=%s scope=S %s ua=%s', $host, $decl->{$g}[1], show($orig->{$g}));
+    # A declaration only an all-routes test made stands for that test's scope
+    # alone. With the stale scope unarmed the agent falls to the address
+    # scope, so it is reported here, never stored; an unarmed network scope
+    # is reported below as for any other declaration.
+    if ($decl->{$g}[2] && $scope ne $decl->{$g}[2]) {
+      push @LOG, sprintf('WOULD-BAN host=%s scope=%s %s ua=%s', $host, $decl->{$g}[2], $decl->{$g}[1],
+        show($orig->{$g}));
       next;
     }
     my $ban = scope_ban($scope);
@@ -1973,7 +2026,7 @@ if ($MODE eq 'replay') {
     for my $g (keys %$decl) {
       my ($host, $ual) = split /\x1f/, $g, 2;
       # An all-routes declaration with the stale scope unarmed stores nothing.
-      next if $decl->{$g}[2] && eff_scope($ual, $now, undef) ne 'S';
+      next if $decl->{$g}[2] && eff_scope($ual, $now, undef) ne $decl->{$g}[2];
       $fp_first{$g} //= $now;
       $fp_passes{$g}++;
       # The latest scope: a fleet whose agent turns stale mid-replay moves.
