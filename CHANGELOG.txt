@@ -304,6 +304,20 @@
       times it was full and its queue peak, and in --json a finding of kind
       cron_pool_full. An ordinary pool's report is as before.
 
+    * An Octopus upgrade no longer writes the account's PHP-FPM pool over the
+      line its nginx cron location for Drupal 8 and newer sites takes the
+      pool from. After an upgrade of 22 or 23 December 2026 every scheduled
+      cron call of such a site was answered 502; no other request was
+      affected. The Barracuda upgrade had the same loose replacement for the
+      control panel's own nginx files.
+
+    * An account whose nginx files lost that line to an earlier upgrade gets
+      it back without another upgrade: once the script update has brought the
+      new user manager, its next run, within minutes, repairs the account's
+      nginx include, the two Provision templates it is written from and the
+      nginx files of its subdirectory sites, tests the nginx config and
+      reloads nginx once. Where nothing is missing it changes nothing.
+
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
       started is never repeated, by name or by address, so a queue item is
