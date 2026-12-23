@@ -300,15 +300,18 @@
       is refused when they pass the other gates and kept PHP busy for at
       least 180 seconds in the five-minute window
       (_NGINX_FLEET_HEAVY_PHP_S), logged DECLARE ... scope=N class=* ...
-      php= in fleet.log; a crawler nginx answers from its cache is not. The
+      php= in fleet.log; a crawler nginx answers from its cache is not, and
+      the time of requests PHP failed is not counted. The
       networks it comes from get 429 on that site with that agent, with or
       without a Referer or a cookie; other agents from there pass. It stays
       refused while it keeps coming, whatever share of its requests carry a
-      Referer. The agents the guard exempts stay exempt, an agent known only
-      by a URL in it is not judged so, and
+      Referer or ask again for a refused page. One that sends a single
+      address from each /16 has no network to refuse and is only logged
+      (UNBANNABLE). The agents the guard exempts stay exempt, an agent known
+      only by a URL in it is not judged so, and
       _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it. An entry put in by
       hand that refuses a crawler from any address is no longer narrowed to
-      its networks.
+      single addresses.
 
     * The script update installs the nginx zones file
       (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
