@@ -48,6 +48,62 @@
 # Chromebooks, TVs and Chromium-based browsers other than Chrome and Edge are
 # never stale here: their versions follow their device, not the user.
 #
+# A crawl that walks paged listings fetches some pages again from other
+# addresses, so its distinct-URL share can stay under _NGINX_FLEET_UNIQ_PCT
+# while it asks for hundreds of different pages. For a stale browser agent
+# the distinct-URL gate also passes at _NGINX_FLEET_UNIQ_MIN distinct URLs,
+# whatever their share. Never for a current agent: every user of one app
+# sends its one exact string with no Referer, rereading the same listings
+# while opening many items. The heavy scope keeps its own gate.
+#
+# A large fleet comes back the minute its refusal lapses, so a refusal is kept
+# while it lasts. A declaration never shortens an expiry already stored (a
+# fingerprint, a class, a member or a heavy address), so a longer entry put in
+# by hand stands; only an agent put on the exemption roster since is released
+# at once, by the first pass that sees a request of it (RELEASE). A refused
+# fleet reaches no PHP and must not lapse while it keeps coming. Its refused
+# (429) requests count towards a declaration too; and when they alone pass the
+# gates that need no PHP (requests, addresses, share of all the vhost's
+# requests, distinct URLs), the stored fingerprint and the stored classes
+# those requests reached are renewed, logged HOLD when the pass does not
+# declare it anyway. The no-Referer share of that test is taken over all its
+# requests on the vhost, not over the refused ones alone (always without a
+# Referer in the browser scopes), so visitors who browse with that string and
+# follow links stop the hold; the users of an app that never sends a Referer
+# do not. A declaration or a hold of a stale agent (stale scope, armed) or of
+# a self-declared crawler (network scope) that counts at least
+# _NGINX_FLEET_LARGE_IPS addresses keeps the fingerprint and those classes for
+# _NGINX_FLEET_LARGE_TTL instead of _NGINX_FLEET_TTL (members keep
+# _NGINX_FLEET_MEMBER_TTL). A current agent never gets the long expiry,
+# whatever the fleet's size: real visitors send that string too, and one who
+# opens a bookmark would be refused long after the fleet had stopped. It is
+# renewed an hour at a time while the fleet comes. A declaration on one class
+# also counts the addresses over all routes: of a stale agent when its
+# requests over all of them pass the gates (vhost_ips=), of a stored
+# fingerprint when its refused requests do (held_ips=). Each DECLARE and HOLD
+# line gives its ttl=.
+#
+# At most _NGINX_FLEET_MAX_FP fingerprints are stored. Each weighs, in a
+# pass, the addresses of the window its refusal covers: those that sent its
+# agent without a Referer to the route classes it is refused on (to the
+# vhost when the agent is stale), whatever they were answered, and every
+# address a stored crawler refused. A stored one neither declared nor
+# refusing a request in the window weighs nothing, it is idle. The stored
+# ones keep their slots, and the new ones of the pass are placed largest
+# first, each in a free slot, else in place of the idle one last seen
+# longest ago, else in place of the smallest live one when the new one has
+# at least one and a half times its addresses (CAP ... replaced), else not
+# at all (CAP ... not stored). The factor keeps fleets of about one size
+# from trading slots as their counts move from minute to minute, since each
+# change of the stored set reloads nginx. A fleet left out still reaches
+# PHP, so the next pass declares it again, and it takes a slot as soon as
+# one is free or idle or it outgrows a stored one. With more stored than the
+# cap allows (the setting lowered, or lines put in by hand) the idle ones go
+# first, the one last seen longest ago before the others, then the smallest
+# live ones (CAP ... dropped). So at a full cap an entry put in by hand that
+# refuses nothing can lose its slot, and it does not come back by itself:
+# raise _NGINX_FLEET_MAX_FP to keep it.
+#
 # One address can keep PHP busy on its own: a crawler on a hosting network
 # pulling an uncached page every second, any agent, any Referer. The per-
 # address scorer weighs a plain 200 at a fraction by design, and a fleet is
@@ -124,6 +180,9 @@
 #
 # Store /var/xdrago/monitor/log/fleet.tempban (pruned on every run):
 #   F|<expiry>|<host>|<A, N or S>|<b64 lower-cased agent>  fingerprint + scope
+#   L|<expiry>|<host>|<epoch>|<b64 agent>                when a pass last
+#                                                        found it declared or
+#                                                        refusing
 #   A|<expiry>|<host>|<address>|<b64 agent>              member address
 #   N|<expiry>|<host>|<a.b or IPv6>|<b64 agent>          member network
 #   C|<expiry>|<host>|<route class>|<b64 agent>          declared route class
@@ -150,10 +209,10 @@
 #                  [--flags FILE] [--allow CSF] [--ignore CSF] [--dump DIR]
 #                  LOG...
 #       read-only chronological replay of saved logs: prints what would have
-#       been declared and refused, per fingerprint, per heavy address and per
-#       scope. Every scope replays as BAN unless --action / --crawler-action /
-#       --stale-action / --heavy-action say otherwise (an empty
-#       --crawler-action or --stale-action inherits --action); the action
+#       been declared, held and refused, per fingerprint, per heavy address
+#       and per scope. Every scope replays as BAN unless --action /
+#       --crawler-action / --stale-action / --heavy-action say otherwise (an
+#       empty --crawler-action or --stale-action inherits --action); the action
 #       knobs in the cnf are not applied, so a replay on a loosened box still
 #       shows what BAN would refuse. Staleness is judged at each replayed
 #       minute, not today. --allow and --ignore stand in for csf.allow and
@@ -182,12 +241,15 @@ _NGINX_FLEET_REQ_MIN=48
 _NGINX_FLEET_SHARE_PCT=8
 _NGINX_FLEET_NOREF_PCT=95
 _NGINX_FLEET_UNIQ_PCT=80
+_NGINX_FLEET_UNIQ_MIN=200
 _NGINX_FLEET_BAD_PCT=90
 _NGINX_FLEET_ALLOW_PCT=20
 _NGINX_FLEET_CAND_IPS=16
 _NGINX_FLEET_NET_MIN_IPS=2
 _NGINX_FLEET_TTL=3600
 _NGINX_FLEET_MEMBER_TTL=21600
+_NGINX_FLEET_LARGE_IPS=200
+_NGINX_FLEET_LARGE_TTL=2592000
 _NGINX_FLEET_RELOAD_GAP=600
 _NGINX_FLEET_MAX_FP=16
 _NGINX_FLEET_MAX_ENTRIES=20000
@@ -327,12 +389,15 @@ _fleet_knobs() {
   _fleet_int _NGINX_FLEET_SHARE_PCT 8 2 100
   _fleet_int _NGINX_FLEET_NOREF_PCT 95 50 100
   _fleet_int _NGINX_FLEET_UNIQ_PCT 80 50 100
+  _fleet_int _NGINX_FLEET_UNIQ_MIN 200 100 1000000
   _fleet_int _NGINX_FLEET_BAD_PCT 90 0 100
   _fleet_int _NGINX_FLEET_ALLOW_PCT 20 1 100
   _fleet_int _NGINX_FLEET_CAND_IPS 16 4 100000
   _fleet_int _NGINX_FLEET_NET_MIN_IPS 2 2 1000
   _fleet_int _NGINX_FLEET_TTL 3600 600 86400
   _fleet_int _NGINX_FLEET_MEMBER_TTL 21600 600 604800
+  _fleet_int _NGINX_FLEET_LARGE_IPS 200 100 100000
+  _fleet_int _NGINX_FLEET_LARGE_TTL 2592000 3600 7776000
   _fleet_int _NGINX_FLEET_RELOAD_GAP 600 0 3600
   _fleet_int _NGINX_FLEET_MAX_FP 16 1 64
   _fleet_int _NGINX_FLEET_MAX_ENTRIES 20000 100 100000
@@ -436,6 +501,7 @@ for my $arg (@ARGV) {
 my $MODE = $A{mode} // 'pass';
 my %K;
 for my $k (qw(now window min_span tail_bytes ip_min req_min share_pct noref_pct uniq_pct
+              uniq_min large_ips large_ttl
               bad_pct allow_pct cand_ips net_min_ips ttl member_ttl reload_gap max_fp
               max_entries since ban_a ban_n ban_s ban_h detect heavy_php_s heavy_reqs
               heavy_uniq_pct heavy_max_uas hv_session hv_map hv_two reload_at zones_at)) {
@@ -865,21 +931,24 @@ sub class_ok {
 }
 
 sub analyse {
-  my ($recs, $cut, $now) = @_;
+  my ($recs, $cut, $now, $stored) = @_;
+  $stored //= {};
   my (%hn, %kn, %kip, %knr, %kurl, %kbad, %kwl, %gip, %gnr, %gwl, %gex, %orig);
-  my (%gn, %gnrt, %gurl, %gbad);
+  my (%gn, %gnrt, %gurl, %gbad, %rn, %rip, %rurl, %rcls);
   for my $r (@$recs) {
-    next if $r->[0] < $cut || $r->[0] > $now || !defined $r->[5];
+    next if $r->[0] < $cut || $r->[0] > $now;
     my $host = $r->[2];
-    $hn{$host}++;
     my $g = $host . "\x1f" . $r->[3];
+    # On any path, robots.txt too, which has no route class.
+    $gex{$g} = 1 if $r->[13];
+    next unless defined $r->[5];
+    $hn{$host}++;
     my $k = $g . "\x1f" . $r->[5];
     my $ip = $r->[1];
-    $gex{$g} = 1 if $r->[9];
     if (is_wl($ip)) { $gwl{$g}{$ip} = 1; $kwl{$k}{$ip} = 1; next; }
     my $bad = ($r->[7] =~ /\A5/ || $r->[7] eq '444') ? 1 : 0;
     $kn{$k}++;
-    $kip{$k}{$ip} = 1;
+    $kip{$k}{$ip} += $r->[6];
     $knr{$k} += $r->[6];
     $kurl{$k}{$r->[8]} = 1;
     $kbad{$k} += $bad;
@@ -890,56 +959,122 @@ sub analyse {
     $gurl{$g}{$r->[8]} = 1;
     $gbad{$g} += $bad;
     $orig{$g} //= $r->[4];
+    # The refused requests, counted again on their own for the holds below.
+    if ($r->[7] eq '429') {
+      $rn{$g}++;
+      $rip{$g}{$ip} = 1;
+      $rurl{$g}{$r->[8]} = 1;
+      $rcls{$g}{$r->[5]} += $r->[6];
+    }
   }
   my %decl;
-  # Every gate but the agent key and the scope, shared by the per-class and
-  # the stale all-routes test. Returns the stat line, or undef with any log
-  # line already written.
+  # Every gate but the agent key and the scope, shared by the per-class, the
+  # stale all-routes and the hold test. Returns the stat line, or undef with
+  # any log line already written ($quiet writes none). $nd, when given, is
+  # the count of requests the no-Referer count $nr is out of.
   my $gates = sub {
-    my ($host, $g, $label, $n, $ni, $nr, $nu, $nb, $wl) = @_;
+    my ($host, $g, $label, $n, $ni, $nr, $nu, $nb, $wl, $nd, $quiet) = @_;
+    $nd //= $n;
     return undef if $n < $K{req_min} || $ni < $K{ip_min};
     return undef if 100 * $n < $K{share_pct} * $hn{$host};
-    return undef if 100 * $nr < $K{noref_pct} * $n;
-    return undef if 100 * $nu < $K{uniq_pct} * $n;
+    return undef if !$nd || 100 * $nr < $K{noref_pct} * $nd;
+    # The distinct-URL share or, for a stale browser agent, that many distinct
+    # URLs whatever their share: a crawl that revisits paged listings from
+    # other addresses still asks for hundreds of pages. Never for a current
+    # agent: every user of one app sends its one exact string with no Referer,
+    # rereading the same listings while opening many items.
+    return undef if 100 * $nu < $K{uniq_pct} * $n
+      && !($K{uniq_min} && $nu >= $K{uniq_min} && stale_agent((split /\x1f/, $g, 2)[1], $now));
     # A cohort almost all answered 444 or 5xx is already refused (banned
     # members, a scanner the bad-path rules answer). A partial refusal, such
     # as the localized in-flight cap shedding the fleet itself, or a backend
     # it pushes into 502s, must not hide it while it still reaches PHP.
     return undef if 100 * $nb > $K{bad_pct} * $n;
-    my $stat = sprintf('class=%s ips=%d reqs=%d share=%d%% noref=%d%% uniq=%d%% bad=%d%%',
-      $label, $ni, $n, int(100 * $n / $hn{$host}), int(100 * $nr / $n),
-      int(100 * $nu / $n), int(100 * $nb / $n));
-    if ($gex{$g}) { push @LOG, "EXEMPT host=$host $stat ua=" . show($orig{$g}); return undef; }
+    my $stat = sprintf('class=%s ips=%d reqs=%d share=%d%% noref=%d%% uniq=%d%% bad=%d%% urls=%d',
+      $label, $ni, $n, int(100 * $n / $hn{$host}), int(100 * $nr / $nd),
+      int(100 * $nu / $n), int(100 * $nb / $n), $nu);
+    if ($gex{$g}) {
+      push @LOG, "EXEMPT host=$host $stat ua=" . show($orig{$g}) unless $quiet;
+      return undef;
+    }
     if (100 * $wl >= $K{allow_pct} * ($wl + $ni)) {
-      push @LOG, "REALIP-SUSPECT host=$host $stat whitelisted=$wl ua=" . show($orig{$g});
+      push @LOG, "REALIP-SUSPECT host=$host $stat whitelisted=$wl ua=" . show($orig{$g}) unless $quiet;
       return undef;
     }
     return $stat;
   };
-  my %dcls;
+  my (%dcls, %dips);
   for my $k (keys %kn) {
     my ($host, $ual, $cls) = split /\x1f/, $k, 3;
     my $g = $host . "\x1f" . $ual;
-    my $stat = $gates->($host, $g, '/' . show($cls), $kn{$k}, scalar(keys %{$kip{$k}}), $knr{$k},
+    my $ni = scalar keys %{$kip{$k}};
+    my $stat = $gates->($host, $g, '/' . show($cls), $kn{$k}, $ni, $knr{$k},
       scalar(keys %{$kurl{$k}}), $kbad{$k} // 0, scalar(keys %{$kwl{$k} // {}})) // next;
     $dcls{$g}{$cls} = 1;
+    $dips{$g} = $ni if $ni > ($dips{$g} // 0);
     $decl{$g} = [$kn{$k}, $stat, 0] if !$decl{$g} || $kn{$k} > $decl{$g}[0];
   }
   # Fourth field: every route class that passed, each refused by the
-  # fingerprint itself (store_apply). The log line names the busiest.
+  # fingerprint itself (store_apply). The log line names the busiest. Fifth:
+  # the most addresses a passing test counted, which sets the expiry (fp_ttl).
   $decl{$_}[3] = [sort keys %{$dcls{$_}}] for keys %dcls;
+  $decl{$_}[4] = $dips{$_} for keys %dips;
   # A stale browser agent is also tested over all its routes on the vhost.
   # Third field 1 marks a declaration only this test made: it is honoured
-  # only while the stale scope is armed (store_apply).
+  # only while the stale scope is armed (store_apply). With that scope armed
+  # one declared on a route class is refused on the whole vhost too, so
+  # there the addresses this test counts, when it passes, set the expiry.
   for my $g (keys %gn) {
-    next if $decl{$g};
     my ($host, $ual) = split /\x1f/, $g, 2;
     next unless stale_agent($ual, $now);
-    my $stat = $gates->($host, $g, '*', $gn{$g}, scalar(keys %{$gip{$g}}), $gnrt{$g},
-      scalar(keys %{$gurl{$g}}), $gbad{$g} // 0, scalar(keys %{$gwl{$g} // {}})) // next;
-    $decl{$g} = [$gn{$g}, $stat, 1];
+    next if $decl{$g} && !$K{ban_s};
+    my $ni = scalar keys %{$gip{$g}};
+    my $stat = $gates->($host, $g, '*', $gn{$g}, $ni, $gnrt{$g}, scalar(keys %{$gurl{$g}}),
+      $gbad{$g} // 0, scalar(keys %{$gwl{$g} // {}}), undef, $decl{$g} ? 1 : 0) // next;
+    if ($decl{$g}) {
+      if ($ni > ($decl{$g}[4] // 0)) {
+        $decl{$g}[4] = $ni;
+        $decl{$g}[1] .= " vhost_ips=$ni";
+      }
+      next;
+    }
+    $decl{$g} = [$gn{$g}, $stat, 1, undef, $ni];
   }
-  return (\%decl, \%gip, \%gnr, \%gwl, \%orig);
+  # A stored fingerprint not declared again in this pass (or declared only
+  # by the all-routes test with the stale scope unarmed, which stores
+  # nothing) is held while its refused requests alone pass the same gates
+  # over all its routes on the vhost: refused, a fleet reaches no PHP, and
+  # it keeps coming. The no-Referer share alone is taken over all its
+  # requests on the vhost: a browser-shaped agent is refused only without a
+  # Referer, so over its refused requests that share is always whole, and
+  # the real visitors a refusal turns away would renew it. Fourth field: the
+  # classes those requests reached; fifth: their addresses. A fingerprint
+  # declared again takes those classes along as its sixth field, and those
+  # addresses when they are more: the busiest class alone can pass a
+  # declaration's gates while the fleet, refused, still walks the others,
+  # each of them under the gates.
+  my %hold;
+  for my $g (sort keys %rn) {
+    next if $gex{$g};
+    my $again = $decl{$g} && !($decl{$g}[2] && !$K{ban_s}) ? 1 : 0;
+    my ($host, $ual) = split /\x1f/, $g, 2;
+    my $F = $stored->{"$host|" . b64($ual)} or next;
+    next unless $F->[0] > $now;
+    my $ni = scalar keys %{$rip{$g}};
+    my $stat = $gates->($host, $g, '*', $rn{$g}, $ni, $gnrt{$g}, scalar(keys %{$rurl{$g}}), 0,
+      scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again) // next;
+    my $cls = [sort keys %{$rcls{$g}}];
+    if ($again) {
+      $decl{$g}[5] = $cls;
+      if ($ni > ($decl{$g}[4] // 0)) {
+        $decl{$g}[4] = $ni;
+        $decl{$g}[1] .= " held_ips=$ni";
+      }
+      next;
+    }
+    $hold{$g} = [$rn{$g}, $stat, 0, $cls, $ni];
+  }
+  return (\%decl, \%gip, \%gnr, \%gwl, \%orig, \%hold, \%rip, \%gex, \%kip, \%rcls);
 }
 
 # The heavy scope, per vhost and address: its PHP requests, their PHP seconds,
@@ -1112,7 +1247,7 @@ sub members {
 # from BAN to REPORT drops it and store_prune then drops its members.
 sub store_load {
   my ($path, $now) = @_;
-  my $S = { F => {}, M => {}, H => {} };
+  my $S = { F => {}, M => {}, H => {}, L => {} };
   return $S unless defined $path && length $path && open my $fh, '<', $path;
   my %st;
   while (my $l = <$fh>) {
@@ -1143,6 +1278,13 @@ sub store_load {
       # an address listed before the second stage, its live moment unknown.
       my $hk = "$host|" . lc($x);
       $S->{H}{$hk} = [$exp, $b, 1, 0, 0] if !$S->{H}{$hk} || $exp > $S->{H}{$hk}[0];
+    } elsif ($kind eq 'L') {
+      # When a pass last found the fingerprint declared or refusing; a time
+      # past now (a clock put back) counts as now. A script from before it
+      # passes over it.
+      next unless $x =~ /\A[0-9]{1,12}\z/;
+      my $t = $x > $now ? $now : $x + 0;
+      $S->{L}{"$host|$b"} = $t if !defined $S->{L}{"$host|$b"} || $t > $S->{L}{"$host|$b"};
     } elsif (($kind eq 'A' && ($x =~ $V4RE || defined v6bin($x)))
           || ($kind eq 'N' && ($x =~ $NETRE || defined v6bin($x)))
           || ($kind eq 'C' && class_ok($x))) {
@@ -1151,6 +1293,14 @@ sub store_load {
     }
   }
   close $fh;
+  # A fingerprint with no such line (stored by an earlier script, or by hand)
+  # was last seen a TTL before its expiry; one put in by hand with a longer
+  # expiry counts as seen now.
+  for my $fk (keys %{$S->{F}}) {
+    next if defined $S->{L}{$fk};
+    my $t = $S->{F}{$fk}[0] - $K{ttl};
+    $S->{L}{$fk} = $t > $now ? $now : ($t > 0 ? $t : 0);
+  }
   # With the second stage set to PASS a stored 2 goes back to 1, so a later
   # switch to REFUSE starts from fresh evidence.
   for my $hk (keys %st) {
@@ -1210,8 +1360,80 @@ sub map_safe {
     && length($ua) <= $KEY_MAX) ? 1 : 0;
 }
 
+# The expiry a declaration or a hold gives the fingerprint and its classes: a
+# fleet of a stale agent or a self-declared crawler that counted at least
+# _NGINX_FLEET_LARGE_IPS addresses keeps _NGINX_FLEET_LARGE_TTL. A current
+# agent never does: a real visitor sends that string too.
+sub fp_ttl {
+  my ($ips, $scope) = @_;
+  return $K{ttl} if $scope eq 'A';
+  return ($K{large_ips} && ($ips // 0) >= $K{large_ips} && $K{large_ttl} > $K{ttl}) ? $K{large_ttl} : $K{ttl};
+}
+# Stores an expiry, never shortening one already stored.
+sub keep_later {
+  my ($h, $k, $exp) = @_;
+  $h->{$k} = $exp if !defined $h->{$k} || $h->{$k} < $exp;
+}
+
 sub store_apply {
-  my ($S, $now, $decl, $gip, $gnr, $gwl, $orig) = @_;
+  my ($S, $now, $decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = @_;
+  # An agent exempted after it was stored is released as soon as a request of
+  # it comes: an entry kept for a month must not outlast the exemption.
+  for my $g (sort keys %{$gex // {}}) {
+    my ($host, $ual) = split /\x1f/, $g, 2;
+    delete $S->{F}{"$host|" . b64($ual)} or next;
+    push @LOG, sprintf('RELEASE host=%s its agent is exempt now ua=%s', $host, show($orig->{$g} // $ual));
+  }
+  # For store_prune's caps: the weight of each fingerprint, the fingerprints
+  # this pass stores first, the classes it declares or renews. The weight is
+  # the addresses of the window its refusal covers: those that sent its agent
+  # without a Referer, whatever they were answered, to the route classes
+  # stored for it, declared in this pass or refused in the window (a stale
+  # agent: to the vhost), and every address a stored crawler refused. Its
+  # visitors elsewhere on the site weigh nothing. One measure for a stored
+  # fingerprint and a new one: the counts of a declaration (the largest class
+  # that passed) and of the refused requests (part of the window, just after a
+  # refusal starts) move with the gates, so a steady fleet would weigh now
+  # this, now that, and fleets of one size would trade slots. A stored
+  # fingerprint neither declared nor refusing a request in the window has
+  # none: idle.
+  $S->{W} = {};
+  $S->{NEW} = {};
+  $S->{CT} = {};
+  my %scls;
+  for my $mk (keys %{$S->{M}}) {
+    next unless substr($mk, 0, 2) eq 'C|' && $S->{M}{$mk} > $now;
+    my (undef, $host, $c, $b) = split /\|/, $mk, 4;
+    push @{$scls{"$host|$b"}}, $c;
+  }
+  my $weigh = sub {
+    my ($g, $fk, $scope, $cls) = @_;
+    # What a new fingerprint was refused, another guard refused.
+    my $live = ($S->{F}{$fk} && $S->{F}{$fk}[0] > $now) ? 1 : 0;
+    my %a = map { $_ => 1 } $live && $scope eq 'N' ? keys %{$rip->{$g} // {}} : ();
+    my %c = map { $_ => 1 } @{$scls{$fk} // []}, @{$cls // []};
+    if ($live) { $c{$_} = 1 for grep { $rcls->{$g}{$_} } keys %{$rcls->{$g} // {}}; }
+    for my $x ($scope eq 'S' ? $gnr->{$g} : map { $kip->{"$g\x1f$_"} } keys %c) {
+      $a{$_} = 1 for grep { $x->{$_} } keys %{$x // {}};
+    }
+    return scalar keys %a;
+  };
+  for my $g (keys %{$rip // {}}) {
+    my ($host, $ual) = split /\x1f/, $g, 2;
+    my $fk = "$host|" . b64($ual);
+    my $F = $S->{F}{$fk} or next;
+    $S->{W}{$fk} = $weigh->($g, $fk, eff_scope($ual, $now, $F->[1])) if $F->[0] > $now;
+  }
+  # The stored classes a fingerprint's refused requests reached; none added.
+  my $renew = sub {
+    my ($host, $ual, $cls, $exp) = @_;
+    for my $c (@{$cls // []}) {
+      my $ck = "C|$host|$c|" . b64($ual);
+      next unless class_ok($c) && ($S->{M}{$ck} // 0) > $now;
+      keep_later($S->{M}, $ck, $exp);
+      $S->{CT}{$ck} //= 1;
+    }
+  };
   for my $g (sort keys %$decl) {
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $fk = "$host|" . b64($ual);
@@ -1231,15 +1453,41 @@ sub store_apply {
         $host, $scope, $decl->{$g}[1], show($orig->{$g}));
       next;
     }
-    push @LOG, sprintf('%s host=%s scope=%s %s ua=%s', ($ban ? 'DECLARE' : 'WOULD-BAN'),
-      $host, $scope, $decl->{$g}[1], show($orig->{$g}));
+    my $ttl = fp_ttl($decl->{$g}[4], $scope);
+    push @LOG, sprintf('%s host=%s scope=%s %s ttl=%d ua=%s', ($ban ? 'DECLARE' : 'WOULD-BAN'),
+      $host, $scope, $decl->{$g}[1], $ttl, show($orig->{$g}));
     next unless $ban;
-    $S->{F}{$fk} = [$now + $K{ttl}, $scope];
+    my $exp = $now + $ttl;
+    my $o = $S->{F}{$fk};
+    $S->{W}{$fk} = $weigh->($g, $fk, $scope, $decl->{$g}[3]);
+    $S->{F}{$fk} = [($o && $o->[0] > $exp) ? $o->[0] : $exp, $scope];
+    $S->{NEW}{$fk} = 1 unless $o && $o->[0] > $now;
     # Each class it passed on lives as long as the fingerprint would from
-    # now; a class it no longer passes on ages out on its own.
+    # now, and so does a stored one its refused requests still reach; a class
+    # none of them reaches ages out on its own.
     for my $c (@{$decl->{$g}[3] // []}) {
-      $S->{M}{"C|$host|$c|" . b64($ual)} = $now + $K{ttl} if class_ok($c);
+      next unless class_ok($c);
+      my $ck = "C|$host|$c|" . b64($ual);
+      keep_later($S->{M}, $ck, $exp);
+      $S->{CT}{$ck} = 2;
     }
+    $renew->($host, $ual, $decl->{$g}[5], $exp);
+  }
+  # A hold renews a stored fingerprint and the stored classes its refused
+  # requests reached; it adds no class.
+  for my $g (sort keys %{$hold // {}}) {
+    my ($host, $ual) = split /\x1f/, $g, 2;
+    my $fk = "$host|" . b64($ual);
+    my $F = $S->{F}{$fk} or next;
+    next unless $F->[0] > $now && map_safe($ual);
+    my $scope = eff_scope($ual, $now, $F->[1]);
+    next unless scope_ban($scope);
+    my $ttl = fp_ttl($hold->{$g}[4], $scope);
+    push @LOG, sprintf('HOLD host=%s scope=%s %s ttl=%d ua=%s', $host, $scope, $hold->{$g}[1], $ttl,
+      show($orig->{$g}));
+    my $exp = $now + $ttl;
+    $S->{F}{$fk} = [$F->[0] > $exp ? $F->[0] : $exp, $scope];
+    $renew->($host, $ual, $hold->{$g}[3], $exp);
   }
   return unless $K{ban_a} || $K{ban_n};
   for my $g (sort keys %$gip) {
@@ -1251,7 +1499,7 @@ sub store_apply {
     my $kind = member_kind($F->[1]);
     my ($addr, $net) = members($g, $kind, $gip, $gnr, $gwl);
     for my $x ($kind eq 'A' ? @$addr : @$net) {
-      $S->{M}{"$kind|$host|$x|$b"} = $now + $K{member_ttl};
+      keep_later($S->{M}, "$kind|$host|$x|$b", $now + $K{member_ttl});
     }
   }
 }
@@ -1268,7 +1516,8 @@ sub store_apply_heavy {
     next unless $K{ban_h};
     my $b = b64(length $ua ? substr($ua, 0, 180) : '-');
     if (my $H = $S->{H}{$hk}) {
-      @$H[0, 1] = ($now + $K{ttl}, $b);
+      $H->[0] = $now + $K{ttl} if $H->[0] < $now + $K{ttl};
+      $H->[1] = $b;
     } else {
       # A key whose line is live already, listed again in the pass its
       # listing expired, writes no new line and so gets no reload: the last
@@ -1278,15 +1527,70 @@ sub store_apply_heavy {
   }
   for my $hk (sort keys %$hhold) {
     my $H = $S->{H}{$hk} or next;
-    $H->[0] = $now + $K{ttl};
+    $H->[0] = $now + $K{ttl} if $H->[0] < $now + $K{ttl};
     push @LOG, "HEAVY-HOLD $hhold->{$hk}";
   }
   for my $hk (sort keys %{$hsess // {}}) {
     my $H = $S->{H}{$hk} or next;
     next unless ($H->[2] // 1) == 1;
-    @$H[0, 2] = ($now + $K{ttl}, 2);
+    $H->[0] = $now + $K{ttl} if $H->[0] < $now + $K{ttl};
+    $H->[2] = 2;
     push @LOG, "HEAVY-SESSION $hsess->{$hk}";
     hv_two_note($hk) unless $K{hv_two};
+  }
+}
+
+# The stored set at _NGINX_FLEET_MAX_FP. A fingerprint weighs the addresses
+# store_apply counted for it; with none it is idle, and $L says since when. Those
+# stored before the pass keep their slots and the new ones are placed largest
+# first: in a free slot, else the slot of the idle one last seen longest ago,
+# else that of the smallest live one when the new one has at least one and a
+# half times its addresses, else nowhere. Nothing here asks who came first, so
+# fleets of about one size never trade slots as their counts move from minute
+# to minute, which would change the maps and reload nginx on every run. One
+# left out reaches PHP and is declared again by the next pass.
+sub cap_fingerprints {
+  my ($S, $now, $L, $W) = @_;
+  my ($F, $NEW, $max) = ($S->{F}, $S->{NEW} // {}, $K{max_fp});
+  return if keys(%$F) <= $max;
+  my $w = sub { return $W->{$_[0]} // 0; };
+  my $name = sub {
+    my ($host, $b) = split /\|/, shift, 2;
+    return ($host, show(MIME::Base64::decode_base64($b)));
+  };
+  # The stored ones in the order they give way: the idle ones, the one last
+  # seen longest ago first, then the live ones, the smallest first.
+  my @old = sort { $w->($a) <=> $w->($b) || ($L->{$a} // 0) <=> ($L->{$b} // 0) || $a cmp $b }
+    grep { !$NEW->{$_} } keys %$F;
+  my $n = @old;
+  while (@old > $max) {
+    my $fk = shift @old;
+    my ($host, $ua) = $name->($fk);
+    push @LOG, sprintf('CAP host=%s fingerprint dropped, %d stored over _NGINX_FLEET_MAX_FP=%d: ips=%d last seen %ds ago ua=%s',
+      $host, $n, $max, $w->($fk), $now - ($L->{$fk} // 0), $ua);
+    delete $F->{$fk};
+  }
+  my $free = $max - @old;
+  my @placed;
+  my @new = sort { $w->($b) <=> $w->($a) || $a cmp $b } grep { $F->{$_} } keys %$NEW;
+  for my $fk (@new) {
+    if ($free > 0) { $free--; push @placed, $fk; next; }
+    my ($host, $ua) = $name->($fk);
+    my $out = $old[0];
+    # An idle one weighs nothing, so any new one takes its slot.
+    if (defined $out && 2 * $w->($fk) >= 3 * $w->($out)) {
+      shift @old;
+      my ($ohost, $oua) = $name->($out);
+      push @LOG, sprintf('CAP host=%s fingerprint replaced, _NGINX_FLEET_MAX_FP=%d reached: ips=%d by ips=%d of host=%s, last seen %ds ago ua=%s new ua=%s',
+        $ohost, $max, $w->($out), $w->($fk), $host, $now - ($L->{$out} // 0), $oua, $ua);
+      delete $F->{$out};
+      push @placed, $fk;
+      next;
+    }
+    delete $F->{$fk};
+    my ($least) = sort { $a <=> $b } map { $w->($_) } @old, @placed;
+    push @LOG, sprintf('CAP host=%s fingerprint not stored, _NGINX_FLEET_MAX_FP=%d reached: ips=%d smallest stored ips=%d ua=%s',
+      $host, $max, $w->($fk), $least, $ua);
   }
 }
 
@@ -1295,14 +1599,10 @@ sub store_prune {
   for my $fk (keys %{$S->{F}}) {
     delete $S->{F}{$fk} unless $S->{F}{$fk}[0] > $now && scope_ban($S->{F}{$fk}[1]);
   }
-  my @live = sort { $S->{F}{$b}[0] <=> $S->{F}{$a}[0] || $a cmp $b } keys %{$S->{F}};
-  if (@live > $K{max_fp}) {
-    for my $fk (@live[$K{max_fp} .. $#live]) {
-      my ($host) = split /\|/, $fk, 2;
-      push @LOG, "CAP host=$host fingerprint dropped, _NGINX_FLEET_MAX_FP=$K{max_fp} reached";
-      delete $S->{F}{$fk};
-    }
-  }
+  my ($L, $W) = ($S->{L} //= {}, $S->{W} // {});
+  for my $fk (keys %{$S->{F}}) { $L->{$fk} = $now if $W->{$fk}; }
+  cap_fingerprints($S, $now, $L, $W);
+  for my $fk (keys %$L) { delete $L->{$fk} unless $S->{F}{$fk}; }
   my %ncls;
   for my $mk (keys %{$S->{M}}) {
     my ($kind, $host, $x, $b) = split /\|/, $mk, 4;
@@ -1313,8 +1613,12 @@ sub store_prune {
     }
     push @{$ncls{"$host|$b"}}, $mk if $kind eq 'C';
   }
+  # The classes declared in this pass go first, then those it renewed: one
+  # kept for a month must not crowd out the class the fleet walks now.
+  my $CT = $S->{CT} // {};
   for my $fk (sort keys %ncls) {
-    my @c = sort { $S->{M}{$b} <=> $S->{M}{$a} || $a cmp $b } @{$ncls{$fk}};
+    my @c = sort { ($CT->{$b} // 0) <=> ($CT->{$a} // 0) || $S->{M}{$b} <=> $S->{M}{$a} || $a cmp $b }
+      @{$ncls{$fk}};
     next unless @c > $CLS_MAX;
     my ($host) = split /\|/, $fk, 2;
     push @LOG, "CAP host=$host keeps the newest $CLS_MAX of " . scalar(@c) . ' route classes of one fingerprint';
@@ -1344,6 +1648,7 @@ sub store_text {
   for my $fk (sort keys %{$S->{F}}) {
     my ($host, $b) = split /\|/, $fk, 2;
     push @o, "F|$S->{F}{$fk}[0]|$host|$S->{F}{$fk}[1]|$b\n";
+    push @o, "L|$S->{F}{$fk}[0]|$host|" . ($S->{L}{$fk} // 0) . "|$b\n";
   }
   for my $mk (sort keys %{$S->{M}}) {
     my ($kind, $host, $x, $b) = split /\|/, $mk, 4;
@@ -1451,9 +1756,9 @@ if ($MODE eq 'pass') {
   my $now = $K{now};
   my $any_ban = ($K{ban_a} || $K{ban_n} || $K{ban_h}) ? 1 : 0;
   # Loaded first: the heavy scope's holds read the addresses already stored.
-  my $S = $any_ban ? store_load($A{store}, $now) : { F => {}, M => {}, H => {} };
+  my $S = $any_ban ? store_load($A{store}, $now) : { F => {}, M => {}, H => {}, L => {} };
   heavy_live($S, $now);
-  my ($decl, $gip, $gnr, $gwl, $orig) = ({}, {}, {}, {}, {});
+  my ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = ({}, {}, {}, {}, {}, {}, {}, {}, {}, {});
   my ($hdecl, $hhold, $hsess) = ({}, {}, {});
   if ($K{detect} && defined $A{log} && open my $fh, '<', $A{log}) {
     my $size = -s $fh;
@@ -1481,14 +1786,14 @@ if ($MODE eq 'pass') {
     }
     close $fh;
     if (defined $lo && $now - $lo >= $K{min_span}) {
-      ($decl, $gip, $gnr, $gwl, $orig) = analyse(\@recs, $cut, $now);
+      ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@recs, $cut, $now, $S->{F});
       ($hdecl, $hhold, $hsess) = analyse_heavy(\@recs, $cut, $now, $S->{H});
     } elsif ($start > 0) {
       push @LOG, 'NOTE: the last ' . int($K{tail_bytes} / 1048576) . ' MB of the log span under '
         . "$K{min_span}s, detection skipped this run (raise _NGINX_FLEET_TAIL_MB)";
     }
   }
-  store_apply($S, $now, $decl, $gip, $gnr, $gwl, $orig);
+  store_apply($S, $now, $decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls);
   store_apply_heavy($S, $now, $hdecl, $hhold, $hsess);
   store_prune($S, $now);
   my ($txt, $cnt) = render($S);
@@ -1514,22 +1819,23 @@ if ($MODE eq 'replay') {
   my $FLG;
   if (defined $A{flags} && length $A{flags}) { open $FLG, '>', $A{flags} or die "cannot write flags\n"; }
   my (@win, $lo, $next);
-  my $S = { F => {}, M => {}, H => {} };
+  my $S = { F => {}, M => {}, H => {}, L => {} };
   my (%live_ua, %live_addr, %live_net, %live_fp, %live_cls, %live_heavy, %prev, %ev);
   my ($last_reload, $reloads, $passes, $lines, $blocked) = (-1e12, 0, 0, 0, 0);
   my %peak = (fp => 0, addr => 0, net => 0, stale => 0, cls => 0, heavy => 0);
-  my (%fp_first, %fp_passes, %fp_scope, %fp_blocked, %fp_orig);
+  my (%fp_first, %fp_passes, %fp_holds, %fp_scope, %fp_blocked, %fp_orig);
   my (%hv_first, %hv_passes, %hv_holds, %hv_blocked, %hv_ua);
   my $pass = sub {
     my $now = shift;
     $passes++;
     @LOG = ();
-    my ($decl, $gip, $gnr, $gwl, $orig) = ({}, {}, {}, {}, {});
+    my ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = ({}, {}, {}, {}, {}, {}, {}, {}, {}, {});
     my ($hdecl, $hhold) = ({}, {});
     if ($now - $lo >= $K{min_span}) {
-      ($decl, $gip, $gnr, $gwl, $orig) = analyse(\@win, $now - $K{window}, $now);
+      ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@win, $now - $K{window}, $now, $S->{F});
       ($hdecl, $hhold) = analyse_heavy(\@win, $now - $K{window}, $now, $S->{H});
     }
+    $fp_holds{$_}++ for keys %$hold;
     for my $hk (keys %$hdecl) {
       $hv_first{$hk} //= $now;
       $hv_passes{$hk}++;
@@ -1546,11 +1852,11 @@ if ($MODE eq 'replay') {
       $fp_scope{$g} = eff_scope($ual, $now, undef);
       $fp_orig{$g} //= $orig->{$g};
     }
-    store_apply($S, $now, $decl, $gip, $gnr, $gwl, $orig);
+    store_apply($S, $now, $decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls);
     store_apply_heavy($S, $now, $hdecl, $hhold);
     store_prune($S, $now);
     my ($txt, $cnt) = render($S);
-    for my $l (@LOG) { $ev{$1}++ if $l =~ /\A(UNBANNABLE|CAP|REALIP-SUSPECT|EXEMPT|CONFIG|HEAVY-HOLD|HEAVY-SHARED|HEAVY-RELEASE|HEAVY-SESSION|HEAVY)/; }
+    for my $l (@LOG) { $ev{$1}++ if $l =~ /\A(UNBANNABLE|CAP|RELEASE|REALIP-SUSPECT|EXEMPT|CONFIG|HEAVY-HOLD|HEAVY-SHARED|HEAVY-RELEASE|HEAVY-SESSION|HEAVY|HOLD)/; }
     # Pass mode writes no fragment and reloads nothing while nothing has ever
     # been live, so the replay must not count that first header-only render.
     return if !%prev && !$cnt->{fp} && !$cnt->{heavy};
@@ -1634,8 +1940,8 @@ if ($MODE eq 'replay') {
   }
   for my $g (sort { $fp_first{$a} <=> $fp_first{$b} || $a cmp $b } keys %fp_first) {
     my ($host, $ual) = split /\x1f/, $g, 2;
-    printf "FINGERPRINT first=%d passes=%d scope=%s action=%s blocked=%d host=%s ua=%s\n", $fp_first{$g},
-      $fp_passes{$g}, $fp_scope{$g}, scope_ban($fp_scope{$g}) ? 'BAN' : 'REPORT',
+    printf "FINGERPRINT first=%d passes=%d holds=%d scope=%s action=%s blocked=%d host=%s ua=%s\n", $fp_first{$g},
+      $fp_passes{$g}, $fp_holds{$g} // 0, $fp_scope{$g}, scope_ban($fp_scope{$g}) ? 'BAN' : 'REPORT',
       $fp_blocked{$g} // 0, $host, show($fp_orig{$g});
   }
   my ($hv_n, $hv_p, $hv_b) = (scalar(keys %hv_first), 0, 0);
@@ -1677,10 +1983,12 @@ _fleet_common_args() {
     "tail_bytes=$(( _NGINX_FLEET_TAIL_MB * 1048576 ))"
     "ip_min=${_NGINX_FLEET_IP_MIN}" "req_min=${_NGINX_FLEET_REQ_MIN}"
     "share_pct=${_NGINX_FLEET_SHARE_PCT}" "noref_pct=${_NGINX_FLEET_NOREF_PCT}"
-    "uniq_pct=${_NGINX_FLEET_UNIQ_PCT}" "bad_pct=${_NGINX_FLEET_BAD_PCT}"
+    "uniq_pct=${_NGINX_FLEET_UNIQ_PCT}" "uniq_min=${_NGINX_FLEET_UNIQ_MIN}"
+    "bad_pct=${_NGINX_FLEET_BAD_PCT}"
     "allow_pct=${_NGINX_FLEET_ALLOW_PCT}" "cand_ips=${_NGINX_FLEET_CAND_IPS}"
     "net_min_ips=${_NGINX_FLEET_NET_MIN_IPS}" "ttl=${_NGINX_FLEET_TTL}"
     "member_ttl=${_NGINX_FLEET_MEMBER_TTL}" "reload_gap=${_NGINX_FLEET_RELOAD_GAP}"
+    "large_ips=${_NGINX_FLEET_LARGE_IPS}" "large_ttl=${_NGINX_FLEET_LARGE_TTL}"
     "max_fp=${_NGINX_FLEET_MAX_FP}" "max_entries=${_NGINX_FLEET_MAX_ENTRIES}"
     "heavy_php_s=${_NGINX_FLEET_HEAVY_PHP_S}" "heavy_reqs=${_NGINX_FLEET_HEAVY_REQS}"
     "heavy_uniq_pct=${_NGINX_FLEET_HEAVY_UNIQ_PCT}" "heavy_max_uas=${_NGINX_FLEET_HEAVY_MAX_UAS}"
