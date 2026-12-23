@@ -316,10 +316,10 @@
       single addresses.
 
     * A crawler fleet that rotates its browser version is judged as one
-      fleet. One observed fleet sent about 15 version numbers of the same
-      browser string, a handful of requests with each, so no exact string
-      passed the guard's gates. The browser strings that differ only in
-      their version numbers, on the same system, are now also tested
+      fleet. One observed fleet sent about a dozen version numbers of the
+      same browser string, 10 to 80 requests with each in ten minutes, so no
+      exact string passed the guard's gates. The browser strings that differ
+      only in their version numbers, on the same system, are now also tested
       together on each route class, the refused requests included. When they
       pass, each version with at least 10 requests there in the five-minute
       window (_NGINX_FLEET_SHAPE_MIN_REQS), nearly all without a Referer and
