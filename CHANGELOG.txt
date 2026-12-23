@@ -239,6 +239,41 @@
       only without a session cookie, with a NOTE, until the script update
       or its next barracuda upgrade installs the new zones file.
 
+    * A large crawler fleet stays refused while it keeps coming. One fleet
+      of thousands of addresses came back the minute its one-hour
+      declaration lapsed; it walked paged listings that its other
+      addresses fetched again, so only 72-75% of its URLs were distinct,
+      under the 80% gate, and it went undeclared for ten minutes. A
+      fingerprint of an outdated browser (the stale scope in BAN) or of a
+      self-declared crawler, declared or held from at least 200 addresses
+      in the window, is now kept for 30 days with its route classes
+      (_NGINX_FLEET_LARGE_IPS, _NGINX_FLEET_LARGE_TTL, at most 90 days); a
+      current browser string keeps the hour, since real visitors send it
+      too. A stored fingerprint whose refused requests alone still pass
+      the gates is renewed with the stored route classes they reach,
+      logged HOLD in fleet.log, while its requests on the vhost as a whole
+      still come without a Referer. A declaration never shortens an expiry
+      already stored, so a longer entry put in by hand stands; an agent
+      added to _NGINX_FLEET_UA_EXEMPT is released within a minute of its
+      next request, logged RELEASE.
+
+    * For an outdated browser the fleet guard's distinct-URL gate also
+      passes at 200 distinct URLs, whatever their share
+      (_NGINX_FLEET_UNIQ_MIN): the visitors one mail or one post sends share
+      a handful, and the users of one app send its one current agent string,
+      so a current agent keeps the share alone.
+
+    * A full store of crawler fleets (_NGINX_FLEET_MAX_FP) no longer lets
+      any new fleet push out a stored one. A new fleet takes a free slot,
+      else that of the stored fleet no longer seen, the one gone longest
+      first, else that of the smallest one still coming if it has at least
+      one and a half times the addresses its refusal covers, logged CAP ...
+      replaced; otherwise it stays out, logged CAP ... not stored, and is
+      tried again on the next run. Fleets of about one size so never trade
+      slots from minute to minute, which would reload nginx each time. An
+      entry put in by hand that refuses nothing can lose its slot at a full
+      cap.
+
     * The script update installs the nginx zones file
       (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
       a release and reloads nginx, so a new zone or map, such as the
