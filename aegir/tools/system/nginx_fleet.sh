@@ -227,6 +227,36 @@
 # The exemptions of the heavy scope hold for both. Never for a current agent,
 # which visitors send too.
 #
+# A crawler that calls itself Googlebot, Bingbot or Applebot passes every
+# scope above by its name, and any client can send that name. So each run also
+# reads the address ranges those engines publish (guest-water.sh keeps them in
+# /var/lib/boa/crawler-ranges) and, with _NGINX_FLEET_SE_ACTION set to BAN,
+# renders them for the zones file's search engine maps: nginx then answers 429
+# to a request that claims an engine from an address outside its ranges,
+# unless it carries a session cookie. As shipped (REPORT) nothing is refused
+# and both fragments stay empty: the log says what would have been
+# (SE-WOULD-REFUSE). A 429 counts as a server error with Google, slows the
+# crawl of that host and, kept up, drops its pages, so every doubt lets a
+# request pass: a list that is missing, over three days old, not whole, too
+# short or half gone judges nobody (SE-LISTS names each engine's state), and
+# neither does an address that says nothing about its client (private, shared
+# and reserved networks, the server's own, a trusted proxy's, an operator's
+# allow entry) nor a request a proxy this server does not know passed on. The
+# dates the ranges may be used on are rendered with them, so nginx stops
+# judging on its own three days after the last pass. An engine can crawl from
+# an address its list does not carry yet: each run looks up the reverse name of
+# up to eight refused addresses, and one whose name is the engine's own and
+# leads back to it is cleared (SE-RDNS-VERIFIED). Until then, a run or two, or
+# up to the reload gap, that crawler is refused: the accepted cost of the check.
+#
+# A forged name also loses the heavy scope's exemption while the action is BAN,
+# as does another vendor's crawler name from an address off that vendor's
+# published list. The fleet scopes keep theirs by the name alone, whoever
+# sends it, and a search engine's name in any spelling: a fingerprint refuses
+# its exact agent from every address, capitals or not, so one declared from
+# forged requests would refuse the real crawler. No 429 of this check so
+# declares or holds a fingerprint.
+#
 # 429 because no scan_nginx scorer counts it: a fleet refusal must never feed
 # the per-address ban score, the UA-burst csf ban or the i18n shedding signal.
 #
@@ -262,6 +292,12 @@
 #                                and members stored before lapse in their time
 #   _NGINX_FLEET_SHAPE_MIN_REQS  the requests on a class in the window that make
 #                                one of those versions a member (default 10)
+#   _NGINX_FLEET_SE_ACTION       a search engine's name from an address that is
+#                                not that engine's (BAN, REPORT or OFF, default
+#                                REPORT)
+#   _NGINX_FLEET_SE_RDNS         clear such an address when its reverse name
+#                                proves it the engine's own (YES or NO, default
+#                                YES)
 # A scope in REPORT logs WOULD-BAN and neither stores nor renders its
 # fingerprints or members; a scope in BAN stores and renders them. Moving a
 # scope from BAN to REPORT releases it on the next run. A stale fingerprint
@@ -297,12 +333,20 @@
 # for the address and network scopes; the stale scope already covers the
 # whole vhost.
 #
+# Store /var/xdrago/monitor/log/se.rdns, the search engine check's own:
+#   V|<expiry>|<g, b or a>|<address>|<name>  cleared by reverse DNS, a week
+#   R|<expiry>|<g, b or a>|<address>|<name>  refuted, a day
+#   U|<expiry>|<g, b or a>|<address>|-       no answer, ten minutes
+#   N|<expiry>|<g, b or a>|<ranges>          its list's length when last used
+#   C|<epoch>                                requests counted up to here
+#   T|<epoch>|<text>                         the last SE-LISTS line
+#
 # Usage:
 #   nginx_fleet.sh             one detection + render pass
 #   nginx_fleet.sh --replay [--action REPORT|BAN] [--crawler-action REPORT|BAN]
 #                  [--stale-action REPORT|BAN] [--heavy-action REPORT|BAN]
 #                  [--flags FILE] [--allow CSF] [--ignore CSF] [--dump DIR]
-#                  LOG...
+#                  [--se-dir DIR] [--se-action REPORT|BAN] LOG...
 #       read-only chronological replay of saved logs: prints what would have
 #       been declared, held and refused, per fingerprint, per heavy address
 #       and per scope. Every scope replays as BAN unless --action /
@@ -314,6 +358,9 @@
 #       csf.ignore; the server's own addresses are the replaying host's.
 #       --flags writes one 0/1 line per input line, --dump writes the peak
 #       map fragments.
+#       --se-dir judges search engine names by the lists in DIR, whatever
+#       their age, as --se-action says (default BAN); without it no such name
+#       is judged. The reverse name of an address is never looked up.
 #   nginx_fleet.sh -h | --help
 
 export HOME='/root'
@@ -356,6 +403,9 @@ _NGINX_FLEET_HEAVY_SESSION="REFUSE"
 _NGINX_FLEET_SHAPE="YES"
 _NGINX_FLEET_SHAPE_MIN_REQS=10
 _NGINX_FLEET_UA_EXEMPT=""
+# guest-water.sh looks for the next line to know the check is here.
+_NGINX_FLEET_SE_ACTION="REPORT"
+_NGINX_FLEET_SE_RDNS="YES"
 
 if [[ -e "${_CONFIG_FILE}" ]]; then
   # shellcheck source=/dev/null
@@ -376,6 +426,10 @@ _CSF_IGNORE="/etc/csf/csf.ignore"
 _WEB6_ALLOW="${_LOG_DIR}/web6.allow"
 _MYIP_FILE="/root/.found_correct_ipv4.cnf"
 _ZONES_FILE="/etc/nginx/conf.d/limit-req-zones-boa.conf"
+_SE_DIR="/var/lib/boa/crawler-ranges"
+_SE_STORE="${_LOG_DIR}/se.rdns"
+_SE_FETCH_STAMP="${_LOG_DIR}/.se.fetch.stamp"
+_SE_FETCHER="/var/xdrago/guest-water.sh"
 _OUT_DIR="/data/conf"
 _SELF_LOCK="/run/boa_nginx_fleet.lock"
 _NGX_LOCK="/run/boa_nginx_config.lock"
@@ -418,6 +472,8 @@ _REPLAY_ACTION="BAN"
 _REPLAY_CRAWLER_ACTION=""
 _REPLAY_STALE_ACTION=""
 _REPLAY_HEAVY_ACTION="BAN"
+_REPLAY_SE_DIR=""
+_REPLAY_SE_ACTION="BAN"
 _REPLAY_OPTS=0
 _REPLAY_FILES=()
 while (( $# )); do
@@ -426,7 +482,7 @@ while (( $# )); do
       _MODE="replay"
       shift
       ;;
-    --flags|--allow|--ignore|--dump|--action|--crawler-action|--stale-action|--heavy-action)
+    --flags|--allow|--ignore|--dump|--action|--crawler-action|--stale-action|--heavy-action|--se-dir|--se-action)
       if (( $# < 2 )); then
         echo "ERROR: $1 needs a value" >&2
         exit 1
@@ -440,6 +496,8 @@ while (( $# )); do
         --crawler-action) _REPLAY_CRAWLER_ACTION="$2" ;;
         --stale-action)   _REPLAY_STALE_ACTION="$2" ;;
         --heavy-action)   _REPLAY_HEAVY_ACTION="$2" ;;
+        --se-dir)         _REPLAY_SE_DIR="$2" ;;
+        --se-action)      _REPLAY_SE_ACTION="$2" ;;
       esac
       _REPLAY_OPTS=1
       shift 2
@@ -459,7 +517,7 @@ while (( $# )); do
   esac
 done
 if [[ "${_MODE}" = "pass" ]] && (( _REPLAY_OPTS )); then
-  echo "ERROR: --flags, --allow, --ignore, --dump, --action, --crawler-action, --stale-action and --heavy-action need --replay" >&2
+  echo "ERROR: --flags, --allow, --ignore, --dump, --action, --crawler-action, --stale-action, --heavy-action, --se-dir and --se-action need --replay" >&2
   exit 1
 fi
 
@@ -576,6 +634,25 @@ _fleet_knobs() {
       _NGINX_FLEET_HEAVY_SESSION="REFUSE"
       ;;
   esac
+  # The search engine check ships as a report, so whatever is not a clear BAN
+  # refuses nothing.
+  local _seact="${_NGINX_FLEET_SE_ACTION^^}" _serdns="${_NGINX_FLEET_SE_RDNS^^}"
+  case "${_seact}" in
+    BAN|REPORT|OFF) _NGINX_FLEET_SE_ACTION="${_seact}" ;;
+    "") _NGINX_FLEET_SE_ACTION="REPORT" ;;
+    *)
+      _fleet_note "CONFIG: _NGINX_FLEET_SE_ACTION=$(_fleet_show "${_NGINX_FLEET_SE_ACTION}") must be BAN, REPORT or OFF, using REPORT"
+      _NGINX_FLEET_SE_ACTION="REPORT"
+      ;;
+  esac
+  case "${_serdns}" in
+    YES|NO) _NGINX_FLEET_SE_RDNS="${_serdns}" ;;
+    "") _NGINX_FLEET_SE_RDNS="YES" ;;
+    *)
+      _fleet_note "CONFIG: _NGINX_FLEET_SE_RDNS=$(_fleet_show "${_NGINX_FLEET_SE_RDNS}") must be YES or NO, using YES"
+      _NGINX_FLEET_SE_RDNS="YES"
+      ;;
+  esac
   # The stale scope widens the address scope's own refusal, so it is never
   # armed while the address scope is loosened to REPORT.
   if [[ "${_NGINX_FLEET_ACTION}" != "BAN" ]]; then
@@ -611,7 +688,7 @@ for my $k (qw(now window min_span tail_bytes ip_min req_min share_pct noref_pct 
               bad_pct allow_pct cand_ips net_min_ips ttl member_ttl reload_gap max_fp
               max_entries since ban_a ban_n ban_s ban_h detect heavy_php_s heavy_reqs
               heavy_uniq_pct heavy_max_uas hv_session hv_map hv_two reload_at zones_at
-              shape shape_min_reqs)) {
+              shape shape_min_reqs se_action se_map)) {
   my $v = $A{$k} // '0';
   $K{$k} = ($v =~ /\A[0-9]{1,12}\z/) ? $v + 0 : 0;
 }
@@ -776,6 +853,13 @@ sub is_own {
   return (defined $b && $OWN6{$b}) ? 1 : 0;
 }
 
+# Entries guest-water.sh writes for a search engine's crawlers carry its tag.
+# They exempt like any other, but such an address is a crawler, not an edge
+# network, so it never counts towards the edge share, and it clears its own
+# engine's name alone. The value is that engine's letter, or 1.
+my %WLTAG = (googlebot => 'g', googlespecial => 'g', microsoft => 'b');
+sub wl_kind { return $_[0] =~ /#\s*(googlebot|googlespecial|microsoft) ips\s*\z/ ? $WLTAG{$1} : 1; }
+sub wl_both { return ($_[0] // $_[1]) eq $_[1] ? $_[1] : $_[0] eq '1' || $_[1] eq '1' ? 1 : 'gb'; }
 my (%WL4, %WL16, @WLC4, @WL6, %WLC);
 sub load_allow {
   my ($csf, $w6, $ign) = @_;
@@ -787,6 +871,7 @@ sub load_allow {
     while (my $l = <$fh>) {
       next if $l =~ /\A\s*#/;
       # An address named only in a comment is not an allow.
+      my $wk = wl_kind($l);
       $l =~ s/#.*//s;
       # s=A.B.C.D[/N] anywhere, else a plain first-field A.B.C.D[/N]: csf's full
       # allow for every port and direction, trusted as guest-fire trusts it.
@@ -802,15 +887,21 @@ sub load_allow {
       my @o = split /\./, $ad;
       next if grep { $_ > 255 } @o;
       my $n = ($o[0] << 24) + ($o[1] << 16) + ($o[2] << 8) + $o[3];
-      if (!defined $bits || $bits == 32) { $WL4{"$o[0].$o[1].$o[2].$o[3]"} = 1; $WL16{"$o[0].$o[1]"} = 1; next; }
+      if (!defined $bits || $bits == 32) {
+        my $w4 = "$o[0].$o[1].$o[2].$o[3]";
+        $WL4{$w4} = wl_both($WL4{$w4}, $wk);
+        $WL16{"$o[0].$o[1]"} = 1;
+        next;
+      }
       next if $bits < 1 || $bits > 31;
       my $m = (0xFFFFFFFF << (32 - $bits)) & 0xFFFFFFFF;
-      push @WLC4, [$n & $m, $m];
+      push @WLC4, [$n & $m, $m, $wk];
     }
     close $fh;
   }
   if (defined $w6 && length $w6 && open my $fh, '<', $w6) {
     while (my $l = <$fh>) {
+      my $wk = wl_kind($l);
       $l =~ s/#.*//s;
       $l =~ s/\s+//g;
       next unless length $l;
@@ -818,32 +909,44 @@ sub load_allow {
       $bits = 128 unless defined $bits;
       next unless $bits =~ /\A[0-9]{1,3}\z/ && $bits >= 1 && $bits <= 128;
       my $p = v6bin($ad) // next;
-      push @WL6, [$p, $bits];
+      push @WL6, [$p, $bits, $wk];
     }
     close $fh;
   }
 }
-# An address listed in csf.allow, csf.ignore or web6.allow.
+# An address listed in csf.allow, csf.ignore or web6.allow: 1, or 2 when every
+# entry that covers it is a search engine's.
 sub is_listed {
   my $ip = shift;
   return $WLC{$ip} if exists $WLC{$ip};
   my $r = 0;
   if ($ip =~ /:/) {
     my $b = v6bin($ip);
-    if (defined $b) { for my $e (@WL6) { if (prefix_eq($b, $e->[0], $e->[1])) { $r = 1; last; } } }
-  } elsif ($WL4{$ip}) {
-    $r = 1;
+    if (defined $b) {
+      for my $e (@WL6) {
+        next unless prefix_eq($b, $e->[0], $e->[1]);
+        $r = $e->[2] eq '1' ? 1 : 2;
+        last if $r == 1;
+      }
+    }
   } else {
-    my @o = split /\./, $ip;
-    my $n = ($o[0] << 24) + ($o[1] << 16) + ($o[2] << 8) + $o[3];
-    for my $e (@WLC4) { if (($n & $e->[1]) == $e->[0]) { $r = 1; last; } }
+    $r = $WL4{$ip} eq '1' ? 1 : 2 if $WL4{$ip};
+    if ($r != 1) {
+      my @o = split /\./, $ip;
+      my $n = ($o[0] << 24) + ($o[1] << 16) + ($o[2] << 8) + $o[3];
+      for my $e (@WLC4) {
+        next unless ($n & $e->[1]) == $e->[0];
+        $r = $e->[2] eq '1' ? 1 : 2;
+        last if $r == 1;
+      }
+    }
   }
   %WLC = () if scalar(keys %WLC) > 500000;
   return $WLC{$ip} = $r;
 }
 sub is_wl {
   my $ip = shift;
-  return (is_own($ip) || is_listed($ip)) ? 1 : 0;
+  return is_own($ip) ? 1 : is_listed($ip);
 }
 # A /16 that holds any trusted entry is never banned as a network.
 sub net_trusted {
@@ -897,10 +1000,13 @@ sub exempt_ua {
   return $EXC{$u} = (defined $EXEMPT && $u =~ $EXEMPT) ? 1 : 0;
 }
 # Record: [epoch, ip, host, ua_lc, ua, class, noref, status, target, exempt,
-# php, php_s, heavy, heavy_exempt]
+# php, php_s, heavy, heavy_exempt, forged]
 # ip is '' and class undef when the line may be enforced but never counted.
 # heavy is 1 when the line may count toward the heavy scope: a public client
 # on a valid vhost, any agent, even none.
+# exempt and heavy_exempt go by the agent's name alone; forged names the
+# crawler it claims to be from an address that is not its own (se_forged),
+# and only the heavy scope reads it.
 # php and php_s: an upstream time in ut makes a PHP request costing the sum of
 # its times; "-" (nginx answered it itself) none, and so does a line without
 # the field, whose request time cannot tell a refusal or a 404 from PHP.
@@ -927,7 +1033,8 @@ sub build_rec {
     }
   }
   return [$e, $ip, $host, lc $ua, $ua, $cls, ($ref eq '-' || $ref eq '') ? 1 : 0, $st, $target,
-          defined $cls ? exempt_ua($ua) : 0, $php, $sec, $hv, $hv ? exempt_ua($ua) : 0];
+          defined $cls ? exempt_ua($ua) : 0, $php, $sec, $hv, $hv ? exempt_ua($ua) : 0,
+          $hv ? se_forged($ua, $ip, $rest) : ''];
 }
 # Scope from the lower-cased agent. Anything browser-shaped, and anything that
 # does not name itself a crawler, gets the per-address scope; only a
@@ -1134,13 +1241,19 @@ sub analyse {
     next if $r->[0] < $cut || $r->[0] > $now;
     my $host = $r->[2];
     my $g = $host . "\x1f" . $r->[3];
-    # On any path, robots.txt too, which has no route class.
+    # On any path, robots.txt too, which has no route class. The names the
+    # search engine check judges are exempt in any spelling: the roster is
+    # case-sensitive, but nginx compares a key without case.
     $gex{$g} = 1 if $r->[13];
+    $gex{$g} = 1 if $K{se_action} && se_claim($r->[4]) ne '';
     next unless defined $r->[5];
     $hn{$host}++;
     my $k = $g . "\x1f" . $r->[5];
     my $ip = $r->[1];
-    if (is_wl($ip)) { $gwl{$g}{$ip} = 1; $kwl{$k}{$ip} = 1; next; }
+    if (my $w = is_wl($ip)) {
+      if ($w == 1) { $gwl{$g}{$ip} = 1; $kwl{$k}{$ip} = 1; }
+      next;
+    }
     my $bad = ($r->[7] =~ /\A5/ || $r->[7] eq '444') ? 1 : 0;
     $kn{$k}++;
     $kip{$k}{$ip} += $r->[6];
@@ -1542,6 +1655,9 @@ sub analyse_heavy {
     my $hk = "$host|$ip";
     $uas{$hk}{$r->[4]} = 1 if $mu && !($uas{$hk} && scalar(keys %{$uas{$hk}}) > $mu);
     my $lst = is_listed($ip);
+    # A crawler's name exempts, but not one from an address that is not that
+    # crawler's, while forged names are refused.
+    my $hx = $r->[13] && !($K{se_action} == 2 && ($r->[14] // '') ne '') ? 1 : 0;
     # A stored stale agent's requests, and its refused ones per address. An
     # exempt agent needs no test here: store_apply releases it.
     if ($K{ban_s} && !$lst) {
@@ -1563,16 +1679,16 @@ sub analyse_heavy {
     }
     # A refusal renews only what could be declared: never a listed address
     # nor an exempt agent's request.
-    if ($r->[7] eq '429' && $held->{$hk} && !$lst && !$r->[13]) {
+    if ($r->[7] eq '429' && $held->{$hk} && !$lst && !$hx) {
       $rn{$hk}++;
       $ru{$hk}{$r->[8]} = 1;
       $r0{$hk} = $e if !defined $r0{$hk} || $e < $r0{$hk};
       $r1{$hk} = $e if !defined $r1{$hk} || $e > $r1{$hk};
     }
     next unless $r->[10];
-    $hall{$host}++;
-    if ($lst) { $hlist{$host}++; next; }
-    next if $r->[13];
+    $hall{$host}++ if $lst != 2;
+    if ($lst) { $hlist{$host}++ if $lst == 1; next; }
+    next if $hx;
     $n{$hk}++;
     $sec{$hk} += $r->[11];
     $u{$hk}{$r->[8]} = 1;
@@ -2308,10 +2424,446 @@ sub write_file {
   return close($fh) ? 1 : 0;
 }
 
+# Search engine names. Any client can send the string of Googlebot, Bingbot or
+# Applebot; each of those engines publishes the addresses its crawlers use.
+# Everything below judges a claim the way nginx does by the ranges fragment it
+# writes, through one tree of address prefixes: a prefix clears the engines
+# whose own range it is, or every engine ('-') when it says nothing about who
+# is behind it. Every doubt clears.
+#
+# The claim patterns are the zones file's own lines; this copy stands in only
+# while the installed zones file has none yet. Both are kept the same.
+my %SE_FB = (
+  g => '(googlebot(-image|-video|-news)?|google-inspectiontool|googleother(-image|-video)?|google-cloudvertexbot|adsbot-google(-mobile)?(-apps)?|mediapartners-google|storebot-google)([/;)]| \(|$)',
+  b => '(bingbot|msnbot[-a-z]*)/',
+  a => 'applebot/',
+);
+my %SE_NAME = (g => 'google', b => 'bing', a => 'apple');
+# The fewest IPv4 and IPv6 ranges a list must hold: a whole list has several
+# times as many, so fewer means a cut or a changed document.
+my %SE_FLOOR = (g => [100, 100], b => [10, 0], a => [5, 0]);
+# A list is trusted for three days after its last good download.
+my $SE_AGE = 259200;
+# The other vendors that publish ranges, by the names scan_nginx.sh knows them
+# by, in its order: for the heavy scope's exemption only.
+my @SE_VEN = (
+  [openai => 'GPTBot|OAI-SearchBot|OAI-AdsBot|ChatGPT-User'],
+  [anthropic => 'ClaudeBot|Claude-User|Claude-SearchBot|Claude-Web|anthropic-ai'],
+  [perplexity => 'PerplexityBot|Perplexity-User'],
+  [commoncrawl => 'CCBot'],
+  [amazon => 'Amazonbot|Amzn-SearchBot|Amzn-User'],
+  [mistral => 'MistralAI-User|MistralAI-Index'],
+  [duckduckgo => 'DuckDuckBot|DuckAssistBot'],
+);
+# Networks whose addresses tell nothing: this network, private, shared,
+# loopback, link-local, multicast, and 240/4, which Cloudflare can give an
+# IPv6 visitor in place of its address.
+my @SE_NOBODY = qw(0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
+                   192.168.0.0/16 224.0.0.0/4 240.0.0.0/4 ::/128 ::1/128 fc00::/7 fe80::/10);
+my (@SE_CLAIM, %SE_ARM, %SE_WHY, %SE_N, %SE_CC, %SE_LC, %SE_VL);
+my %SE_TREE = (4 => {}, 6 => {});
+my %SE_LEN = (4 => [], 6 => []);
+# The store: V cleared by reverse DNS, R refuted, U no answer; the ranges an
+# engine had when last armed; the moment counted up to; the last lists line.
+my (%SE_ST, %SE_LAST);
+my ($SE_SEEN, $SE_SAID, $SE_SAID_AT, $SE_SIG) = (0, '', 0, '');
+
+# An address or a prefix as (family, bits as text); nothing when it is neither.
+# An IPv4 address written as IPv6 is IPv4, as nginx takes it.
+sub se_bits {
+  my ($x, $min4, $min6) = @_;
+  my ($a, $n) = split m{/}, $x // '', 2;
+  return unless defined $a && (!defined $n || $n =~ /\A[0-9]{1,3}\z/);
+  if ($a =~ $V4RE) {
+    $n //= 32;
+    return if $n > 32 || $n < ($min4 // 0);
+    return (4, substr(unpack('B32', pack('C4', split /\./, $a)), 0, $n));
+  }
+  my $b = v6bin($a) // return;
+  $n //= 128;
+  return if $n > 128;
+  if (substr($b, 0, 12) eq ("\0" x 10) . "\xff\xff" && $n >= 96) {
+    return if $n - 96 < ($min4 // 0);
+    return (4, substr(unpack('B32', substr($b, 12)), 0, $n - 96));
+  }
+  return if $n < ($min6 // 0);
+  return (6, substr(unpack('B128', $b), 0, $n));
+}
+sub se_addr {
+  my ($f, $p) = @_;
+  my $w = $f == 4 ? 32 : 128;
+  my $b = pack("B$w", $p . ('0' x ($w - length $p)));
+  return $f == 4 ? join('.', unpack('C4', $b)) : Socket::inet_ntop(Socket::AF_INET6(), $b);
+}
+sub se_show { return se_addr(@_) . '/' . length $_[1]; }
+sub se_put {
+  my ($f, $p, $v) = @_;
+  my $o = $SE_TREE{$f}{$p} // '';
+  $SE_TREE{$f}{$p} = ($v eq '-' || $o eq '-') ? '-' : join('', grep { index($o . $v, $_) >= 0 } qw(g b a));
+}
+sub se_lens {
+  for my $f (4, 6) {
+    my %l = map { length($_) => 1 } keys %{$SE_TREE{$f}};
+    $SE_LEN{$f} = [sort { $a <=> $b } keys %l];
+  }
+}
+# The engines cleared at a prefix by every prefix it lies in: '-' for all of
+# them, whoever they are.
+sub se_cleared {
+  my ($f, $p) = @_;
+  my $c = '';
+  for my $l (@{$SE_LEN{$f}}) {
+    last if $l > length $p;
+    my $v = $SE_TREE{$f}{substr($p, 0, $l)} // next;
+    return '-' if $v eq '-';
+    $c .= $v;
+  }
+  return $c;
+}
+# The armed engines a claim from that prefix is foreign to, in the form the
+# fragment holds; '-' for none.
+sub se_foreign {
+  my ($f, $p, $more) = @_;
+  my $c = se_cleared($f, $p);
+  return '-' if $c eq '-';
+  $c .= $more // '';
+  my $r = join('', grep { $SE_ARM{$_} && $SE_ARM{$_}[$f == 4 ? 0 : 1] && index($c, $_) < 0 } qw(g b a));
+  return length $r ? $r : '-';
+}
+
+# One vendor's list, or the word for why it cannot be trusted now. Whole or
+# not at all: one line that is no range refuses it.
+sub se_load {
+  my ($name, $now) = @_;
+  my $dir = $A{se_dir} // '';
+  my @d = lstat $dir;
+  return 'folder' unless @d && ($d[2] & 0170000) == 0040000 && $d[4] == $> && !($d[2] & 0022);
+  my @s = lstat "$dir/$name.txt";
+  return 'missing' unless @s;
+  return 'not-a-file' unless ($s[2] & 0170000) == 0100000 && $s[4] == $>;
+  return 'empty' unless $s[7];
+  return 'too-big' if $s[7] > 1048576;
+  # A replay judges an old log by the lists it is given.
+  if ($MODE ne 'replay') {
+    return 'stale' if $now - $s[9] > $SE_AGE;
+    return 'future-dated' if $s[9] - $now > 86400;
+  }
+  open my $fh, '<', "$dir/$name.txt" or return 'unreadable';
+  my %got = (4 => {}, 6 => {});
+  while (my $l = <$fh>) {
+    chomp $l;
+    my ($f, $p) = se_bits($l, 8, 19) or return 'invalid';
+    $got{$f}{$p} = 1;
+  }
+  close $fh;
+  return \%got;
+}
+
+sub se_store_load {
+  my $now = shift;
+  my $path = $A{se_store} // '';
+  return unless length $path && !-l $path && open my $fh, '<', $path;
+  while (my $l = <$fh>) {
+    chomp $l;
+    my ($k, $x, $e, $y, $z) = split /\|/, $l, 5;
+    next unless defined $x && $x =~ /\A[0-9]{1,12}\z/;
+    if ($k eq 'C') { $SE_SEEN = $x if $x <= $now; next; }
+    if ($k eq 'T') { ($SE_SAID_AT, $SE_SAID) = ($x > $now ? 0 : $x, show($e)); next; }
+    next unless $x > $now && defined $y && $e =~ /\A[gba]\z/;
+    if ($k eq 'N') { $SE_LAST{$e} = [$x + 0, $y + 0] if $y =~ /\A[0-9]{1,9}\z/; next; }
+    next unless $k =~ /\A[VRU]\z/;
+    my ($f, $p) = se_bits($y, 32, 128) or next;
+    # The later line of an address and engine stands.
+    $SE_ST{"$e|$f|$p"} = [$k, $x + 0, ($z // '') =~ /\A[a-z0-9._-]{1,253}\z/ ? $z : '-'];
+  }
+  close $fh;
+}
+
+# Read once a pass, before the log: the patterns, the store, the lists and the
+# addresses that tell nothing.
+sub se_init {
+  my $now = shift;
+  return unless $K{se_action};
+  my %got;
+  if (defined $A{zones} && open my $fh, '<', $A{zones}) {
+    my $in = 0;
+    while (my $l = <$fh>) {
+      if ($l =~ /\Amap \$http_user_agent \$boa_se_claim \{\s*\z/) { $in = 1; next; }
+      next unless $in;
+      last if $l =~ /\A\}/;
+      next unless $l =~ /\A\s+"~\*([^"]+)"\s+([gba]);\s*\z/;
+      my ($src, $e) = ($1, $2);
+      my $re = eval { qr/$src/i } // next;
+      $got{$e} = 1;
+      push @SE_CLAIM, [$e, $re];
+    }
+    close $fh;
+  }
+  @SE_CLAIM = map { [$_, qr/$SE_FB{$_}/i] } qw(g b a) if keys %got < 3;
+  se_store_load($now);
+  for my $e (qw(g b a)) {
+    my $L = se_load($SE_NAME{$e}, $now);
+    if (!ref $L) { $SE_WHY{$e} = $L; next; }
+    my ($n4, $n6) = map { scalar keys %{$L->{$_}} } (4, 6);
+    if ($n4 < $SE_FLOOR{$e}[0] || $n6 < $SE_FLOOR{$e}[1]) { $SE_WHY{$e} = 'too-short'; next; }
+    # Half the ranges gone at once is a fault at the vendor sooner than a
+    # change of its network: not used until the list is back, or a week later.
+    if ($SE_LAST{$e} && 2 * ($n4 + $n6) < $SE_LAST{$e}[1]) { $SE_WHY{$e} = 'shrunk'; next; }
+    $SE_ARM{$e} = [$n4 ? 1 : 0, $n6 ? 1 : 0];
+    $SE_N{$e} = [$n4, $n6];
+    for my $f (4, 6) { se_put($f, $_, $e) for keys %{$L->{$f}}; }
+    $SE_SIG .= join(',', $e, map { join ' ', sort keys %{$L->{$_}} } (4, 6)) . "\n";
+  }
+  my @nobody = (@SE_NOBODY, keys %OWN4);
+  push @nobody, Socket::inet_ntop(Socket::AF_INET6(), $_) for keys %OWN6;
+  for my $x (@nobody) {
+    my ($f, $p) = se_bits($x) or next;
+    se_put($f, $p, '-');
+  }
+  # The allow lists. An entry guest-water.sh added for a crawler clears that
+  # engine alone; any other clears all.
+  for my $ip (keys %WL4) {
+    my ($f, $p) = se_bits($ip) or next;
+    se_put($f, $p, $WL4{$ip} eq '1' ? '-' : $WL4{$ip});
+  }
+  for my $e (@WLC4) {
+    my $n = sprintf('%032b', $e->[1]) =~ tr/1//;
+    se_put(4, substr(sprintf('%032b', $e->[0]), 0, $n), $e->[2] eq '1' ? '-' : $e->[2]);
+  }
+  for my $e (@WL6) {
+    se_put(6, substr(unpack('B128', $e->[0]), 0, $e->[1]), $e->[2] eq '1' ? '-' : $e->[2]);
+  }
+  # The proxies nginx takes a visitor's address from: with a list there that
+  # fell behind, the address judged can still be the proxy's own.
+  for my $file (split /,/, $A{se_real} // '') {
+    open my $fh, '<', $file or next;
+    while (my $l = <$fh>) {
+      next unless $l =~ /\A\s*set_real_ip_from\s+([0-9A-Fa-f:.\/]+)\s*;/;
+      my ($f, $p) = se_bits($1) or next;
+      se_put($f, $p, '-') if length $p;
+    }
+    close $fh;
+  }
+  se_lens();
+  # An address judged one by one that its engine's list, or an allow entry,
+  # has since taken in needs its line no more.
+  for my $k (keys %SE_ST) {
+    my ($e, $f, $p) = split /\|/, $k;
+    my $c = se_cleared($f, $p);
+    delete $SE_ST{$k} if $c eq '-' || index($c, $e) >= 0;
+  }
+  for my $k (grep { $SE_ST{$_}[0] eq 'V' } keys %SE_ST) {
+    my ($e, $f, $p) = split /\|/, $k;
+    se_put($f, $p, $e);
+  }
+  se_lens();
+}
+
+# The engine an agent claims to be, tried in nginx's order.
+sub se_claim {
+  my $u = shift;
+  return $SE_CC{$u} if exists $SE_CC{$u};
+  %SE_CC = () if scalar(keys %SE_CC) > 100000;
+  for my $c (@SE_CLAIM) { return $SE_CC{$u} = $c->[0] if $u =~ $c->[1]; }
+  return $SE_CC{$u} = '';
+}
+# True when a proxy this server does not know passed the request on: the xff
+# field is the forwarding header, then the address judged. A proxy nginx
+# knows put the visitor's address in the header itself.
+sub se_via {
+  my ($rest, $ip) = @_;
+  my ($x) = $rest =~ / xff="([^"]*)"/ or return 0;
+  my @t = split /[,\s]+/, lc $x;
+  pop @t;
+  return 0 unless @t;
+  return (grep { $_ eq $ip } @t) ? 0 : 1;
+}
+# The engine (its letter) or the other vendor (its name) an agent claims while
+# the address is not that one's; '' when it claims none, or in any doubt.
+sub se_forged {
+  my ($u, $ip, $rest) = @_;
+  return '' unless $K{se_action} && $ip ne '';
+  my $e = se_claim($u);
+  if ($e eq '') {
+    my ($v) = grep { $u =~ /$_->[1]/ } @SE_VEN;
+    return '' unless $v;
+    $e = $v->[0];
+  }
+  return '' if se_via($rest, $ip);
+  my $k = "$e|$ip";
+  return $SE_LC{$k} if exists $SE_LC{$k};
+  my ($f, $p) = se_bits($ip) or return '';
+  my $r = '';
+  if (length $e == 1) {
+    $r = $e if index(se_foreign($f, $p), $e) >= 0;
+  } elsif (!is_wl($ip) && se_cleared($f, $p) ne '-') {
+    my $L = $SE_VL{$e} //= se_load($e, $K{now});
+    $r = $e if ref $L && %{$L->{$f}} && !grep { $L->{$f}{substr($p, 0, $_)} } 0 .. length $p;
+  }
+  return $SE_LC{$k} = $r;
+}
+
+# What the pass saw: one line for each engine and network, the addresses to
+# ask reverse DNS about, and a refusal that reached an engine's own address.
+sub se_report {
+  my ($recs, $now) = @_;
+  return unless $K{se_action};
+  my $to = $now - 2;
+  my $from = $SE_SEEN > $now - $K{window} ? $SE_SEEN : $now - $K{window};
+  my (%g, %ask, %al);
+  for my $r (@$recs) {
+    next unless $r->[1] ne '';
+    my $e = $r->[14];
+    if ($e =~ /\A[gba]\z/) {
+      $ask{"$e|$r->[1]"}++;
+      next unless $r->[0] > $from && $r->[0] <= $to;
+      my ($f, $p) = se_bits($r->[1]);
+      my $G = $g{$e . '|' . se_show($f, substr($p, 0, $f == 4 ? 24 : 48))} //= {};
+      $G->{n}++;
+      $G->{ip}{$r->[1]} = 1;
+      $G->{host}{$r->[2]}++;
+      $G->{ua}{$r->[4]}++;
+      $G->{ref}++ if $r->[7] eq '429';
+      $G->{php}++ if $r->[10];
+      $G->{sec} += $r->[11];
+      next;
+    }
+    $e = se_claim($r->[4]);
+    next if $e eq '';
+    my ($f, $p) = se_bits($r->[1]) or next;
+    # One already cleared is asked again in the last day of its week, so a
+    # crawler that keeps coming never loses its line.
+    my $s = $SE_ST{"$e|$f|$p"};
+    $ask{"$e|$r->[1]"}++ if $s && $s->[0] eq 'V' && $s->[1] - $now < 86400;
+    next unless $K{se_action} == 2 && $SE_ARM{$e} && $r->[7] eq '429' && $r->[0] > $from && $r->[0] <= $to;
+    my $c = se_cleared($f, $p);
+    if ($c ne '-' && index($c, $e) >= 0) { $al{$e}[0]++; $al{$e}[1]{$r->[1]} = 1; }
+  }
+  $SE_SEEN = $to;
+  my $word = $K{se_action} == 2 ? 'SE-FORGED' : 'SE-WOULD-REFUSE';
+  my ($i, $mn, $mr) = (0, 0, 0);
+  for my $k (sort { $g{$b}{n} <=> $g{$a}{n} || $a cmp $b } keys %g) {
+    my $G = $g{$k};
+    if (++$i > 12) { $mn++; $mr += $G->{n}; next; }
+    my ($e, $net) = split /\|/, $k, 2;
+    my ($host) = sort { $G->{host}{$b} <=> $G->{host}{$a} || $a cmp $b } keys %{$G->{host}};
+    my ($ua) = sort { $G->{ua}{$b} <=> $G->{ua}{$a} || $a cmp $b } keys %{$G->{ua}};
+    my $ref = $G->{ref} // 0;
+    push @LOG, sprintf('%s engine=%s net=%s ips=%d reqs=%d %sphp=%d php_s=%d hosts=%d host=%s ua=%s', $word,
+      $SE_NAME{$e}, $net, scalar(keys %{$G->{ip}}), $G->{n},
+      $K{se_action} == 2 ? "refused=$ref passed=" . ($G->{n} - $ref) . ' ' : '',
+      $G->{php} // 0, int($G->{sec}), scalar(keys %{$G->{host}}), show($host), show($ua));
+  }
+  push @LOG, "$word more nets=$mn reqs=$mr" if $mn;
+  push @LOG, sprintf('SE-ALERT engine=%s ips=%d reqs=%d answered 429 at addresses that are its own (another rule can have answered them)',
+    $SE_NAME{$_}, scalar(keys %{$al{$_}[1]}), $al{$_}[0]) for sort keys %al;
+  # Up to eight addresses a pass, the busiest first, one engine each.
+  my (%one, $n);
+  for my $k (sort { $ask{$b} <=> $ask{$a} || $a cmp $b } keys %ask) {
+    my ($e, $ip) = split /\|/, $k, 2;
+    my ($f, $p) = se_bits($ip);
+    my $s = $SE_ST{"$e|$f|$p"};
+    next if $s && !($s->[0] eq 'V' && $s->[1] - $now < 86400);
+    next if $one{"$f|$p"}++;
+    last if ++$n > 8;
+    print join(' ', 'SECAND', $e, se_addr($f, $p), se_foreign($f, $p, $e), $s ? 'again' : 'new') . "\n";
+  }
+}
+
+# The dates the ranges may be used on: yesterday, for a server whose clock or
+# zone nginx reads a little behind, today and three more. The live fragment's
+# dates are kept while they still hold today and the two days after it, so the
+# fragment changes, and nginx reloads, every second day.
+sub se_dates {
+  my $now = shift;
+  my @l = localtime $now;
+  my $noon = $now - ($l[2] * 3600 + $l[1] * 60 + $l[0]) + 43200;
+  my @d = map {
+    my @t = localtime($noon + 86400 * $_);
+    sprintf('%04d-%02d-%02d', $t[5] + 1900, $t[4] + 1, $t[3]);
+  } -1 .. 3;
+  if (defined $A{live_sed} && length $A{live_sed} && open my $fh, '<', $A{live_sed}) {
+    my (%h, $odd);
+    while (my $l = <$fh>) {
+      next if $l =~ /\A#/;
+      if ($l =~ /\A"~\^(\d{4}-\d{2}-\d{2})T" 1;\n\z/) { $h{$1} = 1; } else { $odd = 1; }
+    }
+    close $fh;
+    return sort keys %h if !$odd && keys %h == 5 && !grep { !$h{$_} } @d[1 .. 3];
+  }
+  return @d;
+}
+
+# Both fragments and the store. Without the action set to BAN, without the
+# maps that read them, or with no list to trust, both hold no line, and nginx
+# judges nothing.
+sub se_write {
+  my $now = shift;
+  return 1 unless defined $A{tmp_se} && defined $A{tmp_sed};
+  my $hdr = "# generated by /var/xdrago/nginx_fleet.sh -- DO NOT EDIT BY HAND.\n";
+  my ($body, $dates, $n, $nd) = ('', '', 0, 0);
+  if ($K{se_action} == 2 && $K{se_map} && %SE_ARM) {
+    # The lists line changes with the lists alone: the bash applies such a
+    # change at once and leaves any other to the reload gap.
+    $body = '# lists ' . Digest::MD5::md5_hex($SE_SIG) . "\n"
+      . '0.0.0.0/0 ' . se_foreign(4, '') . ";\n::/0 " . se_foreign(6, '') . ";\n";
+    $n = 2;
+    my %V;
+    for my $k (grep { $SE_ST{$_}[0] eq 'V' } keys %SE_ST) {
+      my (undef, $f, $p) = split /\|/, $k;
+      $V{"$f|$p"} = 1;
+    }
+    my @v;
+    for my $f (4, 6) {
+      for my $p (sort keys %{$SE_TREE{$f}}) {
+        my $l = se_show($f, $p) . ' ' . se_foreign($f, $p) . ";\n";
+        if ($V{"$f|$p"}) { push @v, $l; } else { $body .= $l; }
+        $n++;
+      }
+    }
+    $body .= "# cleared by reverse DNS\n" . join('', sort @v);
+    my @d = se_dates($now);
+    $nd = scalar @d;
+    $dates = join('', map { "\"~^${_}T\" 1;\n" } @d);
+  }
+  my $ok = write_file($A{tmp_se}, $hdr . $body);
+  $ok &&= write_file($A{tmp_sed}, $hdr . $dates);
+  if ($K{se_action}) {
+    my $said = join(' ', map {
+      "$SE_NAME{$_}=" . ($SE_ARM{$_} ? "armed($SE_N{$_}[0]+$SE_N{$_}[1])" : "unarmed($SE_WHY{$_})")
+    } qw(g b a));
+    $said .= ' action=' . ($K{se_action} == 2 ? 'BAN' : 'REPORT') . ' maps=' . ($K{se_map} ? 'yes' : 'no');
+    # On every change, and once a day.
+    if ($said ne $SE_SAID || $now - $SE_SAID_AT >= 86400) {
+      push @LOG, "SE-LISTS $said";
+      push @LOG, "NOTE: $A{zones} has no search engine maps yet: forged names are logged and not refused "
+        . 'until the script update or a barracuda pass installs the new zones file'
+        if $K{se_action} == 2 && !$K{se_map};
+      ($SE_SAID, $SE_SAID_AT) = ($said, $now);
+    }
+    my $t = "C|$SE_SEEN\nT|$SE_SAID_AT|$SE_SAID\n";
+    for my $e (qw(g b a)) {
+      if ($SE_N{$e}) { $t .= 'N|' . ($now + 604800) . "|$e|" . ($SE_N{$e}[0] + $SE_N{$e}[1]) . "\n"; }
+      elsif ($SE_LAST{$e}) { $t .= "N|$SE_LAST{$e}[0]|$e|$SE_LAST{$e}[1]\n"; }
+    }
+    my %cap;
+    for my $k (sort { $SE_ST{$b}[1] <=> $SE_ST{$a}[1] || $a cmp $b } keys %SE_ST) {
+      my ($e, $f, $p) = split /\|/, $k;
+      my $s = $SE_ST{$k};
+      next if ++$cap{$s->[0] eq 'V' ? 'V' : 'R'} > 2000;
+      $t .= join('|', $s->[0], $s->[1], $e, se_addr($f, $p), $s->[2]) . "\n";
+    }
+    $ok &&= write_file($A{se_store_tmp}, $t) if defined $A{se_store_tmp};
+  }
+  print "SE $n $nd\n" if $ok;
+  return $ok;
+}
+
 if ($MODE eq 'pass') {
   load_allow($A{csf_allow}, $A{web6_allow}, $A{csf_ignore});
   load_own($A{own});
   my $now = $K{now};
+  se_init($now);
   my $any_ban = ($K{ban_a} || $K{ban_n} || $K{ban_h}) ? 1 : 0;
   # Loaded first: the heavy scope's holds read the addresses already stored.
   my $S = $any_ban ? store_load($A{store}, $now) : { F => {}, M => {}, H => {}, L => {} };
@@ -2350,6 +2902,7 @@ if ($MODE eq 'pass') {
       push @LOG, 'NOTE: the last ' . int($K{tail_bytes} / 1048576) . ' MB of the log span under '
         . "$K{min_span}s, detection skipped this run (raise _NGINX_FLEET_TAIL_MB)";
     }
+    se_report(\@recs, $now);
   }
   store_apply($S, $now, $decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls);
   store_apply_heavy($S, $now, $hdecl, $hhold, $hsess);
@@ -2363,6 +2916,7 @@ if ($MODE eq 'pass') {
   $ok &&= write_file($A{tmp_fp}, $txt->{fp});
   $ok &&= write_file($A{tmp_cls}, $txt->{cls});
   $ok &&= write_file($A{tmp_heavy}, $txt->{heavy});
+  $ok &&= se_write($now);
   print "LOG $_\n" for @LOG;
   exit 2 unless $ok;
   printf "RESULT %d %d %d %d %d %d %d\n", $cnt->{fp}, $cnt->{addr}, $cnt->{net}, $cnt->{stale}, $cnt->{cls},
@@ -2373,8 +2927,9 @@ if ($MODE eq 'pass') {
 if ($MODE eq 'replay') {
   load_allow($A{csf_allow}, $A{web6_allow}, $A{csf_ignore});
   load_own($A{own});
+  se_init(0);
   print "$_\n" for @LOG;
-  my $FLG;
+  my (%se_net, $FLG);
   if (defined $A{flags} && length $A{flags}) { open $FLG, '>', $A{flags} or die "cannot write flags\n"; }
   my (@win, $lo, $next);
   my $S = { F => {}, M => {}, H => {}, L => {} };
@@ -2471,6 +3026,14 @@ if ($MODE eq 'replay') {
         $blocked++;
         $hv_blocked{"$r->[2]|$r->[1]"}++;
       }
+      # A forged search engine name, as nginx would judge it: no cookies here.
+      if ($r && $r->[14] =~ /\A[gba]\z/) {
+        my ($f, $p) = se_bits($r->[1]);
+        my $N = $se_net{"$r->[14]|" . se_show($f, substr($p, 0, $f == 4 ? 24 : 48))} //= [0, {}, 0];
+        $N->[0]++;
+        $N->[1]{$r->[1]} = 1;
+        if (!$blk && $K{se_action} == 2) { $blk = 1; $blocked++; $N->[2]++; }
+      }
       print $FLG "$blk\n" if $FLG;
       next unless $r;
       # A refused request never reaches PHP.
@@ -2512,6 +3075,20 @@ if ($MODE eq 'replay') {
     printf "HEAVY-ADDRESS first=%d passes=%d holds=%d action=%s blocked=%d host=%s ip=%s ua=%s\n",
       $hv_first{$hk}, $hv_passes{$hk}, $hv_holds{$hk} // 0, $K{ban_h} ? 'BAN' : 'REPORT',
       $hv_blocked{$hk} // 0, $host, $ip, show($hv_ua{$hk});
+  }
+  if ($K{se_action}) {
+    print 'SE-LISTS ', join(' ', map {
+      "$SE_NAME{$_}=" . ($SE_ARM{$_} ? "armed($SE_N{$_}[0]+$SE_N{$_}[1])" : "unarmed($SE_WHY{$_})")
+    } qw(g b a)), "\n";
+    my ($sr, $sb, %si) = (0, 0);
+    for my $N (values %se_net) { $sr += $N->[0]; $sb += $N->[2]; $si{$_} = 1 for keys %{$N->[1]}; }
+    printf "SCOPE scope=SE action=%s addresses=%d forged=%d blocked=%d\n", $K{se_action} == 2 ? 'BAN' : 'REPORT',
+      scalar(keys %si), $sr, $sb;
+    for my $k (sort { $se_net{$b}[0] <=> $se_net{$a}[0] || $a cmp $b } keys %se_net) {
+      my ($e, $net) = split /\|/, $k, 2;
+      printf "SE-NET engine=%s net=%s ips=%d forged=%d blocked=%d\n", $SE_NAME{$e}, $net,
+        scalar(keys %{$se_net{$k}[1]}), $se_net{$k}[0], $se_net{$k}[2];
+    }
   }
   exit 0;
 }
@@ -2592,6 +3169,22 @@ if [[ "${_MODE}" = "replay" ]]; then
       exit 1
       ;;
   esac
+  _REPLAY_SE_ACTION="${_REPLAY_SE_ACTION^^}"
+  _SE_ACT=0
+  case "${_REPLAY_SE_ACTION}" in
+    BAN) _SE_ACT=2 ;;
+    REPORT) _SE_ACT=1 ;;
+    *)
+      echo "ERROR: --se-action must be BAN or REPORT" >&2
+      exit 1
+      ;;
+  esac
+  if [[ -z "${_REPLAY_SE_DIR}" ]]; then
+    _SE_ACT=0
+  elif [[ ! -d "${_REPLAY_SE_DIR}" ]]; then
+    echo "ERROR: no such folder: ${_REPLAY_SE_DIR}" >&2
+    exit 1
+  fi
   if (( ${#_REPLAY_FILES[@]} == 0 )); then
     echo "ERROR: --replay needs at least one log file" >&2
     exit 1
@@ -2622,7 +3215,7 @@ if [[ "${_MODE}" = "replay" ]]; then
   [[ "${_NGINX_FLEET_HEAVY_ACTION}" = "BAN" ]] && _BAN_H=1
   perl -e "${_FLT_PL}" -- mode=replay "${_ARGS[@]}" "ban_a=${_BAN_A}" "ban_n=${_BAN_N}" "ban_s=${_BAN_S}" \
     "ban_h=${_BAN_H}" detect=1 "csf_allow=${_REPLAY_ALLOW}" "csf_ignore=${_REPLAY_IGNORE}" \
-    "web6_allow=${_WEB6_ALLOW}" \
+    "web6_allow=${_WEB6_ALLOW}" "se_action=${_SE_ACT}" "se_dir=${_REPLAY_SE_DIR}" "zones=${_ZONES_FILE}" \
     "flags=${_REPLAY_FLAGS}" "dump_dir=${_REPLAY_DUMP}" "${_FILE_ARGS[@]}"
   exit $?
 fi
@@ -2675,6 +3268,11 @@ fi
 _ANY_BAN=$(( _BAN_A | _BAN_N | _BAN_H ))
 _HV_SES=0
 [[ "${_NGINX_FLEET_HEAVY_SESSION}" = "REFUSE" ]] && _HV_SES=1
+_SE_ACT=0
+if (( _DETECT )); then
+  [[ "${_NGINX_FLEET_SE_ACTION}" = "REPORT" ]] && _SE_ACT=1
+  [[ "${_NGINX_FLEET_SE_ACTION}" = "BAN" ]] && _SE_ACT=2
+fi
 
 # /data/conf is root's, but an Octopus upgrade of an earlier release handed it
 # to the account it upgraded, so a name there can still be a link or a FIFO
@@ -2738,7 +3336,7 @@ trap 'rm -rf -- "${_WORK}"' EXIT
 # The analyser writes the new fragments into the work directory; the live ones
 # (_OUTN in /data/conf) are read, backed up (_BAKN) and replaced only through
 # the pinned helpers above.
-_NAMES=(ua addr net fp cls heavy)
+_NAMES=(ua addr net fp cls heavy se sed)
 declare -A _TMP _OUT _OUTN _BAKN _LIVE
 for _F in "${_NAMES[@]}"; do
   _OUTN[${_F}]="nginx_fleet_${_F}.conf"
@@ -2748,10 +3346,11 @@ for _F in "${_NAMES[@]}"; do
   _LIVE[${_F}]="${_WORK}/${_F}.live"
 done
 _STORE_TMP="${_STORE}.tmp.$$"
+_SE_STORE_TMP="${_SE_STORE}.tmp.$$"
 
 _fleet_cleanup() {
   rm -f "${_TMP[ua]}" "${_TMP[addr]}" "${_TMP[net]}" "${_TMP[fp]}" "${_TMP[cls]}" "${_TMP[heavy]}" \
-    "${_STORE_TMP}"
+    "${_TMP[se]}" "${_TMP[sed]}" "${_STORE_TMP}" "${_SE_STORE_TMP}"
 }
 
 # True when none of the fragment names holds anything; a link or a
@@ -2783,6 +3382,160 @@ _fleet_heavy_added() {
     return $?
   fi
   grep -vxF -f "${_LIVE[heavy]}" "${_TMP[heavy]}" 2> /dev/null | grep -q '^"'
+}
+
+# Reverse DNS stands in for a list that has not caught up with a new crawler
+# address: each engine names its crawlers' addresses in its own zone, and the
+# name must lead back to the address, since anyone can write any name into the
+# reverse zone of an address of their own. The name a lookup returns is
+# somebody else's text, so only host name characters of it are ever read.
+_SE_NAME_G='^((crawl|geo-crawl)-[0-9a-f-]+\.(geo\.)?googlebot\.com|(rate-limited-proxy|google-proxy)-[0-9a-f-]+\.google\.com)$'
+_SE_NAME_B='^[a-z0-9.-]+\.search\.msn\.com$'
+_SE_NAME_A='^[a-z0-9.-]+\.applebot\.apple\.com$'
+
+# True when $1 is a name the engine $2 gives its crawlers.
+_se_name_ok() {
+  local _re=""
+  case "$2" in
+    g) _re="${_SE_NAME_G}" ;;
+    b) _re="${_SE_NAME_B}" ;;
+    a) _re="${_SE_NAME_A}" ;;
+    *) return 1 ;;
+  esac
+  [[ "${1,,}" =~ ${_re} ]]
+}
+
+# One lookup within $1 seconds; host's answer, and 0 for one, 1 when the name
+# or address has no such record, 2 when nobody could say.
+_se_host() {
+  local _left="$1" _out _rc
+  shift
+  (( _left > 0 )) || return 2
+  _out=$(timeout -k 1 "${_left}" host -W 2 "$@" 2>&1)
+  _rc=$?
+  printf '%s\n' "${_out}" | tr -cd 'A-Za-z0-9 .:_()\n-'
+  (( _rc == 0 )) && return 0
+  [[ "${_out}" =~ NXDOMAIN|has\ no\ [A-Z]+\ record ]] && return 1
+  return 2
+}
+
+# Judges address $2 for engine $1 within ten seconds. Prints "V <name>" when
+# the engine's own reverse name leads back to the address, "R <name>" when the
+# address has another name or none, "U -" when DNS gave no answer.
+_se_ask() {
+  local _e="$1" _a="$2" _t0="${SECONDS}" _ans _rc _nm _x _q="A" _w="address" _first="-" _und=0 _n=0
+  [[ "${_a}" == *:* ]] && _q="AAAA" && _w="IPv6 address"
+  _ans=$(_se_host 4 "${_a}")
+  _rc=$?
+  (( _rc == 1 )) && echo "R -" && return 0
+  (( _rc == 2 )) && echo "U -" && return 0
+  while IFS= read -r _nm; do
+    [[ -n "${_nm}" ]] || continue
+    _nm="${_nm%.}"
+    _nm="${_nm,,}"
+    (( ${#_nm} <= 253 )) || continue
+    [[ "${_first}" = "-" ]] && _first="${_nm}"
+    _se_name_ok "${_nm}" "${_e}" || continue
+    (( ++_n > 3 )) && break
+    _ans=$(_se_host "$(( 9 - (SECONDS - _t0) < 4 ? 9 - (SECONDS - _t0) : 4 ))" -t "${_q}" "${_nm}")
+    _rc=$?
+    (( _rc == 2 )) && _und=1
+    while IFS= read -r _x; do
+      if perl -MSocket -e 'my @b = map { Socket::inet_pton($_ =~ /:/ ? Socket::AF_INET6() : Socket::AF_INET(), $_) } @ARGV;
+        exit(defined $b[0] && defined $b[1] && $b[0] eq $b[1] ? 0 : 1)' -- "${_a}" "${_x}" 2> /dev/null; then
+        echo "V ${_nm}"
+        return 0
+      fi
+    done < <(sed -n "s/^.* has ${_w} \([0-9A-Fa-f:.]*\)\$/\1/p" <<< "${_ans}")
+  done < <(sed -n 's/^.* domain name pointer \([A-Za-z0-9._-]*\)$/\1/p' <<< "${_ans}")
+  if (( _und )); then echo "U -"; else echo "R ${_first}"; fi
+}
+
+# Asks about the addresses the analyser named, all at once, before the maps
+# are put in place, so one that proves to be the engine's own is cleared by
+# this very run, or waits for the reload gap like a member. The answers go
+# into the store: cleared for a week, refuted for a day, no answer for ten
+# minutes. A cleared address shows the engine's list is behind, and a name
+# in googleusercontent.com can be a crawler Google has just moved there:
+# either one starts a fetch of the lists, at most one an hour.
+_se_rdns() {
+  local _i=0 _c _e _a _v _how _k _nm _bits _fetch=0 _t
+  local -a _pids=()
+  local -A _en=([g]=google [b]=bing [a]=apple)
+  (( ${#_SE_CAND[@]} )) && [[ "${_NGINX_FLEET_SE_RDNS}" = "YES" ]] || return 0
+  command -v host > /dev/null 2>&1 || return 0
+  for _c in "${_SE_CAND[@]}"; do
+    read -r _e _a _v _how <<< "${_c}"
+    _se_ask "${_e}" "${_a}" > "${_WORK}/rdns.${_i}" 2> /dev/null 8>&- &
+    _pids+=("$!")
+    _i=$(( _i + 1 ))
+  done
+  wait "${_pids[@]}" 2> /dev/null
+  _i=0
+  : > "${_WORK}/rdns.geo"
+  for _c in "${_SE_CAND[@]}"; do
+    read -r _e _a _v _how <<< "${_c}"
+    _k=""
+    _nm=""
+    read -r _k _nm < "${_WORK}/rdns.${_i}"
+    _i=$(( _i + 1 ))
+    [[ "${_nm}" =~ ^[a-z0-9._-]{1,253}$ ]] || _nm="-"
+    case "${_k}" in
+      V)
+        echo "V|$(( _NOW + 604800 ))|${_e}|${_a}|${_nm}" >> "${_SE_STORE_TMP}"
+        _bits=32
+        [[ "${_a}" == *:* ]] && _bits=128
+        echo "${_a}/${_bits} ${_v};" >> "${_WORK}/rdns.geo"
+        if [[ "${_how}" = "new" ]]; then
+          _fleet_note "SE-RDNS-VERIFIED engine=${_en[${_e}]} ip=${_a} name=${_nm}"
+          _fetch=1
+        fi
+        ;;
+      R)
+        echo "R|$(( _NOW + 86400 ))|${_e}|${_a}|${_nm}" >> "${_SE_STORE_TMP}"
+        _fleet_note "SE-RDNS-REFUTED engine=${_en[${_e}]} ip=${_a} name=${_nm}"
+        [[ "${_nm}" == *.googleusercontent.com ]] && _fetch=1
+        ;;
+      *)
+        # One already cleared stays cleared until its week is over.
+        [[ "${_how}" = "new" ]] && echo "U|$(( _NOW + 600 ))|${_e}|${_a}|-" >> "${_SE_STORE_TMP}"
+        ;;
+    esac
+  done
+  # The new lines go where the analyser will write them from the next pass on,
+  # in the same order, so that pass finds nothing changed.
+  if (( _CNT_SE > 0 )) && [[ -s "${_WORK}/rdns.geo" ]]; then
+    {
+      sed '/^# cleared by reverse DNS$/q' "${_TMP[se]}"
+      { sed '1,/^# cleared by reverse DNS$/d' "${_TMP[se]}"; cat "${_WORK}/rdns.geo"; } | sort -u
+    } > "${_WORK}/se.merged" && mv -f "${_WORK}/se.merged" "${_TMP[se]}"
+  fi
+  if (( _fetch )); then
+    _t=$(stat -c %Y "${_SE_FETCH_STAMP}" 2> /dev/null)
+    [[ "${_t}" =~ ^[0-9]{1,12}$ ]] || _t=0
+    if (( _NOW - _t >= 3600 || _t > _NOW )) && grep -q -- '--crawl-ranges' "${_SE_FETCHER}" 2> /dev/null; then
+      : > "${_SE_FETCH_STAMP}"
+      setsid bash "${_SE_FETCHER}" --crawl-ranges --now > /dev/null 2>&1 < /dev/null 8>&- 9>&- &
+    fi
+  fi
+}
+
+# True when the search engine fragment $1 (se or sed) is not there and would
+# hold no line: written with the next change, not a change of its own, so a
+# server that refuses no forged name gets no reload for it.
+_se_idle() {
+  [[ "$1" = "se" || "$1" = "sed" ]] || return 1
+  [[ ! -e "${_OUT[$1]}" && ! -L "${_OUT[$1]}" ]] || return 1
+  ! grep -qv '^#' "${_TMP[$1]}" 2> /dev/null
+}
+
+# True when neither the engines' lists nor the dates changed. Whatever else
+# did (an address reverse DNS cleared, an allow entry) waits for the gap.
+_se_lists_same() {
+  _se_idle se && _se_idle sed && return 0
+  [[ -f "${_LIVE[se]}" && -f "${_LIVE[sed]}" ]] || return 1
+  cmp -s "${_TMP[sed]}" "${_LIVE[sed]}" || return 1
+  [[ "$(grep -m1 '^# lists ' "${_TMP[se]}")" = "$(grep -m1 '^# lists ' "${_LIVE[se]}")" ]]
 }
 
 _fleet_revert() {
@@ -2825,11 +3578,26 @@ if grep -qF 'include  /data/conf/nginx_fleet_heavy.con[f];' "${_ZONES_FILE}" 2> 
   fi
 fi
 
+# What the search engine check reads besides: whether the zones file has the
+# maps for its fragments, and the proxies nginx takes a visitor's address from.
+_SE_MAP=0
+grep -qxF 'geo $remote_addr $boa_se_net {' "${_ZONES_FILE}" 2> /dev/null && _SE_MAP=1
+_SE_REAL=""
+if (( _SE_ACT )); then
+  for _F in nginx_cloudflare_real_ip.conf nginx_cloudflare_real_ip.cmig; do
+    _acct_in_real_dir "${_OUT_DIR}" _conf_get_file_here "${_F}" "${_WORK}/${_F}" \
+      && _SE_REAL="${_SE_REAL}${_SE_REAL:+,}${_WORK}/${_F}"
+  done
+fi
+_SE_RES=""
+_SE_CAND=()
 _RESULT=""
 while IFS= read -r _LINE; do
   case "${_LINE}" in
     "LOG "*)    _fleet_note "${_LINE#LOG }" ;;
     "RESULT "*) _RESULT="${_LINE#RESULT }" ;;
+    "SE "*)     _SE_RES="${_LINE#SE }" ;;
+    "SECAND "*) _SE_CAND+=("${_LINE#SECAND }") ;;
   esac
 done < <(perl -e "${_FLT_PL}" -- mode=pass "${_ARGS[@]}" "now=${_NOW}" "since=${_SINCE}" \
   "ban_a=${_BAN_A}" "ban_n=${_BAN_N}" "ban_s=${_BAN_S}" "ban_h=${_BAN_H}" "detect=${_DETECT}" \
@@ -2838,13 +3606,27 @@ done < <(perl -e "${_FLT_PL}" -- mode=pass "${_ARGS[@]}" "now=${_NOW}" "since=${
   "tmp_ua=${_TMP[ua]}" "tmp_addr=${_TMP[addr]}" "tmp_net=${_TMP[net]}" "tmp_fp=${_TMP[fp]}" \
   "tmp_cls=${_TMP[cls]}" "tmp_heavy=${_TMP[heavy]}" "hv_session=${_HV_SES}" "hv_map=${_HV_MAP}" \
   "hv_two=${_HV_TWO}" "reload_at=${_LIVE_AT}" "zones_at=${_ZONES_AT}" "live_heavy=${_LIVE[heavy]}" \
-  "zones=${_ZONES_FILE}" 2> /dev/null)
-if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+  "zones=${_ZONES_FILE}" "se_action=${_SE_ACT}" "se_map=${_SE_MAP}" "se_dir=${_SE_DIR}" \
+  "se_store=${_SE_STORE}" "se_store_tmp=${_SE_STORE_TMP}" "se_real=${_SE_REAL}" \
+  "tmp_se=${_TMP[se]}" "tmp_sed=${_TMP[sed]}" "live_sed=${_LIVE[sed]}" 2> /dev/null)
+if [[ ! "${_RESULT}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]] \
+  || [[ ! "${_SE_RES}" =~ ^[0-9]+\ [0-9]+$ ]]; then
   _fleet_note "ALERT: fleet analyser failed or could not write its temp files; store and live maps left untouched"
   _fleet_cleanup
   exit 1
 fi
 read -r _CNT_FP _CNT_ADDR _CNT_NET _CNT_STALE _CNT_CLS _CNT_HEAVY _CNT_HVWAIT <<< "${_RESULT}"
+read -r _CNT_SE _CNT_SED <<< "${_SE_RES}"
+
+# The search engine check's store: the analyser's, with what reverse DNS says
+# now. A failure here only means asking again.
+if (( _SE_ACT )); then
+  _se_rdns
+  mv -f "${_SE_STORE_TMP}" "${_SE_STORE}" \
+    || _fleet_note "ALERT: cannot install ${_SE_STORE}; reverse DNS results are lost this run"
+else
+  rm -f "${_SE_STORE}" "${_SE_STORE_TMP}"
+fi
 
 # No scope in BAN (or DETECT=NO) means no store at all, so a later switch back
 # to BAN starts from fresh evidence instead of resurrecting old members.
@@ -2863,7 +3645,7 @@ else
 fi
 
 # Nothing live and nothing stale to clear: leave the include globs empty.
-if (( _CNT_FP == 0 && _CNT_HEAVY == 0 )) && _fleet_no_fragments; then
+if (( _CNT_FP == 0 && _CNT_HEAVY == 0 && _CNT_SE == 0 )) && _fleet_no_fragments; then
   _fleet_cleanup
   exit 0
 fi
@@ -2882,6 +3664,7 @@ fi
 _CHANGED=0
 for _F in "${_NAMES[@]}"; do
   if [[ ! -f "${_LIVE[${_F}]}" ]] || ! cmp -s "${_TMP[${_F}]}" "${_LIVE[${_F}]}"; then
+    _se_idle "${_F}" && continue
     _CHANGED=1
   fi
 done
@@ -2914,14 +3697,16 @@ fi
 # A live fleet adds members on most runs. A new or expired fingerprint, one
 # moving to the stale scope, a route class it gains or loses, or a heavy
 # address listed or released (an expiry, REPORT, clearwebbans), applies at
-# once; a member-only change waits for _NGINX_FLEET_RELOAD_GAP since the last
+# once, and so does a search engine's changed list, or the dates it may be
+# used on; a member-only change waits for _NGINX_FLEET_RELOAD_GAP since the last
 # reload, so a long fleet costs one reload per gap, not one per minute. A
 # heavy listing's fragment line carries no expiry, so a renewal changes
 # nothing there.
 if _fleet_names_plain && [[ -f "${_LIVE[ua]}" ]] && cmp -s "${_TMP[ua]}" "${_LIVE[ua]}" \
   && [[ -f "${_LIVE[fp]}" ]] && cmp -s "${_TMP[fp]}" "${_LIVE[fp]}" \
   && [[ -f "${_LIVE[cls]}" ]] && cmp -s "${_TMP[cls]}" "${_LIVE[cls]}" \
-  && [[ -f "${_LIVE[heavy]}" ]] && cmp -s "${_TMP[heavy]}" "${_LIVE[heavy]}"; then
+  && [[ -f "${_LIVE[heavy]}" ]] && cmp -s "${_TMP[heavy]}" "${_LIVE[heavy]}" \
+  && _se_lists_same; then
   _LAST=0
   if [[ -f "${_RELOAD_STAMP}" ]]; then
     _LAST=$(tr -cd '0-9' 2> /dev/null < "${_RELOAD_STAMP}")
@@ -2953,7 +3738,7 @@ for _F in "${_NAMES[@]}"; do
     && ! _acct_in_real_dir "${_OUT_DIR}" _conf_put_file_here "${_LIVE[${_F}]}" "${_BAKN[${_F}]}"; then
     _fleet_note "ALERT: cannot back up ${_OUT[${_F}]}; live maps left untouched"
     _acct_in_real_dir "${_OUT_DIR}" rm -f -- "./${_BAKN[ua]}" "./${_BAKN[addr]}" "./${_BAKN[net]}" "./${_BAKN[fp]}" \
-      "./${_BAKN[cls]}" "./${_BAKN[heavy]}"
+      "./${_BAKN[cls]}" "./${_BAKN[heavy]}" "./${_BAKN[se]}" "./${_BAKN[sed]}"
     _fleet_cleanup
     exit 1
   fi
@@ -2993,5 +3778,5 @@ _LIVE_AT=$(date +%s)
 echo "${_LIVE_AT}" > "${_RELOAD_STAMP}"
 _CNT_HV2=$(grep -c '" 2;$' "${_TMP[heavy]}" 2> /dev/null)
 [[ "${_CNT_HV2}" =~ ^[0-9]+$ ]] || _CNT_HV2=0
-_fleet_note "RELOAD: fleet maps live (${_CNT_FP} fingerprints, ${_CNT_STALE} stale, ${_CNT_CLS} classes, ${_CNT_ADDR} addresses, ${_CNT_NET} networks, ${_CNT_HEAVY} heavy addresses, ${_CNT_HV2} of them refused with a session too)"
+_fleet_note "RELOAD: fleet maps live (${_CNT_FP} fingerprints, ${_CNT_STALE} stale, ${_CNT_CLS} classes, ${_CNT_ADDR} addresses, ${_CNT_NET} networks, ${_CNT_HEAVY} heavy addresses, ${_CNT_HV2} of them refused with a session too, ${_CNT_SE} search engine ranges)"
 exit 0

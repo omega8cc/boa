@@ -367,6 +367,12 @@
       count. An address on the vendor's list is still passed over. By
       default all three pass crawlers over by name, as before.
 
+    * The crawler fleet guard exempts the search engines' names in any
+      spelling, msnbot among them. Its roster is case-sensitive, but nginx
+      compares an agent without case, so a fleet that sent Googlebot's string
+      in lower case was declared, and the real Googlebot refused with it.
+      That needs the search engine check on, as a report or a refusal.
+
     * guest-water.sh --crawl-ranges downloads the crawler address lists and
       does nothing else. Root's cron runs it every six hours, beside the
       daily firewall refresh, and it fetches Google's, Bing's and Apple's
