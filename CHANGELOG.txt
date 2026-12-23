@@ -337,6 +337,49 @@
       versions, and DECLARE ... via=shape for each. _NGINX_FLEET_SHAPE=NO
       switches it off.
 
+    * A search engine's name is checked against its own addresses. Any client
+      can call itself Googlebot, Bingbot or Applebot, and the crawler rules
+      let those names pass. nginx_fleet.sh now compares each such request
+      with the address ranges Google, Microsoft and Apple publish. It only
+      reports at first: fleet.log names each network that would have been
+      refused, as SE-WOULD-REFUSE, and nginx refuses nothing. With
+      _NGINX_FLEET_SE_ACTION=BAN in /root/.barracuda.cnf nginx answers 429
+      to a name sent from a foreign address, logged SE-FORGED, and OFF
+      switches the check off.
+
+    * The search engine check lets every doubtful request pass. A list that
+      is missing, more than three days old, cut short or half gone judges
+      nobody, and the ranges carry the dates they may be used on, so nginx
+      stops refusing by itself when nothing refreshes them. Addresses in
+      csf.allow, csf.ignore and the IPv6 allow store, the server's own,
+      private and reserved networks, trusted proxies, requests with a
+      session cookie and requests through an unknown proxy pass too.
+
+    * A crawler's new address that a published list does not have yet is
+      cleared by its reverse DNS name, when the name is one the engine gives
+      its crawlers and leads back to the address (SE-RDNS-VERIFIED in
+      fleet.log). At most eight addresses are asked about in one run, all at
+      once. _NGINX_FLEET_SE_RDNS=NO turns the lookups off.
+
+    * With _NGINX_FLEET_SE_ACTION=BAN a crawler's name sent from an address
+      that is not that crawler's no longer exempts its sender from the
+      heavy-address refusal, the document-harvest detector and the guard-404
+      count. An address on the vendor's list is still passed over. By
+      default all three pass crawlers over by name, as before.
+
+    * guest-water.sh --crawl-ranges downloads the crawler address lists and
+      does nothing else. Root's cron runs it every six hours, beside the
+      daily firewall refresh, and it fetches Google's, Bing's and Apple's
+      lists wherever the search engine check is on. An argument
+      guest-water.sh does not know now ends it with a usage line, before it
+      touches the firewall.
+
+    * The script update keeps the installed nginx zones file on a server
+      whose nginx is older than 1.29.8, when the new file includes a file
+      inside a geo block that may be absent, which such an nginx refuses. It
+      logs one NOTE to /var/log/boa/nginx-zones.log and installs the file
+      once nginx is upgraded.
+
     * The script update installs the nginx zones file
       (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
       a release and reloads nginx, so a new zone or map, such as the

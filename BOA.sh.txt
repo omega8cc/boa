@@ -2925,8 +2925,23 @@ _nginx_zones_cures() {
   return 0
 }
 
+# True when the installed nginx takes the zones file's include inside a geo
+# block: a glob that matches no file is accepted there from 1.29.8 on, and the
+# fragment it names is absent until nginx_fleet.sh writes it. No nginx installed
+# yet reads as new enough, as the installer puts the file untested then; an
+# unreadable version reads as older.
+_nginx_zones_geo_ok() {
+  local _v=""
+  command -v nginx > /dev/null 2>&1 || return 0
+  _v=$(nginx -v 2>&1 | grep -oE "nginx/[0-9]+\.[0-9]+\.[0-9]+" | head -n 1)
+  _v="${_v#nginx/}"
+  [ -n "${_v}" ] || return 1
+  [ "$(printf '%s\n%s\n' "1.29.8" "${_v}" | sort -V | head -n 1)" = "1.29.8" ]
+}
+
 _nginx_zones_hotfix() {
   local _src="$1" _cnm="${1##*/}" _sum="" _rfs="" _hld="" _err="" _rec="" _wth=""
+  local _old=""
   [ -s "${_src}" ] || return 0
   ls "${_pthLog}/${_cnm}.ctrl."*".${_tRee}.${_xSrl}.pid" &> /dev/null || return 0
   ls "${_pthLog}/${_cnm}.stale."* &> /dev/null && return 0
@@ -2935,6 +2950,18 @@ _nginx_zones_hotfix() {
   [[ "${_sum}" =~ ^[0-9a-f]{32}$ ]] || return 0
   _rfs="${_pthLog}/${_cnm}.refused.${_sum}.pid"
   [ -e "${_rfs}" ] && return 0
+  # A copy the installed nginx is too old for is not tried at all: one NOTE a
+  # copy, no refusal stamp, and the run after nginx is upgraded installs it.
+  _old="${_pthLog}/${_cnm}.oldnginx.${_sum}.pid"
+  if grep -qF '/data/conf/nginx_fleet_se.con[f]' "${_src}" && ! _nginx_zones_geo_ok; then
+    if [ ! -e "${_old}" ]; then
+      _log_nginx_zones "NOTE: ${_src} needs nginx 1.29.8 or newer; the installed zones file stays until nginx is upgraded"
+      rm -f "${_pthLog}/${_cnm}.oldnginx."*
+      touch "${_old}"
+    fi
+    return 0
+  fi
+  rm -f "${_pthLog}/${_cnm}.oldnginx."*
   _hld="${_pthLog}/${_cnm}.held.${_sum}.pid"
   if [ -e "${_hld}" ]; then
     [ -n "$(find "${_hld}" -mmin +60 2> /dev/null)" ] || return 0
@@ -3562,7 +3589,7 @@ _update_agents() {
   fi
 
   if [ -e "/var/xdrago/monitor/check" ] && [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
-    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f73
+    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f72
     _fetch_versioned /var/xdrago/monitor/check/java.sh "${_urlHmr}/tools/system/monitor/check/java.sh" f74
     _fetch_versioned /var/xdrago/monitor/check/mysql.sh "${_urlHmr}/tools/system/monitor/check/mysql.sh" f44
     _fetch_versioned /var/xdrago/monitor/check/nginx.sh "${_urlHmr}/tools/system/monitor/check/nginx.sh" f48
@@ -3639,7 +3666,7 @@ _update_agents() {
     fi
     # The zones file whose maps read the fleet fragments, with the script that
     # writes them (see _nginx_zones_hotfix).
-    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f95 --mode 644
+    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f94 --mode 644
     _nginx_zones_hotfix /var/xdrago/conf/nginx_limit_req_zones.conf
     # The search cap that file includes (see _nginx_search_anon_write).
     _nginx_search_anon_write
@@ -3832,7 +3859,19 @@ _update_agents() {
     && _fetch_versioned /var/xdrago/guest-fire.sh "${_urlHmr}/tools/system/guest-fire.sh" f80
 
   [ -e "/var/xdrago/monitor/check" ] && [ -e "/var/xdrago" ] && [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ] && [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ] \
-    && _fetch_versioned /var/xdrago/guest-water.sh "${_urlHmr}/tools/system/guest-water.sh" f60
+    && _fetch_versioned /var/xdrago/guest-water.sh "${_urlHmr}/tools/system/guest-water.sh" f59
+  # The six-hourly refresh of the crawler lists, for a box whose crontab came
+  # before it. Only for a copy that knows the option: an older one would run
+  # its whole daily pass on that line. A line an operator commented out still
+  # matches and is left alone.
+  if grep -q -- '--crawl-ranges' /var/xdrago/guest-water.sh 2>/dev/null \
+    && [ -e "/var/spool/cron/crontabs/root" ] \
+    && ! grep -q "guest-water.sh --crawl-ranges" /var/spool/cron/crontabs/root 2>/dev/null; then
+    echo '41 */6 * * * bash /var/xdrago/guest-water.sh --crawl-ranges >/dev/null 2>&1' >> /var/spool/cron/crontabs/root
+    chown root:crontab /var/spool/cron/crontabs/root &> /dev/null
+    chmod 600 /var/spool/cron/crontabs/root &> /dev/null
+    service cron reload &> /dev/null || /etc/init.d/cron reload &> /dev/null
+  fi
 
   # Re-put trigger for the current lshell.conf. The sentinel MUST be a
   # literal that exists in the shipped file (here the comment that opens the
