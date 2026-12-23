@@ -271,8 +271,7 @@
       replaced; otherwise it stays out, logged CAP ... not stored, and is
       tried again on the next run. Fleets of about one size so never trade
       slots from minute to minute, which would reload nginx each time. An
-      entry put in by hand that refuses nothing can lose its slot at a full
-      cap.
+      entry put in by hand that refuses nothing can lose its slot at a full cap.
 
     * The crawler fleet guard judges Firefox by its age. A desktop Firefox
       whose version came out more than a year ago now counts as an outdated
@@ -291,6 +290,101 @@
       via=heavy in fleet.log, and for as long as its refused requests keep
       coming, logged HOLD ... via=heavy. A current browser string is never
       refused this way, and _NGINX_FLEET_STALE_ACTION=REPORT only logs it.
+
+    * An agent that names itself a crawler is refused on a site it crawls
+      over many kinds of page at once. The guard judged such an agent one
+      route class at a time, and one observed crawl of about 160 addresses
+      kept each class under the share gate while it held PHP busy for
+      minutes. Its requests to a site are now also judged together, and it
+      is refused when they pass the other gates and kept PHP busy for at
+      least 180 seconds in the five-minute window
+      (_NGINX_FLEET_HEAVY_PHP_S), logged DECLARE ... scope=N class=* ...
+      php= in fleet.log. One request counts for 18 of them at most, so a
+      crawler nginx answers from its cache is not refused for a few requests
+      that ran into the time limit. The networks it comes from get 429 on
+      that site with that agent, with or without a Referer or a cookie;
+      other agents from there pass. It stays refused while it keeps coming,
+      whatever share of its requests carry a Referer or ask again for a
+      refused page. One that sends a single address from each /16 has no
+      network to refuse and is only logged (UNBANNABLE), unless a kind of
+      page it was declared on refuses it. At a full store it counts with the
+      addresses its refusal covers, so one that is hardly refused does not
+      take the place of a fleet that is. The agents the guard exempts stay
+      exempt, an agent known only by a URL in it is not judged so, and
+      _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it. An entry put in by
+      hand that refuses a crawler from any address is no longer narrowed to
+      single addresses.
+
+    * A crawler fleet that rotates its browser version is judged as one
+      fleet. One observed fleet sent about a dozen version numbers of the
+      same browser string, 10 to 80 requests with each in ten minutes, so no
+      exact string passed the guard's gates. The browser strings that differ
+      only in their version numbers, on the same system, are now also tested
+      together on each route class, the refused requests included. When they
+      pass, each version with at least 10 requests there in the five-minute
+      window (_NGINX_FLEET_SHAPE_MIN_REQS), nearly all without a Referer and
+      from many addresses, is refused by its exact string for an hour, and
+      for as long as the fleet keeps sending it (once a day it has to pass
+      as new again): an outdated version on the whole site, a current one on
+      the kinds of page it walked. A group is refused only when an outdated
+      version is among its members, because the visitors of a site whose
+      pages send no Referer look alike too; one without is logged and left
+      alone. Visitors who come with a Referer or a session pass, and the
+      browser strings of search engines and of any exempt agent are never
+      grouped. One group gets no new version while it holds half of the
+      guard's slots (_NGINX_FLEET_MAX_FP), unless one of its own gives way.
+      fleet.log has a SHAPE line with the figures of the group and its
+      versions, and DECLARE ... via=shape for each. _NGINX_FLEET_SHAPE=NO
+      switches it off.
+
+    * A search engine's name is checked against its own addresses. Any client
+      can call itself Googlebot, Bingbot or Applebot, and the crawler rules
+      let those names pass. nginx_fleet.sh now compares each such request
+      with the address ranges Google, Microsoft and Apple publish. It only
+      reports at first: fleet.log names each network that would have been
+      refused, as SE-WOULD-REFUSE, and nginx refuses nothing. With
+      _NGINX_FLEET_SE_ACTION=BAN in /root/.barracuda.cnf nginx answers 429
+      to a name sent from a foreign address, logged SE-FORGED, and OFF
+      switches the check off.
+
+    * The search engine check lets every doubtful request pass. A list that
+      is missing, more than three days old, cut short or half gone judges
+      nobody, and the ranges carry the dates they may be used on, so nginx
+      stops refusing by itself when nothing refreshes them. Addresses in
+      csf.allow, csf.ignore and the IPv6 allow store, the server's own,
+      private and reserved networks, trusted proxies, requests with a
+      session cookie and requests through an unknown proxy pass too.
+
+    * A crawler's new address that a published list does not have yet is
+      cleared by its reverse DNS name, when the name is one the engine gives
+      its crawlers and leads back to the address (SE-RDNS-VERIFIED in
+      fleet.log). At most eight addresses are asked about in one run, all at
+      once. _NGINX_FLEET_SE_RDNS=NO turns the lookups off.
+
+    * With _NGINX_FLEET_SE_ACTION=BAN a crawler's name sent from an address
+      that is not that crawler's no longer exempts its sender from the
+      heavy-address refusal, the document-harvest detector and the guard-404
+      count. An address on the vendor's list is still passed over. By
+      default all three pass crawlers over by name, as before.
+
+    * The crawler fleet guard exempts the search engines' names in any
+      spelling, msnbot among them. Its roster is case-sensitive, but nginx
+      compares an agent without case, so a fleet that sent Googlebot's string
+      in lower case was declared, and the real Googlebot refused with it.
+      That needs the search engine check on, as a report or a refusal.
+
+    * guest-water.sh --crawl-ranges downloads the crawler address lists and
+      does nothing else. Root's cron runs it every six hours, beside the
+      daily firewall refresh, and it fetches Google's, Bing's and Apple's
+      lists wherever the search engine check is on. An argument
+      guest-water.sh does not know now ends it with a usage line, before it
+      touches the firewall.
+
+    * The script update keeps the installed nginx zones file on a server
+      whose nginx is older than 1.29.8, when the new file includes a file
+      inside a geo block that may be absent, which such an nginx refuses. It
+      logs one NOTE to /var/log/boa/nginx-zones.log and installs the file
+      once nginx is upgraded.
 
     * The script update installs the nginx zones file
       (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
