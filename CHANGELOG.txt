@@ -1096,6 +1096,12 @@
       update hook updates number components safely, where 4.26.7's could
       corrupt their configuration, and warns of a component already corrupted.
 
+    * The control panel opens its confirm forms and task logs as full pages
+      instead of in a pop-up, so they fit a phone, keep the browser's Back
+      button and lead back to the page a task was started from. Drupal's
+      Overlay module goes off with the account's next Octopus upgrade; it
+      stays on until the one after when a module still in use needs it.
+
     * The control panel opens a site's domain aliases, on its page and its
       edit form, in a new browser tab, so the panel's own tab stays open, as
       the site's Go to link already did.
