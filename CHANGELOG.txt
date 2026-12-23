@@ -308,7 +308,9 @@
       whatever share of its requests carry a Referer or ask again for a
       refused page. One that sends a single address from each /16 has no
       network to refuse and is only logged (UNBANNABLE), unless a kind of
-      page it was declared on refuses it. The agents the guard exempts stay exempt, an agent known
+      page it was declared on refuses it. At a full store it counts with
+      the addresses its refusal covers, so one that is hardly refused does
+      not take the place of a fleet that is. The agents the guard exempts stay exempt, an agent known
       only by a URL in it is not judged so, and
       _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it. An entry put in by
       hand that refuses a crawler from any address is no longer narrowed to
