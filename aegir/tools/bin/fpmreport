@@ -9,7 +9,8 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 #
 # Aggregates the JSONL written by the fpm_tune monitor (every ~5 min under
 # /var/log/boa/fpm-tune) into per-version / per-pool analysis and findings:
-# pool starvation, opcache/APCu growth or oversize, file-cap proximity,
+# pool starvation (a full cron-only pool oN.cNN is reported apart, as
+# informational), opcache/APCu growth or oversize, file-cap proximity,
 # memory_limit-approach flags, idle versions with reclaim estimates. It writes
 # NO configuration and restarts NOTHING — findings are informational until the
 # adaptive apply pass lands.
@@ -479,14 +480,23 @@ END {
           h, PP[pk], PV[pk], pclass[pk], pcount[pk], preal[pk], mactW[pk] + 0, \
           pp95[pk], mcrD[pk] + 0, slowD[pk] + 0, peakW[pk] + 0, prestarts[pk] + 0, CFG_MC + 0, CFG_ML + 0, CFG_PLAN, CFG_CORES + 0
       }
-      if (mcrD[pk] > 0) {
+      # A cron-only pool (oN.cNN) has two workers by design: two crons at
+      # once fill it and the next call waits for one. No fault, no tuning.
+      cronfull = (mcrD[pk] > 0 && PP[pk] ~ /\.c[0-9]+$/)
+      if (cronfull) {
+        nfind++
+        if (json) printf "{\"json\":\"fpm-tune-report/1\",\"type\":\"finding\",\"kind\":\"cron_pool_full\",\"host\":\"%s\",\"pool\":\"%s\",\"mcr_delta\":%d,\"per_day\":%.1f,\"cap_inferred\":%d,\"max_listen_queue\":%d}\n", \
+          h, PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mactW[pk], mlqW[pk] + 0
+        else printf "CRONFULL pool %-10s cron-only pool full %d times (%.1f/day); later cron calls waited, queue peak %d (informational)\n", \
+          PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mlqW[pk] + 0
+      } else if (mcrD[pk] > 0) {
         nfind++
         if (json) printf "{\"json\":\"fpm-tune-report/1\",\"type\":\"finding\",\"kind\":\"starving_pool\",\"host\":\"%s\",\"pool\":\"%s\",\"mcr_delta\":%d,\"per_day\":%.1f,\"cap_inferred\":%d,\"active_p95\":%d}\n", \
           h, PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mactW[pk], pp95[pk]
         else printf "STARVING pool %-10s max_children hit %d times (%.1f/day); cap inferred ~%d; daily-peak active p95 %d\n", \
           PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mactW[pk], pp95[pk]
       }
-      if (mlqW[pk] > 0 && !json) {
+      if (mlqW[pk] > 0 && !json && !cronfull) {
         nfind++
         printf "QUEUE    pool %-10s listen queue peaked at %d\n", PP[pk], mlqW[pk]
       }
