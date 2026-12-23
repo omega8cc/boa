@@ -948,9 +948,20 @@
       request a second with a burst of 20. One such crawler held a whole PHP
       worker on a site with costly uncached pages, three times that site's
       Googlebot crawl. Requests over the pace are refused with 444, as
-      before. A server gets the new pace when its upgrade renders the main
-      nginx configuration, and the smaller burst when its accounts' shared
-      vhost include is rendered again by this release's Provision.
+      before. The script update sets both values on every server, in the
+      templates of the Aegir master and of each account and in the files
+      rendered from them, so no upgrade is needed. A rate or a burst an
+      operator set to another value stays as it is. A replication standby
+      takes them once it is promoted.
+
+    * The script update's crawler-access fixes write nothing while nginx
+      already fails its configuration test, and log that at most once an
+      hour. Until now each run patched its files, failed on the unrelated
+      fault and put them back, every five minutes. After a change of their
+      own fails the test they wait an hour before the next attempt. They
+      now test the way an nginx reload does, so on a server with the
+      account nginx store armed the changed account files are judged too; a
+      file the store refuses holds up only its own account.
 
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
