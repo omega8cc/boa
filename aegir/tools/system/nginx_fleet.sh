@@ -38,15 +38,18 @@
 #
 # When the declared agent is a stale browser -- a plain Chrome or Edge whose
 # major reached stable more than a year ago and is not the last release of
-# any old system, a Firefox before 100, any Internet Explorer, or anything
-# on Windows XP or Server 2003 -- the fingerprint is refused on the whole
-# vhost from any address, under the same Referer and cookie conditions: a
-# real visitor does not run that exact stale string in volume, and one who
-# does still passes by following a link. Such an agent is also declared over
-# all its routes on the vhost, not only per route class, because these
-# fleets spread one agent over every route. iOS browsers, webviews,
-# Chromebooks, TVs and Chromium-based browsers other than Chrome and Edge are
-# never stale here: their versions follow their device, not the user.
+# any old system, a desktop Firefox whose major came out more than a year
+# ago and is neither an extended-support release nor the last one of an old
+# system, one before 100 other than 52 and 78, any Internet Explorer, or
+# anything on Windows XP or Server 2003 -- the fingerprint is refused on the
+# whole vhost from any address, under the same Referer and cookie
+# conditions: a real visitor does not run that exact stale string in volume,
+# and one who does still passes by following a link. Such an agent is also
+# declared over all its routes on the vhost, not only per route class,
+# because these fleets spread one agent over every route. iOS browsers,
+# webviews, Chromebooks, TVs and Chromium-based browsers other than Chrome
+# and Edge are never stale here: their versions follow their device, not the
+# user.
 #
 # A crawl that walks paged listings fetches some pages again from other
 # addresses, so its distinct-URL share can stay under _NGINX_FLEET_UNIQ_PCT
@@ -139,6 +142,21 @@
 # a listed address is. A zones file whose heavy map has no line for 2 still
 # refuses it only without a session cookie, with a NOTE, until the new zones
 # file is installed.
+#
+# A crawler that takes one address after another is refused by neither key: no
+# minute holds the addresses of a fleet, and each address is gone before its
+# own listing goes live. Its agent stays the same. So when the busiest agent
+# of an address the heavy scope declares is stale, that agent is declared too,
+# on the whole vhost, as a stale fleet of it would be, for _NGINX_FLEET_TTL
+# (DECLARE ... class=* ... via=heavy), under the stale scope's action. It is
+# declared again while an address with it is, and, once refused, held (HOLD
+# ... via=heavy) while its refused requests, over all addresses together,
+# number _NGINX_FLEET_HEAVY_REQS, the middle four fifths of them spanning
+# _NGINX_FLEET_MIN_SPAN, and pass the distinct-URL gate of the heavy scope and
+# the no-Referer gate of the hold above: refused, no later address reaches PHP
+# to be listed. A stored stale agent is held so whichever scope declared it.
+# The exemptions of the heavy scope hold for both. Never for a current agent,
+# which visitors send too.
 #
 # 429 because no scan_nginx scorer counts it: a fleet refusal must never feed
 # the per-address ban score, the UA-burst csf ban or the i18n shedding signal.
@@ -864,9 +882,41 @@ for my $p (split ' ', $CHROME_STABLE) {
 # since Chrome 107 every desktop reports the same Windows and macOS version,
 # so the platform token cannot tell an old system from a current one.
 my %CHROME_PIN = map { $_ => 1 } qw(49 67 71 81 87 88 95 103 106 109 116 119 128 138 150);
-# Firefox: the last extended-support releases for old Windows (Vista; on XP
-# it is stale by its platform, below) and old macOS.
-my %FIREFOX_PIN = map { $_ => 1 } qw(52 78);
+# Firefox release dates by major from 100 on, from Mozilla's own data
+# (product-details.mozilla.org/1.0/firefox_history_major_releases.json), read
+# as Chrome's table is: a major newer than the last row is never stale. Any
+# major before 100 is, but the pinned ones.
+my $FIREFOX_STABLE = '
+  100:2022-05-03 101:2022-05-31 102:2022-06-28 103:2022-07-26 104:2022-08-23
+  105:2022-09-20 106:2022-10-18 107:2022-11-15 108:2022-12-13 109:2023-01-17
+  110:2023-02-14 111:2023-03-14 112:2023-04-11 113:2023-05-09 114:2023-06-06
+  115:2023-07-04 116:2023-08-01 117:2023-08-29 118:2023-09-26 119:2023-10-24
+  120:2023-11-21 121:2023-12-19 122:2024-01-23 123:2024-02-20 124:2024-03-19
+  125:2024-04-16 126:2024-05-14 127:2024-06-11 128:2024-07-09 129:2024-08-06
+  130:2024-09-03 131:2024-10-01 132:2024-10-29 133:2024-11-26 134:2025-01-07
+  135:2025-02-04 136:2025-03-04 137:2025-04-01 138:2025-04-29 139:2025-05-27
+  140:2025-06-24 141:2025-07-22 142:2025-08-19 143:2025-09-16 144:2025-10-14
+  145:2025-11-11 146:2025-12-09 147:2026-01-13 148:2026-02-24 149:2026-03-24
+  150:2026-04-21 151:2026-05-19 152:2026-06-16 153:2026-07-21 154:2026-08-18
+  155:2026-09-01 156:2026-09-15 157:2026-09-29 158:2026-10-13 159:2026-10-27
+  160:2026-11-10 161:2026-11-24 162:2026-12-08
+';
+my %FIREFOX_DAY;
+for my $p (split ' ', $FIREFOX_STABLE) {
+  my ($m, $y, $mo, $d) = $p =~ /\A([0-9]+):([0-9]{4})-([0-9]{2})-([0-9]{2})\z/ or next;
+  $FIREFOX_DAY{$m} = days_from_civil($y, $mo + 0, $d + 0);
+}
+# The extended-support majors from 100 on, never stale by date: a user who
+# chose one runs it for a year or more, updated, and the last Firefox of an
+# old system is mostly one of them (115 on Windows 7 to 8.1 and on macOS 10.12
+# to 10.14). Before 100 only the last releases of old systems are kept: 52 on
+# Windows Vista (on XP it is stale by its platform, below) and 78 on OS X 10.9
+# to 10.11. Add each new extended-support major with its row.
+my %FIREFOX_PIN = map { $_ => 1 } qw(52 78 102 115 128 140 153);
+# The one old system whose last Firefox is no extended-support major: Mozilla
+# ended Firefox for 32-bit Linux with 144. Since 127 it reports x86_64 there
+# too, so 144 is kept on any Linux; on Windows and macOS it goes by its date.
+my $FIREFOX_LINUX32 = 144;
 # Long dead, so stale on any date: Internet Explorer, by its MSIE or Trident
 # token (the desktop app was retired on 15 June 2022), and anything on
 # Windows NT 5.x, XP and Server 2003 (extended support ended on 8 April 2014
@@ -875,11 +925,12 @@ my %FIREFOX_PIN = map { $_ => 1 } qw(52 78);
 # needs no maintenance as Chrome's table above does.
 my $DEAD_RE = qr/\bmsie [0-9]|\btrident\/[0-9]|\bwindows nt 5\.[0-9]/;
 my %STALE_C;
-# Lower-cased agent: true for a desktop or Android Chrome or Edge more than a
-# year past its major's stable release, or a desktop Firefox before 100, on a
-# platform whose browser follows the user, and for any agent of the long-dead
-# browsers and systems above. A self-declared crawler is never stale. $now is
-# the pass's own clock, so a replay judges each minute by its own date.
+# Lower-cased agent: true for a desktop or Android Chrome or Edge more than
+# a year past its major's stable release, or a desktop Firefox more than a
+# year past its own or before 100, on a platform whose browser follows the
+# user, and for any agent of the long-dead browsers and systems above. A
+# self-declared crawler is never stale. $now is the pass's own clock, so a
+# replay judges each minute by its own date.
 sub stale_agent {
   my ($u, $now) = @_;
   my $day = int($now / 86400);
@@ -904,7 +955,9 @@ sub stale_agent {
         }
       } elsif ($u =~ m{ gecko/[0-9]+ firefox/([0-9]{1,4})\.[0-9.]+\z}) {
         my $m = $1 + 0;
-        $r = ($m < 100 && !$FIREFOX_PIN{$m}) ? 1 : 0;
+        if (!$FIREFOX_PIN{$m} && !($m == $FIREFOX_LINUX32 && $plat =~ /\blinux\b/)) {
+          $r = 1 if $m < 100 || (defined $FIREFOX_DAY{$m} && $day - $FIREFOX_DAY{$m} > 365);
+        }
       }
     }
   }
@@ -1080,10 +1133,12 @@ sub analyse {
 # The heavy scope, per vhost and address: its PHP requests, their PHP seconds,
 # its distinct URLs and the time they span. Returns the declarations, the
 # holds and the second-stage listings, all keyed "host|address". A hold is
-# an address already refused ($held: live in the store), whose refused
-# requests alone still pass the
-# request and distinct-URL gates over the span: refused, it reaches no PHP,
-# so its PHP seconds cannot pass again while it keeps crawling.
+# an address already refused (live in the store), whose refused requests
+# alone still pass the request and distinct-URL gates over the span: refused,
+# it reaches no PHP, so its PHP seconds cannot pass again while it keeps
+# crawling. The stale agents it finds go into analyse's own $fdecl and $fhold
+# (their originals into $orig), where the fleet scopes have not put them
+# already: a fleet's declaration or hold does the same and more.
 # The agent count as logged: counted only up to one past the limit, and not
 # at all with the shared-address exemption off.
 sub show_uas {
@@ -1094,7 +1149,9 @@ sub show_uas {
 }
 
 sub analyse_heavy {
-  my ($recs, $cut, $now, $held) = @_;
+  my ($recs, $cut, $now, $S, $fdecl, $fhold, $orig, $gex) = @_;
+  my $held = $S->{H};
+  my (%fsee, %fn, %fnr, %frn, %fru, %frt);
   my (%hall, %hlist, %n, %sec, %u, %ua, %t0, %t1, %rn, %ru, %r0, %r1, %uas, %sn, %ssec, %su);
   # Distinct agent strings per (vhost, address) over all its lines in the
   # window, counted only up to one past the limit.
@@ -1106,6 +1163,25 @@ sub analyse_heavy {
     my $hk = "$host|$ip";
     $uas{$hk}{$r->[4]} = 1 if $mu && !($uas{$hk} && scalar(keys %{$uas{$hk}}) > $mu);
     my $lst = is_listed($ip);
+    # A stored stale agent's requests, and its refused ones per address. An
+    # exempt agent needs no test here: store_apply releases it.
+    if ($K{ban_s} && !$lst) {
+      my $g = $host . "\x1f" . $r->[3];
+      if (!defined $fsee{$g}) {
+        my $F = $S->{F}{"$host|" . b64($r->[3])};
+        $fsee{$g} = ($F && $F->[0] > $now && stale_agent($r->[3], $now)) ? 1 : 0;
+      }
+      if ($fsee{$g}) {
+        $fn{$g}++;
+        $fnr{$g} += $r->[6];
+        if ($r->[7] eq '429') {
+          $frn{$g}{$ip}++;
+          $fru{$g}{$ip}{$r->[8]} = 1;
+          push @{$frt{$g}{$ip}}, $e;
+          $orig->{$g} //= $r->[4];
+        }
+      }
+    }
     # A refusal renews only what could be declared: never a listed address
     # nor an exempt agent's request.
     if ($r->[7] eq '429' && $held->{$hk} && !$lst && !$r->[13]) {
@@ -1214,6 +1290,52 @@ sub analyse_heavy {
       next;
     }
     $sess{$hk} = $stat;
+  }
+  # The stale agents of the addresses declared above, one line an agent. No
+  # address count of it reaches fp_ttl: these keep _NGINX_FLEET_TTL.
+  my %fa;
+  for my $hk (sort keys %decl) {
+    my ($host) = split /\|/, $hk, 2;
+    my $top = $decl{$hk}[1];
+    next unless stale_agent(lc $top, $now);
+    my $g = $host . "\x1f" . lc $top;
+    next if $fdecl->{$g} || $fhold->{$g} || $gex->{$g};
+    $orig->{$g} //= $top;
+    $fa{$g}[0]++;
+    $fa{$g}[1] += $n{$hk};
+  }
+  $fdecl->{$_} = [$fa{$_}[1], "class=* ips=$fa{$_}[0] reqs=$fa{$_}[1] via=heavy", 1, undef,
+    undef, undef, 1] for keys %fa;
+  # A stored stale agent, whichever scope declared it, whose refused requests
+  # go on, an address after another: the requests of a shared address left
+  # out, the edge share judged as at the holds above. The span is that of their
+  # middle four fifths: one page view has its files refused within seconds, and
+  # a stray request at either end of the window must not stretch it.
+  for my $g (sort keys %frn) {
+    next if $fdecl->{$g} || $fhold->{$g};
+    my ($host) = split /\x1f/, $g, 2;
+    my ($nn, $ni, @t, %url) = (0, 0);
+    for my $ip (keys %{$frn{$g}}) {
+      next if $mu && scalar(keys %{$uas{"$host|$ip"} // {}}) > $mu;
+      $ni++;
+      $nn += $frn{$g}{$ip};
+      $url{$_} = 1 for keys %{$fru{$g}{$ip}};
+      push @t, @{$frt{$g}{$ip}};
+    }
+    next if $nn < $K{heavy_reqs};
+    @t = sort { $a <=> $b } @t;
+    next if $t[int(0.9 * $#t)] - $t[int(0.1 * $#t)] < $K{min_span};
+    my $nu = scalar keys %url;
+    next if 100 * $nu < $K{heavy_uniq_pct} * $nn;
+    next if 100 * $fnr{$g} < $K{noref_pct} * $fn{$g};
+    my $stat = sprintf('class=* ips=%d reqs=%d noref=%d%% uniq=%d%% urls=%d via=heavy', $ni, $nn,
+      int(100 * $fnr{$g} / $fn{$g}), int(100 * $nu / $nn), $nu);
+    my $of = ($hall{$host} // 0) + $K{heavy_reqs};
+    if (100 * ($hlist{$host} // 0) >= $K{allow_pct} * $of) {
+      push @LOG, "REALIP-SUSPECT heavy-agent host=$host $stat listed=" . ($hlist{$host} // 0) . " of=$of";
+      next;
+    }
+    $fhold->{$g} = [$nn, $stat, 0, [], 0];
   }
   return (\%decl, \%hold, \%sess);
 }
@@ -1434,6 +1556,7 @@ sub store_apply {
       $S->{CT}{$ck} //= 1;
     }
   };
+  my %stored;
   for my $g (sort keys %$decl) {
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $fk = "$host|" . b64($ual);
@@ -1457,9 +1580,11 @@ sub store_apply {
     push @LOG, sprintf('%s host=%s scope=%s %s ttl=%d ua=%s', ($ban ? 'DECLARE' : 'WOULD-BAN'),
       $host, $scope, $decl->{$g}[1], $ttl, show($orig->{$g}));
     next unless $ban;
+    $stored{$g} = 1;
     my $exp = $now + $ttl;
     my $o = $S->{F}{$fk};
-    $S->{W}{$fk} = $weigh->($g, $fk, $scope, $decl->{$g}[3]);
+    # Never none: the address that declared a stale agent may send a Referer.
+    $S->{W}{$fk} = $weigh->($g, $fk, $scope, $decl->{$g}[3]) || 1;
     $S->{F}{$fk} = [($o && $o->[0] > $exp) ? $o->[0] : $exp, $scope];
     $S->{NEW}{$fk} = 1 unless $o && $o->[0] > $now;
     # Each class it passed on lives as long as the fingerprint would from
@@ -1490,12 +1615,15 @@ sub store_apply {
     $renew->($host, $ual, $hold->{$g}[3], $exp);
   }
   return unless $K{ban_a} || $K{ban_n};
+  # Every declaration lists its addresses, but one a heavy address made and
+  # this pass only reported.
+  my %lists = map { $_ => 1 } grep { !$decl->{$_}[6] || $stored{$_} } keys %$decl;
   for my $g (sort keys %$gip) {
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $b = b64($ual);
     my $F = $S->{F}{"$host|$b"} or next;
     next unless $F->[0] > $now;
-    next unless $decl->{$g} || scalar(keys %{$gip->{$g}}) >= $K{cand_ips};
+    next unless $lists{$g} || scalar(keys %{$gip->{$g}}) >= $K{cand_ips};
     my $kind = member_kind($F->[1]);
     my ($addr, $net) = members($g, $kind, $gip, $gnr, $gwl);
     for my $x ($kind eq 'A' ? @$addr : @$net) {
@@ -1787,7 +1915,7 @@ if ($MODE eq 'pass') {
     close $fh;
     if (defined $lo && $now - $lo >= $K{min_span}) {
       ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@recs, $cut, $now, $S->{F});
-      ($hdecl, $hhold, $hsess) = analyse_heavy(\@recs, $cut, $now, $S->{H});
+      ($hdecl, $hhold, $hsess) = analyse_heavy(\@recs, $cut, $now, $S, $decl, $hold, $orig, $gex);
     } elsif ($start > 0) {
       push @LOG, 'NOTE: the last ' . int($K{tail_bytes} / 1048576) . ' MB of the log span under '
         . "$K{min_span}s, detection skipped this run (raise _NGINX_FLEET_TAIL_MB)";
@@ -1833,7 +1961,7 @@ if ($MODE eq 'replay') {
     my ($hdecl, $hhold) = ({}, {});
     if ($now - $lo >= $K{min_span}) {
       ($decl, $gip, $gnr, $gwl, $orig, $hold, $rip, $gex, $kip, $rcls) = analyse(\@win, $now - $K{window}, $now, $S->{F});
-      ($hdecl, $hhold) = analyse_heavy(\@win, $now - $K{window}, $now, $S->{H});
+      ($hdecl, $hhold) = analyse_heavy(\@win, $now - $K{window}, $now, $S, $decl, $hold, $orig, $gex);
     }
     $fp_holds{$_}++ for keys %$hold;
     for my $hk (keys %$hdecl) {
