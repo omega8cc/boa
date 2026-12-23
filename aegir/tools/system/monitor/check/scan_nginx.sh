@@ -2226,6 +2226,9 @@ _crawl_confirmed() {
   _ipi=$(( (10#${_o1} << 24) + (10#${_o2} << 16) + (10#${_o3} << 8) + 10#${_o4} ))
   local IFS=$' \t\n'
   _crawl_in "${_v}" "${_ipi}" "$((10#${_o1}))" && return 0
+  # Reverse DNS clears addresses for these three alone, by a letter that
+  # other vendors' names begin with too.
+  [[ "${_v}" =~ ^(google|bing|apple)$ ]] || return 1
   [[ -n "${_SE_OK["${_v:0:1}|${_ip}"]:-}" ]]
 }
 
