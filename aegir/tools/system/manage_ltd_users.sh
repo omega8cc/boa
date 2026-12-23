@@ -8236,6 +8236,111 @@ _ltd_cron_pool() {
 }
 
 #
+# The sed script that puts the cron location's own line back in the nginx
+# file on stdin, empty when there is nothing to put back. An earlier Octopus
+# pass wrote the account's pool over "set $boa_cron_pool $user_socket;", and
+# nginx then sent every scheduled cron call of a Drupal 8+ site to a socket
+# with no name (502). Matched as the four lines of that location, so the
+# server level's own set of $user_socket is never taken for it.
+_ltd_cron_route_ed() {
+  awk -v w="  set \$user_socket \"${_USER}\";" '
+    a == w && b == "  fastcgi_read_timeout 550s;" \
+      && c == "  fastcgi_send_timeout 550s;" \
+      && $0 == "  fastcgi_pass unix:/run/$boa_cron_socket.fpm.socket;" {
+      printf "%ds/.*/  set $boa_cron_pool $user_socket;/\n", NR - 3
+    }
+    { a = b; b = c; c = $0 }'
+}
+#
+# The files $@ of the account put back with that line, under the lock BOA's
+# other nginx writers take: each read and written inside its real directory,
+# with the owner, group and mode it had. They stay only with a config that
+# passes its own test, and nginx is reloaded once. Status 0: put back and
+# reloaded; 3: only templates, which nginx does not read; 2: left to the next
+# pass (the lock is busy, nginx refuses its config already, or no file could
+# be written); 1: nginx refused the result and every file is as it was.
+_ltd_cron_route_put() (
+  _put=()
+  _live=NO
+  _i=0
+  _d=$(mktemp -d /run/.cron-route.XXXXXX 2> /dev/null) || exit 2
+  trap 'rm -rf -- "${_d}"' EXIT
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w 30 9; then
+    echo "NOTE: ${_USER}: the cron route in its nginx files waits for the next pass: the nginx config lock is busy"
+    exit 2
+  fi
+  if ! nginx -t &> /dev/null; then
+    echo "NOTE: ${_USER}: the cron route in its nginx files waits: nginx refuses its config already"
+    exit 2
+  fi
+  for _f in "$@"; do
+    _i=$(( _i + 1 ))
+    IFS='|' read -r _ft _u _g _m _s <<< "$(_ltd_in_real_dir "${_f%/*}" \
+      stat -c '%F|%u|%g|%a|%s' -- "./${_f##*/}" 2> /dev/null)"
+    [ "${_ft}" = "regular file" ] || continue
+    _ltd_read_in "${_f%/*}" "${_f##*/}" > "${_d}/${_i}.old"
+    # one read short, or written since, is left alone
+    [ "$(stat -c %s -- "${_d}/${_i}.old" 2> /dev/null)" = "${_s}" ] || continue
+    _ed=$(_ltd_cron_route_ed < "${_d}/${_i}.old")
+    [ -n "${_ed}" ] || continue
+    sed -e "${_ed}" "${_d}/${_i}.old" > "${_d}/new" && [ -s "${_d}/new" ] || continue
+    _ltd_in_real_dir "${_f%/*}" _ltd_put_ids_here "${_f##*/}" \
+      "${_u}" "${_g}" "${_m}" x < "${_d}/new" || continue
+    _put+=("${_i}|${_u}|${_g}|${_m}|${_f}")
+    [[ "${_f}" == *.tpl.php ]] || _live=YES
+  done
+  if [ "${#_put[@]}" -eq 0 ]; then
+    echo "NOTE: ${_USER}: the cron route could not be put back in any of its ${#} nginx files that lost it"
+    exit 2
+  fi
+  if [ "${_live}" = "YES" ]; then
+    if ! _out="$(nginx -t 2>&1)"; then
+      for _e in "${_put[@]}"; do
+        IFS='|' read -r _i _u _g _m _f <<< "${_e}"
+        _ltd_in_real_dir "${_f%/*}" _ltd_put_ids_here "${_f##*/}" \
+          "${_u}" "${_g}" "${_m}" x < "${_d}/${_i}.old"
+      done
+      exec 9>&-
+      _ltd_notice "cron-route-${_USER}" \
+        "nginx -t FAILED after the cron route of ${_USER} was put back -- NOT reloaded, its files as they were" \
+        "$(tail -3 <<< "${_out}" | tr '\n' ' ')"
+      exit 1
+    fi
+    service nginx reload 9>&- &> /dev/null
+  fi
+  _nte="${_USER}: the cron route an earlier upgrade had overwritten is back in ${#_put[@]} of its ${#} nginx files that lost it"
+  echo "NOTE: ${_nte}"
+  echo "$(date) NOTE: ${_nte}" >> /var/log/boa/manage_ltd.incident.log
+  [ "${_live}" = "YES" ] || exit 3
+  exit 0
+)
+#
+# The account's nginx files that hold a cron location: the two Provision
+# templates every later Verify renders from, the include rendered from the
+# first, and the confs of its subdirectory sites, rendered from the second.
+# Read on every pass; nothing to put back means no write, log line or reload.
+_ltd_cron_route_heal() {
+  local _sub="${_dscUsr}/config/server_master/nginx/subdir.d" _f
+  local -a _all=() _hit=()
+  _all=("${_octTpl}/Inc/vhost_include.tpl.php" "${_octTpl}/subdir.tpl.php" \
+    "${_octInc}/nginx_vhost_common.conf")
+  while IFS= read -r _f; do
+    [[ "${_f}" =~ ^\./[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.conf$ ]] \
+      && _all+=("${_sub}/${_f#./}")
+  done < <(_ltd_in_real_dir "${_sub}" timeout 20 grep -rlF --include='*.conf' \
+    -e "set \$user_socket \"${_USER}\";" . 2> /dev/null)
+  for _f in "${_all[@]}"; do
+    [ -n "$(_ltd_read_in "${_f%/*}" "${_f##*/}" | _ltd_cron_route_ed)" ] \
+      && _hit+=("${_f}")
+  done
+  [ "${#_hit[@]}" -gt 0 ] || return 0
+  # a reload has read every include of the account
+  _ltd_cron_route_put "${_hit[@]}" && _ltd_ngx_read
+  return 0
+}
+
+#
 # The account's pools are written from the two pool templates, so a changed
 # template is a setup of its own, as a new release is: a stamp in the
 # account's control folder carries the templates' checksum. Status 0 when
@@ -10780,6 +10885,7 @@ _manage_user() {
       _ltdNrOwn=
       _ltdNgxTestFail=
       [ "${_ltdCtrlOwn}" = "YES" ] && _ltd_nr_decide
+      _ltd_cron_route_heal
       _ltdNgxFpBefore="$(_ltd_ngx_fpm_fp)"
       [ "${_ltdCtrlOwn}" = "YES" ] && _switch_php
       if [ "${_ltdCtrlOwn}" = "YES" ] && [ -z ${_nrCheck} ]; then

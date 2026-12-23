@@ -44,6 +44,7 @@ _sub_force_advanced_nginx_config() {
     _msg "PROC: _sub_force_advanced_nginx_config"
   fi
   if [ -e "/opt/php${_PHP_SV}/etc/php${_PHP_SV}-fpm.conf" ]; then
+    # user_socket: only the line that sets it (see the satellite's copy)
     sed -i "s/127.0.0.1:.*;/unix:\/var\/run\/${_PHP_CN}.fpm.socket;/g"             ${_mtrInc}/nginx_compact_include.conf &> /dev/null
 
     sed -i "s/127.0.0.1:.*;/unix:\/var\/run\/${_PHP_CN}.fpm.socket;/g"             ${_mtrInc}/nginx_vhost_common.conf &> /dev/null
@@ -52,7 +53,7 @@ _sub_force_advanced_nginx_config() {
     wait
     sed -i "s/unix:.*fpm.socket;/unix:\/var\/run\/${_PHP_CN}.fpm.socket;/g"        ${_mtrInc}/nginx_vhost_common.conf &> /dev/null
     wait
-    sed -i "s/set.*user_socket.*/set \$user_socket \"${_PHP_CN}\";/g"              ${_mtrInc}/nginx_vhost_common.conf &> /dev/null
+    sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_PHP_CN}\";/" ${_mtrInc}/nginx_vhost_common.conf &> /dev/null
 
     sed -i "s/127.0.0.1:.*;/unix:\/var\/run\/${_PHP_CN}.fpm.socket;/g"             ${_mtrTpl}/subdir.tpl.php &> /dev/null
     wait
@@ -60,7 +61,7 @@ _sub_force_advanced_nginx_config() {
     wait
     sed -i "s/unix:.*fpm.socket;/unix:\/var\/run\/${_PHP_CN}.fpm.socket;/g"        ${_mtrTpl}/subdir.tpl.php &> /dev/null
     wait
-    sed -i "s/set.*user_socket.*/set \$user_socket \"${_PHP_CN}\";/g"              ${_mtrTpl}/subdir.tpl.php &> /dev/null
+    sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_PHP_CN}\";/" ${_mtrTpl}/subdir.tpl.php &> /dev/null
 
     sed -i "s/127.0.0.1:.*;/unix:\/var\/run\/${_PHP_CN}.fpm.socket;/g"             ${_mtrTpl}/Inc/vhost_include.tpl.php &> /dev/null
     wait
@@ -68,7 +69,7 @@ _sub_force_advanced_nginx_config() {
     wait
     sed -i "s/unix:.*fpm.socket;/unix:\/var\/run\/${_PHP_CN}.fpm.socket;/g"        ${_mtrTpl}/Inc/vhost_include.tpl.php &> /dev/null
     wait
-    sed -i "s/set.*user_socket.*/set \$user_socket \"${_PHP_CN}\";/g"              ${_mtrTpl}/Inc/vhost_include.tpl.php &> /dev/null
+    sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_PHP_CN}\";/" ${_mtrTpl}/Inc/vhost_include.tpl.php &> /dev/null
   fi
 }
 
