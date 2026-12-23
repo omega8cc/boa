@@ -1567,19 +1567,24 @@ _whitelist_ip_dns() {
 }
 
 ###
-### Published crawler ranges, for two reports only: the AI report (weblogx)
-### and the harvest detector's EXEMPT line (scan_nginx.sh) tell a request from
-### a vendor's own address from one that only gives the vendor's name. One
-### file per vendor, one range per line, in a root-only folder no cleanup
-### touches; a file's time is its last good download. Nothing here is written
-### to csf, the IPv6 allow store or any nginx map: what the server serves and
-### refuses stays exactly as it is.
+### Published crawler ranges: they tell a request from a vendor's own address
+### from one that only gives the vendor's name. The AI report (weblogx), the
+### harvest detector (scan_nginx.sh) and the search engine check
+### (nginx_fleet.sh) read them. One file per vendor, one range per line, in a
+### root-only folder no cleanup touches; a file's time is its last good
+### download. Nothing here is written to csf, the IPv6 allow store or any nginx
+### map: a reader decides what a list means, and each stops trusting one that
+### is no longer refreshed.
 ###
 _CRAWL_DIR="/var/lib/boa/crawler-ranges"
+_CRAWL_LOCK="/run/boa_crawl_ranges.lock"
 _CRAWL_SCAN="/var/xdrago/monitor/check/scan_nginx.sh"
-# The AI report's vendors, then the ones only the harvest detector names.
+_CRAWL_FLEET="/var/xdrago/nginx_fleet.sh"
+# The AI report's vendors, then the ones only the harvest detector and the
+# search engine check name; the check's own three.
 _CRAWL_AI="openai anthropic perplexity commoncrawl amazon mistral google duckduckgo"
 _CRAWL_ALL="${_CRAWL_AI} bing apple"
+_CRAWL_SE="google bing apple"
 # Not _crlGet: nine retries nine seconds apart would hold the step for minutes
 # on a dead endpoint. One try each, all at once, bounded twice (curl's own
 # limits and timeout), so the step ends within about a minute.
@@ -1658,10 +1663,12 @@ _crawl_names() {
 }
 
 # The vendors whose lists something on this server reads: the AI report's
-# when GoAccess and the report are both on, and the ones the harvest
-# detector's exemption covers when the detector is installed and on. The
-# settings are read the way those scripts read them; the detector's shipped
-# exemption comes from its installed copy, so the two never drift apart.
+# when GoAccess and the report are both on, the ones the harvest detector's
+# exemption covers when the detector is installed and on, and the search
+# engines' when the crawler-fleet guard is installed with its check of them
+# and neither is off. The settings are read the way those scripts read them;
+# the detector's shipped exemption comes from its installed copy, so the two
+# never drift apart.
 # Google's shared list goes wherever Google's own lists go.
 _crawl_emit() {
   echo "${1}"
@@ -1669,19 +1676,23 @@ _crawl_emit() {
   return 0
 }
 _crawl_wanted() {
-  local _shipped=""
+  local _shipped="" _seHas=0
   if [[ -r "${_CRAWL_SCAN}" ]]; then
     _shipped="$(sed -n 's/^_NGINX_HARVEST_UA_EXEMPT="\(.*\)"$/\1/p' "${_CRAWL_SCAN}" | head -n 1)"
   fi
+  grep -q '^_NGINX_FLEET_SE_ACTION=' "${_CRAWL_FLEET}" 2> /dev/null && _seHas=1
   (
     _ENABLE_GOACCESS=""
     _GOACCESS_AI_REPORT=""
     _NGINX_HARVEST_DETECT="YES"
     _NGINX_HARVEST_UA_EXEMPT="${_shipped}"
+    _NGINX_FLEET_DETECT="YES"
+    _NGINX_FLEET_SE_ACTION=""
     # shellcheck disable=SC1090
     [[ -e "${_BOA_CNF}" ]] && source "${_BOA_CNF}" > /dev/null 2>&1
     _crAi=0
     _crHrv=0
+    _crSe=0
     _crEre="${_NGINX_HARVEST_UA_EXEMPT}"
     [[ "${_ENABLE_GOACCESS}" = "YES" && "${_GOACCESS_AI_REPORT}" = "YES" ]] && _crAi=1
     if [[ -n "${_shipped}" && "${_NGINX_HARVEST_DETECT}" = "YES" && -n "${_crEre}" ]]; then
@@ -1690,8 +1701,12 @@ _crawl_wanted() {
       (( $? > 1 )) && _crEre="${_shipped}"
       _crHrv=1
     fi
+    if (( _seHas )) && [[ "${_NGINX_FLEET_DETECT}" != "NO" && "${_NGINX_FLEET_SE_ACTION^^}" != "OFF" ]]; then
+      _crSe=1
+    fi
     for _crV in ${_CRAWL_ALL}; do
-      if (( _crAi )) && [[ " ${_CRAWL_AI} " == *" ${_crV} "* ]]; then
+      if { (( _crAi )) && [[ " ${_CRAWL_AI} " == *" ${_crV} "* ]]; } \
+        || { (( _crSe )) && [[ " ${_CRAWL_SE} " == *" ${_crV} "* ]]; }; then
         _crawl_emit "${_crV}"
         continue
       fi
@@ -1734,14 +1749,15 @@ _crawl_parse() {
 
 # A vendor's file is replaced only when every one of its lists came down
 # good; otherwise the last good file stays, ageing, and the readers stop
-# trusting it after a week. A server that reads none of them asks nobody.
+# trusting it: the reports after a week, whatever refuses a request after
+# three days. A server that reads none of them asks nobody.
 _crawl_ranges_refresh() {
   local _vendors _v _u _i=0 _j _tmp _ok
   local -a _pids=()
   local -A _idx=()
   _vendors="$(_crawl_wanted)"
   if [[ -z "${_vendors}" ]]; then
-    echo "crawler ranges: no report on this server reads them, nothing fetched"
+    echo "crawler ranges: nothing on this server reads them, nothing fetched"
     return 0
   fi
   if [[ -L "${_CRAWL_DIR}" || -L "${_CRAWL_DIR%/*}" ]]; then
@@ -1790,6 +1806,49 @@ _crawl_ranges_refresh() {
   done
   rm -rf "${_tmp}"
 }
+
+# One refresh at a time: the daily pass, the six-hourly line and the one
+# nginx_fleet.sh starts would ask every vendor twice and race to the same file.
+_crawl_ranges_run() (
+  { exec 9> "${_CRAWL_LOCK}"; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -n 9; then
+    echo "crawler ranges: another refresh is running, nothing fetched"
+    exit 0
+  fi
+  _crawl_ranges_refresh
+)
+
+###
+### What this run does. No argument: the daily pass, then the crawler ranges.
+### --crawl-ranges: the crawler ranges alone, nothing of the firewall, after a
+### random wait of up to ten minutes that keeps servers from asking all at
+### once; no wait on a terminal or with --now, which nginx_fleet.sh adds.
+### Anything else stops here, before the pass changes a thing. A caller checks
+### that the installed copy knows --crawl-ranges first: one from before it runs
+### the daily pass whatever it is given.
+###
+_waterMode=pass
+_waterNow=NO
+while [ "$#" -gt 0 ]; do
+  case "${1}" in
+    --crawl-ranges) _waterMode=ranges ;;
+    --now) _waterNow=YES ;;
+    *) _waterMode=usage; break ;;
+  esac
+  shift
+done
+if [ "${_waterMode}" = "usage" ] \
+  || { [ "${_waterMode}" = "pass" ] && [ "${_waterNow}" = "YES" ]; }; then
+  echo "usage: guest-water.sh [--crawl-ranges [--now]]" >&2
+  exit 1
+fi
+if [ "${_waterMode}" = "ranges" ]; then
+  if [ "${_waterNow}" != "YES" ] && [ ! -t 0 ]; then
+    sleep $((RANDOM % 600))
+  fi
+  _crawl_ranges_run
+  exit 0
+fi
 
 if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
   if [ -e "/root/.local.IP.list" ]; then
@@ -1979,5 +2038,5 @@ if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
 fi
 ### After the water.pid window, never inside it: the downloads cannot
 ### lengthen the time the minute checks stand aside.
-_crawl_ranges_refresh
+_crawl_ranges_run
 exit 0
