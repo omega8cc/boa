@@ -92,14 +92,15 @@
       never step down. The platform's row and its .advisories file name
       the move.
 
-    * New Grav platforms are built on Grav 2.2.47. Since 2.2.46 Twig in page
+    * New Grav platforms are built on Grav 2.2.48. Since 2.2.46 Twig in page
       content no longer prints an unpublished page, or one with access rules,
       through yaml_encode, json_encode and the other serializing filters, and
       theme_var(), header_var() and body_class() skip such a page. In 2.2.47
       Flex collections can keep their content and their labels in several
       languages, and the permission editor offers every action for a Flex
-      collection group, not List alone. An existing site gets both releases
-      with Upgrade Grav.
+      collection group, not List alone. In 2.2.48 an HTML page summary
+      reaches its configured length and gains no ellipsis when nothing was
+      cut. An existing site gets all three releases with Upgrade Grav.
 
     * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
       PHP version. From PHP 8.4 the setting off still sets up the JIT's
@@ -1053,11 +1054,11 @@
       refused crawlers held DBot without word boundaries, so it also
       matched Discordbot, FeedBot and GravGuardBot and every site answered
       them with 444. It now matches DBot as a whole word only; the rest of
-      the list is unchanged. The script update sets this on every server, in
-      the templates of the Aegir master and of each account and in the files
-      rendered from them, so no upgrade is needed. In a list edited by hand
-      only that token changes. A replication standby takes it once it is
-      promoted.
+      the list is unchanged. The script update sets this on every server,
+      in the templates of the Aegir master and of each account and in the
+      files rendered from them, so no upgrade is needed. In a list edited
+      by hand only that token changes. A replication standby takes it once
+      it is promoted.
 
 @=> Changes and Upgrades
 
