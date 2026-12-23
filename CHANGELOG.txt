@@ -300,14 +300,15 @@
       is refused when they pass the other gates and kept PHP busy for at
       least 180 seconds in the five-minute window
       (_NGINX_FLEET_HEAVY_PHP_S), logged DECLARE ... scope=N class=* ...
-      php= in fleet.log; a crawler nginx answers from its cache is not, and
-      the time of requests PHP failed is not counted. The
-      networks it comes from get 429 on that site with that agent, with or
-      without a Referer or a cookie; other agents from there pass. It stays
-      refused while it keeps coming, whatever share of its requests carry a
-      Referer or ask again for a refused page. One that sends a single
-      address from each /16 has no network to refuse and is only logged
-      (UNBANNABLE). The agents the guard exempts stay exempt, an agent known
+      php= in fleet.log. One request counts for 18 of them at most, so a
+      crawler nginx answers from its cache is not refused for a few requests
+      that ran into the time limit. The networks it comes from get 429 on
+      that site with that agent, with or without a Referer or a cookie;
+      other agents from there pass. It stays refused while it keeps coming,
+      whatever share of its requests carry a Referer or ask again for a
+      refused page. One that sends a single address from each /16 has no
+      network to refuse and is only logged (UNBANNABLE), unless a kind of
+      page it was declared on refuses it. The agents the guard exempts stay exempt, an agent known
       only by a URL in it is not judged so, and
       _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it. An entry put in by
       hand that refuses a crawler from any address is no longer narrowed to
