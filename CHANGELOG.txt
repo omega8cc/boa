@@ -274,6 +274,24 @@
       entry put in by hand that refuses nothing can lose its slot at a full
       cap.
 
+    * The crawler fleet guard judges Firefox by its age. A desktop Firefox
+      whose version came out more than a year ago now counts as an outdated
+      browser, as an old Chrome does, so a fleet that sends it is refused by
+      its agent on the whole site; before, only versions below 100 did. The
+      dates are Mozilla's. The extended-support releases (102, 115, 128, 140,
+      153) and the last ones old systems can run (52, 78 and, on Linux, 144)
+      never count as outdated.
+
+    * A crawler that takes one address after another is refused by its
+      outdated browser. No minute holds the addresses of a fleet, and each
+      address was gone before its own refusal went live. When one address
+      keeps PHP busy on a site with an outdated browser string, that exact
+      string is now refused there from any address, without a Referer and a
+      session cookie, for an hour (_NGINX_FLEET_TTL), logged DECLARE ...
+      via=heavy in fleet.log, and for as long as its refused requests keep
+      coming, logged HOLD ... via=heavy. A current browser string is never
+      refused this way, and _NGINX_FLEET_STALE_ACTION=REPORT only logs it.
+
     * The script update installs the nginx zones file
       (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
       a release and reloads nginx, so a new zone or map, such as the
