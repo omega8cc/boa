@@ -108,15 +108,16 @@
 # renewed an hour at a time while the fleet comes. A declaration on one class
 # also counts the addresses over all routes: of a stale agent when its
 # requests over all of them pass the gates (vhost_ips=), of a stored
-# fingerprint when its refused requests do (held_ips=). Each DECLARE and HOLD
-# line gives its ttl=.
+# fingerprint when the requests that would hold it do (held_ips=). Each
+# DECLARE and HOLD line gives its ttl=.
 #
 # At most _NGINX_FLEET_MAX_FP fingerprints are stored. Each weighs, in a
 # pass, the addresses of the window its refusal covers: those that sent its
 # agent without a Referer to the route classes it is refused on (to the
-# vhost when the agent is stale), and in the network scope every address that
-# sent it, whatever they were answered. A stored one neither declared nor
-# refusing a request in the window weighs nothing, it is idle. The stored
+# vhost when the agent is stale), and in the network scope those in the
+# networks listed for it too, with a Referer or not, whatever they were
+# answered. A stored one neither declared nor refusing a request in the window
+# weighs nothing, it is idle. The stored
 # ones keep their slots, and the new ones of the pass are placed largest
 # first, each in a free slot, else in place of the idle one last seen
 # longest ago, else in place of the smallest live one when the new one has
@@ -1195,7 +1196,9 @@ sub analyse {
   # are not refused, so the refused ones can stay under a gate the crawl is
   # well over. It is asked no no-Referer share, for it is refused with a
   # Referer too, and no distinct-URL share, for many a crawler asks again for
-  # what was refused. Refused it costs no PHP, so nothing else keeps it.
+  # what was refused. Refused it costs no PHP, so nothing else keeps it. The
+  # share of failed answers is asked of no hold: another guard's 444 to part
+  # of a crawl says nothing about the rest.
   # Fourth field: the
   # classes those requests reached; fifth: their addresses. A fingerprint
   # declared again takes those classes along as its sixth field, and those
@@ -1210,10 +1213,10 @@ sub analyse {
     my $F = $stored->{"$host|" . b64($ual)} or next;
     next unless $F->[0] > $now;
     my $crawl = ($F->[1] eq 'N' && names_crawler($ual)) ? 2 : 0;
-    my ($n, $ni, $nu, $nb) = $crawl
-      ? ($gn{$g}, scalar(keys %{$gip{$g}}), scalar(keys %{$gurl{$g}}), $gbad{$g} // 0)
-      : ($rn{$g}, scalar(keys %{$rip{$g}}), scalar(keys %{$rurl{$g}}), 0);
-    my $stat = $gates->($host, $g, '*', $n, $ni, $gnrt{$g}, $nu, $nb,
+    my ($n, $ni, $nu) = $crawl
+      ? ($gn{$g}, scalar(keys %{$gip{$g}}), scalar(keys %{$gurl{$g}}))
+      : ($rn{$g}, scalar(keys %{$rip{$g}}), scalar(keys %{$rurl{$g}}));
+    my $stat = $gates->($host, $g, '*', $n, $ni, $gnrt{$g}, $nu, 0,
       scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again || $said{$g}, $crawl) // next;
     my $cls = [sort keys %{$rcls{$g}}];
     if ($again) {
@@ -1610,8 +1613,11 @@ sub store_apply {
   # the addresses of the window its refusal covers: those that sent its agent
   # without a Referer, whatever they were answered, to the route classes
   # stored for it, declared in this pass or refused in the window (a stale
-  # agent: to the vhost); in the network scope every address, for its networks
-  # are refused on the whole vhost with a Referer too. Its
+  # agent: to the vhost). In the network scope those in the networks stored
+  # for it or listed by this pass, which are refused on the whole vhost with a
+  # Referer too, and those its stored or declared classes refuse: a crawler
+  # most of whose addresses come alone in their /16 is hardly refused, and
+  # must not take the slot of a fleet that is. Its
   # visitors elsewhere on the site weigh nothing. One measure for a stored
   # fingerprint and a new one: the counts of a declaration (the largest class
   # that passed) and of the refused requests (part of the window, just after a
@@ -1622,20 +1628,28 @@ sub store_apply {
   $S->{W} = {};
   $S->{NEW} = {};
   $S->{CT} = {};
-  my %scls;
+  my (%scls, %snet);
   for my $mk (keys %{$S->{M}}) {
-    next unless substr($mk, 0, 2) eq 'C|' && $S->{M}{$mk} > $now;
-    my (undef, $host, $c, $b) = split /\|/, $mk, 4;
-    push @{$scls{"$host|$b"}}, $c;
+    my $kind = substr($mk, 0, 2);
+    next unless ($kind eq 'C|' || $kind eq 'N|') && $S->{M}{$mk} > $now;
+    my (undef, $host, $x, $b) = split /\|/, $mk, 4;
+    push @{($kind eq 'C|' ? \%scls : \%snet)->{"$host|$b"}}, $x;
   }
   my $weigh = sub {
     my ($g, $fk, $scope, $cls) = @_;
-    return scalar keys %{$gip->{$g} // {}} if $scope eq 'N';
     # What a new fingerprint was refused, another guard refused.
     my $live = ($S->{F}{$fk} && $S->{F}{$fk}[0] > $now) ? 1 : 0;
     my %a;
     my %c = map { $_ => 1 } @{$scls{$fk} // []}, @{$cls // []};
-    if ($live) { $c{$_} = 1 for grep { $rcls->{$g}{$_} } keys %{$rcls->{$g} // {}}; }
+    if ($scope eq 'N') {
+      my %n = map { $_ => 1 } @{$snet{$fk} // []}, @{(members($g, 'N', $gip, $gnr, $gwl))[1]};
+      for my $ip (keys %{$gip->{$g} // {}}) {
+        $a{$ip} = 1 if $n{$ip =~ /\A(\d+\.\d+)\./ ? $1 : $ip};
+      }
+      delete @c{grep { !class_ok($_) } keys %c};
+    } elsif ($live) {
+      $c{$_} = 1 for grep { $rcls->{$g}{$_} } keys %{$rcls->{$g} // {}};
+    }
     for my $x ($scope eq 'S' ? $gnr->{$g} : map { $kip->{"$g\x1f$_"} } keys %c) {
       $a{$_} = 1 for grep { $x->{$_} } keys %{$x // {}};
     }
@@ -1706,7 +1720,8 @@ sub store_apply {
     $renew->($host, $ual, $decl->{$g}[5], $exp);
   }
   # A hold renews a stored fingerprint and the stored classes its refused
-  # requests reached; it adds no class.
+  # requests reached; it adds no class. In the network scope one that covers
+  # none of the window's addresses is not renewed: another guard refused them.
   for my $g (sort keys %{$hold // {}}) {
     my ($host, $ual) = split /\x1f/, $g, 2;
     my $fk = "$host|" . b64($ual);
@@ -1714,6 +1729,7 @@ sub store_apply {
     next unless $F->[0] > $now && map_safe($ual);
     my $scope = eff_scope($ual, $now, $F->[1]);
     next unless scope_ban($scope);
+    next if $scope eq 'N' && !$S->{W}{$fk};
     my $ttl = fp_ttl($hold->{$g}[4], $scope);
     push @LOG, sprintf('HOLD host=%s scope=%s %s ttl=%d ua=%s', $host, $scope, $hold->{$g}[1], $ttl,
       show($orig->{$g}));
