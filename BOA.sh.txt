@@ -6465,7 +6465,32 @@ _pace_list() {
 }
 
 #
-# Orchestrator: apply all five crawler-access fixes to the Aegir master and
+# Match the DBot token of the $is_crawler map as a whole word. Without the \b
+# on both sides it also matched Discordbot, FeedBot and GravGuardBot, so every
+# site refused Discord's link previews with 444. Provision's template carries
+# the same text; this sets it in the templates and in the rendered files.
+# Scoped to the map block and to that one token, standing alone between | in a
+# pattern that answers is_crawler: the rest of an edited line stays as it is,
+# and a token written any other way is left alone. No-op once applied.
+#
+_bound_dbot_crawler() {
+  local _fIle="$1"
+  local _sRc="${_crwWrk}/src"
+  local _tMp="${_crwWrk}/new"
+  local _own=""
+  _own=$(_crawler_copy "${_fIle}") || return 1
+  grep -qF 'map $http_user_agent $is_crawler {' "${_sRc}" || return 1
+  sed -E '/^map \$http_user_agent \$is_crawler \{/,/^\}/ s/^([[:space:]]*"?~\*([^;]*\|)?)DBot(([|"][^;]*)?[[:space:]]+is_crawler;)/\1\\bDBot\\b\3/' \
+    "${_sRc}" > "${_tMp}"
+  if [ "$?" -ne 0 ] || [ ! -s "${_tMp}" ] || cmp -s "${_sRc}" "${_tMp}"; then
+    rm -f "${_tMp}"
+    return 1
+  fi
+  _crawler_store "${_fIle}" "${_own}"
+}
+
+#
+# Orchestrator: apply all six crawler-access fixes to the Aegir master and
 # every Octopus account -- provision templates (so verify tasks re-render the
 # fixed config) AND already-rendered includes (so the fix is live without a
 # verify). Reload nginx only when something changed and the config test
@@ -6477,9 +6502,9 @@ _pace_list() {
 # a file the store refuses keeps its previous copy there and holds up its own
 # account alone, as with any other change of its files.
 # Where nginx already fails before any change nothing is written (see
-# _crawler_pretest). A replication standby takes no pace edit: its account
-# trees come from the active box, whose files carry the pace once it has
-# them, and a promoted box sets it at its next run.
+# _crawler_pretest). A replication standby takes neither the DBot nor the
+# pace edit: its account trees come from the active box, whose files carry
+# both once it has them, and a promoted box sets them at its next run.
 # The whole run holds the shared nginx-config lock: clear.sh is scheduled
 # twice (*/5 root crontab + the autoupboa /etc/crontab line), and a run by
 # hand or a long pass can still overlap the next one, so without the lock two
@@ -6520,14 +6545,14 @@ _fix_nginx_crawler_access() {
   local _chAnged=0
   local _crwWrk=""
   local _crwPre=""
-  local _paCe=YES
+  local _actIve=YES
   local -a _paFiles=()
   local _tPl="/.drush/sys/provision/http/Provision/Config/Nginx/Inc/vhost_include.tpl.php"
   local _sTpl="/.drush/sys/provision/http/Provision/Config/Nginx/server.tpl.php"
   local _crwHold="${_pthLog}/crawler-access-fix.reverted.pid"
   local _crwNote="${_pthLog}/crawler-access-fix.pretest.pid"
   [ -e "/var/aegir/config/includes/nginx_vhost_common.conf" ] || return 0
-  [ -e "/root/.standby.cnf" ] && _paCe=NO
+  [ -e "/root/.standby.cnf" ] && _actIve=NO
   (
   ### Boxes without util-linux flock still run, protected by the per-run
   ### root-only work directory and post-write verification in the helpers.
@@ -6579,7 +6604,13 @@ _fix_nginx_crawler_access() {
         _log_crawler_fix "NOTE: crawler-access fix: high-load bot token restored in ${_fIle}"
       fi
     done
-    [ "${_paCe}" = "YES" ] || continue
+    [ "${_actIve}" = "YES" ] || continue
+    for _fIle in "${_bAse}${_sTpl}" "${_bAse}/config/server_master/nginx.conf"; do
+      if _bound_dbot_crawler "${_fIle}"; then
+        _chAnged=1
+        _log_crawler_fix "NOTE: crawler-access fix: DBot matched as a whole word in ${_fIle}"
+      fi
+    done
     mapfile -t _paFiles < <(_pace_list "${_bAse}")
     for _fIle in "${_paFiles[@]}"; do
       if _pace_ai_search "${_fIle}"; then
