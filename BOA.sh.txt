@@ -6159,13 +6159,35 @@ _crawler_copy() {
   rm -f -- "${_crwWrk}/src" "${_crwWrk}/new"
   _acct_in_real_dir "${1%/*}" _crawler_copy_here "${1##*/}" "${_crwWrk}/src"
 }
+# nginx -t once a run, before its first write. Where nginx already fails its
+# test no change could pass the test after it: each run would patch, fail on
+# that other fault and revert, so nothing is written and the orchestrator
+# says so at most once an hour (_crwPre: PASS, FAIL, or empty before).
+_crawler_pretest() {
+  if [ -z "${_crwPre}" ]; then
+    if nginx -t &> /dev/null; then
+      _crwPre=PASS
+    else
+      _crwPre=FAIL
+    fi
+  fi
+  [ "${_crwPre}" = "PASS" ]
+}
 # ${_crwWrk}/new put as $1 with the owner, group and mode $2 (as
 # _crawler_copy printed them). ${_crwWrk}/src, the file as it was, is kept
-# first in _crwPrev for the revert, unless kept there already (by this run,
-# or by one that stopped before its nginx test). An emptied result is put
-# back from the kept copy, as before.
+# first in _crwPrev for the revert, unless this run kept it already. An
+# emptied result is put back from the kept copy, as before.
 _crawler_store() {
   local _p="${_crwPrev}${1}" _kept=0 _u _g _m
+  if [ -z "${_crwPre}" ]; then
+    _crawler_pretest || return 1
+    ### nginx -t takes a while: a file rendered again meanwhile stays as it
+    ### is now, for the next run.
+    _acct_in_real_dir "${1%/*}" _crawler_copy_here "${1##*/}" "${_crwWrk}/now" \
+      > /dev/null || return 1
+    cmp -s "${_crwWrk}/src" "${_crwWrk}/now" || return 1
+  fi
+  [ "${_crwPre}" = "PASS" ] || return 1
   read -r _u _g _m <<< "${2}"
   if [ ! -f "${_p}" ]; then
     if ! ( umask 077
@@ -6188,6 +6210,15 @@ _crawler_store() {
     return 1
   fi
   return 0
+}
+# True when nginx reads a hosted account's files only as root's judged copies
+# in /etc/nginx/boa-acct.d/<account>/ (ngxstore, armed by the same setting it
+# reads). The init script's configtest and reload bring those copies up to
+# date first; nginx -t run directly tests the copies as they are.
+_crawler_store_armed() {
+  [ -x /opt/local/bin/ngxstore ] || return 1
+  [ "$(sed -n "s/^[[:space:]]*_NGINX_ACCT_STORE=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*$/\1/p" \
+    "${_barCnf}" 2> /dev/null | tail -n 1)" = "YES" ]
 }
 # Every file kept in _crwPrev put back as it was, with the owner, group and
 # mode it had, inside its pinned real directory; the kept copies dropped.
@@ -6346,11 +6377,70 @@ _fix_high_load_bot_token() {
 }
 
 #
-# Orchestrator: apply all four crawler-access fixes to the Aegir master and
+# Hold the AI search class to its pace: the ai_search zone at ten requests a
+# minute per vendor (was one a second) and its limit_req burst at five (was
+# twenty). At the old pace one observed search crawler held a whole PHP
+# worker on a site with costly uncached pages. Provision's templates carry
+# the new values, but a box renders them only at its next barracuda and
+# Octopus passes; this sets them in the templates (so a verify renders them)
+# and in the rendered files (so they are live without one). Only the line as
+# shipped changes, whatever the white space between its parts: any other
+# rate or burst is an operator's own and stays. No-op once applied.
+#
+_crwRate='^([[:space:]]*limit_req_zone[[:space:]]+\$ai_search_limit_key[[:space:]]+zone=ai_search:10m[[:space:]]+rate=)1r/s(;[[:space:]]*)$'
+_crwPrnt='^([[:space:]]*print[[:space:]]+"[[:space:]]*limit_req_zone[[:space:]]+\\\$ai_search_limit_key[[:space:]]+zone=ai_search:10m[[:space:]]+rate=)1r/s(;\\n";[[:space:]]*)$'
+_crwBrst='^([[:space:]]*limit_req[[:space:]]+zone=ai_search[[:space:]]+burst=)20([[:space:]]+nodelay;[[:space:]]*)$'
+_pace_ai_search() {
+  local _fIle="$1"
+  local _sRc="${_crwWrk}/src"
+  local _tMp="${_crwWrk}/new"
+  local _own=""
+  _own=$(_crawler_copy "${_fIle}") || return 1
+  grep -qE -e "${_crwRate}" -e "${_crwPrnt}" -e "${_crwBrst}" "${_sRc}" || return 1
+  sed -E -e "s#${_crwRate}#\\110r/m\\2#" -e "s#${_crwPrnt}#\\110r/m\\2#" \
+    -e "s#${_crwBrst}#\\15\\2#" "${_sRc}" > "${_tMp}"
+  if [ "$?" -ne 0 ] || [ ! -s "${_tMp}" ] || cmp -s "${_sRc}" "${_tMp}"; then
+    rm -f "${_tMp}"
+    return 1
+  fi
+  _crawler_store "${_fIle}" "${_own}"
+}
+# The files of the base $1 with a line _pace_ai_search changes: the templates
+# first, so a verify after this run renders the new values, then the rendered
+# files, subdirectory sites' included. One find and one grep read them all,
+# so a run with nothing to do stays cheap. An account owns its tree: grep
+# opens no FIFO (-D skip), the time is bounded, and one run takes at most 200
+# subdirectory files (the next ones take the rest). Only names come out;
+# _crawler_copy reads each file again in its safe way.
+_pace_list() {
+  local _b="$1"
+  local _n="${_b}/.drush/sys/provision/http/Provision/Config/Nginx"
+  timeout 30 find "${_n}/server.tpl.php" "${_n}/Inc/vhost_include.tpl.php" \
+    "${_n}/subdir.tpl.php" "${_b}/config/server_master/nginx.conf" \
+    "${_b}/config/includes/nginx_vhost_common.conf" \
+    -maxdepth 0 -type f -size -1025k -exec grep -lsE -D skip \
+    -e "${_crwRate}" -e "${_crwPrnt}" -e "${_crwBrst}" {} + 2> /dev/null
+  timeout 30 find "${_b}/config/server_master/nginx/subdir.d" \
+    -mindepth 2 -maxdepth 2 -type f -name '*.conf' -size -1025k \
+    -exec grep -lsE -D skip -e "${_crwBrst}" {} + 2> /dev/null | head -n 200
+}
+
+#
+# Orchestrator: apply all five crawler-access fixes to the Aegir master and
 # every Octopus account -- provision templates (so verify tasks re-render the
 # fixed config) AND already-rendered includes (so the fix is live without a
 # verify). Reload nginx only when something changed and the config test
-# passes; on a failed test restore every file changed in this run.
+# passes; on a failed test restore every file changed in this run, and
+# write nothing for an hour: a change that failed the test fails it again,
+# and an ERROR every five minutes says nothing new. The test is the one a
+# reload makes (the init script's configtest), so with the nginx store armed
+# an account's changed files are judged too, not only root's copies of them;
+# a file the store refuses keeps its previous copy there and holds up its own
+# account alone, as with any other change of its files.
+# Where nginx already fails before any change nothing is written (see
+# _crawler_pretest). A replication standby takes no pace edit: its account
+# trees come from the active box, whose files carry the pace once it has
+# them, and a promoted box sets it at its next run.
 # The whole run holds the shared nginx-config lock: clear.sh is scheduled
 # twice (*/5 root crontab + the autoupboa /etc/crontab line), and a run by
 # hand or a long pass can still overlap the next one, so without the lock two
@@ -6390,9 +6480,15 @@ _fix_nginx_crawler_access() {
   local _fIle=""
   local _chAnged=0
   local _crwWrk=""
+  local _crwPre=""
+  local _paCe=YES
+  local -a _paFiles=()
   local _tPl="/.drush/sys/provision/http/Provision/Config/Nginx/Inc/vhost_include.tpl.php"
   local _sTpl="/.drush/sys/provision/http/Provision/Config/Nginx/server.tpl.php"
+  local _crwHold="${_pthLog}/crawler-access-fix.reverted.pid"
+  local _crwNote="${_pthLog}/crawler-access-fix.pretest.pid"
   [ -e "/var/aegir/config/includes/nginx_vhost_common.conf" ] || return 0
+  [ -e "/root/.standby.cnf" ] && _paCe=NO
   (
   ### Boxes without util-linux flock still run, protected by the per-run
   ### root-only work directory and post-write verification in the helpers.
@@ -6403,9 +6499,24 @@ _fix_nginx_crawler_access() {
       exit 0
     fi
   fi
+  ### Within the hour of a revert: nothing (see above).
+  [ -n "$(find "${_crwHold}" -mmin -60 2> /dev/null)" ] && exit 0
   if ! _crwWrk=$(mktemp -d /run/.crawler-fix.XXXXXX 2> /dev/null); then
     _log_crawler_fix "ERROR: crawler-access fix: no root-only work directory in /run, skipping this run"
     exit 0
+  fi
+  ### A run that died before its test left the files it had changed, their
+  ### originals still kept: tested now, so they are kept or put back at once,
+  ### never later over files a pass has renewed since.
+  if [ -n "$(find "${_crwPrev}" -type f ! -name '*.own' -print -quit 2> /dev/null)" ]; then
+    if service nginx configtest &> /dev/null 9>&-; then
+      rm -rf -- "${_crwPrev}"
+      service nginx reload &> /dev/null 9>&-
+      _log_crawler_fix "NOTE: crawler-access fix: files an interrupted run had changed pass the test, nginx reloaded"
+    else
+      _crawler_revert
+      _log_crawler_fix "NOTE: crawler-access fix: nginx -t fails, files an interrupted run had changed are put back"
+    fi
   fi
   for _bAse in /var/aegir /data/disk/*; do
     [ -d "${_bAse}" ] || continue
@@ -6429,14 +6540,34 @@ _fix_nginx_crawler_access() {
         _log_crawler_fix "NOTE: crawler-access fix: high-load bot token restored in ${_fIle}"
       fi
     done
+    [ "${_paCe}" = "YES" ] || continue
+    mapfile -t _paFiles < <(_pace_list "${_bAse}")
+    for _fIle in "${_paFiles[@]}"; do
+      if _pace_ai_search "${_fIle}"; then
+        _chAnged=1
+        _log_crawler_fix "NOTE: crawler-access fix: AI search pace set in ${_fIle}"
+      fi
+    done
   done
+  if [ "${_crwPre}" = "FAIL" ]; then
+    if [ -z "$(find "${_crwNote}" -mmin -60 2> /dev/null)" ]; then
+      touch "${_crwNote}"
+      _log_crawler_fix "NOTE: crawler-access fix: nginx -t fails before any change, nothing written (said at most once an hour)"
+    fi
+  elif [ "${_crwPre}" = "PASS" ]; then
+    rm -f -- "${_crwNote}"
+  fi
   if [ "${_chAnged}" = "1" ]; then
-    if nginx -t &> /dev/null; then
+    if service nginx configtest &> /dev/null 9>&-; then
       rm -rf -- "${_crwPrev}"
-      service nginx reload &> /dev/null
+      rm -f -- "${_crwHold}"
+      service nginx reload &> /dev/null 9>&-
       _log_crawler_fix "NOTE: crawler-access fix applied, nginx reloaded"
     else
       _crawler_revert
+      ### The store's copies, and nginx, back on the files as they were.
+      _crawler_store_armed && service nginx reload &> /dev/null 9>&-
+      touch "${_crwHold}"
       _log_crawler_fix "ERROR: crawler-access fix reverted -- nginx -t failed after patching"
     fi
   fi
