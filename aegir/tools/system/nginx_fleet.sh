@@ -57,13 +57,17 @@
 # asks no no-Referer share, because the network scope refuses the agent with a
 # Referer as well. It asks a cost instead: the agent's requests on the vhost
 # in the window must add up to _NGINX_FLEET_HEAVY_PHP_S seconds of upstream
-# time, those PHP failed (5xx) left out, so a crawler nginx answers from its
-# cache is not declared here, nor is one for a single request that ran into
-# the time limit. Such a declaration (DECLARE ... scope=N class=* ... php=)
-# refuses the member networks and stores no route class; one with no network
-# to refuse is only reported (UNBANNABLE). An agent known only by a URL in it
-# is not tested so: an app or a service often names itself with one. Nor does
-# a crawler's word count in the host of that URL or inside another word.
+# time, one request counting for a tenth of that at most. So a crawler nginx
+# answers from its cache is not declared here, not even when a few of its
+# requests ran into the time limit. Such a declaration (DECLARE ... scope=N
+# class=* ... php=) refuses the member networks and stores no route class. An
+# agent known only by a URL in it is not tested so: an app or a service often
+# names itself with one. Nor does a crawler's word count in the host of that
+# URL, or in names such as Abbott, Talbot, Cubot or Scrapbook.
+#
+# A crawler with no network to list and no route class a key can carry (each
+# address alone in its /16, over many routes or on the front page) would be
+# refused nowhere, so it is only reported (UNBANNABLE) and takes no slot.
 #
 # A crawl that walks paged listings fetches some pages again from other
 # addresses, so its distinct-URL share can stay under _NGINX_FLEET_UNIQ_PCT
@@ -874,8 +878,9 @@ sub scope_of {
 # In the network scope by a crawler's name, not only by a URL in the agent: an
 # app or a service often names itself with one. The word counts in a URL's path
 # (/bot.html) but not in its host or a mail domain (robotics.example), nor
-# inside another word (abbott, cubot, scrapbook).
-my $CRAWLNAME = qr/(?<!cu)bots?(?![a-z])|crawl|spider|slurp|scrap(?!book)|headless/;
+# inside the other words apps are named with (abbott, talbot, cubot,
+# skyscraper, scrapbook).
+my $CRAWLNAME = qr/(?<!\bcu)(?<!\bab)(?<!\btal)bots?(?![a-z])|\bbotify|crawl|spider|slurp|(?<!\bsky)scrap(?!book)|headless/;
 sub names_crawler {
   my $u = shift;
   return 0 unless scope_of($u) eq 'N';
@@ -1028,6 +1033,7 @@ sub analyse {
   $stored //= {};
   my (%hn, %kn, %kip, %knr, %kurl, %kbad, %kwl, %gip, %gnr, %gwl, %gex, %orig);
   my (%gn, %gnrt, %gurl, %gbad, %gphp, %rn, %rip, %rurl, %rcls);
+  my $rcap = $K{heavy_php_s} / 10;
   for my $r (@$recs) {
     next if $r->[0] < $cut || $r->[0] > $now;
     my $host = $r->[2];
@@ -1051,9 +1057,9 @@ sub analyse {
     $gnrt{$g} += $r->[6];
     $gurl{$g}{$r->[8]} = 1;
     $gbad{$g} += $bad;
-    # Not the seconds of a request PHP failed: one that ran into the time
-    # limit would be worth the whole cost asked below.
-    $gphp{$g} += $r->[11] unless $bad;
+    # At most a tenth of the cost asked below for one request: one that ran
+    # into the time limit would be worth all of it.
+    $gphp{$g} += $r->[11] > $rcap ? $rcap : $r->[11];
     $orig{$g} //= $r->[4];
     # The refused requests, counted again on their own for the holds below.
     if ($r->[7] eq '429') {
@@ -1149,12 +1155,9 @@ sub analyse {
   # Referer too, so the share says nothing about whom that would hit. A cost
   # is asked in its place, the PHP seconds a heavy address needs: a crawler
   # nginx answers from its cache is busy but cheap. A hand entry that refuses
-  # it from any address is left as it is. It stores no class, so one with no
-  # network to list (each address alone in its /16) would refuse nothing: it
-  # is reported, never stored, for it would take the slot of a fleet that can
-  # be refused.
+  # it from any address is left as it is.
   for my $g (keys %gn) {
-    next if $decl{$g} || ($gphp{$g} // 0) < $K{heavy_php_s};
+    next if $decl{$g} || $gphp{$g} < $K{heavy_php_s};
     my ($host, $ual) = split /\x1f/, $g, 2;
     next unless names_crawler($ual);
     my $F = $stored->{"$host|" . b64($ual)};
@@ -1162,13 +1165,22 @@ sub analyse {
     my $ni = scalar keys %{$gip{$g}};
     my $stat = $gates->($host, $g, '*', $gn{$g}, $ni, $gnrt{$g}, scalar(keys %{$gurl{$g}}),
       $gbad{$g} // 0, scalar(keys %{$gwl{$g} // {}}), undef, $said{$g}, 1) // next;
-    $stat .= ' php=' . int($gphp{$g});
-    unless (@{(members($g, 'N', \%gip, \%gnr, \%gwl))[1]}) {
-      push @LOG, "UNBANNABLE host=$host scope=N $stat ua=" . show($orig{$g})
-        . ' -- no network of it to refuse, reported only';
-      next;
-    }
-    $decl{$g} = [$gn{$g}, $stat, 'N', undef, $ni];
+    $decl{$g} = [$gn{$g}, $stat . ' php=' . int($gphp{$g}), 'N', undef, $ni];
+  }
+  # In the network scope one with no network to list (each address alone in
+  # its /16) and no class a key can carry would be refused nowhere: it is
+  # reported, never stored, for it would take the slot of a fleet that can be
+  # refused. One stored already is left to its hold, or lapses.
+  for my $g (keys %decl) {
+    my ($host, $ual) = split /\x1f/, $g, 2;
+    my $F = $stored->{"$host|" . b64($ual)};
+    my $live = ($F && $F->[0] > $now) ? 1 : 0;
+    next unless $decl{$g}[2] eq 'N' || eff_scope($ual, $now, $live ? $F->[1] : undef) eq 'N';
+    next if grep { class_ok($_) } @{$decl{$g}[3] // []};
+    next if @{(members($g, 'N', \%gip, \%gnr, \%gwl))[1]};
+    push @LOG, "UNBANNABLE host=$host scope=N $decl{$g}[1] ua=" . show($orig{$g})
+      . ' -- no network of it to refuse, reported only' unless $live;
+    delete $decl{$g};
   }
   # A stored fingerprint not declared again in this pass (or declared only
   # by an all-routes test whose scope is unarmed, which stores nothing) is
@@ -1202,7 +1214,7 @@ sub analyse {
       ? ($gn{$g}, scalar(keys %{$gip{$g}}), scalar(keys %{$gurl{$g}}), $gbad{$g} // 0)
       : ($rn{$g}, scalar(keys %{$rip{$g}}), scalar(keys %{$rurl{$g}}), 0);
     my $stat = $gates->($host, $g, '*', $n, $ni, $gnrt{$g}, $nu, $nb,
-      scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again, $crawl) // next;
+      scalar(keys %{$gwl{$g} // {}}), $gn{$g}, $again || $said{$g}, $crawl) // next;
     my $cls = [sort keys %{$rcls{$g}}];
     if ($again) {
       $decl{$g}[5] = $cls;
