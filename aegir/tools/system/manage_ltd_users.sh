@@ -7805,6 +7805,21 @@ _ltd_valkey_login_inc() {
 }
 
 #
+# Panel pool file $1 (a new one, before it is compared with the live one) ends
+# with the include of the key by which the panel's interface knows the one
+# program on this server that may call it, while root keeps such a key for
+# this account (_PANEL_API, _satellite_panel_api_key). The panel's own pool
+# alone gets it, never a pool of the account's sites. FPM reads the key when it
+# reloads, so the key's age stands beside the include: a new key makes the
+# file differ, and the pool reloads.
+_ltd_panel_api_inc() {
+  local _kf="/opt/etc/fpm/panel-api/${_USER}.conf"
+  [ -f "${_kf}" ] && [ ! -L "${_kf}" ] || return 0
+  echo "; panel interface key of $(stat -c %Y "${_kf}")" >> "${1}"
+  echo "include = /opt/etc/fpm/panel-api/${_USER}.con[f]" >> "${1}"
+}
+
+#
 # The control panel's own pool (_HM_FPM_POOL): oN.hm on the version
 # _HM_FPM_VERSION names (empty: the box's _PHP_FPM_VERSION; one not
 # installed falls back to the box default, then to the newest installed),
@@ -7921,6 +7936,7 @@ _ltd_hm_pool() {
     wait
   fi
   _ltd_valkey_login_inc "${_pNew}"
+  _ltd_panel_api_inc "${_pNew}"
   # the panel pool of another version goes: the version moved. Both
   # versions' pools listen on the same socket path, and a master refuses
   # one another master still answers on, so the move runs in order: the
