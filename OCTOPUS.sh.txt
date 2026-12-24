@@ -55,7 +55,7 @@ export _USER="${_USER}"
 
 export _DRUSH_VERSION=8.5.25
 export _REDIS_C_VERSION=com-19-04-2021
-export _REDIS_L_VERSION=7.x-3.19.3
+export _REDIS_L_VERSION=7.x-3.19.4
 export _REDIS_N_VERSION=com-19-04-2021
 export _REDIS_T_VERSION=8.x-1.8.2
 export _REDIS_E_VERSION=8.x-1.11.5
@@ -81,7 +81,7 @@ export _SMALLCORE11_3_V=11.3.23
 export _SMALLCORE11_4_V=11.4.15
 export _SMALLCORE11_5_V=11.5.1
 export _SMALLCORE12_0_V=12.0.1
-export _SMALLCORE6_V=6.60.5
+export _SMALLCORE6_V=6.60.6
 export _SMALLCORE7_V=7.110.1
 export _SMALLCORE9_V=9.5.11
 

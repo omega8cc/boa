@@ -773,6 +773,9 @@
     * codebasecheck --deep knows the four words Percona 8.4 reserves beyond
       its list: qualify, tablesample, clustering and percona_sequence_table.
 
+    * redis_edge 7.x-3.19.4 (Drupal 7): the module's own test files no longer
+      end a Drupal 7 test run (run-tests.sh) in a fatal error.
+
     * A Drupal 8 or newer site never saves a service container with no
       modules: a request whose kernel read its module list while the
       database did not answer compiles one, and when the database answered
@@ -1097,6 +1100,10 @@
       development databases and 400 GB of files, Monster 100 GB, 200 GB and
       400 GB, per engine. An account is no longer told it is over its limits
       at half of what its plan includes.
+
+    * Pressflow 6 core 6.60.6 for the Drupal 6 platforms: its SimpleTest
+      module stores test results on Percona 8.4, and runs on PHP 8 with test
+      classes written for SimpleTest 6.x-1.x.
 
     * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
       update hook updates number components safely, where 4.26.7's could
