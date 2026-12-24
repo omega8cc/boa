@@ -5029,6 +5029,9 @@ _octopus_cleanup() {
           /var/backups/boa/remote-db/${_usEr}-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
           [ -e "${_rootCnf}" ] && mv -f "${_rootCnf}" ${_zombie_dir}root/
         done
+        # The key of its panel's interface goes for good, kept nowhere: a
+        # later account of the name gets another.
+        rm -f -- "/opt/etc/fpm/panel-api/${_usEr}.conf"
         # And its sudo lines: a later account of the name gets its own at
         # its install.
         _purge_sudoers_drop "${_usEr}" "${_zombie_dir}root"
