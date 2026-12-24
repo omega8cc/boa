@@ -83,6 +83,128 @@ _INITINS="/usr/bin/apt-get ${_aptAllow} -y install"
 #
 [ -d "${_pthLog}" ] || mkdir -p "${_pthLog}"
 #
+# sshd takes no key of root while /root, /root/.ssh or the key file belongs to
+# anyone else or can be written by anyone else, and then nobody logs in as
+# root: the console is the only way back. A command run in the wrong folder is
+# enough for that. Root's cron still runs this script, so /root is put back
+# here, on every run and before anything that could end or stall the run.
+# $1 is root's home: root:root, and 0700 when group or others can write it. Its
+# .ssh gets 0700 the same way when it is root's already. Both are opened as
+# themselves, never through a link, and judged and changed through that handle;
+# any other mode stays. A .ssh of anyone else and the key files are never
+# changed: whoever owned the home meanwhile could put a key there, and made
+# root's it would open root to them. They are named, and sshd goes on refusing
+# them until a person has read the keys. One line a repair on stdout, then KEYS
+# (what sshd refuses under .ssh) and, after a repair, LEFT (every other entry
+# there that is not root's).
+_ROOT_HOME_PL='use Fcntl;
+my ($top) = @ARGV;
+my ($ru, $rg, $did) = (0, 0, 0);
+my (@keys, @left);
+sub who {
+  my ($u, $g) = @_;
+  my ($n, $m) = (scalar(getpwuid($u)), scalar(getgrgid($g)));
+  return (defined($n) ? $n : $u) . ":" . (defined($m) ? $m : $g);
+}
+sub fix {
+  my ($n, $p, $take) = @_;
+  sysopen(my $h, $n, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+  my @s = stat($h) or return;
+  return unless -d _;
+  return $h if !$take && $s[4] != $ru;
+  my $md = $s[2] & 07777;
+  my $to = ($md & 022) ? 0700 : $md;
+  my $own = $take && ($s[4] != $ru || $s[5] != $rg);
+  return $h unless $own || $to != $md;
+  my $ok = (!$own || chown($ru, $rg, $h)) && ($to == $md || chmod($to, $h));
+  my @e = stat($h);
+  $did++;
+  printf("%s was %s %04o, %s %s %04o\n", $p, who(@s[4, 5]), $md,
+    ($ok ? "set to" : "NOT set, still"), who(@e[4, 5]), $e[2] & 07777);
+  return $h;
+}
+sub look {
+  my ($p, @k) = @_;
+  opendir(my $d, ".") or return;
+  for my $n (sort(readdir($d))) {
+    next if $n eq "." || $n eq "..";
+    my @l = lstat($n) or next;
+    my $key = grep { $_ eq $n } @k;
+    next if $l[4] == $ru && !($key && -f _ && ($l[2] & 022));
+    my $f = -f _;
+    (my $t = $n) =~ s/([^\x21-\x7e])/sprintf("\\x%02x", ord($1))/ge;
+    $t = "$p/$t (" . who(@l[4, 5]);
+    if ($key) {
+      push @keys, sprintf("%s %04o%s)", $t, $l[2] & 07777, $f ? ", written " . localtime($l[9]) : "");
+    } else {
+      push @left, "$t)";
+    }
+  }
+}
+my $r = fix($top, $top, 1) or exit 0;
+chdir($r) or exit 0;
+my $s = fix(".ssh", "$top/.ssh", 0);
+look($top, ".ssh");
+look("$top/.ssh", "authorized_keys", "authorized_keys2") if $s && chdir($s);
+print "KEYS " . join(", ", @keys) . "\n" if @keys;
+exit 0 unless $did && @left;
+my $more = @left > 20 ? " and " . (@left - 20) . " more" : "";
+print "LEFT " . join(", ", splice(@left, 0, 20)) . $more . "\n";
+exit 0;'
+_root_home_fix() {
+  local _top="/root" _l _odd="NO" _was="" _keys="" _left="" _cM _cS
+  [ "${EUID}" -eq 0 ] || return 0
+  while IFS= read -r _l; do
+    [[ "${_l}" =~ ^0:0\ [0-7]*[0145][0145]\ directory$ ]] && continue
+    [[ "${_l}" =~ ^0:[0-9]+\ [0-7]*[0145][0145]\ regular ]] && continue
+    [[ -z "${_l}" || "${_l}" =~ ^0:[0-9]+\ [0-7]+\ symbolic\ link$ ]] && continue
+    _odd="YES"
+  done <<< "$(LC_ALL=C stat -c '%u:%g %a %F' "${_top}" "${_top}/.ssh" \
+    "${_top}/.ssh/authorized_keys" "${_top}/.ssh/authorized_keys2" 2> /dev/null)"
+  [ "${_odd}" = "YES" ] || return 0
+  while IFS= read -r _l; do
+    case "${_l}" in
+      "") : ;;
+      "KEYS "*) _keys="${_l#KEYS }" ;;
+      "LEFT "*) _left="${_l#LEFT }" ;;
+      *) _was="${_was:+${_was}; }${_l}" ;;
+    esac
+  done <<< "$(perl -e "${_ROOT_HOME_PL}" "${_top}" 2> /dev/null < /dev/null)"
+  [ -n "${_was}${_keys}" ] || return 0
+  _cM="ALRT: root's home is not root's alone, and sshd takes no key of root from what others own or can write"
+  [ -z "${_was}" ] || _cM="${_cM}: ${_was}; find what changed it"
+  [ -z "${_keys}" ] || _cM="${_cM}; left as found, a person has to read the keys before anybody trusts them: ${_keys}"
+  [ -z "${_left}" ] || _cM="${_cM}; not root's and left as found, look at them: ${_left}"
+  _cS="root's home put back to root"
+  if [[ "${_was}" != *", set to "* ]]; then
+    # nothing was put back: said once, not on every run, as long as the log
+    # still names the same (after a repair its line already did)
+    grep -qsF -- "${_was}" "${_pthLog}/system.incident.log" \
+      && grep -qsF -- "${_keys}" "${_pthLog}/system.incident.log" && return 0
+    _cS="root's home is not root's alone"
+  fi
+  echo "${_cM}"
+  # a line the log cannot take (a full disk) would be mailed on every run
+  { echo "$(date) ${_cM}" >> "${_pthLog}/system.incident.log"; } 2> /dev/null \
+    || [[ "${_was}" == *", set to "* ]] || return 0
+  # the mail settings are read apart, the run itself reads them further down;
+  # they are run as code, so only from a file of root's own, and s-nail reads
+  # no .mailrc, which can hold commands too
+  (
+    [ -f "${_barCnf}" ] && [ ! -L "${_barCnf}" ] && [ -O "${_barCnf}" ] \
+      && source "${_barCnf}" &> /dev/null
+    _INCIDENT_REPORT="${_INCIDENT_REPORT//[^A-Za-z]/}"
+    case "${_INCIDENT_REPORT^^}" in
+      NO|OFF) exit 0 ;;
+    esac
+    [ -n "${_MY_EMAIL}" ] || exit 0
+    _hName="$(tr -d '\n' 2> /dev/null < /etc/hostname)"
+    echo "${_cM}" | MAILRC=/dev/null s-nail -s "${_cS} on [${_hName:-$(hostname -f 2> /dev/null)}]" ${_MY_EMAIL} &> /dev/null
+  )
+  return 0
+}
+_root_home_fix
+#
 if [ ! -e "${_pthLog}/.migrated.txt" ] && [ -d "${_xpthLog}" ]; then
   cp -a ${_xpthLog}/*.pid ${_pthLog}/
   cp -a ${_xpthLog}/.*pid ${_pthLog}/
@@ -2740,6 +2862,431 @@ _dispatcher_write() {
   return 1
 }
 
+_log_nginx_zones() {
+  echo "$1"
+  echo "$(date 2> /dev/null) $1" >> "${_pthLog}/nginx-zones.log"
+}
+
+### The zones file's one installer: the same body in BOA.sh.txt and in
+### lib/functions/nginx.sh.inc (a tier1 pre-commit guard keeps the two equal).
+### The script update installs its fetched copy and reloads; a barracuda pass
+### installs its tree's copy and leaves the reload to the pass. $1 is the
+### source, $2 YES to reload once nginx -t accepts a change, $3 the function
+### that writes a message. Each step runs under the lock BOA's nginx config
+### writers share, so no other writer's change lands between this test and
+### this reload, or between theirs. A copy nginx rejects is taken out again:
+### the previous file back by rename, or none where there was none, so
+### rendered includes never trust a file the running nginx cannot load.
+### nginx -t's own first error is named: the file it fails on may be another
+### one, such as a broken line in a map file root keeps under /data/conf.
+### Without nginx installed yet (fresh INIT ordering) the file is put
+### untested: the shipped content is static and known-good on every nginx
+### BOA builds. Returns 0 when the installed file is the source; 1 when nginx
+### rejected it while the previous state tests clean; 2 when the lock stayed
+### busy, for 30 seconds in the script update, which runs again five minutes
+### later, and for 600 in a barracuda pass, which has no such next run; 3
+### when nothing could be judged: a copy that failed, or nginx -t failing
+### without the new file too. A caller that names a file as the fourth
+### argument gets there, for a copy nginx -t did not judge, the first error
+### of the test with the copy and of the test without it, one a line.
+_nginx_zones_put() (
+  local _src="$1" _rld="$2" _log="$3" _rec="$4"
+  local _dst="/etc/nginx/conf.d/limit-req-zones-boa.conf"
+  local _tmp="/etc/nginx/conf.d/limit-req-zones-boa.conf.tmp.$$"
+  local _bak="" _out="" _prv="" _why="" _wth="" _wait=30
+  [ "${_rld}" = "YES" ] || _wait=600
+  [ -e "${_src}" ] || exit 0
+  [ -d "/etc/nginx/conf.d" ] || exit 0
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w "${_wait}" 9; then
+    "${_log}" "NOTE: the nginx config lock stayed busy for ${_wait} seconds; ${_dst} is left for the next run"
+    exit 2
+  fi
+  ### Another installer may have put the same file while this one waited.
+  if [ -e "${_dst}" ] && cmp -s "${_src}" "${_dst}"; then
+    exit 0
+  fi
+  if [ -e "${_dst}" ]; then
+    _bak="${_dst}.pre.$$"
+    if ! cp -af "${_dst}" "${_bak}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot keep a copy of ${_dst}; it is left as it is"
+      exit 3
+    fi
+  fi
+  if ! cp -af "${_src}" "${_tmp}" || ! chmod 644 "${_tmp}" \
+    || ! chown root:root "${_tmp}" || ! mv -f "${_tmp}" "${_dst}"; then
+    rm -f "${_tmp}"
+    [ -z "${_bak}" ] || rm -f "${_bak}"
+    "${_log}" "ALERT: cannot put ${_src} in place of ${_dst}; it is left as it is"
+    exit 3
+  fi
+  if command -v nginx > /dev/null 2>&1; then
+    _out=$(nginx -t 2>&1 9>&-)
+    if [ "$?" -ne 0 ]; then
+      if [ -n "${_bak}" ]; then
+        mv -f "${_bak}" "${_dst}"
+      else
+        rm -f "${_dst}"
+      fi
+      ### The first error a test names, as one printable line.
+      _zones_why() {
+        local _w=""
+        _w=$(printf '%s\n' "$1" | grep -m1 -E '\[(emerg|crit|error)\]')
+        [ -n "${_w}" ] || _w=$(printf '%s\n' "$1" | head -n 1)
+        printf '%s' "${_w:-no reason given}" | tr -cd '[:print:]' | cut -c1-300
+      }
+      _why=$(_zones_why "${_out}")
+      ### Judged against the previous state: a failure nginx -t shows
+      ### without this copy too is not this copy's to carry. The reason
+      ### given is then the one that test names, followed by the one the
+      ### test with the copy named where the copy changed it.
+      if _prv=$(nginx -t 2>&1 9>&-); then
+        "${_log}" "ALERT: nginx -t rejected ${_src} as ${_dst}; the previous state is back (${_why})"
+        exit 1
+      fi
+      _wth="${_why}"
+      _why=$(_zones_why "${_prv}")
+      [ -z "${_rec}" ] || printf '%s\n%s\n' "${_wth}" "${_why}" > "${_rec}"
+      [ "${_wth}" = "${_why}" ] || _why="${_why}; with the new file: ${_wth}"
+      "${_log}" "ALERT: nginx -t fails without ${_src} too, so it is not judged; the previous state of ${_dst} is back (${_why})"
+      exit 3
+    fi
+  fi
+  [ -z "${_bak}" ] || rm -f "${_bak}"
+  if [ "${_rld}" = "YES" ]; then
+    if service nginx reload > /dev/null 2>&1 9>&-; then
+      "${_log}" "NOTE: ${_dst} installed from ${_src}, nginx reloaded"
+    else
+      "${_log}" "NOTE: ${_dst} installed from ${_src}; nginx did not reload, so it reads the file at its next start or reload"
+    fi
+  fi
+  exit 0
+)
+
+# The zones file reaches a box with the script update too, within the hour of
+# a publish, not only with its next barracuda pass (weekly on a hosted box): a
+# guard whose refusal lives in those maps, such as the crawler fleet guard's,
+# is armed as soon as its script is. Fetched in the same step and under the
+# same condition as nginx_fleet.sh, so the two travel together; installed by
+# the body a barracuda pass uses, with a reload. Only a copy the fetch armed
+# for this tree and release is put, never one it kept back: not while a new
+# serial waits for a mirror that has not caught up, and not after a move that
+# failed. Such a copy is the previous one and could be older than the file
+# the last barracuda pass installed. A copy nginx rejects is tried once: its
+# refusal stamp, named by its md5, keeps the next runs from taking it in and
+# out again and writing the same ALERT every five minutes. Another copy (the
+# next serial) is tried at once, and a barracuda pass still tries its own.
+# A copy that could not be put, or not judged because nginx -t fails without
+# it too, is held: its stamp keeps the first error nginx -t names without it
+# (empty when the test passes). An hour on it is tried again, but only in a
+# state it was not tried in: nginx -t passing without it, or failing there on
+# another first error. Each try puts the copy in place for the length of a
+# test, and a site verify that reads the zones file in that moment could write
+# a vhost that needs what the revert takes away. So while a box's nginx fails
+# on another file with the same first error, the copy is put in place once
+# and one ALERT names that error; once the error is gone or changes, the copy
+# is tried again within the hour. Where the test with the copy names another
+# first error than the test without it, the copy changed what nginx sees. When
+# the error without it is an unknown variable or an undeclared shared memory
+# zone that the copy declares, as when a site verify that read the zones file
+# while a try had the copy in place wrote a vhost that needs it, the state
+# without the copy cannot show whether the other fault is gone: the stamp is
+# left empty, and the copy is tried every hour while that stays so, with one
+# ALERT naming both errors each time, until it goes in, is refused, or the
+# next copy is published; once it is not so, the stamp keeps the error
+# without the copy again. Not when the error with the copy is the copy's own,
+# naming the zones file or a variable or zone the copy uses: a bad copy waits
+# like any held copy, on the error without it. The test that records a state
+# waits up to 30 seconds for the nginx config lock, so it does not read
+# another writer's change half made; past that it tests anyway, and a state
+# misread then costs one more try.
+_nginx_zones_test_error() {
+  local _out="" _why=""
+  command -v nginx > /dev/null 2>&1 || return 0
+  _out=$(
+    { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+    command -v flock > /dev/null 2>&1 && flock -w 30 9 2> /dev/null
+    nginx -t 2>&1 9>&-
+  ) && return 0
+  _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
+  [ -n "${_why}" ] || _why=$(printf '%s\n' "${_out}" | head -n 1)
+  printf '%s' "${_why:-no reason given}" | tr -cd '[:print:]' | cut -c1-300
+  return 1
+}
+
+# The variable or shared memory zone an nginx -t error says is missing.
+_nginx_zones_name() {
+  printf '%s\n' "$1" \
+    | sed -n -e 's/.*unknown "\([^"]*\)" variable.*/\1/p' \
+      -e 's/.*zero size shared memory zone "\([^"]*\)".*/\1/p' | head -n 1
+}
+
+# True when the copy may be what answers the error nginx -t names without it
+# ($2), given the error it names with the copy in place ($3): the copy
+# declares, outside its comments, the variable or zone $2 says is missing, and
+# $3 is not the copy's own, naming the zones file or a variable or zone the
+# copy uses.
+_nginx_zones_cures() {
+  local _src="$1" _err="$2" _wth="$3" _nam="" _own="" _body=""
+  _nam=$(_nginx_zones_name "${_err}")
+  [ -n "${_nam}" ] || return 1
+  _body=$(grep -v '^[[:space:]]*#' "${_src}" 2> /dev/null)
+  printf '%s\n' "${_body}" | grep -qF -e "zone=${_nam}:" -e " \$${_nam} {" || return 1
+  case "${_wth}" in
+    *" in /etc/nginx/conf.d/limit-req-zones-boa.conf:"*) return 1 ;;
+  esac
+  _own=$(_nginx_zones_name "${_wth}")
+  if [ -n "${_own}" ] \
+    && printf '%s\n' "${_body}" | grep -qF -e "\$${_own}" -e "zone=${_own}"; then
+    return 1
+  fi
+  return 0
+}
+
+# True when the installed nginx takes the zones file's include inside a geo
+# block: a glob that matches no file is accepted there from 1.29.8 on, and the
+# fragment it names is absent until nginx_fleet.sh writes it. No nginx installed
+# yet reads as new enough, as the installer puts the file untested then; an
+# unreadable version reads as older.
+_nginx_zones_geo_ok() {
+  local _v=""
+  command -v nginx > /dev/null 2>&1 || return 0
+  _v=$(nginx -v 2>&1 | grep -oE "nginx/[0-9]+\.[0-9]+\.[0-9]+" | head -n 1)
+  _v="${_v#nginx/}"
+  [ -n "${_v}" ] || return 1
+  [ "$(printf '%s\n%s\n' "1.29.8" "${_v}" | sort -V | head -n 1)" = "1.29.8" ]
+}
+
+_nginx_zones_hotfix() {
+  local _src="$1" _cnm="${1##*/}" _sum="" _rfs="" _hld="" _err="" _rec="" _wth=""
+  local _old=""
+  [ -s "${_src}" ] || return 0
+  ls "${_pthLog}/${_cnm}.ctrl."*".${_tRee}.${_xSrl}.pid" &> /dev/null || return 0
+  ls "${_pthLog}/${_cnm}.stale."* &> /dev/null && return 0
+  ls "${_pthLog}/${_cnm}.mvfail."* &> /dev/null && return 0
+  _sum=$(md5sum "${_src}" 2> /dev/null | cut -d' ' -f1)
+  [[ "${_sum}" =~ ^[0-9a-f]{32}$ ]] || return 0
+  _rfs="${_pthLog}/${_cnm}.refused.${_sum}.pid"
+  [ -e "${_rfs}" ] && return 0
+  # A copy the installed nginx is too old for is not tried at all: one NOTE a
+  # copy, no refusal stamp, and the run after nginx is upgraded installs it.
+  _old="${_pthLog}/${_cnm}.oldnginx.${_sum}.pid"
+  if grep -qF '/data/conf/nginx_fleet_se.con[f]' "${_src}" && ! _nginx_zones_geo_ok; then
+    if [ ! -e "${_old}" ]; then
+      _log_nginx_zones "NOTE: ${_src} needs nginx 1.29.8 or newer; the installed zones file stays until nginx is upgraded"
+      rm -f "${_pthLog}/${_cnm}.oldnginx."*
+      touch "${_old}"
+    fi
+    return 0
+  fi
+  rm -f "${_pthLog}/${_cnm}.oldnginx."*
+  _hld="${_pthLog}/${_cnm}.held.${_sum}.pid"
+  if [ -e "${_hld}" ]; then
+    [ -n "$(find "${_hld}" -mmin +60 2> /dev/null)" ] || return 0
+    if ! _err=$(_nginx_zones_test_error) \
+      && [ "${_err}" = "$(cat "${_hld}" 2> /dev/null)" ]; then
+      touch "${_hld}"
+      return 0
+    fi
+  fi
+  _rec="${_pthLog}/${_cnm}.tests.$$"
+  rm -f "${_rec}"
+  _nginx_zones_put "${_src}" YES _log_nginx_zones "${_rec}"
+  case "$?" in
+    0)
+      rm -f "${_pthLog}/${_cnm}.held."*
+      ;;
+    1)
+      rm -f "${_pthLog}/${_cnm}.refused."* "${_pthLog}/${_cnm}.held."*
+      touch "${_rfs}"
+      ;;
+    3)
+      rm -f "${_pthLog}/${_cnm}.held."*
+      _wth=$(sed -n 1p "${_rec}" 2> /dev/null)
+      _err=$(sed -n 2p "${_rec}" 2> /dev/null)
+      if [ ! -s "${_rec}" ]; then
+        _nginx_zones_test_error > "${_hld}"
+      elif [ "${_wth}" != "${_err}" ] \
+        && _nginx_zones_cures "${_src}" "${_err}" "${_wth}"; then
+        : > "${_hld}"
+      else
+        printf '%s' "${_err}" > "${_hld}"
+      fi
+      ;;
+  esac
+  rm -f "${_rec}"
+  return 0
+}
+
+# Puts the search cap fragment's wanted state ($2: its one line, or empty for
+# none) at $1 under the lock BOA's nginx config writers share, tests it, and
+# reloads on a change: 0 done or nothing to do, 1 nginx -t's first error names
+# the fragment while the previous state tests clean (that state is back), 2 the
+# lock stayed busy, 3 not judged (a write failed, nginx -t's first error does
+# not name the fragment, or nginx -t fails without it too).
+_nginx_search_anon_put() (
+  local _frg="$1" _want="$2" _log="$3" _bak="" _out="" _prv="" _what="" _why=""
+  if [ -n "${_want}" ]; then
+    _what="\"${_want}\" in ${_frg}"
+  else
+    _what="the removal of ${_frg}"
+  fi
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -w 30 9; then
+    "${_log}" "NOTE: the nginx config lock stayed busy for 30 seconds; ${_frg} is left for the next run"
+    exit 2
+  fi
+  if [ -z "${_want}" ]; then
+    [ -e "${_frg}" ] || exit 0
+  elif [ -e "${_frg}" ] && printf '%s\n' "${_want}" | cmp -s - "${_frg}"; then
+    exit 0
+  fi
+  if [ -e "${_frg}" ]; then
+    _bak="${_frg}.pre.$$"
+    if ! cp -af "${_frg}" "${_bak}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot keep a copy of ${_frg}; it is left as it is"
+      exit 3
+    fi
+  fi
+  if [ -z "${_want}" ]; then
+    if ! rm -f "${_frg}"; then
+      rm -f "${_bak}"
+      "${_log}" "ALERT: cannot remove ${_frg}; it is left as it is"
+      exit 3
+    fi
+  elif ! printf '%s\n' "${_want}" > "${_frg}.new" || ! chmod 644 "${_frg}.new" \
+    || ! chown root:root "${_frg}.new" || ! mv -f "${_frg}.new" "${_frg}"; then
+    rm -f "${_frg}.new"
+    [ -z "${_bak}" ] || rm -f "${_bak}"
+    "${_log}" "ALERT: cannot write ${_frg}; it is left as it is"
+    exit 3
+  fi
+  if command -v nginx > /dev/null 2>&1; then
+    _out=$(nginx -t 2>&1 9>&-)
+    if [ "$?" -ne 0 ]; then
+      if [ -n "${_bak}" ]; then
+        mv -f "${_bak}" "${_frg}"
+      else
+        rm -f "${_frg}"
+      fi
+      _why=$(printf '%s\n' "${_out}" | grep -m1 -E '\[(emerg|crit|error)\]')
+      if [ -n "${_why}" ]; then
+        _out="${_why}"
+      else
+        _out=$(printf '%s\n' "${_out}" | head -n 1)
+      fi
+      _out=$(printf '%s' "${_out:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
+      if _prv=$(nginx -t 2>&1 9>&-); then
+        case "${_why}" in
+          *" in ${_frg}:"[0-9]*)
+            "${_log}" "ALERT: nginx -t rejected ${_what}; the previous state is back (${_out})"
+            exit 1
+            ;;
+        esac
+        ### Another writer changed the config between the two tests: a value
+        ### is refused only on an error nginx -t finds in the fragment itself.
+        "${_log}" "ALERT: nginx -t failed with ${_what} on an error outside it and passes without it, so it is not judged; the previous state is back (${_out})"
+        exit 3
+      fi
+      ### The cause is then elsewhere: name the error nginx -t gives without it.
+      _prv=$(printf '%s\n' "${_prv}" | grep -m1 -E '\[(emerg|crit|error)\]' \
+        || printf '%s\n' "${_prv}" | head -n 1)
+      _prv=$(printf '%s' "${_prv:-no reason given}" | tr -cd '[:print:]' | cut -c1-300)
+      "${_log}" "ALERT: nginx -t fails without ${_what} too, so it is not judged; the previous state is back (${_prv})"
+      exit 3
+    fi
+  fi
+  [ -z "${_bak}" ] || rm -f "${_bak}"
+  if service nginx reload > /dev/null 2>&1 9>&-; then
+    "${_log}" "NOTE: ${_what} in place, nginx reloaded"
+  else
+    "${_log}" "NOTE: ${_what} in place; nginx did not reload, so it reads it at its next start or reload"
+  fi
+  exit 0
+)
+
+# The cap on anonymous searches in flight per site (zone boa_search_anon of
+# the zones file) lives in one line of a fragment the zones file includes, so
+# every box gets a value fitted to its own cores with the script update, and a
+# box without the fragment caps nothing. The value is a quarter of the cores,
+# at least 2, counted at each run as _count_cpu counts them, so a resized box
+# follows at the next run; _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf
+# sets it instead: 0 removes the cap, a whole number 1 to 65535 is used as it
+# is, anything else gives the default. Nothing is written while the fragment
+# is as wanted. A value is refused, tried once with one ALERT, only when
+# nginx -t's first error names the fragment; any other failure (nginx -t fails
+# without it too, or another writer changed the config between the two tests)
+# is not judged: the value is held, and tried again an hour on only once
+# nginx's first error without it has changed or gone, as the zones file's own
+# install does.
+_nginx_search_anon_write() {
+  local _frg="/data/conf/nginx_search_anon_conn.conf"
+  local _stp="${_pthLog}/nginx_search_anon_conn"
+  local _set="${_NGINX_SEARCH_ANON_CONN:-}" _cpu="" _nr="" _cap="" _want=""
+  local _hld="" _err=""
+  [ -d "/data/conf" ] && [ -d "/etc/nginx/conf.d" ] || return 0
+  _cpu="$(grep -c processor /proc/cpuinfo 2> /dev/null)"
+  _cpu="${_cpu//[^0-9]/}"
+  _nr="$(nproc 2> /dev/null)"
+  _nr="${_nr//[^0-9]/}"
+  [ -n "${_nr}" ] || _nr="${_cpu}"
+  if [ -n "${_nr}" ] && [ -n "${_cpu}" ] && [ "${_cpu}" -gt 0 ] \
+    && [ "${_nr}" -gt "${_cpu}" ]; then
+    _nr="${_cpu}"
+  fi
+  if [ -z "${_nr}" ] || [ "${_nr}" -lt 1 ]; then
+    _nr=1
+  fi
+  _cap=$(( _nr / 4 ))
+  [ "${_cap}" -ge 2 ] || _cap=2
+  if [[ "${_set}" =~ ^[0-9]+$ ]]; then
+    while [ "${_set#0}" != "${_set}" ]; do
+      _set="${_set#0}"
+    done
+    if [ -z "${_set}" ]; then
+      _cap=0
+    elif [ "${#_set}" -le 5 ] && [ "${_set}" -le 65535 ]; then
+      _cap="${_set}"
+    fi
+  fi
+  [ "${_cap}" -eq 0 ] || _want="limit_conn boa_search_anon ${_cap};"
+  if [ -z "${_want}" ]; then
+    [ -e "${_frg}" ] || return 0
+  elif [ -e "${_frg}" ] && printf '%s\n' "${_want}" | cmp -s - "${_frg}"; then
+    return 0
+  fi
+  [ -e "${_stp}.refused.${_cap}.pid" ] && return 0
+  _hld="${_stp}.held.${_cap}.pid"
+  if [ -e "${_hld}" ]; then
+    [ -n "$(find "${_hld}" -mmin +60 2> /dev/null)" ] || return 0
+    if ! _err=$(_nginx_zones_test_error) \
+      && [ "${_err}" = "$(cat "${_hld}" 2> /dev/null)" ]; then
+      touch "${_hld}"
+      return 0
+    fi
+  fi
+  _nginx_search_anon_put "${_frg}" "${_want}" _log_nginx_zones
+  case "$?" in
+    0)
+      rm -f "${_stp}.held."* "${_stp}.refused."*
+      ;;
+    1)
+      rm -f "${_stp}.held."*
+      touch "${_stp}.refused.${_cap}.pid"
+      ;;
+    3)
+      rm -f "${_stp}.held."*
+      _nginx_zones_test_error > "${_hld}"
+      ;;
+  esac
+  return 0
+}
+
 _update_agents() {
 
   _if_hosted_sys
@@ -3097,8 +3644,8 @@ _update_agents() {
     fi
   fi
 
-  _fetch_versioned ${_optBin}/edgetest "${_urlHmr}/tools/bin/edgetest" f80 --symlink ${_usrBin}/edgetest --guard /local/bin/edgetest
-  _fetch_versioned ${_optBin}/clearwebbans "${_urlHmr}/tools/bin/clearwebbans" f94 --symlink ${_usrBin}/clearwebbans --guard /local/bin/clearwebbans
+  _fetch_versioned ${_optBin}/edgetest "${_urlHmr}/tools/bin/edgetest" f79 --symlink ${_usrBin}/edgetest --guard /local/bin/edgetest
+  _fetch_versioned ${_optBin}/clearwebbans "${_urlHmr}/tools/bin/clearwebbans" f93 --symlink ${_usrBin}/clearwebbans --guard /local/bin/clearwebbans
   _fetch_versioned ${_optBin}/defaultkeys "${_urlHmr}/tools/bin/defaultkeys" f98 --symlink ${_usrBin}/defaultkeys --guard /local/bin/defaultkeys
   # PHP-selecting bee launcher (identity verb policy). Deployed unconditionally
   # but inert until the gated _get_bee installs /opt/tools/bee; canonical path
@@ -3119,7 +3666,7 @@ _update_agents() {
   # existing build user (o8 unless -u says otherwise) and never guesses one
   # from /data/disk.
   if [ -e "/root/.stackbuild.cnf" ]; then
-    _fetch_versioned ${_optBin}/staticbuild "${_urlHmr}/tools/bin/staticbuild" f00 --mode 755 --symlink ${_usrBin}/staticbuild --guard /local/bin/staticbuild
+    _fetch_versioned ${_optBin}/staticbuild "${_urlHmr}/tools/bin/staticbuild" f98 --mode 755 --symlink ${_usrBin}/staticbuild --guard /local/bin/staticbuild
     _fetch_versioned ${_optBin}/stackbuild "${_urlHmr}/tools/bin/stackbuild" f83 --mode 755 --symlink ${_usrBin}/stackbuild --guard /local/bin/stackbuild
   else
     # A box that is not a build box carries no copy of either. Boxes that had
@@ -3144,7 +3691,7 @@ _update_agents() {
   # master by the publisher's signing tool.
   if [ -e "/root/.cf-purge.cnf" ]; then
     _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f98 --guard /local/bin/getboa
-    _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f02 --guard /local/bin/pkgbuild
+    _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f01 --guard /local/bin/pkgbuild
   fi
 
   if [ -e "/root/.remote_backups/schedule/backup_schedule.txt" ]; then
@@ -3164,12 +3711,12 @@ _update_agents() {
   fi
 
   if [ -e "/var/xdrago/monitor/check" ] && [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
-    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f76
+    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f71
     _fetch_versioned /var/xdrago/monitor/check/java.sh "${_urlHmr}/tools/system/monitor/check/java.sh" f74
     _fetch_versioned /var/xdrago/monitor/check/mysql.sh "${_urlHmr}/tools/system/monitor/check/mysql.sh" f44
     _fetch_versioned /var/xdrago/monitor/check/nginx.sh "${_urlHmr}/tools/system/monitor/check/nginx.sh" f48
     _fetch_versioned /var/xdrago/monitor/check/nginx_guard.sh "${_urlHmr}/tools/system/monitor/check/nginx_guard.sh" f89
-    _fetch_versioned /var/xdrago/monitor/check/php.sh "${_urlHmr}/tools/system/monitor/check/php.sh" f48
+    _fetch_versioned /var/xdrago/monitor/check/php.sh "${_urlHmr}/tools/system/monitor/check/php.sh" f44
     _fetch_versioned /var/xdrago/monitor/check/fpm_tune.sh "${_urlHmr}/tools/system/monitor/check/fpm_tune.sh" f92
     _fetch_versioned /var/xdrago/monitor/check/sqlprobe.sh "${_urlHmr}/tools/system/monitor/check/sqlprobe.sh" f84
     _fetch_versioned /var/xdrago/monitor/check/sqlsnap.sh "${_urlHmr}/tools/system/monitor/check/sqlsnap.sh" f95
@@ -3177,10 +3724,10 @@ _update_agents() {
     _fetch_versioned /var/xdrago/monitor/check/batch_guard.sh "${_urlHmr}/tools/system/monitor/check/batch_guard.sh" f87
     _fetch_versioned /var/xdrago/monitor/check/task_guard.sh "${_urlHmr}/tools/system/monitor/check/task_guard.sh" f93
     _fetch_versioned /var/xdrago/monitor/check/cron_guard.sh "${_urlHmr}/tools/system/monitor/check/cron_guard.sh" f83
-    _fetch_versioned /var/xdrago/monitor/check/container_guard.sh "${_urlHmr}/tools/system/monitor/check/container_guard.sh" f85
+    _fetch_versioned /var/xdrago/monitor/check/container_guard.sh "${_urlHmr}/tools/system/monitor/check/container_guard.sh" f84
     _fetch_versioned /var/xdrago/monitor/check/autosync.sh "${_urlHmr}/tools/system/monitor/check/autosync.sh" f96
     _fetch_versioned /var/xdrago/monitor/check/valkey.sh "${_urlHmr}/tools/system/monitor/check/valkey.sh" f71
-    _fetch_versioned /var/xdrago/monitor/check/system.sh "${_urlHmr}/tools/system/monitor/check/system.sh" f57
+    _fetch_versioned /var/xdrago/monitor/check/system.sh "${_urlHmr}/tools/system/monitor/check/system.sh" f56
     _fetch_versioned /var/xdrago/monitor/check/unbound.sh "${_urlHmr}/tools/system/monitor/check/unbound.sh" f77
     _fetch_versioned /var/xdrago/monitor/check/escapecheck.sh "${_urlHmr}/tools/system/monitor/check/escapecheck.sh" f89
     _fetch_versioned /var/xdrago/monitor/check/hackcheck.sh "${_urlHmr}/tools/system/monitor/check/hackcheck.sh" f85
@@ -3202,7 +3749,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/monitor/check/sendmail_guard.sh "${_urlHmr}/tools/system/monitor/check/sendmail_guard.sh" f99
     _fetch_versioned /var/xdrago/monitor/check/convert_guard.sh "${_urlHmr}/tools/system/monitor/check/convert_guard.sh" f99
     _fetch_versioned /var/xdrago/monitor/check/hostname_sync.sh "${_urlHmr}/tools/system/monitor/check/hostname_sync.sh" f00
-    _fetch_versioned /etc/init.d/clean-boa-env "${_urlHmr}/conf/var/clean-boa-env" f93
+    _fetch_versioned /etc/init.d/clean-boa-env "${_urlHmr}/conf/var/clean-boa-env" f91
     _fetch_versioned /var/xdrago/mysql_backup.sh "${_urlHmr}/tools/system/mysql_backup.sh" f45 --guard mysql_backup.sh
     _fetch_versioned /usr/libexec/unbound-helper "${_urlHmr}/conf/dns/unbound-helper" f95 --mode 755
     _fetch_versioned /var/xdrago/mysql_cleanup.sh "${_urlHmr}/tools/system/mysql_cleanup.sh" f82
@@ -3226,7 +3773,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/ai_policy.sh "${_urlHmr}/tools/system/ai_policy.sh" f82
     _fetch_versioned /var/xdrago/nginx_deny.sh "${_urlHmr}/tools/system/nginx_deny.sh" f92
     _fetch_versioned /var/xdrago/nginx_deny6.sh "${_urlHmr}/tools/system/nginx_deny6.sh" f92
-    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f87
+    _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f68
     # The per-minute line otherwise arrives only with the crontab template on a
     # full up-* run, so a fetched detector would sit idle until then; ensure it
     # whenever the script is present. A line an operator commented out still
@@ -3239,6 +3786,12 @@ _update_agents() {
       chmod 600 /var/spool/cron/crontabs/root &> /dev/null
       service cron reload &> /dev/null || /etc/init.d/cron reload &> /dev/null
     fi
+    # The zones file whose maps read the fleet fragments, with the script that
+    # writes them (see _nginx_zones_hotfix).
+    _fetch_versioned /var/xdrago/conf/nginx_limit_req_zones.conf "${_urlHmr}/conf/nginx/nginx_limit_req_zones.conf" f94 --mode 644
+    _nginx_zones_hotfix /var/xdrago/conf/nginx_limit_req_zones.conf
+    # The search cap that file includes (see _nginx_search_anon_write).
+    _nginx_search_anon_write
     # The certificate mirror previously reached boxes only inside the full
     # up-* tar, so a source box that had not upgraded since it shipped had NO
     # mirror at all -- the exact box that needs it. The trust and realip tools
@@ -3303,9 +3856,9 @@ _update_agents() {
     _fetch_versioned /var/xdrago/night/night.inc.sh "${_urlHmr}/tools/system/night/night.inc.sh" f36
     _fetch_versioned /var/xdrago/night/20-sites.sh "${_urlHmr}/tools/system/night/20-sites.sh" f84
     _fetch_versioned /var/xdrago/night/10-account.sh "${_urlHmr}/tools/system/night/10-account.sh" f07
-    _fetch_versioned /var/xdrago/night/90-global-post.sh "${_urlHmr}/tools/system/night/90-global-post.sh" f33
+    _fetch_versioned /var/xdrago/night/90-global-post.sh "${_urlHmr}/tools/system/night/90-global-post.sh" f32
     _runner_parked owl.sh \
-      || _fetch_versioned /var/xdrago/owl.sh "${_urlHmr}/tools/system/owl.sh" f60
+      || _fetch_versioned /var/xdrago/owl.sh "${_urlHmr}/tools/system/owl.sh" f59
     ###
     ### Migration: daily.sh was renamed to owl.sh. Carry an xoct/xcopy-disabled
     ### state (.daily.sh.off) across to owl so a box that had the nightly run
@@ -3375,7 +3928,7 @@ _update_agents() {
     # post-install steps run only when the file actually changed.
     if ! _runner_parked manage_ltd_users.sh; then
       _ltdSum="$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)"
-      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f92 --guard /xdrago/manage_ltd_users.sh
+      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f79 --guard /xdrago/manage_ltd_users.sh
       if [ -s "/var/xdrago/manage_ltd_users.sh" ] \
         && [ "$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)" != "${_ltdSum}" ]; then
         # only a dead pass's lock: --guard passes a missing worker by, and a
@@ -3428,7 +3981,19 @@ _update_agents() {
     && _fetch_versioned /var/xdrago/guest-fire.sh "${_urlHmr}/tools/system/guest-fire.sh" f80
 
   [ -e "/var/xdrago/monitor/check" ] && [ -e "/var/xdrago" ] && [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ] && [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ] \
-    && _fetch_versioned /var/xdrago/guest-water.sh "${_urlHmr}/tools/system/guest-water.sh" f62
+    && _fetch_versioned /var/xdrago/guest-water.sh "${_urlHmr}/tools/system/guest-water.sh" f59
+  # The six-hourly refresh of the crawler lists, for a box whose crontab came
+  # before it. Only for a copy that knows the option: an older one would run
+  # its whole daily pass on that line. A line an operator commented out still
+  # matches and is left alone.
+  if grep -q -- '--crawl-ranges' /var/xdrago/guest-water.sh 2>/dev/null \
+    && [ -e "/var/spool/cron/crontabs/root" ] \
+    && ! grep -q "guest-water.sh --crawl-ranges" /var/spool/cron/crontabs/root 2>/dev/null; then
+    echo '41 */6 * * * bash /var/xdrago/guest-water.sh --crawl-ranges >/dev/null 2>&1' >> /var/spool/cron/crontabs/root
+    chown root:crontab /var/spool/cron/crontabs/root &> /dev/null
+    chmod 600 /var/spool/cron/crontabs/root &> /dev/null
+    service cron reload &> /dev/null || /etc/init.d/cron reload &> /dev/null
+  fi
 
   # Re-put trigger for the current lshell.conf. The sentinel MUST be a
   # literal that exists in the shipped file (here the comment that opens the
@@ -3689,7 +4254,7 @@ _update_agents() {
           | md5sum | cut -d' ' -f1 > "${_hQueueR}"
       fi
     fi
-    _fetch_versioned "${_hQueueP}" "${_urlHmr}/patches/${_hQueueF}" f91 --mode 644
+    _fetch_versioned "${_hQueueP}" "${_urlHmr}/patches/${_hQueueF}" f90 --mode 644
     if [ "${_hQueueA}" = "YES" ] && [ -s "${_hQueueP}" ]; then
       _hQueueL="$(grep -xE '[0-9a-f]{32}' "${_hQueueR}" 2> /dev/null | tail -n 20)"
       _hQueueN="$(sed "s/127.0.0.1/${_LOC_IP}/g" "${_hQueueP}" 2> /dev/null \
@@ -4145,7 +4710,7 @@ _update_agents() {
   fi
 
   _Dir="/data/all/000/modules"
-  _REDIS_L_VERSION=7.x-3.19.3
+  _REDIS_L_VERSION=7.x-3.19.5
   if [ -e "/var/xdrago/manage_solr_config.sh" ]; then
     if _shared_module_stale redis_edge "ver-${_REDIS_L_VERSION}.${_xSrl}.full.info"; then
       _shared_module_update redis_edge "${_REDIS_L_VERSION}"
@@ -5755,13 +6320,35 @@ _crawler_copy() {
   rm -f -- "${_crwWrk}/src" "${_crwWrk}/new"
   _acct_in_real_dir "${1%/*}" _crawler_copy_here "${1##*/}" "${_crwWrk}/src"
 }
+# nginx -t once a run, before its first write. Where nginx already fails its
+# test no change could pass the test after it: each run would patch, fail on
+# that other fault and revert, so nothing is written and the orchestrator
+# says so at most once an hour (_crwPre: PASS, FAIL, or empty before).
+_crawler_pretest() {
+  if [ -z "${_crwPre}" ]; then
+    if nginx -t &> /dev/null; then
+      _crwPre=PASS
+    else
+      _crwPre=FAIL
+    fi
+  fi
+  [ "${_crwPre}" = "PASS" ]
+}
 # ${_crwWrk}/new put as $1 with the owner, group and mode $2 (as
 # _crawler_copy printed them). ${_crwWrk}/src, the file as it was, is kept
-# first in _crwPrev for the revert, unless kept there already (by this run,
-# or by one that stopped before its nginx test). An emptied result is put
-# back from the kept copy, as before.
+# first in _crwPrev for the revert, unless this run kept it already. An
+# emptied result is put back from the kept copy, as before.
 _crawler_store() {
   local _p="${_crwPrev}${1}" _kept=0 _u _g _m
+  if [ -z "${_crwPre}" ]; then
+    _crawler_pretest || return 1
+    ### nginx -t takes a while: a file rendered again meanwhile stays as it
+    ### is now, for the next run.
+    _acct_in_real_dir "${1%/*}" _crawler_copy_here "${1##*/}" "${_crwWrk}/now" \
+      > /dev/null || return 1
+    cmp -s "${_crwWrk}/src" "${_crwWrk}/now" || return 1
+  fi
+  [ "${_crwPre}" = "PASS" ] || return 1
   read -r _u _g _m <<< "${2}"
   if [ ! -f "${_p}" ]; then
     if ! ( umask 077
@@ -5784,6 +6371,15 @@ _crawler_store() {
     return 1
   fi
   return 0
+}
+# True when nginx reads a hosted account's files only as root's judged copies
+# in /etc/nginx/boa-acct.d/<account>/ (ngxstore, armed by the same setting it
+# reads). The init script's configtest and reload bring those copies up to
+# date first; nginx -t run directly tests the copies as they are.
+_crawler_store_armed() {
+  [ -x /opt/local/bin/ngxstore ] || return 1
+  [ "$(sed -n "s/^[[:space:]]*_NGINX_ACCT_STORE=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*$/\1/p" \
+    "${_barCnf}" 2> /dev/null | tail -n 1)" = "YES" ]
 }
 # Every file kept in _crwPrev put back as it was, with the owner, group and
 # mode it had, inside its pinned real directory; the kept copies dropped.
@@ -5942,11 +6538,95 @@ _fix_high_load_bot_token() {
 }
 
 #
-# Orchestrator: apply all four crawler-access fixes to the Aegir master and
+# Hold the AI search class to its pace: the ai_search zone at ten requests a
+# minute per vendor (was one a second) and its limit_req burst at five (was
+# twenty). At the old pace one observed search crawler held a whole PHP
+# worker on a site with costly uncached pages. Provision's templates carry
+# the new values, but a box renders them only at its next barracuda and
+# Octopus passes; this sets them in the templates (so a verify renders them)
+# and in the rendered files (so they are live without one). Only the line as
+# shipped changes, whatever the white space between its parts: any other
+# rate or burst is an operator's own and stays. No-op once applied.
+#
+_crwRate='^([[:space:]]*limit_req_zone[[:space:]]+\$ai_search_limit_key[[:space:]]+zone=ai_search:10m[[:space:]]+rate=)1r/s(;[[:space:]]*)$'
+_crwPrnt='^([[:space:]]*print[[:space:]]+"[[:space:]]*limit_req_zone[[:space:]]+\\\$ai_search_limit_key[[:space:]]+zone=ai_search:10m[[:space:]]+rate=)1r/s(;\\n";[[:space:]]*)$'
+_crwBrst='^([[:space:]]*limit_req[[:space:]]+zone=ai_search[[:space:]]+burst=)20([[:space:]]+nodelay;[[:space:]]*)$'
+_pace_ai_search() {
+  local _fIle="$1"
+  local _sRc="${_crwWrk}/src"
+  local _tMp="${_crwWrk}/new"
+  local _own=""
+  _own=$(_crawler_copy "${_fIle}") || return 1
+  grep -qE -e "${_crwRate}" -e "${_crwPrnt}" -e "${_crwBrst}" "${_sRc}" || return 1
+  sed -E -e "s#${_crwRate}#\\110r/m\\2#" -e "s#${_crwPrnt}#\\110r/m\\2#" \
+    -e "s#${_crwBrst}#\\15\\2#" "${_sRc}" > "${_tMp}"
+  if [ "$?" -ne 0 ] || [ ! -s "${_tMp}" ] || cmp -s "${_sRc}" "${_tMp}"; then
+    rm -f "${_tMp}"
+    return 1
+  fi
+  _crawler_store "${_fIle}" "${_own}"
+}
+# The files of the base $1 with a line _pace_ai_search changes: the templates
+# first, so a verify after this run renders the new values, then the rendered
+# files, subdirectory sites' included. One find and one grep read them all,
+# so a run with nothing to do stays cheap. An account owns its tree: grep
+# opens no FIFO (-D skip), the time is bounded, and one run takes at most 200
+# subdirectory files (the next ones take the rest). Only names come out;
+# _crawler_copy reads each file again in its safe way.
+_pace_list() {
+  local _b="$1"
+  local _n="${_b}/.drush/sys/provision/http/Provision/Config/Nginx"
+  timeout 30 find "${_n}/server.tpl.php" "${_n}/Inc/vhost_include.tpl.php" \
+    "${_n}/subdir.tpl.php" "${_b}/config/server_master/nginx.conf" \
+    "${_b}/config/includes/nginx_vhost_common.conf" \
+    -maxdepth 0 -type f -size -1025k -exec grep -lsE -D skip \
+    -e "${_crwRate}" -e "${_crwPrnt}" -e "${_crwBrst}" {} + 2> /dev/null
+  timeout 30 find "${_b}/config/server_master/nginx/subdir.d" \
+    -mindepth 2 -maxdepth 2 -type f -name '*.conf' -size -1025k \
+    -exec grep -lsE -D skip -e "${_crwBrst}" {} + 2> /dev/null | head -n 200
+}
+
+#
+# Match the DBot token of the $is_crawler map as a whole word. Without the \b
+# on both sides it also matched Discordbot, FeedBot and GravGuardBot, so every
+# site refused Discord's link previews with 444. Provision's template carries
+# the same text; this sets it in the templates and in the rendered files.
+# Scoped to the map block and to that one token, standing alone between | in a
+# pattern that answers is_crawler: the rest of an edited line stays as it is,
+# and a token written any other way is left alone. No-op once applied.
+#
+_bound_dbot_crawler() {
+  local _fIle="$1"
+  local _sRc="${_crwWrk}/src"
+  local _tMp="${_crwWrk}/new"
+  local _own=""
+  _own=$(_crawler_copy "${_fIle}") || return 1
+  grep -qF 'map $http_user_agent $is_crawler {' "${_sRc}" || return 1
+  sed -E '/^map \$http_user_agent \$is_crawler \{/,/^\}/ s/^([[:space:]]*"?~\*([^;]*\|)?)DBot(([|"][^;]*)?[[:space:]]+is_crawler;)/\1\\bDBot\\b\3/' \
+    "${_sRc}" > "${_tMp}"
+  if [ "$?" -ne 0 ] || [ ! -s "${_tMp}" ] || cmp -s "${_sRc}" "${_tMp}"; then
+    rm -f "${_tMp}"
+    return 1
+  fi
+  _crawler_store "${_fIle}" "${_own}"
+}
+
+#
+# Orchestrator: apply all six crawler-access fixes to the Aegir master and
 # every Octopus account -- provision templates (so verify tasks re-render the
 # fixed config) AND already-rendered includes (so the fix is live without a
 # verify). Reload nginx only when something changed and the config test
-# passes; on a failed test restore every file changed in this run.
+# passes; on a failed test restore every file changed in this run, and
+# write nothing for an hour: a change that failed the test fails it again,
+# and an ERROR every five minutes says nothing new. The test is the one a
+# reload makes (the init script's configtest), so with the nginx store armed
+# an account's changed files are judged too, not only root's copies of them;
+# a file the store refuses keeps its previous copy there and holds up its own
+# account alone, as with any other change of its files.
+# Where nginx already fails before any change nothing is written (see
+# _crawler_pretest). A replication standby takes neither the DBot nor the
+# pace edit: its account trees come from the active box, whose files carry
+# both once it has them, and a promoted box sets them at its next run.
 # The whole run holds the shared nginx-config lock: clear.sh is scheduled
 # twice (*/5 root crontab + the autoupboa /etc/crontab line), and a run by
 # hand or a long pass can still overlap the next one, so without the lock two
@@ -5986,9 +6666,15 @@ _fix_nginx_crawler_access() {
   local _fIle=""
   local _chAnged=0
   local _crwWrk=""
+  local _crwPre=""
+  local _actIve=YES
+  local -a _paFiles=()
   local _tPl="/.drush/sys/provision/http/Provision/Config/Nginx/Inc/vhost_include.tpl.php"
   local _sTpl="/.drush/sys/provision/http/Provision/Config/Nginx/server.tpl.php"
+  local _crwHold="${_pthLog}/crawler-access-fix.reverted.pid"
+  local _crwNote="${_pthLog}/crawler-access-fix.pretest.pid"
   [ -e "/var/aegir/config/includes/nginx_vhost_common.conf" ] || return 0
+  [ -e "/root/.standby.cnf" ] && _actIve=NO
   (
   ### Boxes without util-linux flock still run, protected by the per-run
   ### root-only work directory and post-write verification in the helpers.
@@ -5999,9 +6685,24 @@ _fix_nginx_crawler_access() {
       exit 0
     fi
   fi
+  ### Within the hour of a revert: nothing (see above).
+  [ -n "$(find "${_crwHold}" -mmin -60 2> /dev/null)" ] && exit 0
   if ! _crwWrk=$(mktemp -d /run/.crawler-fix.XXXXXX 2> /dev/null); then
     _log_crawler_fix "ERROR: crawler-access fix: no root-only work directory in /run, skipping this run"
     exit 0
+  fi
+  ### A run that died before its test left the files it had changed, their
+  ### originals still kept: tested now, so they are kept or put back at once,
+  ### never later over files a pass has renewed since.
+  if [ -n "$(find "${_crwPrev}" -type f ! -name '*.own' -print -quit 2> /dev/null)" ]; then
+    if service nginx configtest &> /dev/null 9>&-; then
+      rm -rf -- "${_crwPrev}"
+      service nginx reload &> /dev/null 9>&-
+      _log_crawler_fix "NOTE: crawler-access fix: files an interrupted run had changed pass the test, nginx reloaded"
+    else
+      _crawler_revert
+      _log_crawler_fix "NOTE: crawler-access fix: nginx -t fails, files an interrupted run had changed are put back"
+    fi
   fi
   for _bAse in /var/aegir /data/disk/*; do
     [ -d "${_bAse}" ] || continue
@@ -6025,14 +6726,40 @@ _fix_nginx_crawler_access() {
         _log_crawler_fix "NOTE: crawler-access fix: high-load bot token restored in ${_fIle}"
       fi
     done
+    [ "${_actIve}" = "YES" ] || continue
+    for _fIle in "${_bAse}${_sTpl}" "${_bAse}/config/server_master/nginx.conf"; do
+      if _bound_dbot_crawler "${_fIle}"; then
+        _chAnged=1
+        _log_crawler_fix "NOTE: crawler-access fix: DBot matched as a whole word in ${_fIle}"
+      fi
+    done
+    mapfile -t _paFiles < <(_pace_list "${_bAse}")
+    for _fIle in "${_paFiles[@]}"; do
+      if _pace_ai_search "${_fIle}"; then
+        _chAnged=1
+        _log_crawler_fix "NOTE: crawler-access fix: AI search pace set in ${_fIle}"
+      fi
+    done
   done
+  if [ "${_crwPre}" = "FAIL" ]; then
+    if [ -z "$(find "${_crwNote}" -mmin -60 2> /dev/null)" ]; then
+      touch "${_crwNote}"
+      _log_crawler_fix "NOTE: crawler-access fix: nginx -t fails before any change, nothing written (said at most once an hour)"
+    fi
+  elif [ "${_crwPre}" = "PASS" ]; then
+    rm -f -- "${_crwNote}"
+  fi
   if [ "${_chAnged}" = "1" ]; then
-    if nginx -t &> /dev/null; then
+    if service nginx configtest &> /dev/null 9>&-; then
       rm -rf -- "${_crwPrev}"
-      service nginx reload &> /dev/null
+      rm -f -- "${_crwHold}"
+      service nginx reload &> /dev/null 9>&-
       _log_crawler_fix "NOTE: crawler-access fix applied, nginx reloaded"
     else
       _crawler_revert
+      ### The store's copies, and nginx, back on the files as they were.
+      _crawler_store_armed && service nginx reload &> /dev/null 9>&-
+      touch "${_crwHold}"
       _log_crawler_fix "ERROR: crawler-access fix reverted -- nginx -t failed after patching"
     fi
   fi
@@ -6427,8 +7154,10 @@ _if_boa_key_tools_update_allowed() {
   fi
 }
 
-# The Drupal core minors drupal.org supports, as the catalogue build recorded
-# them on the mirror beside the core tarballs (core/drupal-supported.txt);
+# The Drupal core minors that still get security fixes, as the catalogue build
+# recorded them on the mirror beside the core tarballs (drupal.org's supported
+# branches less the lines whose announced end of life has come, in
+# core/drupal-supported.txt);
 # eolreport reads the copy kept here. Taken from the mirror the box already
 # talks to, never from drupal.org. A fetch that fails, or that returns
 # anything but one line of minors, leaves the last good copy as it is; a
@@ -6567,6 +7296,7 @@ CSFSTANDBY
     _fetch_versioned ${_usrBin}/lock-local-drush-permissions.sh    "${_urlHmr}/${_tBn}/lock-local-drush-permissions.sh"    f89
     _fetch_versioned ${_usrBin}/fix-drupal-site-symlinks.sh        "${_urlHmr}/${_tBn}/fix-drupal-site-symlinks.sh"        f97
     _fetch_versioned ${_usrBin}/boa-dbctl                          "${_urlHmr}/${_tBn}/boa-dbctl"                          f97
+    _fetch_versioned ${_usrBin}/ngxname                            "${_urlHmr}/${_tBn}/ngxname"                            f96
   fi
   mkdir -p ${_optBin}
   # Per-file, serial-gated, retry-on-failure fetch of the core /opt/local/bin
@@ -6593,12 +7323,12 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/autobeowulf "${_urlHmr}/${_tBn}/autobeowulf" f75 --guard /local/bin/autobeowulf
     _fetch_versioned ${_optBin}/autoexcalibur "${_urlHmr}/${_tBn}/autoexcalibur" f74 --guard /local/bin/autoexcalibur
     _fetch_versioned ${_optBin}/autosymlink "${_urlHmr}/${_tBn}/autosymlink" f29 --guard /local/bin/autosymlink
-    _fetch_versioned ${_optBin}/autoupboa "${_urlHmr}/${_tBn}/autoupboa" f91 --guard /local/bin/autoupboa
+    _fetch_versioned ${_optBin}/autoupboa "${_urlHmr}/${_tBn}/autoupboa" f88 --guard /local/bin/autoupboa
     # Backup family: guard on duplicity itself -- never replace a backup tool
     # while a backup run is in flight.
     _fetch_versioned ${_optBin}/backboa "${_urlHmr}/${_tBn}/backboa" f29 --guard duplicity
     _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f14 --guard /local/bin/barracuda
-    _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f60 --guard /local/bin/boa
+    _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f57 --guard /local/bin/boa
     # The shell login's build program: run by sudo as an account's <oN>.ftp, so
     # world-executable.
     _fetch_versioned ${_optBin}/boa-ftp-build "${_urlHmr}/${_tBn}/boa-ftp-build" f95 --mode 755 --guard /local/bin/boa-ftp-build
@@ -6622,22 +7352,22 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/ffmirror "${_urlHmr}/${_tBn}/ffmirror" f97 --guard /local/bin/ffmirror
     _fetch_versioned ${_optBin}/fixmounts "${_urlHmr}/${_tBn}/fixmounts" f98 --guard /local/bin/fixmounts
     _fetch_versioned ${_optBin}/fixrepo "${_urlHmr}/${_tBn}/fixrepo" f89 --guard /local/bin/fixrepo
-    _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f96 --guard /local/bin/instgrp
+    _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f90 --guard /local/bin/instgrp
     _fetch_versioned ${_optBin}/linkguard "${_urlHmr}/${_tBn}/linkguard" f83 --guard /local/bin/linkguard
-    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f93 --guard /local/bin/ngxstore
-    _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f96 --guard /local/bin/valkeyacct
-    _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f98 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
+    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f85 --guard /local/bin/ngxstore
+    _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f95 --guard /local/bin/valkeyacct
+    _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f97 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
     _fetch_core_coverage
     _fetch_versioned ${_optBin}/floodreport "${_urlHmr}/${_tBn}/floodreport" f99 --symlink ${_usrBin}/floodreport --guard /local/bin/floodreport
-    _fetch_versioned ${_optBin}/fpmreport "${_urlHmr}/${_tBn}/fpmreport" f98 --symlink ${_usrBin}/fpmreport --guard /local/bin/fpmreport
+    _fetch_versioned ${_optBin}/fpmreport "${_urlHmr}/${_tBn}/fpmreport" f96 --symlink ${_usrBin}/fpmreport --guard /local/bin/fpmreport
     _fetch_versioned ${_optBin}/heavyslots "${_urlHmr}/${_tBn}/heavyslots" f01 --symlink ${_usrBin}/heavyslots --guard /local/bin/heavyslots
     _fetch_versioned ${_optBin}/loadreport "${_urlHmr}/${_tBn}/loadreport" f89 --symlink ${_usrBin}/loadreport --guard /local/bin/loadreport
     _fetch_versioned ${_optBin}/lock.inc "${_urlHmr}/${_tBn}/lock.inc" f84 --guard /local/bin/lock.inc
-    _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f64 --guard duplicity
+    _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f62 --guard duplicity
     _fetch_versioned ${_optBin}/mybackup "${_urlHmr}/${_tBn}/mybackup" f81 --mode 755 --guard duplicity
     _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f40 --guard /local/bin/octopus
     _fetch_versioned ${_optBin}/perftest "${_urlHmr}/${_tBn}/perftest" f89 --symlink ${_usrBin}/perftest --guard /local/bin/perftest
-    _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f35 --guard /local/bin/renameaegirhost
+    _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f34 --guard /local/bin/renameaegirhost
     _fetch_versioned ${_optBin}/screenfetch "${_urlHmr}/${_tBn}/screenfetch" f99 --guard /local/bin/screenfetch
     _fetch_versioned ${_optBin}/updatesymlinks "${_urlHmr}/${_tBn}/updatesymlinks" f72 --guard /local/bin/updatesymlinks
     _fetch_versioned ${_optBin}/symlinkinfo "${_urlHmr}/${_tBn}/symlinkinfo" f94 --guard /local/bin/symlinkinfo
@@ -6650,10 +7380,10 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/synproxy_snapshot "${_urlHmr}/${_tBn}/synproxy_snapshot" f99 --guard /local/bin/synproxy_snapshot
     _fetch_versioned ${_optBin}/synproxy_status "${_urlHmr}/${_tBn}/synproxy_status" f99 --guard /local/bin/synproxy_status
     _fetch_versioned ${_optBin}/webserver "${_urlHmr}/${_tBn}/webserver" f91 --guard /local/bin/webserver
-    _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f65 --guard /local/bin/xcopy
-    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f45 --guard /local/bin/xmass
-    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f31 --guard /local/bin/xoct
-    _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f03 --guard /local/bin/xtrim
+    _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f64 --guard /local/bin/xcopy
+    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f42 --guard /local/bin/xmass
+    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f25 --guard /local/bin/xoct
+    _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f02 --guard /local/bin/xtrim
     # The migration-proxy trust and realip tools ride here with xoct and xmass,
     # which run them: on a _SKYNET_MODE=OFF box the agents pass never runs, and
     # a refreshed xoct calling a stale trust tool (no adopt verb) left the
@@ -6702,7 +7432,7 @@ CSFSTANDBY
     _wlOwlCnt=$(pgrep -u root -U root -fc /var/xdrago/owl.sh 2>/dev/null)
     _wlOwlCnt=${_wlOwlCnt:-0}
     if (( _wlOwlCnt == 0 )); then
-      _fetch_versioned ${_optBin}/weblogx "${_urlHmr}/${_tBn}/weblogx" f94 --guard /local/bin/weblogx
+      _fetch_versioned ${_optBin}/weblogx "${_urlHmr}/${_tBn}/weblogx" f98 --guard /local/bin/weblogx
     else
       echo "The weblogx and owl.sh is running!"
     fi
@@ -6710,7 +7440,7 @@ CSFSTANDBY
     # tail-anchored sentinel refuses a wrong OR truncated payload before it
     # can reach client shells -- websh invokes its dash forwarder near EOF,
     # so the token must keep living in websh's last 4 KiB.
-    _fetch_versioned ${_optBin}/websh "${_urlHmr}/${_tBn}/websh" f52 --mode 755 --require-token _forward_to_dash --guard /local/bin/websh
+    _fetch_versioned ${_optBin}/websh "${_urlHmr}/${_tBn}/websh" f51 --mode 755 --require-token _forward_to_dash --guard /local/bin/websh
     _fetch_versioned ${_optBin}/xdr9000 "${_urlHmr}/${_tBn}/xdr9000" f98 --symlink ${_usrBin}/xdr9000 --guard /local/bin/xdr9000
   fi
 
@@ -7604,6 +8334,109 @@ _csf_raise_temp_ban_limit() {
   csf -r > /dev/null 2>&1 || csf -ra > /dev/null 2>&1
 }
 
+# csf's FASTSTART loads csf.allow and csf.deny in one iptables-restore and one
+# ipset restore each. With it off every line is a command of its own, and csf
+# keeps the INPUT policy at ACCEPT from the flush that starts a restart until
+# its last rule is in: most of a minute on a box with the provider ranges in
+# csf.allow, a few seconds with it on, the same rules in the same order. A box
+# at "0" is switched here once, outside a BOA pass and the abuse guard's run:
+# csf restarts at once and its result is checked. The template ships it on,
+# but barracuda's copy keeps "0" until this switch has run (its on marker). An
+# operator with _CUSTOM_CONFIG_CSF=YES keeps csf.conf as it is.
+#
+# A batch is all or nothing where a single command fails alone. A rule
+# iptables refuses makes csf drop every rule and stop with csf.error, and an
+# entry ipset refuses (a /0, which csf's own check lets through) loses the rest
+# of that list. A box where either is found goes back to "0" for good: csf
+# restarts at once, the marker in /etc/boa/control keeps it at "0" (a template
+# copy included), and the run's output, the incident log and a mail say why,
+# once. Fix the line, remove the marker and set "1" again to retry. A box
+# without rules is not left to this check alone, which runs every five
+# minutes and not at all while clear.sh holds it: the minute monitor
+# (system.sh) finds csf.error within a minute and takes the same way back,
+# with its own copy of _csf_faststart_off, the same text as this one. The
+# switch waits for that copy: a box that runs this file without the agents'
+# refresh (Skynet off) gets it with its next barracuda pass.
+_csf_zero_prefix() {
+  local _f=""
+  for _f in /etc/csf/csf.allow /etc/csf/csf.deny \
+    $(awk '$1 == "Include" { print $2 }' /etc/csf/csf.allow /etc/csf/csf.deny 2> /dev/null); do
+    grep -qsE '^[[:space:]]*[0-9A-Fa-f.:]+/0([[:space:]#]|$)' "${_f}" && return 0
+  done
+  return 1
+}
+
+_csf_faststart_off() {
+  local _cCf="/etc/csf/csf.conf"
+  local _cOff="/etc/boa/control/csf-faststart.off.pid"
+  local _cM=""
+  sed -i -E 's/^FASTSTART[[:space:]]*=.*/FASTSTART = "0"/' "${_cCf}"
+  rm -f /etc/csf/csf.error
+  csf -ra &> /dev/null
+  [ -e "/etc/csf/csfpost.d/synproxy.sh" ] && synproxy_reassert -p "443 80" --no-quic -q &> /dev/null
+  [ -e "${_cOff}" ] && return 0
+  mkdir -p /etc/boa/control
+  chmod 0755 /etc/boa /etc/boa/control
+  ( set -o noclobber; echo "$(date) ${1}" > "${_cOff}" ) 2> /dev/null || return 0
+  chmod 0644 "${_cOff}"
+  _cM="ALRT: csf FASTSTART set back to 0 for good, ${1}; fix the line, then remove ${_cOff} and set FASTSTART = \"1\" in ${_cCf} to retry"
+  echo "${_cM}"
+  [ -d "${_pthLog}" ] && echo "$(date) ${_cM}" >> "${_pthLog}/system.incident.log"
+  if [ -n "${_MY_EMAIL}" ] && [ "${_INCIDENT_REPORT}" != "OFF" ]; then
+    echo "${_cM}" | s-nail -s "csf FASTSTART set back to 0 on [${_hName:-$(hostname -f 2> /dev/null)}]" ${_MY_EMAIL} &> /dev/null
+  fi
+  return 0
+}
+
+_csf_faststart() {
+  local _cCf="/etc/csf/csf.conf"
+  local _cOn="/etc/boa/control/csf-faststart.on.pid"
+  local _cOff="/etc/boa/control/csf-faststart.off.pid"
+  local _cWhy=""
+  [ -x "/usr/sbin/csf" ] && [ -s "${_cCf}" ] || return 0
+  if grep -qE "^(export[[:space:]]+)?_CUSTOM_CONFIG_CSF=[\"']?YES" "${_barCnf:-/root/.barracuda.cnf}" 2> /dev/null; then
+    return 0
+  fi
+  if grep -qE '^FASTSTART[[:space:]]*=[[:space:]]*"1"' "${_cCf}"; then
+    if [ -e "${_cOff}" ]; then
+      _cWhy="kept"
+    elif grep -qs "FASTSTART" /etc/csf/csf.error; then
+      _cWhy="csf stopped on a batch it refused: $(tr '\n' ' ' < /etc/csf/csf.error | cut -c1-400)"
+    elif _csf_zero_prefix; then
+      _cWhy="a /0 entry in csf.allow or csf.deny, which ipset refuses"
+    elif [ ! -e "${_cOn}" ]; then
+      mkdir -p /etc/boa/control
+      chmod 0755 /etc/boa /etc/boa/control
+      touch "${_cOn}"
+      chmod 0644 "${_cOn}"
+    fi
+    [ -n "${_cWhy}" ] && _csf_faststart_off "${_cWhy}"
+    return 0
+  fi
+  { [ -e "${_cOn}" ] || [ -e "${_cOff}" ]; } && return 0
+  grep -qE '^FASTSTART[[:space:]]*=[[:space:]]*"0"' "${_cCf}" || return 0
+  grep -qs '^_csf_faststart_tick()' /var/xdrago/monitor/check/system.sh || return 0
+  if [ -e "/run/boa_run.pid" ] || [ -e "/run/boa_wait.pid" ] || [ -e "/run/water.pid" ]; then
+    return 0
+  fi
+  if _csf_zero_prefix; then
+    _csf_faststart_off "a /0 entry in csf.allow or csf.deny, which ipset refuses"
+    return 0
+  fi
+  sed -i -E 's/^FASTSTART[[:space:]]*=.*/FASTSTART = "1"/' "${_cCf}"
+  mkdir -p /etc/boa/control
+  chmod 0755 /etc/boa /etc/boa/control
+  touch "${_cOn}"
+  chmod 0644 "${_cOn}"
+  rm -f /etc/csf/csf.error
+  csf -ra &> /dev/null
+  [ -e "/etc/csf/csfpost.d/synproxy.sh" ] && synproxy_reassert -p "443 80" --no-quic -q &> /dev/null
+  if grep -qs "FASTSTART" /etc/csf/csf.error; then
+    _csf_faststart_off "csf stopped on a batch it refused: $(tr '\n' ' ' < /etc/csf/csf.error | cut -c1-400)"
+  fi
+  return 0
+}
+
 # Keep session.upload_progress.enabled Off in the FPM and CLI ini of every PHP
 # version on the box, and fatal_error_backtraces Off in those of an 8.5 or 8.6
 # build older than the first release with PHP's October 2026 security fix
@@ -8419,6 +9252,9 @@ if [ "$(id -u)" -eq 0 ]; then
     source ${_barCnf}
     _normalize_incident_report
   fi
+
+  # csf FASTSTART on, or back to "0" on a box whose lists a batch refuses
+  _csf_faststart
 
   ### Notify if multiback backups seem to run for too long
   # Genuine executions only, the same anchoring the rest of this engine

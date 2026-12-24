@@ -250,6 +250,35 @@ _mrun() {
   return 0
 }
 
+#
+# Reload PHP-FPM version $1 (its digits), and say so in one line when its init
+# script refuses: it sends no reload on a config that would end the master, nor
+# while another version still serves a socket of its pools once its wait is
+# over, and the master keeps serving on what it read. _mrun keeps a command's
+# output off the console and always returns 0, so a pass would end without a
+# word about it. A reload that waited for a socket and then went through says
+# nothing. The output goes to the info log as _mrun's does. A pass reloads every
+# version in its PHP step and again in its init step, so a version is said once
+# a pass (_PHP_FPM_REFUSED_SAID); each refusal is still in the info log.
+_php_fpm_reload_say() {
+  local _out _l _r
+  _out=$(service "php${1}-fpm" reload 2>&1)
+  [ -n "${_LOG_INFO}" ] && printf '%s\n' "${_out}" >> "${_LOG_INFO}"
+  case "${_out}" in
+    *" refused: "*) ;;
+    *) return 0 ;;
+  esac
+  case " ${_PHP_FPM_REFUSED_SAID} " in
+    *" ${1} "*) return 1 ;;
+  esac
+  _PHP_FPM_REFUSED_SAID="${_PHP_FPM_REFUSED_SAID} ${1}"
+  _r="${_out#* refused: }"
+  _r="${_r%%, the running master*}"
+  _l=$(printf '%s\n' "${_out}" | grep -m1 'ERROR:' | sed -E 's/^\[[^]]*\][[:space:]]*//' | cut -c1-300)
+  _msg "ALRT: PHP ${1:0:1}.${1:1:1} FPM was not reloaded, its running master keeps the config it read: ${_l:-${_r}}"
+  return 1
+}
+
 # Devuan's merged <suite>-security hands the Debian-built packages to
 # deb.debian.org, which stops serving a pool once the matching Debian LTS ends
 # while the index still lists the files; apt then aborts the whole upgrade on
@@ -2961,6 +2990,34 @@ _dbctl_sudo_line() {
   _sudoers_commit "${_file}" "${_tmp}"
 }
 
+# The names broker's (ngxname) sudo line for account $1, or for the master's
+# backend user, in /etc/sudoers.d/boa-ngxname, as _dbctl_sudo_line writes
+# its own. A task asks the broker, before it writes a vhost, whether another
+# account or the server's own config serves a host name; the broker takes
+# the caller from sudo and answers FREE, HELD or UNREAD only.
+_ngxname_sudo_line() {
+  local _u="${1}"
+  local _file="/etc/sudoers.d/boa-ngxname"
+  local _line _tmp
+  [[ "${_u}" =~ ^[a-z][a-z0-9_]{0,31}$ ]] || return 1
+  _line="${_u} ALL=NOPASSWD: /usr/local/bin/ngxname"
+  if [[ -e "${_file}" ]] && grep -qxF -- "${_line}" "${_file}" 2> /dev/null; then
+    return 0
+  fi
+  if ! command -v visudo > /dev/null 2>&1; then
+    echo "${_line}" >> "${_file}"
+    chmod 0440 "${_file}" 2> /dev/null
+    return 0
+  fi
+  _tmp=$(mktemp "/etc/sudoers.d/.sudoers.boa.XXXXXX" 2> /dev/null)
+  if [[ -z "${_tmp}" || ! -e "${_tmp}" ]]; then
+    return 1
+  fi
+  [[ -e "${_file}" ]] && cat "${_file}" > "${_tmp}" 2> /dev/null
+  echo "${_line}" >> "${_tmp}"
+  _sudoers_commit "${_file}" "${_tmp}"
+}
+
 # The shell login's build program's sudo line for one account: written only
 # while root allows the build on this server (/root/.allow.shell.build.cnf),
 # and taken out again once it does not. What the build installs is what the
@@ -3038,8 +3095,13 @@ _dbctl_sudo_lines() {
     [[ "${_home%/}" == "/data/disk/${_u}" ]] || continue
     [[ -d "/data/disk/${_u}" && ! -L "/data/disk/${_u}" ]] || continue
     _dbctl_sudo_line "${_u}"
+    _ngxname_sudo_line "${_u}"
     _ftpbuild_sudo_line "${_u}"
   done
+  # the master's control panel asks the names broker too, as its backend user
+  if [[ "$(getent passwd aegir 2> /dev/null | cut -d: -f6)" == "/var/aegir" ]]; then
+    _ngxname_sudo_line aegir
+  fi
   return 0
 }
 

@@ -2357,6 +2357,252 @@ _acct_unswept_sweep() {
   return 0
 }
 
+# Databases two accounts of this server name. An account copied or moved back
+# to a server can name the database of another account there, with the
+# original's login, which opens it for both; a task reads its own account
+# only, so a Delete or a Migrate of the site in either account dropped the
+# other's live data. The names are read as xoct reads them (_xoct_dbs_named:
+# the sites, control panels and set-aside aliases of the master and of every
+# account, a relaying or a disabled one like any other), by the functions
+# below, xoct's own text under their own names; the alias walker adds the
+# server of each name.
+_sdb_real_want() {
+  local _d="${1}" _a="" _p
+  case "${_d}" in
+    /home/?*) _a=/home ;;
+    /data/disk/?*) _a=/data/disk ;;
+    /opt/user/?*) _a=/opt/user ;;
+  esac
+  if [ -n "${_a}" ]; then
+    printf '%s' "$(cd -P -- "${_a}" 2> /dev/null && /bin/pwd -P)${_d#"${_a}"}"
+  else
+    # the parent of a top-level directory (/root) is /, never an empty name
+    _p="$(cd -P -- "${_d%/*}/" 2> /dev/null && /bin/pwd -P)"
+    printf '%s/%s' "${_p%/}" "${_d##*/}"
+  fi
+}
+_sdb_in_real_dir() {
+  local _d="${1}" _want
+  shift
+  _want="$(_sdb_real_want "${_d}")"
+  ( cd -P -- "${_d}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] && "$@" )
+}
+_sdb_read_here() {
+  timeout 10 dd if="./${1}" iflag=nofollow,nonblock,fullblock \
+    bs=1048576 count=1 status=none 2> /dev/null
+}
+_sdb_read_in() {
+  _sdb_in_real_dir "${1}" _sdb_read_here "${2}"
+}
+_sdb_site_paths_here() {
+  local _f _t _re="(^|"$'\n'")[[:space:]]*'site_path'[[:space:]]*=>[[:space:]]*'([^']+)'"
+  for _f in ./hostmaster.alias.drushrc.php ./hm.alias.drushrc.php ./*.alias.drushrc.php; do
+    [ -f "${_f}" ] && [ ! -L "${_f}" ] || continue
+    _t=$(_sdb_read_here "${_f#./}")
+    [[ "${_t}" =~ ${_re} ]] && printf '%s\t%s\n' "${_f#./}" "${BASH_REMATCH[2]}"
+  done
+  return 0
+}
+_sdb_vhost_dbs_here() {
+  _sdb_read_here "${1}" \
+    | sed -n -e 's/^[[:space:]]*set[[:space:]]*\$boa_db_name[[:space:]]*"\([A-Za-z0-9_][A-Za-z0-9_]*\)";.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*db_name[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*GRAV_CONFIG__plugins__kahunacart__database__mysql__dbname[[:space:]][[:space:]]*\([A-Za-z0-9_][A-Za-z0-9_]*\);.*/\1/p' \
+    | grep -vx none \
+    | sort -u
+}
+_sdb_site_dir_holds() {
+  local _f
+  _f=$(_sdb_in_real_dir "${1}" find . -mindepth 1 ! -type d -print -quit 2> /dev/null) \
+    || return 0
+  [ -n "${_f}" ]
+}
+# The host a site's vhost gives its database, when its drushrc.php names
+# none.
+_sdb_vhost_host_here() {
+  _sdb_read_here "${1}" \
+    | sed -n -e 's/^[[:space:]]*set[[:space:]]*\$boa_db_host[[:space:]]*"\([^"]*\)";.*/\1/p' \
+      -e 's/^[[:space:]]*fastcgi_param[[:space:]]*db_host[[:space:]][[:space:]]*\([^;[:space:]]*\);.*/\1/p' \
+    | grep -v -e '^\$' -e '^$' | head -n 1
+}
+
+# The server of a database as one word: "local" for this server's own
+# (localhost, 127.0.0.1, ::1, or no host read), else the host in lower case,
+# without a port.
+_sdb_host_class() {
+  local _h="${1,,}"
+  _h="${_h//%3a/:}"
+  [[ "${_h}" =~ ^([^:]+):[0-9]+$ ]] && _h="${BASH_REMATCH[1]}"
+  case "${_h}" in
+    ""|localhost|localhost.localdomain|127.0.0.1|::1) echo local ;;
+    *) printf '%s\n' "${_h//[^a-z0-9._:-]/_}" ;;
+  esac
+}
+
+# xoct's _xoct_dbs_in, with the server of each name as a fifth word: a name
+# each account keeps on a server of its own is no database they share.
+_sdb_dbs_in() {   # 1 home 2 the account it is listed under
+  local _q _f _sp _t _k _n _d _read _rc _hst _seen=$'\n'
+  for _q in .drush undo; do
+    [ -d "${1}/${_q}" ] || continue
+    if ! _sdb_in_real_dir "${1}/${_q}" true; then
+      echo "? ${2} ${_q} unread"
+      continue
+    fi
+    while IFS=$'\t' read -r _f _sp; do
+      _sp="${_sp%/}"
+      [ -e "${_sp}" ] && [[ "${_seen}" != *$'\n'"${_sp}"$'\n'* ]] || continue
+      _seen="${_seen}${_sp}"$'\n'
+      _k=site
+      [ "${_q}" = "undo" ] && _k=undo
+      case "${_f}" in
+        hostmaster.alias.drushrc.php|hm.alias.drushrc.php) _k=panel ;;
+      esac
+      _n="${_sp##*/}"
+      _n="${_n//[^A-Za-z0-9._-]/_}"
+      _read=NO
+      _t=""
+      _hst=""
+      case "${_sp}/" in
+        */../*) ;;
+        "${1}"/?*)
+          _rc=$(set -o pipefail
+            _sdb_read_in "${_sp}" drushrc.php | tr -d '\000') \
+            && _read=YES
+          _t=$(printf '%s\n' "${_rc}" \
+            | sed -n "s/^[[:space:]]*\$options\['db_name'\][[:space:]]*=[[:space:]]*'\([A-Za-z0-9_]*\)'.*/\1/p")
+          _hst=$(printf '%s\n' "${_rc}" \
+            | sed -n "s/^[[:space:]]*\$options\['db_host'\][[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" \
+            | head -n 1)
+          ;;
+      esac
+      if [ -z "${_t}" ]; then
+        _sdb_site_dir_holds "${_sp}" || continue
+        _t=$(_sdb_in_real_dir "${1}/config/server_master/nginx/vhost.d" _sdb_vhost_dbs_here "${_n}")
+        _hst=$(_sdb_in_real_dir "${1}/config/server_master/nginx/vhost.d" _sdb_vhost_host_here "${_n}")
+        [ -z "${_t}" ] && [ "${_read}" = "NO" ] && echo "? ${2} ${_n} unread"
+      fi
+      _hst="$(_sdb_host_class "${_hst}")"
+      for _d in ${_t}; do
+        echo "${_d} ${2} ${_n} ${_k} ${_hst}"
+      done
+    done < <(_sdb_in_real_dir "${1}/${_q}" _sdb_site_paths_here)
+  done
+  return 0
+}
+
+# The sites of the account $3 that name the database $2 of the server $4, in
+# the lines $1 of _sdb_dbs_in, on one line.
+_sdb_sites() {
+  printf '%s\n' "${1}" \
+    | awk -v d="${2}" -v a="${3}" -v s="${4}" 'NF == 5 && $1 == d && $2 == a && $5 == s { print $3 }' \
+    | LC_ALL=C sort -u | paste -sd ' ' - | sed 's/ /, /g'
+}
+
+# Each account that names such a database gets the list of its own that
+# another account names, /data/conf/<user>_shared_dbs.txt, one name a line,
+# never naming the other account: root's and 0644, as the Octopus upgrade
+# and the permissions pass leave every file there, so the account can read it
+# and can neither change nor remove it. Provision's tasks read it
+# (provision_db_shared_listed()): a Delete, Migrate, reinstall or deploy
+# keeps a listed database with its login, and no dump of it is written. A
+# list goes when nothing of its account is shared; the master's is the user
+# aegir's. The operator (_MY_EMAIL) gets one line a pair of accounts, with
+# their sites, once while the set of pairs stays the same (shared-db/sent
+# holds its md5; an empty set writes its own, so a pair that comes back is
+# mailed again). An alias directory that cannot be read names nothing
+# tonight.
+_SDB_CONF=/data/conf
+_SDB_STATE=/var/log/boa/shared-db
+_shared_dbs_note() {
+  local _h _all _mine _a _u _f _t _d _s _x _y _on _keep=" "
+  local _keys="" _body="" _sum _old="" _to _w
+  local -a _xs
+  _all="$(_sdb_dbs_in /var/aegir master
+    for _h in /data/disk/*; do
+      _sdb_dbs_in "${_h}" "${_h##*/}"
+    done)"
+  # "<database> <server> <account>" for each database of a server that more
+  # than one account names
+  _mine="$(printf '%s\n' "${_all}" | awk 'NF == 5 { print $1, $5, $2 }' | LC_ALL=C sort -u \
+    | awk 'NF == 3 { n[$1 " " $2]++; l[NR] = $0; k[NR] = $1 " " $2 }
+      END { for (i = 1; i <= NR; i++) if ((i in k) && n[k[i]] > 1) print l[i] }')"
+  while read -r _a; do
+    [ -n "${_a}" ] || continue
+    _u="${_a}"
+    [ "${_a}" = "master" ] && _u=aegir
+    [[ "${_u}" =~ ^[a-z][a-z0-9_]*$ ]] || continue
+    if ! id -u -- "${_u}" > /dev/null 2>&1; then
+      echo "shared-db: ${_u} is no user here, it gets no list"
+      continue
+    fi
+    _keep="${_keep}${_u} "
+    _f="${_SDB_CONF}/${_u}_shared_dbs.txt"
+    _t="$(printf '%s\n' "${_mine}" | awk -v a="${_a}" 'NF == 3 && $3 == a { print $1 }' | LC_ALL=C sort -u)"
+    if [ -f "${_f}" ] && [ ! -L "${_f}" ] \
+      && [ "$(stat -c '%u %g %a %h' -- "${_f}" 2> /dev/null)" = "0 0 644 1" ] \
+      && [ "$(cat -- "${_f}" 2> /dev/null)" = "${_t}" ]; then
+      continue
+    fi
+    if ( umask 077
+      printf '%s\n' "${_t}" > "${_SDB_CONF}/.${_u}_shared_dbs.txt.new" ) 2> /dev/null \
+      && chown root:root -- "${_SDB_CONF}/.${_u}_shared_dbs.txt.new" \
+      && chmod 0644 -- "${_SDB_CONF}/.${_u}_shared_dbs.txt.new" \
+      && mv -fT -- "${_SDB_CONF}/.${_u}_shared_dbs.txt.new" "${_f}"; then
+      echo "shared-db: the list of ${_u} written ($(printf '%s\n' "${_t}" | wc -l) names)"
+    else
+      rm -f -- "${_SDB_CONF}/.${_u}_shared_dbs.txt.new"
+      echo "shared-db: the list of ${_u} could not be written"
+    fi
+  done < <(printf '%s\n' "${_mine}" | awk 'NF == 3 { print $3 }' | LC_ALL=C sort -u)
+  for _f in "${_SDB_CONF}"/*_shared_dbs.txt; do
+    [ -e "${_f}" ] || [ -L "${_f}" ] || continue
+    _u="${_f##*/}"
+    _u="${_u%_shared_dbs.txt}"
+    [[ "${_keep}" == *" ${_u} "* ]] && continue
+    rm -f -- "${_f}" && echo "shared-db: the list of ${_u} removed, nothing it names is shared now"
+  done
+  while read -r _d _s; do
+    [ -n "${_d}" ] || continue
+    read -r -a _xs <<< "$(printf '%s\n' "${_mine}" \
+      | awk -v d="${_d}" -v s="${_s}" 'NF == 3 && $1 == d && $2 == s { print $3 }' | tr '\n' ' ')"
+    _on=""
+    [ "${_s}" = "local" ] || _on=" on ${_s}"
+    for _x in "${_xs[@]}"; do
+      for _y in "${_xs[@]}"; do
+        [[ "${_x}" < "${_y}" ]] || continue
+        _keys="${_keys}${_d} ${_s} ${_x} ${_y}"$'\n'
+        _body="${_body}  ${_d}${_on}: ${_x} ($(_sdb_sites "${_all}" "${_d}" "${_x}" "${_s}")) and ${_y} ($(_sdb_sites "${_all}" "${_d}" "${_y}" "${_s}"))"$'\n'
+      done
+    done
+  done < <(printf '%s\n' "${_mine}" | awk 'NF == 3 { print $1, $2 }' | LC_ALL=C sort -u)
+  _sum="$(printf '%s' "${_keys}" | md5sum | cut -d' ' -f1)"
+  [ -f "${_SDB_STATE}/sent" ] && _old="$(head -c 64 -- "${_SDB_STATE}/sent" 2> /dev/null | tr -cd '0-9a-f')"
+  [ "${_sum}" = "${_old}" ] && return 0
+  if [ -n "${_body}" ]; then
+    _to="$(sed -n 's/^[[:space:]]*_MY_EMAIL=//p' /root/.barracuda.cnf 2> /dev/null \
+      | tail -n 1 | tr -d "\"' ")"
+    _to="${_to//\\@/@}"
+    if [[ ! "${_to}" =~ ^[^[:space:]]+$ ]]; then
+      echo "shared-db: no operator address (_MY_EMAIL) in /root/.barracuda.cnf; the report is not sent"
+      return 0
+    fi
+    _w="$(hostname -f 2> /dev/null)"
+    _body="Each database below is named by sites of two accounts of ${_w}. A Delete or a Migrate of the site in either account would drop the other's data: their tasks now keep it, write no dump of it, and stop a Clone, Migrate or Restore of it. Leave it with the account it belongs to and take it from the other, by a Delete of that account's site or by retiring that account."$'\n\n'"${_body}"
+    if ! printf '%s' "${_body}" | s-nail -S ttycharset=utf-8 -S sendcharsets=utf-8 \
+      -s "BOA nightly on ${_w}: databases two accounts name" "${_to}"; then
+      echo "shared-db: the report could not be sent; it is tried again on the next night"
+      return 0
+    fi
+    echo "shared-db: the report sent to ${_to}"
+  fi
+  mkdir -p "${_SDB_STATE}" && chmod 0700 "${_SDB_STATE}" || return 0
+  ( umask 077
+    printf '%s\n' "${_sum}" > "${_SDB_STATE}/sent.new" ) 2> /dev/null \
+    && mv -f -- "${_SDB_STATE}/sent.new" "${_SDB_STATE}/sent"
+  return 0
+}
+
 # The site Upgrade's operator digest, after the account passes, with
 # _UPGRADE_DIGEST=YES in /root/.barracuda.cnf (default NO). It is built from
 # each account's newest whole report in /var/log/boa/upgrade-due (the

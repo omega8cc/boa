@@ -985,8 +985,22 @@ _local_ip_rg() {
 # can act on: with 12,600 unique archive IPs the walk of every IP took minutes
 # per pass, and guest-fire.sh and minute.sh hold their enforcement while the
 # sweep's /run/water.pid exists.
+#
+# Only the bans of the last _GUARD_DAYS days count. Without a window every
+# address that ever reached 12 bans would stay escalated for good and the
+# deny list would only grow; with it, an address is escalated, and stays so,
+# while 12 or more of its archived bans are recent (_guard_prune below drops
+# the rest), and the archives keep the same days (_guard_trim below). A line
+# without the scorers' yymmdd-HHMMSS stamp, or a box whose date cannot count
+# back, counts as before.
+_GUARD_DAYS=90
+_GUARD_SINCE="$(date -d "-${_GUARD_DAYS} days" +%y%m%d 2> /dev/null)"
 _guard_candidates() {
-  awk '{ _c[$1]++ } END { for (_ip in _c) if (_c[_ip] >= 12) print _ip, _c[_ip] }' "${1}" 2>/dev/null \
+  awk -v c="${_GUARD_SINCE}" '
+    c != "" && $NF ~ /^[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]$/ \
+      && substr($NF, 1, 6) < c { next }
+    { _c[$1]++ }
+    END { for (_ip in _c) if (_c[_ip] >= 12) print _ip, _c[_ip] }' "${1}" 2>/dev/null \
     | sort
 }
 
@@ -1045,7 +1059,7 @@ _guard_stats() {
             echo "Deny ${_IP} permanently ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} do not delete Brute force SSH Server ${_NR_TEST} attacks ${_IP_RV}
           else
-            echo "Deny ${_IP} until limits rotation ${_NR_TEST} ${_IP_RV}"
+            echo "Deny ${_IP} while it has 12+ bans in ${_GUARD_DAYS} days ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} Brute force SSH Server ${_NR_TEST} attacks ${_IP_RV}
           fi
           _FW_MUTATED=YES
@@ -1102,7 +1116,7 @@ _guard_stats() {
             echo "Deny ${_IP} permanently ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} do not delete Brute force Web Server ${_NR_TEST} attacks ${_IP_RV}
           else
-            echo "Deny ${_IP} until limits rotation ${_NR_TEST} ${_IP_RV}"
+            echo "Deny ${_IP} while it has 12+ bans in ${_GUARD_DAYS} days ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} Brute force Web Server ${_NR_TEST} attacks ${_IP_RV}
           fi
           _FW_MUTATED=YES
@@ -1159,7 +1173,7 @@ _guard_stats() {
             echo "Deny ${_IP} permanently ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} do not delete Brute force FTP Server ${_NR_TEST} attacks ${_IP_RV}
           else
-            echo "Deny ${_IP} until limits rotation ${_NR_TEST} ${_IP_RV}"
+            echo "Deny ${_IP} while it has 12+ bans in ${_GUARD_DAYS} days ${_NR_TEST} ${_IP_RV}"
             csf -d ${_IP} Brute force FTP Server ${_NR_TEST} attacks ${_IP_RV}
           fi
           _FW_MUTATED=YES
@@ -1171,6 +1185,138 @@ _guard_stats() {
       synproxy_reassert -p "443 80" --no-quic -q &> /dev/null
     fi
   fi
+}
+
+# The other side of the window above: the escalations this script wrote
+# without the "do not delete" mark whose address no archive supports any
+# more, and lfd's permanent address and network blocks written more than
+# _GUARD_DAYS days ago, leave csf.deny, under csf's own lock of the file. The
+# reload at the end of the run applies it. Lines marked "do not delete" and
+# every line of another shape (an operator's, a list's) stay.
+_guard_prune() {
+  local _a _keep _tmp _cut _cnt
+  [ -s "/etc/csf/csf.deny" ] || return 0
+  [ -n "${_GUARD_SINCE}" ] || return 0
+  _cut="$(date -d "-${_GUARD_DAYS} days" +%Y%m%d 2> /dev/null)"
+  [ -n "${_cut}" ] || return 0
+  _keep="$(mktemp /run/.water-keep.XXXXXX 2> /dev/null)" || return 1
+  _tmp="$(mktemp /run/.water-deny.XXXXXX 2> /dev/null)" || { rm -f "${_keep}"; return 1; }
+  for _a in "${_HA}" "${_WA}" "${_FA}"; do
+    [ -e "${_a}" ] && _guard_candidates "${_a}"
+  done | awk '{ print $1 }' | sort -u > "${_keep}"
+  {
+    if flock -w 60 8; then
+      _cnt=$(awk -v c="${_cut}" -v o="${_tmp}" '
+        BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", _m, " ")
+          for (i = 1; i <= 12; i++) _mn[_m[i]] = sprintf("%02d", i) }
+        FILENAME == ARGV[1] { _k[$1] = 1; next }
+        /^[0-9.]+ # Brute force (SSH|Web|FTP) Server [0-9]+ attacks/ && !($1 in _k) { _d++; next }
+        /^[0-9A-Fa-f:.]+(\/[0-9]+)? # lfd: \((PERMBLOCK|NETBLOCK)\) / && ($(NF-3) in _mn) \
+          && $NF ~ /^[0-9][0-9][0-9][0-9]$/ && $(NF-2) ~ /^[0-9][0-9]?$/ \
+          && ($NF _mn[$(NF-3)] sprintf("%02d", $(NF-2))) < c { _d++; next }
+        { print > o }
+        END { printf "%d\n", _d }' "${_keep}" /etc/csf/csf.deny 2> /dev/null)
+      if [ "${_cnt:-0}" -gt 0 ] && [ -s "${_tmp}" ]; then
+        cp -a /etc/csf/csf.deny /var/backups/csf/water/csf.deny-prune-$(date +%y%m%d-%H%M%S)
+        cat "${_tmp}" > /etc/csf/csf.deny
+        echo "pruned ${_cnt} escalations and lfd blocks older than ${_GUARD_DAYS} days"
+      fi
+    else
+      echo "csf.deny stayed locked, nothing pruned"
+    fi
+  } 8< /etc/csf/csf.deny
+  rm -f "${_keep}" "${_tmp}"
+}
+
+# The ban archives keep the days the count above reads: a line whose
+# yymmdd-HHMMSS stamp is older than _GUARD_DAYS leaves the file, by the same
+# test _guard_candidates skips it with, so the escalations stay the same. A
+# line without the stamp stays: it counts above, and no scorer writes one
+# any more. The scorers append under their own run locks (hackcheck.sh and
+# hackftp.sh a pid file, scan_nginx.sh lock.inc's flock), xdr9000.sh reads
+# by inode and byte offset under its flock, and clearwebbans removes the web
+# archives under its flock: all five are held while the files are rewritten
+# in place, the inode kept, and xdr9000's offset moves back by the bytes
+# removed before it (a file smaller than its offset reads as a new one, and
+# every kept line would be harvested again). The one-time .x3 copies are
+# trimmed the same way and never removed: a missing one takes the live
+# archive's place at the next run (_guard_stats). _GUARD_XDR_STA, xdr9000's
+# offsets, is a seam for the harness only.
+_GUARD_XDR_STA="${_GUARD_XDR_STA:-/var/log/boa/xdr9000/.state}"
+_guard_pid_lock() {
+  local _p="" _i=0
+  while [ "${_i}" -lt 60 ]; do
+    ( set -o noclobber; echo "$$" > "${1}" ) 2> /dev/null && return 0
+    _p="$( { tr -dc '0-9' < "${1}"; } 2> /dev/null )"
+    if [ -n "${_p}" ] && ! kill -0 "${_p}" 2> /dev/null; then
+      echo "$$" > "${1}" && return 0
+    fi
+    sleep 1
+    _i=$(( _i + 1 ))
+  done
+  return 1
+}
+
+_guard_pid_unlock() {
+  [ "$( { tr -dc '0-9' < "${1}"; } 2> /dev/null )" = "$$" ] && rm -f "${1}"
+  return 0
+}
+
+_guard_trim_file() {
+  local _a="${1}" _pf="" _pino="" _poff="-1" _ino="" _tmp="" _r="" _cnt="" _new=""
+  [ -s "${_a}" ] || return 0
+  _ino="$(stat -c %i "${_a}" 2> /dev/null)"
+  if [ -n "${2}" ]; then
+    _pf="${_GUARD_XDR_STA}/${2}.pos"
+    [ -s "${_pf}" ] && read -r _pino _poff < "${_pf}"
+    { [ -n "${_ino}" ] && [ "${_pino}" = "${_ino}" ] && [[ "${_poff}" =~ ^[0-9]+$ ]]; } || _poff="-1"
+  fi
+  _tmp="$(mktemp /run/.water-trim.XXXXXX 2> /dev/null)" || return 1
+  _r=$(LC_ALL=C awk -v c="${_GUARD_SINCE}" -v off="${_poff}" -v o="${_tmp}" '
+    { _l = length($0) + 1 }
+    $NF ~ /^[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]$/ \
+      && substr($NF, 1, 6) < c { _d++; _p += _l; next }
+    { print > o; if (_p < off) _n += _l; _p += _l }
+    END { printf "%.0f %.0f\n", _d, _n }' "${_a}" 2> /dev/null)
+  read -r _cnt _new <<< "${_r}"
+  if [[ "${_cnt}" =~ ^[0-9]+$ ]] && [ "${_cnt}" -gt 0 ]; then
+    cat "${_tmp}" > "${_a}"
+    [ "${_poff}" != "-1" ] && echo "${_ino} ${_new:-0}" > "${_pf}"
+    echo "trimmed ${_cnt} lines older than ${_GUARD_DAYS} days from ${_a##*/}"
+  fi
+  rm -f "${_tmp}"
+}
+
+_guard_trim() {
+  [ -n "${_GUARD_SINCE}" ] || return 0
+  if [ ! -r "/opt/local/bin/lock.inc" ] && [ ! -r "/opt/local/lib/lock.inc" ]; then
+    echo "ban archives not trimmed: without lock.inc scan_nginx.sh and xdr9000.sh take no lock"
+    return 0
+  fi
+  (
+    exec 7>> /run/scan_nginx.lock 8>> /run/xdr9000.lock 9>> /run/clearwebbans.lock
+    if ! flock -w 60 7 || ! flock -w 60 8 || ! flock -w 60 9; then
+      echo "ban archives not trimmed: a scorer, xdr9000.sh or clearwebbans held its lock"
+      exit 0
+    fi
+    if ! _guard_pid_lock /var/run/hackcheck.lock; then
+      echo "ban archives not trimmed: hackcheck.sh held its lock"
+      exit 0
+    fi
+    if ! _guard_pid_lock /var/run/hackftp.lock; then
+      _guard_pid_unlock /var/run/hackcheck.lock
+      echo "ban archives not trimmed: hackftp.sh held its lock"
+      exit 0
+    fi
+    _guard_trim_file "${_HA}" atk_ssh
+    _guard_trim_file "${_HX}" ""
+    _guard_trim_file "${_WA}" atk_web
+    _guard_trim_file "${_WX}" ""
+    _guard_trim_file "${_FA}" atk_ftp
+    _guard_trim_file "${_FX}" ""
+    _guard_pid_unlock /var/run/hackftp.lock
+    _guard_pid_unlock /var/run/hackcheck.lock
+  )
 }
 
 # The diff-guard's rollback used to be silent: one "NO" line in a csf.log
@@ -1420,6 +1566,290 @@ _whitelist_ip_dns() {
   sed -i "/^$/d" /etc/csf/csf.allow
 }
 
+###
+### Published crawler ranges: they tell a request from a vendor's own address
+### from one that only gives the vendor's name. The AI report (weblogx), the
+### harvest detector (scan_nginx.sh) and the search engine check
+### (nginx_fleet.sh) read them. One file per vendor, one range per line, in a
+### root-only folder no cleanup touches; a file's time is its last good
+### download. Nothing here is written to csf, the IPv6 allow store or any nginx
+### map: a reader decides what a list means, and each stops trusting one that
+### is no longer refreshed.
+###
+_CRAWL_DIR="/var/lib/boa/crawler-ranges"
+_CRAWL_LOCK="/run/boa_crawl_ranges.lock"
+_CRAWL_SCAN="/var/xdrago/monitor/check/scan_nginx.sh"
+_CRAWL_FLEET="/var/xdrago/nginx_fleet.sh"
+# The AI report's vendors, then the ones only the harvest detector and the
+# search engine check name; the check's own three.
+_CRAWL_AI="openai anthropic perplexity commoncrawl amazon mistral google duckduckgo"
+_CRAWL_ALL="${_CRAWL_AI} bing apple"
+_CRAWL_SE="google bing apple"
+# Not _crlGet: nine retries nine seconds apart would hold the step for minutes
+# on a dead endpoint. One try each, all at once, bounded twice (curl's own
+# limits and timeout), so the step ends within about a minute.
+_crlCrawl="-L --max-redirs 3 -s --fail --proto =https --proto-redir =https --connect-timeout 10 --max-time 40 --max-filesize 1048576 -A iCab"
+
+# Each vendor's own lists, from its crawler documentation. Google's
+# user-triggered-fetchers.json carries other parties' traffic, so it is kept
+# apart as googleshared and never confirms who sent a request.
+_crawl_urls() {
+  case "${1}" in
+    openai)
+      echo "https://openai.com/gptbot.json"
+      echo "https://openai.com/searchbot.json"
+      echo "https://openai.com/chatgpt-user.json"
+      echo "https://openai.com/adsbot.json"
+      ;;
+    anthropic)
+      echo "https://claude.com/crawling/bots.json"
+      ;;
+    perplexity)
+      echo "https://www.perplexity.ai/perplexitybot.json"
+      echo "https://www.perplexity.ai/perplexity-user.json"
+      ;;
+    commoncrawl)
+      echo "https://index.commoncrawl.org/ccbot.json"
+      ;;
+    amazon)
+      echo "https://amzndevresources.com/amazonbot/amazonbot-ip-addresses.json"
+      echo "https://amzndevresources.com/amazonbot/searchbot-ip-addresses.json"
+      echo "https://amzndevresources.com/amazonbot/amznuser-ip-addresses.json"
+      ;;
+    mistral)
+      echo "https://mistral.ai/mistralai-user-ips.json"
+      echo "https://mistral.ai/mistralai-index-ips.json"
+      ;;
+    google)
+      echo "https://developers.google.com/static/crawling/ipranges/common-crawlers.json"
+      echo "https://developers.google.com/static/crawling/ipranges/special-crawlers.json"
+      echo "https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json"
+      echo "https://developers.google.com/static/crawling/ipranges/user-triggered-agents.json"
+      ;;
+    googleshared)
+      # Addresses Google's cloud lends to fetchers its users run: never a
+      # confirmation, only so those fetchers' names from there read "not
+      # checked" rather than "claimed".
+      echo "https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers.json"
+      ;;
+    duckduckgo)
+      echo "https://duckduckgo.com/duckduckbot.json"
+      echo "https://duckduckgo.com/duckassistbot.json"
+      ;;
+    bing)
+      echo "https://www.bing.com/toolbox/bingbot.json"
+      ;;
+    apple)
+      echo "https://search.developer.apple.com/applebot.json"
+      ;;
+  esac
+}
+
+# Names each vendor's crawlers give, tried against the harvest detector's
+# exemption pattern to learn whose lists its EXEMPT line will read.
+_crawl_names() {
+  case "${1}" in
+    openai) echo "GPTBot|OAI-SearchBot|OAI-AdsBot|ChatGPT-User" ;;
+    anthropic) echo "ClaudeBot|Claude-User|Claude-SearchBot|anthropic-ai" ;;
+    perplexity) echo "PerplexityBot|Perplexity-User" ;;
+    commoncrawl) echo "CCBot" ;;
+    amazon) echo "Amazonbot|Amzn-SearchBot|Amzn-User" ;;
+    mistral) echo "MistralAI-User|MistralAI-Index" ;;
+    google) echo "Googlebot|Googlebot-Image|GoogleOther|Google Favicon|Mediapartners-Google|AdsBot-Google|Storebot-Google|Google-InspectionTool|Google-CloudVertexBot|Google-Agent" ;;
+    duckduckgo) echo "DuckDuckBot|DuckAssistBot" ;;
+    bing) echo "bingbot|adidxbot|MicrosoftPreview" ;;
+    apple) echo "Applebot" ;;
+  esac
+}
+
+# The vendors whose lists something on this server reads: the AI report's
+# when GoAccess and the report are both on, the ones the harvest detector's
+# exemption covers when the detector is installed and on, and the search
+# engines' when the crawler-fleet guard is installed with its check of them
+# and neither is off. The settings are read the way those scripts read them;
+# the detector's shipped exemption comes from its installed copy, so the two
+# never drift apart.
+# Google's shared list goes wherever Google's own lists go.
+_crawl_emit() {
+  echo "${1}"
+  [[ "${1}" == "google" ]] && echo "googleshared"
+  return 0
+}
+_crawl_wanted() {
+  local _shipped="" _seHas=0
+  if [[ -r "${_CRAWL_SCAN}" ]]; then
+    _shipped="$(sed -n 's/^_NGINX_HARVEST_UA_EXEMPT="\(.*\)"$/\1/p' "${_CRAWL_SCAN}" | head -n 1)"
+  fi
+  grep -q '^_NGINX_FLEET_SE_ACTION=' "${_CRAWL_FLEET}" 2> /dev/null && _seHas=1
+  (
+    _ENABLE_GOACCESS=""
+    _GOACCESS_AI_REPORT=""
+    _NGINX_HARVEST_DETECT="YES"
+    _NGINX_HARVEST_UA_EXEMPT="${_shipped}"
+    _NGINX_FLEET_DETECT="YES"
+    _NGINX_FLEET_SE_ACTION=""
+    # shellcheck disable=SC1090
+    [[ -e "${_BOA_CNF}" ]] && source "${_BOA_CNF}" > /dev/null 2>&1
+    _crAi=0
+    _crHrv=0
+    _crSe=0
+    _crEre="${_NGINX_HARVEST_UA_EXEMPT}"
+    [[ "${_ENABLE_GOACCESS}" = "YES" && "${_GOACCESS_AI_REPORT}" = "YES" ]] && _crAi=1
+    if [[ -n "${_shipped}" && "${_NGINX_HARVEST_DETECT}" = "YES" && -n "${_crEre}" ]]; then
+      # An invalid override falls back to the shipped list, as in the detector.
+      [[ "probe" =~ ${_crEre} ]] 2> /dev/null
+      (( $? > 1 )) && _crEre="${_shipped}"
+      _crHrv=1
+    fi
+    if (( _seHas )) && [[ "${_NGINX_FLEET_DETECT}" != "NO" && "${_NGINX_FLEET_SE_ACTION^^}" != "OFF" ]]; then
+      _crSe=1
+    fi
+    for _crV in ${_CRAWL_ALL}; do
+      if { (( _crAi )) && [[ " ${_CRAWL_AI} " == *" ${_crV} "* ]]; } \
+        || { (( _crSe )) && [[ " ${_CRAWL_SE} " == *" ${_crV} "* ]]; }; then
+        _crawl_emit "${_crV}"
+        continue
+      fi
+      (( _crHrv )) || continue
+      IFS='|' read -ra _crNames <<< "$(_crawl_names "${_crV}")"
+      for _crN in "${_crNames[@]}"; do
+        if [[ "${_crN}" =~ ${_crEre} ]]; then
+          _crawl_emit "${_crV}"
+          break
+        fi
+      done
+    done
+  )
+}
+
+# One downloaded list, printed one range per line, or nothing and non-zero.
+# Good only whole: a complete JSON document in the vendors' shared shape (a
+# "prefixes" array of ipv4Prefix / ipv6Prefix strings), every value passing
+# the validators above, none wider than /8 for IPv4 (the validator's floor)
+# or /19 for IPv6. A list with one bad value is refused, never filtered.
+_crawl_parse() {
+  local _f="${1}" _n _m _fam _x
+  [[ -s "${_f}" ]] || return 1
+  [[ "$(tr -d '[:space:]' < "${_f}" | tail -c 1)" = "}" ]] || return 1
+  grep -q '"prefixes"[[:space:]]*:' "${_f}" || return 1
+  _n=$(grep -o '"ipv[46]Prefix"' "${_f}" | wc -l)
+  _m=$(grep -o '"ipv[46]Prefix"[[:space:]]*:[[:space:]]*"[^"]*"' "${_f}" | wc -l)
+  (( _n > 0 && _n == _m )) || return 1
+  while read -r _fam _x; do
+    if [[ "${_fam}" = "4" ]]; then
+      _is_ipv4_or_cidr "${_x}" || return 1
+    else
+      _is_ipv6_or_cidr "${_x}" || return 1
+      [[ "${_x}" != */* ]] || (( ${_x##*/} >= 19 )) || return 1
+    fi
+    echo "${_x}"
+  done < <(grep -o '"ipv[46]Prefix"[[:space:]]*:[[:space:]]*"[^"]*"' "${_f}" \
+    | sed 's/^"ipv\([46]\)Prefix"[[:space:]]*:[[:space:]]*"\(.*\)"$/\1 \2/')
+}
+
+# A vendor's file is replaced only when every one of its lists came down
+# good; otherwise the last good file stays, ageing, and the readers stop
+# trusting it: the reports after a week, whatever refuses a request after
+# three days. A server that reads none of them asks nobody.
+_crawl_ranges_refresh() {
+  local _vendors _v _u _i=0 _j _tmp _ok
+  local -a _pids=()
+  local -A _idx=()
+  _vendors="$(_crawl_wanted)"
+  if [[ -z "${_vendors}" ]]; then
+    echo "crawler ranges: nothing on this server reads them, nothing fetched"
+    return 0
+  fi
+  if [[ -L "${_CRAWL_DIR}" || -L "${_CRAWL_DIR%/*}" ]]; then
+    echo "crawler ranges: ${_CRAWL_DIR} is a link, nothing fetched"
+    return 0
+  fi
+  mkdir -p "${_CRAWL_DIR}" \
+    && chown root:root "${_CRAWL_DIR}" \
+    && chmod 0700 "${_CRAWL_DIR}" || return 0
+  # A run killed half way leaves its download folder; the next one clears it.
+  find "${_CRAWL_DIR}" -mindepth 1 -maxdepth 1 -type d -name '.fetch.*' -mmin +60 \
+    -exec rm -rf {} + 2> /dev/null
+  _tmp="$(mktemp -d "${_CRAWL_DIR}/.fetch.XXXXXX")" || return 0
+  for _v in ${_vendors}; do
+    while IFS= read -r _u; do
+      [[ -n "${_u}" ]] || continue
+      _i=$((_i + 1))
+      _idx["${_v}"]="${_idx["${_v}"]:-} ${_i}"
+      # shellcheck disable=SC2086
+      ( timeout -k 5 45 curl ${_crlCrawl} "${_u}" > "${_tmp}/${_i}.json" 2> /dev/null
+        echo "$?" > "${_tmp}/${_i}.rc" ) &
+      _pids+=("$!")
+    done < <(_crawl_urls "${_v}")
+  done
+  (( ${#_pids[@]} )) && wait "${_pids[@]}"
+  for _v in ${_vendors}; do
+    _ok=1
+    : > "${_tmp}/${_v}.all"
+    for _j in ${_idx["${_v}"]:-}; do
+      if [[ "$(cat "${_tmp}/${_j}.rc" 2> /dev/null)" != "0" ]] \
+        || ! _crawl_parse "${_tmp}/${_j}.json" >> "${_tmp}/${_v}.all"; then
+        _ok=0
+        break
+      fi
+    done
+    [[ -n "${_idx["${_v}"]:-}" ]] || _ok=0
+    if (( _ok )) \
+      && LC_ALL=C sort -u "${_tmp}/${_v}.all" > "${_tmp}/${_v}.txt" \
+      && [[ -s "${_tmp}/${_v}.txt" ]] \
+      && chmod 0600 "${_tmp}/${_v}.txt" \
+      && mv -f "${_tmp}/${_v}.txt" "${_CRAWL_DIR}/${_v}.txt"; then
+      echo "crawler ranges: ${_v} refreshed, $(grep -c . "${_CRAWL_DIR}/${_v}.txt") ranges"
+    else
+      echo "crawler ranges: ${_v} not refreshed (a download failed or was not a valid list), the last good list stays"
+    fi
+  done
+  rm -rf "${_tmp}"
+}
+
+# One refresh at a time: the daily pass, the six-hourly line and the one
+# nginx_fleet.sh starts would ask every vendor twice and race to the same file.
+_crawl_ranges_run() (
+  { exec 9> "${_CRAWL_LOCK}"; } 2> /dev/null
+  if command -v flock > /dev/null 2>&1 && ! flock -n 9; then
+    echo "crawler ranges: another refresh is running, nothing fetched"
+    exit 0
+  fi
+  _crawl_ranges_refresh
+)
+
+###
+### What this run does. No argument: the daily pass, then the crawler ranges.
+### --crawl-ranges: the crawler ranges alone, nothing of the firewall, after a
+### random wait of up to ten minutes that keeps servers from asking all at
+### once; no wait on a terminal or with --now, which nginx_fleet.sh adds.
+### Anything else stops here, before the pass changes a thing. A caller checks
+### that the installed copy knows --crawl-ranges first: one from before it runs
+### the daily pass whatever it is given.
+###
+_waterMode=pass
+_waterNow=NO
+while [ "$#" -gt 0 ]; do
+  case "${1}" in
+    --crawl-ranges) _waterMode=ranges ;;
+    --now) _waterNow=YES ;;
+    *) _waterMode=usage; break ;;
+  esac
+  shift
+done
+if [ "${_waterMode}" = "usage" ] \
+  || { [ "${_waterMode}" = "pass" ] && [ "${_waterNow}" = "YES" ]; }; then
+  echo "usage: guest-water.sh [--crawl-ranges [--now]]" >&2
+  exit 1
+fi
+if [ "${_waterMode}" = "ranges" ]; then
+  if [ "${_waterNow}" != "YES" ] && [ ! -t 0 ]; then
+    sleep $((RANDOM % 600))
+  fi
+  _crawl_ranges_run
+  exit 0
+fi
+
 if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
   if [ -e "/root/.local.IP.list" ]; then
     echo local dr/tr start $(date)
@@ -1552,6 +1982,8 @@ if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
 
   echo guard start $(date)
   _guard_stats
+  _guard_prune
+  _guard_trim
   rm -f /var/xdrago/monitor/log/ssh.log
   rm -f /var/xdrago/monitor/log/web.log
   rm -f /var/xdrago/monitor/log/ftp.log
@@ -1604,4 +2036,7 @@ if [ -x "/usr/sbin/csf" ] && [ -e "/etc/csf/csf.deny" ]; then
   echo guard fin $(date)
   ntpdate pool.ntp.org > /dev/null 2>&1 &
 fi
+### After the water.pid window, never inside it: the downloads cannot
+### lengthen the time the minute checks stand aside.
+_crawl_ranges_run
 exit 0

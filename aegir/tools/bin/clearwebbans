@@ -21,7 +21,8 @@
 #                                be re-banned from state alone, with no new
 #                                traffic at all)
 #   - crawler-fleet store        /var/xdrago/monitor/log/fleet.tempban (nginx 429
-#                                refusals by fleet fingerprint) -> removed, plus
+#                                refusals by fleet fingerprint and of heavy
+#                                addresses) -> removed, plus
 #                                the clear stamp .fleet.clear.stamp so the
 #                                detector ignores every pre-clear log line
 #                                instead of re-declaring from them
@@ -146,24 +147,28 @@ mapfile -t _LOG_IPS  < <( { _ips_from_banlog "${_WEB_LOG}"; _ips_from_banlog "${
 mapfile -t _TEMP_IPS < <( _ips_temp_web | sort -u )
 mapfile -t _PERM_IPS < <( _ips_perm_web | sort -u )
 
-# Crawler-fleet store line counts: fingerprints, member addresses, member /16s.
+# Crawler-fleet store line counts: fingerprints, member addresses, member /16s,
+# heavy addresses.
 _FLEET_F=0
 _FLEET_A=0
 _FLEET_N=0
+_FLEET_H=0
 if [[ -s "${_FLEET_STORE}" ]]; then
   _FLEET_F=$(grep -c '^F|' "${_FLEET_STORE}" 2>/dev/null)
   _FLEET_A=$(grep -c '^A|' "${_FLEET_STORE}" 2>/dev/null)
   _FLEET_N=$(grep -c '^N|' "${_FLEET_STORE}" 2>/dev/null)
+  _FLEET_H=$(grep -c '^H|' "${_FLEET_STORE}" 2>/dev/null)
   [[ "${_FLEET_F}" =~ ^[0-9]+$ ]] || _FLEET_F=0
   [[ "${_FLEET_A}" =~ ^[0-9]+$ ]] || _FLEET_A=0
   [[ "${_FLEET_N}" =~ ^[0-9]+$ ]] || _FLEET_N=0
+  [[ "${_FLEET_H}" =~ ^[0-9]+$ ]] || _FLEET_H=0
 fi
 
 _msg "clearwebbans — web IDS ban-state cleanup"
 _msg "  ban-log IPs (web.log + archives) : ${#_LOG_IPS[@]}"
 _msg "  csf TEMP web bans (80/443)       : ${#_TEMP_IPS[@]}"
 _msg "  csf PERMANENT web bans ('${_WEB_TAG}') : ${#_PERM_IPS[@]}"
-_msg "  crawler-fleet store (nginx 429)  : ${_FLEET_F} fingerprints, ${_FLEET_A} addresses, ${_FLEET_N} networks"
+_msg "  crawler-fleet store (nginx 429)  : ${_FLEET_F} fingerprints, ${_FLEET_A} addresses, ${_FLEET_N} networks, ${_FLEET_H} heavy addresses"
 [[ "${_HAS_CSF}" -eq 0 ]] && _alrt "  (csf not found at /usr/sbin/csf — firewall bans left untouched)"
 
 if [[ "${_DRY}" -eq 1 ]]; then
