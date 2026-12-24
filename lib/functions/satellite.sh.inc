@@ -2574,6 +2574,8 @@ _satellite_cnf() {
     echo "_TXP_SUPPORT=${_TXP_SUPPORT}"                         >> ${_octCnf}
     echo "_STATIC_COPIES=${_STATIC_COPIES}"                     >> ${_octCnf}
     echo "_PANEL_API=${_PANEL_API:-NO}"                         >> ${_octCnf}
+    # No _PANEL_TWO_FACTOR line here, not even NO: on the target of a move it
+    # would switch off what the arriving panel has on
     _if_hosted_sys
     if [ "${_hostedSys}" = "YES" ]; then
       echo "### _GRAV_TXP_SUPPORT_MIGRATED"                     >> "${_octCnf}"
@@ -2626,13 +2628,13 @@ _satellite_cnf() {
           echo "${_seedLine}" >> ${_octCnf}
         fi
         # this run reads these from the variables, not from the file: the
-        # switch, static copies, the panel's interface, and the database
-        # server the install builds the account on, or the INIT built it on
-        # this box and its first upgrade then synced the account to the
-        # seeded server
+        # switch, static copies, the panel's interface and second sign-in
+        # step, and the database server the install builds the account on, or
+        # the INIT built it on this box and its first upgrade then synced the
+        # account to the seeded server
         case "${_seedKey}" in
-          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
-            printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')"
+          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_PANEL_TWO_FACTOR|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+            printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | sed 's/[[:space:]]#.*//' | tr -d '"'"'"' ')"
             ;;
         esac
       done <<< "${_octSeed}"
@@ -9906,6 +9908,13 @@ _satellite_make() {
   echo "export _STATIC_COPIES=\"${_STATIC_COPIES}\""         >> ${_writeTo}
   # And for the panel's interface; the key it needs is root's and never here.
   echo "export _PANEL_API=\"${_PANEL_API:-NO}\""             >> ${_writeTo}
+  # The second step of the panel's sign-in. A file that lost the line must not
+  # take it away from the accounts, so no line is passed on as no word, never
+  # as the NO of the settings file.
+  if ! grep -aqE '^[[:space:]]*(export[[:space:]]+)?_PANEL_TWO_FACTOR=' "${_octCnf}" 2> /dev/null; then
+    _PANEL_TWO_FACTOR=""
+  fi
+  echo "export _PANEL_TWO_FACTOR=\"$(printf '%s' "${_PANEL_TWO_FACTOR}" | tr -cd 'A-Za-z0-9_-' | cut -c1-32)\"" >> ${_writeTo}
 
   echo "export _DRUSH_VERSION=\"${_DRUSH_VERSION}\""         >> ${_writeTo}
   echo "export _F_TIME=\"${_F_TIME}\""                       >> ${_writeTo}
@@ -13713,6 +13722,73 @@ _satellite_child_b_overlay_off() {
   esac
 }
 
+#
+# _PANEL_TWO_FACTOR, the second step of the panel's sign-in: a code from an app
+# (the tfa and tfa_basic modules, which the panel's profile carries). YES lets
+# every account set it up for itself, ADMIN requires it of the administrator
+# role as well, NO switches it off and keeps what the accounts set up. No line
+# in root's file, or a word that is none of these, changes nothing. It runs
+# after the settings feature, which holds the panel's roles. Who signed in
+# through the panel's interface signs in again once it is required.
+_satellite_child_b_two_factor() {
+  local _q _e _c _mode="" _said
+  local _want="${_PANEL_TWO_FACTOR^^}"
+  # quoted: the table's name is a reserved word in MySQL 8
+  _q="SELECT COUNT(*) FROM \`system\` WHERE name IN ('tfa','tfa_basic') AND status=1"
+  # the modules alone ask nobody for a code: this says whether the sign-in does
+  _e="SELECT COUNT(*) FROM variable WHERE name='tfa_enabled' AND value LIKE '%1%' AND value NOT LIKE '%0%'"
+  _c="$(_satellite_child_b_panel_count "${_q}")"
+  case "${_want}" in
+    NO)
+      [[ "${_c}" =~ ^[12]$ ]] || return 0
+      ${_DRUSHCMD} @hostmaster dis tfa_basic tfa -y &> /dev/null
+      if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
+        _msg "INFO: two-factor sign-in is off in the panel of ${_USER}: everybody signs in with the password. What the accounts set up is kept"
+      else
+        _msg "ALRT: two-factor sign-in could not be switched off in the panel of ${_USER}. Upgrade again"
+      fi
+      return 0
+      ;;
+    YES)
+      _mode=choose
+      ;;
+    ADMIN)
+      _mode=administrators
+      ;;
+    "")
+      [[ "${_c}" =~ ^[12]$ ]] && [ "$(_satellite_child_b_panel_count "${_e}")" = "1" ] \
+        && _msg "NOTE: two-factor sign-in stays on in the panel of ${_USER}: /root/.${_USER}.octopus.cnf has no _PANEL_TWO_FACTOR line. NO there switches it off"
+      return 0
+      ;;
+    *)
+      _msg "NOTE: _PANEL_TWO_FACTOR=${_PANEL_TWO_FACTOR} is not NO, YES or ADMIN: nothing is changed about two-factor sign-in in the panel of ${_USER}"
+      return 0
+      ;;
+  esac
+  if [ ! -f "${_HM_ROOT}/profiles/hostmaster/modules/boa/tfa_basic/tfa_basic.info" ]; then
+    _msg "NOTE: two-factor sign-in is not there yet for ${_USER}: this version of the control panel does not have it"
+    return 0
+  fi
+  [ "${_c}" = "2" ] || ${_DRUSHCMD} @hostmaster en tfa_basic -y &> /dev/null
+  _said="$(${_DRUSHCMD} @hostmaster two-factor-mode "${_mode}" 2> /dev/null \
+    | grep -E "^two-factor-mode: ${_mode} (new|as before)$" | tail -n 1)"
+  if [ -z "${_said}" ] || [ "$(_satellite_child_b_panel_count "${_q}")" != "2" ]; then
+    _msg "ALRT: two-factor sign-in could not be switched on in the panel of ${_USER}. Upgrade again"
+    return 0
+  fi
+  if [ "${_c}" = "2" ] && [ "${_said##* }" = "before" ]; then
+    return 0
+  fi
+  if [ "${_mode}" = "administrators" ]; then
+    # nobody is signed in there on a panel without the interface
+    ${_DRUSHCMD} @hostmaster hosting-api-end-all &> /dev/null
+    _msg "INFO: two-factor sign-in is on in the panel of ${_USER}, and required of the administrator role, which is led to the set-up page. Everybody else may set it up"
+  else
+    _msg "INFO: two-factor sign-in is on in the panel of ${_USER}: each account may set it up on its own page"
+  fi
+  return 0
+}
+
 _satellite_child_b_redis_enable_finalize() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_redis_enable_finalize"
@@ -13733,11 +13809,13 @@ _satellite_child_b_redis_enable_finalize() {
     ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
     _satellite_child_b_overlay_off
+    _satellite_child_b_two_factor
     ${_DRUSHCMD} @hostmaster cache-clear all
   else
     ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y &> /dev/null
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y &> /dev/null
     _satellite_child_b_overlay_off
+    _satellite_child_b_two_factor
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
   fi
 }

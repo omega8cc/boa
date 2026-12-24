@@ -3691,7 +3691,7 @@ _update_agents() {
   # master by the publisher's signing tool.
   if [ -e "/root/.cf-purge.cnf" ]; then
     _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f98 --guard /local/bin/getboa
-    _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f02 --guard /local/bin/pkgbuild
+    _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f01 --guard /local/bin/pkgbuild
   fi
 
   if [ -e "/root/.remote_backups/schedule/backup_schedule.txt" ]; then
@@ -4710,7 +4710,7 @@ _update_agents() {
   fi
 
   _Dir="/data/all/000/modules"
-  _REDIS_L_VERSION=7.x-3.19.4
+  _REDIS_L_VERSION=7.x-3.19.5
   if [ -e "/var/xdrago/manage_solr_config.sh" ]; then
     if _shared_module_stale redis_edge "ver-${_REDIS_L_VERSION}.${_xSrl}.full.info"; then
       _shared_module_update redis_edge "${_REDIS_L_VERSION}"
@@ -7381,8 +7381,8 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/synproxy_status "${_urlHmr}/${_tBn}/synproxy_status" f99 --guard /local/bin/synproxy_status
     _fetch_versioned ${_optBin}/webserver "${_urlHmr}/${_tBn}/webserver" f91 --guard /local/bin/webserver
     _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f64 --guard /local/bin/xcopy
-    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f43 --guard /local/bin/xmass
-    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f26 --guard /local/bin/xoct
+    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f42 --guard /local/bin/xmass
+    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f25 --guard /local/bin/xoct
     _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f02 --guard /local/bin/xtrim
     # The migration-proxy trust and realip tools ride here with xoct and xmass,
     # which run them: on a _SKYNET_MODE=OFF box the agents pass never runs, and
