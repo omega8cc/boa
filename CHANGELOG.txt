@@ -1098,6 +1098,10 @@
       400 GB, per engine. An account is no longer told it is over its limits
       at half of what its plan includes.
 
+    * Pressflow 6 core 6.60.6 for the Drupal 6 platforms: its SimpleTest
+      module stores test results on Percona 8.4, and runs on PHP 8 with test
+      classes written for SimpleTest 6.x-1.x.
+
     * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
       update hook updates number components safely, where 4.26.7's could
       corrupt their configuration, and warns of a component already corrupted.
