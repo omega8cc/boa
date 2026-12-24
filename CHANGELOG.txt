@@ -122,6 +122,12 @@
       lists every name more than one holder serves on a server and which
       of them nginx answers it with.
 
+    * Drupal 7 core 7.110.1 (D7ES) for the panel and the Drupal 7 platforms,
+      with Drupal 7.109's security release: install.php is gone from the
+      core, and BOA no longer links it on new Drupal 7 platforms. A page
+      right after a module was enabled or disabled no longer answers 500 on
+      PHP 8.4 to 8.6 on a site that reports deprecations.
+
 @=> New Features
 
     * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
@@ -1095,6 +1101,12 @@
     * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
       update hook updates number components safely, where 4.26.7's could
       corrupt their configuration, and warns of a component already corrupted.
+
+    * The control panel opens its confirm forms and task logs as full pages
+      instead of in a pop-up, so they fit a phone, keep the browser's Back
+      button and lead back to the site or platform of the task. Drupal's
+      Overlay module goes off with the account's next Octopus upgrade; it
+      stays on until the one after when a module still in use needs it.
 
     * The control panel opens a site's domain aliases, on its page and its
       edit form, in a new browser tab, so the panel's own tab stays open, as

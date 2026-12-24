@@ -13207,8 +13207,6 @@ _satellite_child_b_aegir_ui_enhance() {
     ### whose module the static copies' own module needs.
     _satellite_child_b_static_copies
     ${_DRUSHCMD} @hostmaster en libraries -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en overlay -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en overlay_paths -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en revision_deletion -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en timeago -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en userprotect -y &> /dev/null
@@ -13535,6 +13533,35 @@ _satellite_child_b_symlink_global_inc() {
   fi
 }
 
+#
+# The panel opens its confirm forms and task logs as full pages, so Drupal's
+# Overlay goes off. The panel's own code does it, once the settings feature is
+# enabled for good, and leaves Overlay on while an enabled module still needs
+# it: an older settings feature would be switched off with it. A panel older
+# than that code keeps Overlay. Either is said, and the next pass tries again.
+_satellite_child_b_overlay_off() {
+  local _ev _o
+  _ev='module_load_install("hostmaster");
+    $n = function_exists("hostmaster_overlay_off") ? hostmaster_overlay_off() : array("older panel");
+    $on = module_exists("overlay") || module_exists("overlay_paths");
+    echo "OVERLAY=" . ($on ? "on:" . implode(" ", $n) : "off") . "\n";'
+  _o=$(${_DRUSHCMD} @hostmaster ev "${_ev}" 2> /dev/null \
+    | grep -E '^OVERLAY=(off|on:[a-z0-9_ ]*)$' | tail -n 1)
+  case "${_o#OVERLAY=}" in
+    off)
+      ;;
+    "on:older panel")
+      _msg "INFO: ${_USER}: the panel is older than its full page forms, Overlay stays on until the next upgrade"
+      ;;
+    on:?*)
+      _msg "INFO: ${_USER}: Overlay stays on until the next upgrade, still needed by: ${_o#OVERLAY=on:}"
+      ;;
+    *)
+      _msg "NOTE: ${_USER}: Overlay could not be switched off in the panel, the next upgrade tries again"
+      ;;
+  esac
+}
+
 _satellite_child_b_redis_enable_finalize() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_redis_enable_finalize"
@@ -13554,10 +13581,12 @@ _satellite_child_b_redis_enable_finalize() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
+    _satellite_child_b_overlay_off
     ${_DRUSHCMD} @hostmaster cache-clear all
   else
     ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y &> /dev/null
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y &> /dev/null
+    _satellite_child_b_overlay_off
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
   fi
 }
