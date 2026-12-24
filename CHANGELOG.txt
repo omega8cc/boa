@@ -128,6 +128,10 @@
       right after a module was enabled or disabled no longer answers 500 on
       PHP 8.4 to 8.6 on a site that reports deprecations.
 
+    * The Aegir panel holds a site's client and certificate, the backup a
+      task names, the target of Migrate and Clone and the values of Git
+      tasks to what the account and the site may use, for every role.
+
 @=> New Features
 
     * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
@@ -449,6 +453,9 @@
       cap meanwhile. The upgrade leaves alone a proxy edited so that it no
       longer has the template's shape; an xoct proxy run with --repair after
       that upgrade writes it again, with the line.
+
+    * The control panel has an optional interface for programs on the same
+      server, off by default (_PANEL_API in the account's Octopus settings).
 
 @=> Important Fixes
 
@@ -1068,6 +1075,9 @@
       files rendered from them, so no upgrade is needed. In a list edited
       by hand only that token changes. A replication standby takes it once
       it is promoted.
+
+    * BOA gives the server root's home folder back to root by itself when
+      its owner or mode would lock root out.
 
 @=> Changes and Upgrades
 
