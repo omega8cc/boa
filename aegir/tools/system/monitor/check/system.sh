@@ -5,6 +5,8 @@ export SHELL=/bin/bash
 export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
 
 _pthOml="/var/log/boa/system.incident.log"
+# BOA's log folder, as BOA.sh.txt names it: _csf_faststart_off writes there
+_pthLog="/var/log/boa"
 
 _check_root() {
   if [ "$(id -u)" -eq 0 ]; then
@@ -879,6 +881,60 @@ _lfd_health_check_fix() {
   fi
 }
 
+# csf's FASTSTART "1" (switched on by BOA.sh.txt) loads each list in one
+# batch, and a batch with a line iptables refuses makes csf drop every rule,
+# set every policy to ACCEPT and stop, with /etc/csf/csf.error naming
+# FASTSTART. BOA.sh.txt sets such a box back to "0" for good, but it runs every
+# five minutes and not at all while clear.sh holds it (a BOA pass, an install,
+# a nightly SQL backup). This check runs on every pass of the minute monitor,
+# ahead of the holds below, and takes the same way back with the same text of
+# _csf_faststart_off: "0" for good, csf restarted, one alert. A healthy box
+# costs it one file test. A csf command still running (a start, a pass's own
+# restart) is left to end and the next pass looks again: csf holds
+# /var/lib/csf/csf.lock while it starts, but a probe of that lock makes a
+# start that comes in the same instant give up, so the process list is read
+# instead. lfd starts nothing while csf.error is there (it stops itself). The
+# restart runs without this run's lock, which the lfd it starts would keep,
+# and its mail follows the operator's own setting, not one a grace check of
+# this run turned off. _CUSTOM_CONFIG_CSF=YES keeps csf.conf as it is, as in
+# BOA.sh.txt.
+_csf_faststart_off() {
+  local _cCf="/etc/csf/csf.conf"
+  local _cOff="/etc/boa/control/csf-faststart.off.pid"
+  local _cM=""
+  sed -i -E 's/^FASTSTART[[:space:]]*=.*/FASTSTART = "0"/' "${_cCf}"
+  rm -f /etc/csf/csf.error
+  csf -ra &> /dev/null
+  [ -e "/etc/csf/csfpost.d/synproxy.sh" ] && synproxy_reassert -p "443 80" --no-quic -q &> /dev/null
+  [ -e "${_cOff}" ] && return 0
+  mkdir -p /etc/boa/control
+  chmod 0755 /etc/boa /etc/boa/control
+  ( set -o noclobber; echo "$(date) ${1}" > "${_cOff}" ) 2> /dev/null || return 0
+  chmod 0644 "${_cOff}"
+  _cM="ALRT: csf FASTSTART set back to 0 for good, ${1}; fix the line, then remove ${_cOff} and set FASTSTART = \"1\" in ${_cCf} to retry"
+  echo "${_cM}"
+  [ -d "${_pthLog}" ] && echo "$(date) ${_cM}" >> "${_pthLog}/system.incident.log"
+  if [ -n "${_MY_EMAIL}" ] && [ "${_INCIDENT_REPORT}" != "OFF" ]; then
+    echo "${_cM}" | s-nail -s "csf FASTSTART set back to 0 on [${_hName:-$(hostname -f 2> /dev/null)}]" ${_MY_EMAIL} &> /dev/null
+  fi
+  return 0
+}
+
+_csf_faststart_tick() {
+  [ -e "/etc/csf/csf.error" ] || return 0
+  grep -qs "FASTSTART" /etc/csf/csf.error || return 0
+  [ -x "/usr/sbin/csf" ] && [ -s "/etc/csf/csf.conf" ] || return 0
+  if grep -qE "^(export[[:space:]]+)?_CUSTOM_CONFIG_CSF=[\"']?YES" /root/.barracuda.cnf 2> /dev/null; then
+    return 0
+  fi
+  pgrep -u root -U root -f '^(/usr/bin/perl( -[^ ]+)* )?(/usr/sbin/)?csf( |$)' > /dev/null && return 0
+  (
+    [[ "${_LOCK_FD:-}" =~ ^[0-9]+$ ]] && exec {_LOCK_FD}>&-
+    _INCIDENT_REPORT="${_INCIDENT_REPORT_CNF:-${_INCIDENT_REPORT}}"
+    _csf_faststart_off "csf stopped on a batch it refused: $(tr '\n' ' ' < /etc/csf/csf.error | cut -c1-400)"
+  )
+}
+
 # Root's sshd listeners: processes running as root whose title is the
 # listener's, "sshd: /usr/sbin/sshd [listener] ..." (a plain "/usr/sbin/sshd"
 # on older releases; sessions are "sshd: user@pts" or sshd-session), each
@@ -1053,6 +1109,7 @@ _rsyslog_health_check_fix() {
   fi
 }
 
+_csf_faststart_tick
 _sshd_health_check_fix
 _if_fix_locked_sshd
 _if_fix_dhcp

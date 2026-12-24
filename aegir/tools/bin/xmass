@@ -5059,7 +5059,7 @@ _xmass_push_account_cnf() {
     _GHOST_PLATFORMS_CLEANUP _GHOST_VHOSTS_CLEANUP _GHOST_SITES_CLEANUP \
     _GHOST_SITE_FILES_CLEANUP _GHOST_ALIASES_CLEANUP _SEND_UPGRADE_EMAIL \
     _DEL_OLD_BACKUPS _DEL_OLD_TMP _DEL_OLD_EMPTY_PLATFORMS \
-    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _HOT_SAUCE \
+    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_TWO_FACTOR _HOT_SAUCE \
     _USE_CURRENT _PLATFORMS_LIST \
     _AUTOPILOT _DNS_SETUP_TEST _DB_COUNT_MAX"
   echo "_USER=\"${_acct}\"" > "${_lTmp}"
@@ -16395,8 +16395,23 @@ _no_hosting_context() {
   [ "$(mysql --defaults-file=/root/.my.cnf -N -B "$1" \
     -e "SELECT COUNT(*) FROM hosting_context WHERE name='$2'" 2>/dev/null)" = "0" ]
 }
+### The sed program that renames the alias key $1 to $2 on its declaring
+### line ($aliases['<old>'] = ...). Both names are limited to [A-Za-z0-9_.-]
+### by the callers; a dot in the old name is escaped.
+_panel_alias_key_sed() {
+  local _q="'" _o
+  _o=$(printf '%s' "$1" | sed 's/\./\\./g')
+  printf '%s' "s/^\\([[:space:]]*\\\$aliases\\[\\)${_q}${_o}${_q}]/\\1${_q}$2${_q}]/"
+}
+### The alias keys the file $1 declares, one a line.
+_panel_alias_keys() {
+  local _q="'"
+  _xmass_read_file "$1" \
+    | sed -n "s/^[[:space:]]*\\\$aliases\\[${_q}\\([^${_q}]*\\)${_q}].*/\\1/p"
+}
 _reconcile_panel_aliases() {
   local _DB="$1" _PN="$2" _DISK="$3" _CTX _REF _PA _OLDPA _OR _OLDROOT _DRUSH _AF _AN
+  local _KEYS _KN _KO
   _CTX=$(mysql --defaults-file=/root/.my.cnf -N -B "${_DB}" \
     -e "SELECT name FROM hosting_context WHERE nid=${_PN} LIMIT 1" 2>/dev/null)
   case "${_CTX}" in
@@ -16418,8 +16433,11 @@ _reconcile_panel_aliases() {
     case "${_REF}" in *[!A-Za-z0-9_.-]*) _REF="" ;; esac
     if [ -n "${_REF}" ] && [ "${_REF}" != "${_CTX}" ]; then
       _OLDPA="${_DRUSH}/${_REF}.alias.drushrc.php"
+      # The copy declares the new name: drush finds a context's file by its
+      # name, then the alias of that name in it.
       if [ ! -f "${_PA}" ] && [ -f "${_OLDPA}" ]; then
-        _xmass_in_real_dir "${_DRUSH}" _xmass_sed_to "${_OLDPA##*/}" "${_PA##*/}" '' \
+        _xmass_in_real_dir "${_DRUSH}" _xmass_sed_to "${_OLDPA##*/}" "${_PA##*/}" \
+          "$(_panel_alias_key_sed "${_REF}" "${_CTX}")" \
           && echo "PANEL-NOTE: platform alias ${_CTX} created from ${_REF}"
       fi
       _xmass_in_real_dir "${_DRUSH}" _xmass_sed_here "${_AF##*/}" "s|'@${_REF}'|'@${_CTX}'|" \
@@ -16434,6 +16452,29 @@ _reconcile_panel_aliases() {
       fi
     fi
   done
+  # A context's file that declares another key leaves every @hostmaster call
+  # dead (an earlier copy under the new name kept the old key): one platform
+  # key is renamed; no key, or more than one, is left as it is.
+  if [ -f "${_PA}" ]; then
+    _KEYS=$(_panel_alias_keys "${_PA}")
+    if ! printf '%s\n' "${_KEYS}" | grep -qxF -- "${_CTX}"; then
+      _KN=$(printf '%s\n' "${_KEYS}" | grep -c .)
+      _KO=$(printf '%s\n' "${_KEYS}" | head -1)
+      case "${_KN}:${_KO}" in
+        1:*[!A-Za-z0-9_.-]*)
+          echo "PANEL-NOTE: platform alias ${_CTX} declares key '${_KO}' (not a plain name): left as it is"
+        ;;
+        1:platform_?*)
+          _xmass_in_real_dir "${_DRUSH}" _xmass_sed_here "${_PA##*/}" \
+            "$(_panel_alias_key_sed "${_KO}" "${_CTX}")" \
+            && echo "PANEL-NOTE: platform alias ${_CTX} key corrected ${_KO} -> ${_CTX}"
+        ;;
+        *)
+          echo "PANEL-NOTE: platform alias ${_CTX} declares ${_KN} keys, none ${_CTX}: left as it is"
+        ;;
+      esac
+    fi
+  fi
   # The root an alias holds is the account's text and becomes a sed
   # pattern here: only a plain absolute path is ever replaced.
   if [ -f "${_PA}" ]; then

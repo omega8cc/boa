@@ -377,13 +377,22 @@ if [[ -n "${_myStart}" ]] && _mysql_answers; then
   fi
 fi
 
-# Each start is kept for its sweep (below).
+# Each start is kept for its sweep (below). The cron-only pools
+# (<account>.c<ver>, 540 s), which serve BOA's own scheduled cron calls
+# alone, are left out of the sweep's wait (_pool_limit): their workers are
+# ended here instead, once, so no run of theirs that began before the start
+# writes after the sweep, and every site keeps the visitor pools' wait. The
+# next scheduled call runs the cron again.
 if [[ -n "${_myReady}" ]]; then
   touch "${_SWEEP}"
   chmod 0600 "${_SWEEP}" 2> /dev/null
   for _r in ${_myEarlier} ${_myReady}; do
     grep -qxF "${_r}" "${_SWEEP}" || echo "${_r}" >> "${_SWEEP}"
   done
+  # owner-any: the cron pools' workers run as every account's web identity
+  if pkill -TERM -f '^php-fpm: pool [a-z0-9][a-z0-9_-]*\.c[0-9]+[[:space:]]*$' 2> /dev/null; then
+    _say "CRON POOLS ended at the database start"
+  fi
 fi
 
 # Every ten minutes, unless --force or a database start is due: the reads
@@ -974,12 +983,14 @@ _names_build() {
 # The longest request the pools of account $1 allow, in seconds, or of every
 # pool when $1 is empty: the largest request_terminate_timeout (else
 # max_execution_time) its pools of any PHP version set, at most an hour; 0
-# when none says one.
+# when none says one. The cron-only pools do not count: their workers are
+# ended at the start (above).
 _pool_limit() {
   local _f _v _max=0
   for _f in /opt/php*/etc/pool.d/*.conf; do
     [[ -f "${_f}" ]] || continue
     [[ -z "$1" ]] || [[ "${_f##*/}" == "$1".* ]] || continue
+    [[ "${_f##*/}" =~ \.c[0-9]+\.conf$ ]] && continue
     _v="$(LC_ALL=C awk '
       function secs(v,   n, u) {
         gsub(/[ \t";]/, "", v)

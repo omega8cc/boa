@@ -64,6 +64,39 @@ _inc_round_division() {
   echo $(( (numerator + (denominator / 2)) / denominator ))
 }
 
+# A cnf value the scorer drops or replaces stays in /root/.barracuda.cnf until
+# the operator fixes it: autoupboa never writes over these keys, and
+# nginx_guard runs this script with its output sent to /dev/null. So each such
+# notice also goes to the general debug log, whatever _NGINX_DOS_LOG says, once
+# per value and once more in each new file after a rotation, so the live log
+# holds it while the value is bad. The marker keeps the log's inode and the
+# value reported; a good value only removes it. web.log and the archive log
+# are parsed for addresses: never here. The path is fixed inside the function,
+# so nothing sourced from the cnf can move it.
+_config_notice() {
+  local _log="/var/log/scan_nginx_debug.log"
+  local _mark="$1"
+  local _notice="$2"
+  local _value="$3"
+  local _ino=""
+  local _last=""
+  if [[ -z "${_notice}" ]]; then
+    [[ -e "${_mark}" ]] && rm -f "${_mark}"
+    return 0
+  fi
+  echo "CONFIG: ${_notice}"
+  _ino=$(stat -c %i "${_log}" 2> /dev/null)
+  [[ -e "${_mark}" ]] && _last=$(< "${_mark}")
+  # Both sides go through command substitution, which strips trailing
+  # newlines alike, so a value ending in one still matches its marker.
+  if [[ -z "${_ino}" || "${_last}" != "$(printf "%s %s" "${_ino}" "${_value}")" ]]; then
+    printf "%s %s REASON: %s; the value in /root/.barracuda.cnf is: %s\n" \
+      "$(date)" "CONFIG" "${_notice}" "${_value}" >> "${_log}"
+    _ino=$(stat -c %i "${_log}" 2> /dev/null)
+    printf "%s %s\n" "${_ino}" "${_value}" > "${_mark}"
+  fi
+}
+
 # ==============================
 # Default Configuration Values
 # ==============================
@@ -210,6 +243,13 @@ _NGINX_HARVEST_UA_EXEMPT="Googlebot|Google-|GoogleOther|Google Favicon|Mediapart
 # Shipped copy, taken before the cnf is sourced, for the invalid-override
 # fallback in the pattern validation below.
 _HRV_UA_EXEMPT_SHIPPED="${_NGINX_HARVEST_UA_EXEMPT}"
+# The crawler-fleet guard's own settings (nginx_fleet.sh), read here because a
+# name alone stops exempting once it refuses forged search engines: with the
+# action set to BAN there, a group or an address that names a crawler and is
+# not on the addresses its vendor publishes is judged here like any other.
+# Any other value, and an unset one, keeps the exemption by name.
+_NGINX_FLEET_DETECT="YES"
+_NGINX_FLEET_SE_ACTION="REPORT"
 _HRV_STAMP="/var/xdrago/monitor/log/.harvest.stamp"
 _HRV_LOG="/var/xdrago/monitor/log/harvest.log"
 
@@ -456,7 +496,9 @@ _NGINX_HTTP10_AUTH_CIDR_THRESHOLD=6
 # that whitelisting does NOT reach (Applebot, DuckDuckBot, Yandex, Baiduspider,
 # archive.org_bot, the social preview fetchers, the uptime probes, the
 # space-tokened Google Favicon fetcher), and the guarded URLs answer 404 so
-# crawlers de-index them. No /24 aggregation: unlike the HTTP/1.0 botnet's
+# crawlers de-index them. That list goes by name; with _NGINX_FLEET_SE_ACTION
+# set to BAN the names of Google's, Bing's and Apple's crawlers exempt only
+# from their published addresses. No /24 aggregation: unlike the HTTP/1.0 botnet's
 # tight CIDR, this class rides ISP-dispersed CGNAT space where a /24 holds
 # real users. Set to NO in /root/.barracuda.cnf to disable.
 _NGINX_GUARD404_DETECT=YES
@@ -506,8 +548,16 @@ _NGINX_GUARD404_COOLDOWN=3600
 # Default exclude keywords (empty by default; 'doccomment' will be used if not overridden)
 _NGINX_DOS_IGNORE="doccomment"
 
-# Default DoS keywords (empty by default; 'foobar' will be used if not overridden)
-_NGINX_DOS_STOP="WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}"
+# Built-in injection pattern (blind-timing and encoded SQL-injection probes):
+# a log line matching it adds the full _NGINX_DOS_LIMIT to its address. It is
+# scored on every box whatever /root/.barracuda.cnf holds, so no old or
+# hand-set cnf value can switch it off.
+_NGINX_DOS_STOP_BUILTIN="WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}"
+
+# Operator addition to the built-in pattern, an ERE set in /root/.barracuda.cnf
+# and scored together with it. Empty, the old placeholder foobar, or a copy of
+# the built-in pattern add nothing.
+_NGINX_DOS_STOP=""
 
 # Endpoints exempt from ALL IDS scoring (per-IP, UA-aggregate, path-flood).
 # Space-separated leading-slash paths. Each matches that exact path and any
@@ -610,6 +660,43 @@ if ! [[ "${_NGINX_DOS_LIMIT}" =~ ^[0-9]+$ ]] || (( _NGINX_DOS_LIMIT < _MIN_LIMIT
   _NGINX_DOS_LIMIT=${_DEFAULT_LIMIT}
 fi
 
+# The scored pattern: the built-in one, plus the cnf's _NGINX_DOS_STOP when
+# it adds something. An addition that is no valid ERE is dropped, never the
+# built-in pattern: a bad regex fails every match test and would score
+# nothing at all. So is one that matches an empty string (a stray |), which
+# would score every line and ban ordinary visitors. The probe runs as a bare
+# statement (see the harvest pattern checks below for why).
+# The first branch lists every value BOA has shipped as the cnf default, each
+# written out: autoupboa seeds _NGINX_DOS_STOP only into a cnf without it, so
+# a box keeps whichever of them it got. When the built-in pattern changes,
+# its old value joins that branch, so it is never scored as an addition.
+case "${_NGINX_DOS_STOP}" in
+  ""|foobar|"${_NGINX_DOS_STOP_BUILTIN}"|'WAITFOR.DELAY|DECLARE.*@x|/\*\*/|%27.*%29.*%3B|0x[0-9a-f]{6}')
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
+    ;;
+  "${_NGINX_DOS_STOP_BUILTIN}|"*)
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP}"
+    ;;
+  *)
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}|${_NGINX_DOS_STOP}"
+    ;;
+esac
+_STOP_NOTICE=""
+[[ "" =~ (${_NGINX_DOS_STOP_RE}) ]] 2> /dev/null
+case "$?" in
+  1) : ;;
+  0)
+    _STOP_NOTICE="_NGINX_DOS_STOP matches every line, scoring the built-in pattern alone"
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
+    ;;
+  *)
+    _STOP_NOTICE="_NGINX_DOS_STOP is not a valid ERE, scoring the built-in pattern alone"
+    _NGINX_DOS_STOP_RE="${_NGINX_DOS_STOP_BUILTIN}"
+    ;;
+esac
+# A dropped addition is reported by _config_notice (see there).
+_config_notice "/var/log/scan_nginx_stop_notice" "${_STOP_NOTICE}" "${_NGINX_DOS_STOP}"
+
 # Calculate increments with rounded division
 _INC_NR=$(_inc_round_division "${_NGINX_DOS_LIMIT}" "${_NGINX_DOS_DIV_INC_NR}")
 _INC_S_NR=$(_inc_round_division "${_NGINX_DOS_LIMIT}" "${_NGINX_DOS_DIV_INC_S_NR}")
@@ -693,6 +780,10 @@ fi
 [[ "${_NGINX_HARVEST_IP_MAX_UAS}" =~ ^[1-9][0-9]*$ ]]   || _NGINX_HARVEST_IP_MAX_UAS=2
 [[ "${_NGINX_HARVEST_EXCL_PCT}" =~ ^[1-9][0-9]*$ ]]     || _NGINX_HARVEST_EXCL_PCT=90
 [[ "${_NGINX_HARVEST_MAX_BANS}" =~ ^[1-9][0-9]*$ ]]     || _NGINX_HARVEST_MAX_BANS=10
+# Forged search engines are held to their lists only where nginx_fleet.sh
+# refuses them; anything but BAN there keeps every exemption by name here.
+_SE_BAN=0
+[[ "${_NGINX_FLEET_SE_ACTION^^}" == "BAN" && "${_NGINX_FLEET_DETECT}" != "NO" ]] && _SE_BAN=1
 ### Operator-supplied patterns are the only regexes here; log-derived text is
 ### never used as a pattern. Probe both so a malformed one cannot abort a scan.
 ### The probe must run as a bare statement (the _NGINX_GUARD404_PATHS shape
@@ -702,29 +793,38 @@ fi
 ### An invalid exemption override reverts to the shipped list, never to an
 ### empty one: voiding every exemption fails toward banning the very crawlers
 ### and monitors the list protects.
+### Each notice is reported by _config_notice (see there), with its own marker.
+_HRV_NOTICE=""
+_HRV_VALUE="${_NGINX_HARVEST_UA_EXEMPT}"
 if [[ -n "${_NGINX_HARVEST_UA_EXEMPT}" ]]; then
   [[ "probe" =~ ${_NGINX_HARVEST_UA_EXEMPT} ]] 2> /dev/null
   if (( $? > 1 )); then
-    echo "CONFIG: _NGINX_HARVEST_UA_EXEMPT is not a valid ERE, using the shipped list"
+    _HRV_NOTICE="_NGINX_HARVEST_UA_EXEMPT is not a valid ERE, using the shipped list"
     _NGINX_HARVEST_UA_EXEMPT="${_HRV_UA_EXEMPT_SHIPPED}"
   fi
 fi
+_config_notice "/var/log/scan_nginx_harvest_exempt_notice" "${_HRV_NOTICE}" "${_HRV_VALUE}"
+_HRV_NOTICE=""
+_HRV_VALUE="${_NGINX_HARVEST_BAN_UA}"
 if [[ -n "${_NGINX_HARVEST_BAN_UA}" ]]; then
   [[ "probe" =~ ${_NGINX_HARVEST_BAN_UA} ]] 2> /dev/null
   if (( $? > 1 )); then
-    echo "CONFIG: _NGINX_HARVEST_BAN_UA is not a valid ERE, named bans disabled"
+    _HRV_NOTICE="_NGINX_HARVEST_BAN_UA is not a valid ERE, named bans disabled"
     _NGINX_HARVEST_BAN_UA=""
   fi
 fi
+_config_notice "/var/log/scan_nginx_harvest_ban_ua_notice" "${_HRV_NOTICE}" "${_HRV_VALUE}"
 case "${_NGINX_HARVEST_ACTION}" in
   REPORT|BAN_NAMED|BAN) : ;;
   *) _NGINX_HARVEST_ACTION="REPORT" ;;
 esac
 ### BAN_NAMED without a pattern would ban nothing; say so rather than pretend.
+_HRV_NOTICE=""
 if [[ "${_NGINX_HARVEST_ACTION}" = "BAN_NAMED" ]] && [[ -z "${_NGINX_HARVEST_BAN_UA}" ]]; then
-  echo "CONFIG: _NGINX_HARVEST_ACTION=BAN_NAMED needs _NGINX_HARVEST_BAN_UA, falling back to REPORT"
+  _HRV_NOTICE="_NGINX_HARVEST_ACTION=BAN_NAMED needs _NGINX_HARVEST_BAN_UA, falling back to REPORT"
   _NGINX_HARVEST_ACTION="REPORT"
 fi
+_config_notice "/var/log/scan_nginx_harvest_action_notice" "${_HRV_NOTICE}" "BAN_NAMED"
 _HRV_ON=0
 [[ "${_NGINX_HARVEST_DETECT}" = "YES" ]] && _HRV_ON=1
 
@@ -1023,9 +1123,10 @@ _is_whitelisted_ip6() {
 #
 # The loader (below) parses csf.allow once at startup, or reads the tables it
 # kept from an unchanged list, into:
-#   _CSF_ALLOW_IPS          -- exact host  -> 1  (O(1) lookup)
+#   _CSF_ALLOW_IPS          -- exact host  -> 1  (O(1) lookup), 2 when
+#                              guest-water.sh lists it as a search engine's
 #   _CSF_ALLOW_CIDR_OCTET1  -- first octet -> 1  (cheap prescreen)
-#   _CIDR_NET / _CIDR_MASK / _CIDR_O1            (parallel indexed arrays)
+#   _CIDR_NET / _CIDR_MASK / _CIDR_O1 / _CIDR_BOT (parallel indexed arrays)
 #
 # At call time: pure integer arithmetic, no subshells, no external processes.
 # Non-whitelisted-octet IPs cost one associative-array lookup and return 1
@@ -1069,6 +1170,28 @@ _is_whitelisted_ip() {
   done
   _WL_CACHE["${_ip}"]=0
   return 1
+}
+
+# True when every csf.allow entry that holds an address is one guest-water.sh
+# wrote for a search engine (its googlebot, googlespecial and microsoft
+# lines): a crawler, not a proxy's edge. Asked of an address
+# _is_whitelisted_ip holds; IPv4 only, as csf.allow is.
+_is_crawler_allow() {
+  local _ip="$1" _a _b _c _d _ipi _k _bot=1
+  case "${_CSF_ALLOW_IPS["${_ip}"]:-}" in
+    1) return 1 ;;
+    2) _bot=0 ;;
+  esac
+  IFS=. read -r _a _b _c _d <<< "${_ip}"
+  [[ "${_a}.${_b}.${_c}.${_d}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  _ipi=$(( (_a<<24)+(_b<<16)+(_c<<8)+_d ))
+  for _k in "${!_CIDR_NET[@]}"; do
+    [[ "${_CIDR_O1[_k]}" == "${_a}" ]] || continue
+    (( (_ipi & _CIDR_MASK[_k]) == _CIDR_NET[_k] )) || continue
+    (( _CIDR_BOT[_k] )) || return 1
+    _bot=0
+  done
+  return "${_bot}"
 }
 
 # Function to check if an IP is logged in using associative array
@@ -1405,19 +1528,11 @@ _process_ip() {
         (( _COUNTERS["${_IP}"] += 5 ))
         _verbose_log "Counter++ 5 for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "/search GET flood protection"
       fi
-      if [[ -n "${_NGINX_DOS_STOP}" ]]; then
-        if [[ "${_line}" =~ (${_NGINX_DOS_STOP}) ]]; then
-          (( _COUNTERS["${_IP}"] += _NGINX_DOS_LIMIT ))
-          _verbose_log "Counter++ ${_NGINX_DOS_LIMIT} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "_NGINX_DOS_STOP protection"
-        fi
-      fi
-    else
-      if [[ -n "${_NGINX_DOS_STOP}" ]]; then
-        if [[ "${_line}" =~ (${_NGINX_DOS_STOP}) ]]; then
-          (( _COUNTERS["${_IP}"] += _NGINX_DOS_LIMIT ))
-          _verbose_log "Counter++ ${_NGINX_DOS_LIMIT} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "_NGINX_DOS_STOP protection"
-        fi
-      fi
+    fi
+    # Every mode: the built-in injection pattern and the cnf's addition.
+    if [[ "${_line}" =~ (${_NGINX_DOS_STOP_RE}) ]]; then
+      (( _COUNTERS["${_IP}"] += _NGINX_DOS_LIMIT ))
+      _verbose_log "Counter++ ${_NGINX_DOS_LIMIT} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "_NGINX_DOS_STOP protection"
     fi
   fi
 }
@@ -1844,6 +1959,299 @@ _harvest_show() {
   printf '%s' "${_b}" | base64 -d 2> /dev/null | tr -cd '[:print:]' | cut -c1-160
 }
 
+### Published crawler ranges (guest-water.sh downloads them every six hours,
+### one file per vendor, into a folder only root can write): the EXEMPT line
+### says how many of a passed-over group's addresses the vendor whose name it
+### gives publishes. With _NGINX_FLEET_SE_ACTION=BAN a group of which fewer
+### than half are on a list under three days old is no longer passed over, and
+### the guard-404 count takes a forged search engine; an address on the list
+### is still skipped. Nothing here is ever read as an allow list.
+_CRAWL_DIR="/var/lib/boa/crawler-ranges"
+_CRAWL_MAX_AGE=604800
+_CRAWL_BAN_AGE=259200
+# What nginx_fleet.sh and nginx judge claims by: the three patterns in the
+# installed zones file, the ranges fragment, whose IPv4 line names the engines
+# armed on this server, and the addresses reverse DNS cleared.
+_SE_ZONES="/etc/nginx/conf.d/limit-req-zones-boa.conf"
+_SE_FRAG="/data/conf/nginx_fleet_se.conf"
+_SE_RDNS="/var/xdrago/monitor/log/se.rdns"
+# The user-triggered fetchers Google lists on its page, by the token each
+# sends (read in December 2026):
+# https://developers.google.com/crawling/docs/crawlers-fetchers/google-user-triggered-fetchers
+_CRAWL_GSHARED="APIs-Google|Google-CWS|FeedFetcher-Google|Google-GeminiNotebook|Google-NotebookLM|Google-Agent|AppEngine-Google|Google-Apps-Script|Google-Cloud-Tasks|GoogleImageProxy|Google-Lens|GoogleMessages|Google-Pinpoint|GoogleProducer|Google-Read-Aloud|google-speakr|Google-Site-Verification|Google Web Preview|Chrome-Lighthouse"
+_CRAWL_O4="(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+declare -A _CRV_STATE=() _CRV_NETS=() _CRV_AGE=()
+_CRV_NOTE=""
+_CRV_CLAIM=""
+declare -A _SE_RE=() _SE_OK=()
+_SE_READ=0
+_SE_ARMED=""
+_SE_ENG=""
+
+# The vendor whose name a user agent gives, among those that publish ranges;
+# nothing and non-zero when no vendor's list covers the name.
+_crawl_vendor() {
+  local _u="$1" _e
+  for _e in \
+    "openai=GPTBot|OAI-SearchBot|OAI-AdsBot|ChatGPT-User" \
+    "anthropic=ClaudeBot|Claude-User|Claude-SearchBot|Claude-Web|anthropic-ai" \
+    "perplexity=PerplexityBot|Perplexity-User" \
+    "commoncrawl=CCBot" \
+    "amazon=Amazonbot|Amzn-SearchBot|Amzn-User" \
+    "mistral=MistralAI-User|MistralAI-Index" \
+    "google=Googlebot|Google-|GoogleOther|Google Favicon|Mediapartners-Google|AdsBot-Google|Storebot-Google|FeedFetcher-Google" \
+    "duckduckgo=DuckDuckBot|DuckAssistBot" \
+    "bing=bingbot|adidxbot|MicrosoftPreview" \
+    "apple=Applebot"; do
+    if [[ "${_u}" =~ ${_e#*=} ]]; then
+      echo "${_e%%=*}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Reads one vendor's file once a run. It is used only when the folder belongs
+# to the user running this and nobody else may write to it, and the file is
+# there, under a week old and valid on every line; anything else leaves the
+# vendor "unchecked", never read as an empty list.
+_crawl_load() {
+  local _v="$1" _f _st _m _now _line _a _p _o1 _o2 _o3 _o4 _ipi _mask _k
+  [[ -n "${_CRV_STATE["${_v}"]:-}" ]] && return 0
+  _CRV_STATE["${_v}"]="unchecked"
+  _f="${_CRAWL_DIR}/${_v}.txt"
+  [[ -d "${_CRAWL_DIR}" && ! -L "${_CRAWL_DIR}" ]] || return 0
+  [[ -f "${_f}" && ! -L "${_f}" && -s "${_f}" ]] || return 0
+  _st=$(stat -c '%u %a' "${_CRAWL_DIR}" 2> /dev/null)
+  [[ "${_st}" =~ ^([0-9]+)\ ([0-7]+)$ ]] || return 0
+  [[ "${BASH_REMATCH[1]}" = "${EUID}" ]] || return 0
+  (( (8#${BASH_REMATCH[2]} & 8#022) == 0 )) || return 0
+  _m=$(stat -c %Y "${_f}" 2> /dev/null)
+  _now=$(date +%s 2> /dev/null)
+  [[ "${_m}" =~ ^[0-9]+$ && "${_now}" =~ ^[0-9]+$ ]] || return 0
+  (( _now - _m <= _CRAWL_MAX_AGE )) || return 0
+  _CRV_AGE["${_v}"]=$(( _now - _m ))
+  local -A _nets=()
+  while IFS= read -r _line || [[ -n "${_line}" ]]; do
+    _a="${_line%/*}"
+    _p=""
+    [[ "${_line}" == */* ]] && _p="${_line##*/}"
+    if [[ "${_a}" == *:* ]]; then
+      # IPv6 lines are checked, not kept: the detector groups IPv4 only.
+      _validate_ip6 "${_a}" || return 0
+      [[ -z "${_p}" ]] && continue
+      [[ "${_p}" =~ ^(12[0-8]|1[01][0-9]|[1-9][0-9])$ ]] && (( _p >= 19 )) || return 0
+      continue
+    fi
+    [[ "${_a}" =~ ^${_CRAWL_O4}\.${_CRAWL_O4}\.${_CRAWL_O4}\.${_CRAWL_O4}$ ]] || return 0
+    _o1="${BASH_REMATCH[1]}"
+    _o2="${BASH_REMATCH[2]}"
+    _o3="${BASH_REMATCH[3]}"
+    _o4="${BASH_REMATCH[4]}"
+    [[ -z "${_p}" ]] && _p=32
+    [[ "${_p}" =~ ^(3[0-2]|[12][0-9]|[89])$ ]] || return 0
+    _ipi=$(( (_o1 << 24) + (_o2 << 16) + (_o3 << 8) + _o4 ))
+    _mask=$(( (0xFFFFFFFF << (32 - _p)) & 0xFFFFFFFF ))
+    _nets["${_o1}"]+="$(( _ipi & _mask )):${_mask} "
+  done < "${_f}"
+  for _k in "${!_nets[@]}"; do
+    _CRV_NETS["${_v}|${_k}"]="${_nets["${_k}"]}"
+  done
+  _CRV_STATE["${_v}"]="ok"
+}
+
+# Sets _CRV_NOTE to the words the EXEMPT line adds: "37/40 in google list",
+# with CLAIMED when fewer than half of the group's addresses are on it; "no
+# list" when no vendor's list covers the name; "google list unchecked" when
+# that list cannot be trusted today. Set, not printed: the cache of loaded
+# lists must outlive the call.
+# _crawl_in <vendor> <address as a number> <first octet>: on that list or not
+_crawl_in() {
+  local _e
+  for _e in ${_CRV_NETS["${1}|${3}"]:-}; do
+    (( (${2} & ${_e#*:}) == ${_e%%:*} )) && return 0
+  done
+  return 1
+}
+_crawl_note() {
+  local _ua="$1" _recs="$2" _v _rec _o1 _o2 _o3 _o4 _ipi _net _n=0 _in=0 _sh=0 _gs=0 _lc=0
+  local IFS=$' \t\n'
+  if ! _v=$(_crawl_vendor "${_ua}"); then
+    _CRV_NOTE="no list"
+    return 0
+  fi
+  _crawl_load "${_v}"
+  if [[ "${_CRV_STATE["${_v}"]}" != "ok" ]]; then
+    _CRV_NOTE="${_v} list unchecked"
+    return 0
+  fi
+  # Google's user-triggered fetchers can come from addresses its cloud lends
+  # to its users; those confirm nothing and leave the count.
+  if [[ "${_v}" == "google" && "${_ua}" =~ ${_CRAWL_GSHARED} ]]; then
+    _crawl_load googleshared
+    if [[ "${_CRV_STATE["googleshared"]}" != "ok" ]]; then
+      _CRV_NOTE="google shared list unchecked"
+      return 0
+    fi
+    _gs=1
+  fi
+  for _rec in ${_recs}; do
+    IFS=. read -r _o1 _o2 _o3 _o4 <<< "${_rec%%:*}"
+    [[ "${_o1}.${_o2}.${_o3}.${_o4}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    _ipi=$(( (10#${_o1} << 24) + (10#${_o2} << 16) + (10#${_o3} << 8) + 10#${_o4} ))
+    # The probes the server runs on itself (loopback, and the documentation
+    # addresses only its own tests send) never count against a vendor.
+    _net=$(( _ipi >> 8 ))
+    if (( (_ipi >> 24) == 127 || _net == (192 << 16 | 2) || _net == (198 << 16 | 51 << 8 | 100) || _net == (203 << 16 | 113) )); then
+      _lc=$((_lc + 1))
+      continue
+    fi
+    if _crawl_in "${_v}" "${_ipi}" "$((10#${_o1}))"; then
+      _in=$((_in + 1))
+    elif (( _gs )) && _crawl_in googleshared "${_ipi}" "$((10#${_o1}))"; then
+      _sh=$((_sh + 1))
+      continue
+    fi
+    _n=$((_n + 1))
+  done
+  _CRV_NOTE="${_in}/${_n} in ${_v} list"
+  (( _sh )) && _CRV_NOTE="${_CRV_NOTE}, ${_sh} shared"
+  (( _lc )) && _CRV_NOTE="${_CRV_NOTE}, ${_lc} local"
+  (( _in * 2 < _n )) && _CRV_NOTE="${_CRV_NOTE} CLAIMED"
+  return 0
+}
+
+# Read once a run, and only when a claim has to be judged: the zones file's
+# claim patterns, the armed engines and the cleared addresses. All three
+# patterns or none: with no map in the file, or one this shell cannot compile,
+# nothing is a claim and every name exempts as before.
+_se_read() {
+  local _l _in=0 _re _t _exp _e _a _x _now
+  (( _SE_READ )) && return 0
+  _SE_READ=1
+  [[ -r "${_SE_ZONES}" ]] || return 0
+  while IFS= read -r _l; do
+    if [[ "${_l}" == 'map $http_user_agent $boa_se_claim {' ]]; then
+      _in=1
+      continue
+    fi
+    (( _in )) || continue
+    [[ "${_l}" == "}" ]] && break
+    [[ "${_l}" =~ ^[[:space:]]+\"~\*(.+)\"[[:space:]]+([gba])\;$ ]] || continue
+    _re="${BASH_REMATCH[1]}"
+    _e="${BASH_REMATCH[2]}"
+    [[ "probe" =~ ${_re} ]] 2> /dev/null
+    (( $? > 1 )) && continue
+    _SE_RE["${_e}"]="${_re}"
+  done < "${_SE_ZONES}"
+  if [[ -z "${_SE_RE["g"]:-}" || -z "${_SE_RE["b"]:-}" || -z "${_SE_RE["a"]:-}" ]]; then
+    _SE_RE=()
+    return 0
+  fi
+  if [[ -r "${_SE_FRAG}" ]]; then
+    while IFS= read -r _l; do
+      [[ "${_l}" =~ ^[[:space:]]*0\.0\.0\.0/0[[:space:]]+([gba]+)\;$ ]] || continue
+      _SE_ARMED="${BASH_REMATCH[1]}"
+      break
+    done < "${_SE_FRAG}"
+  fi
+  if [[ -r "${_SE_RDNS}" && ! -L "${_SE_RDNS}" ]]; then
+    _now=$(date +%s 2> /dev/null)
+    [[ "${_now}" =~ ^[0-9]+$ ]] || _now=0
+    while IFS='|' read -r _t _exp _e _a _x; do
+      [[ "${_t}" == "V" && "${_exp}" =~ ^[0-9]{1,12}$ && "${_e}" =~ ^[gba]$ && -n "${_a}" ]] || continue
+      (( 10#${_exp} > _now )) && _SE_OK["${_e}|${_a}"]=1
+    done < "${_SE_RDNS}"
+  fi
+  return 0
+}
+
+# The engine a user agent claims to be, by nginx's own patterns, in _SE_ENG
+# (google, bing, apple or nothing). They are lower case, as is the copy of
+# the agent they are tried on; the first that matches wins, as in nginx.
+_se_engine() {
+  local _u="${1,,}"
+  _se_read
+  _SE_ENG=""
+  [[ -n "${_SE_RE["g"]:-}" ]] || return 0
+  if [[ "${_u}" =~ ${_SE_RE["g"]} ]]; then
+    _SE_ENG="google"
+  elif [[ "${_u}" =~ ${_SE_RE["b"]} ]]; then
+    _SE_ENG="bing"
+  elif [[ "${_u}" =~ ${_SE_RE["a"]} ]]; then
+    _SE_ENG="apple"
+  fi
+  return 0
+}
+
+# Whether a vendor's list may be held against a claim: loaded whole and under
+# three days old, and for a search engine armed by nginx_fleet.sh too, whose
+# floors and shrink check a list must pass.
+_crawl_fresh() {
+  _crawl_load "${1}"
+  [[ "${_CRV_STATE["${1}"]:-}" == "ok" ]] || return 1
+  (( ${_CRV_AGE["${1}"]:-999999999} <= _CRAWL_BAN_AGE )) || return 1
+  case "${1}" in
+    google|bing|apple)
+      (( _SE_BAN )) || return 0
+      [[ "${_SE_ARMED}" == *"${1:0:1}"* ]] || return 1
+      ;;
+  esac
+  return 0
+}
+
+# The vendor a user agent claims, where the claim can be checked today, in
+# _CRV_CLAIM; nothing otherwise. Google, Bing and Apple only by nginx's
+# patterns, so an agent that merely carries one of their names (Bing's ad
+# crawler, a library that calls itself Google-something) keeps its exemption.
+_crawl_claim() {
+  local _v
+  _CRV_CLAIM=""
+  _v=$(_crawl_vendor "${1}") || return 1
+  _se_engine "${1}"
+  case "${_v}" in
+    google|bing|apple) [[ "${_SE_ENG}" == "${_v}" ]] || return 1 ;;
+    *) [[ -z "${_SE_ENG}" ]] || return 1 ;;
+  esac
+  _crawl_fresh "${_v}" || return 1
+  _CRV_CLAIM="${_v}"
+}
+
+# True when an address is known to be the claimed vendor's: on its list, or
+# cleared by reverse DNS.
+_crawl_confirmed() {
+  local _v="$1" _ip="$2" _o1 _o2 _o3 _o4 _ipi
+  [[ "${_ip}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  _o1="${BASH_REMATCH[1]}"; _o2="${BASH_REMATCH[2]}"; _o3="${BASH_REMATCH[3]}"; _o4="${BASH_REMATCH[4]}"
+  _ipi=$(( (10#${_o1} << 24) + (10#${_o2} << 16) + (10#${_o3} << 8) + 10#${_o4} ))
+  local IFS=$' \t\n'
+  _crawl_in "${_v}" "${_ipi}" "$((10#${_o1}))" && return 0
+  # Reverse DNS clears addresses for these three alone, by a letter that
+  # other vendors' names begin with too.
+  [[ "${_v}" =~ ^(google|bing|apple)$ ]] || return 1
+  [[ -n "${_SE_OK["${_v:0:1}|${_ip}"]:-}" ]]
+}
+
+# True when a request names Google's, Bing's or Apple's crawler from an
+# address that is not that engine's, on a server that refuses such claims.
+# Every doubt is no: an IPv6 address, one that cannot be a real client's own
+# (shared and reserved space, the 240/4 Cloudflare gives IPv6 visitors), a
+# list not fresh or not armed.
+_se_forged() {
+  local _ip="$1" _o1 _o2
+  (( _SE_BAN )) || return 1
+  [[ "${_ip}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+  _o1=$((10#${BASH_REMATCH[1]})); _o2=$((10#${BASH_REMATCH[2]}))
+  (( _o1 == 0 || _o1 == 10 || _o1 == 127 || _o1 >= 224 )) && return 1
+  (( _o1 == 100 && _o2 >= 64 && _o2 <= 127 )) && return 1
+  (( _o1 == 169 && _o2 == 254 || _o1 == 172 && _o2 >= 16 && _o2 <= 31 || _o1 == 192 && _o2 == 168 )) && return 1
+  _se_engine "$2"
+  [[ -n "${_SE_ENG}" ]] || return 1
+  _crawl_fresh "${_SE_ENG}" || return 1
+  _crawl_confirmed "${_SE_ENG}" "${_ip}" && return 1
+  return 0
+}
+
 _handle_harvest_blocking() {
   (( _HRV_ON )) || return 0
   local _now
@@ -1905,8 +2313,9 @@ _handle_harvest_blocking() {
     return 0
   fi
 
-  local _id _ua _host _rec _ip _docs _uniq _uas _excl _wl _tot _elig _banned
+  local _id _ua _host _rec _ip _docs _uniq _uas _excl _wl _tot _elig _banned _clm
   for _id in "${!_C_HV[@]}"; do
+    _clm=""
     _ua=$(_harvest_show "${_C_UA["${_id}"]}")
     _host=$(_harvest_show "${_C_HOST["${_id}"]}")
     (( _C_HV["${_id}"] > _NGINX_HARVEST_IP_MAX )) && continue
@@ -1925,16 +2334,35 @@ _handle_harvest_blocking() {
       && [[ "${_ua}" =~ ${_NGINX_HARVEST_UA_EXEMPT} ]]; then
       ### Log the exemption: it outranks even BAN_NAMED, and a silent continue
       ### leaves the operator unable to tell "no cohort" from "exempted".
-      _harvest_log "EXEMPT ${_host} [${_C_HV["${_id}"]} IPs] ua=${_ua}"
-      continue
+      ### The note after [N IPs] says how many of them the named vendor
+      ### publishes. CLAIMED on a list that can be held against the name, the
+      ### group goes on to the gates below where forged crawlers are refused
+      ### (BAN), and is passed over with a word on it everywhere else.
+      _crawl_note "${_ua}" "${_C_IPS["${_id}"]:-}"
+      if [[ "${_CRV_NOTE}" == *" CLAIMED" ]] && _crawl_claim "${_ua}"; then
+        if (( ! _SE_BAN )); then
+          _harvest_log "EXEMPT ${_host} [${_C_HV["${_id}"]} IPs] ${_CRV_NOTE} ua=${_ua} (would not be exempt)"
+          continue
+        fi
+        _clm="${_CRV_CLAIM}"
+        _harvest_log "CLAIMED ${_host} [${_C_HV["${_id}"]} IPs] ${_CRV_NOTE} ua=${_ua}"
+      else
+        _harvest_log "EXEMPT ${_host} [${_C_HV["${_id}"]} IPs] ${_CRV_NOTE} ua=${_ua}"
+        continue
+      fi
     fi
     ### Collapsed realip: if much of the cohort is inside csf.allow we are
-    ### looking at CDN edges, not clients. Skip the whole vhost.
+    ### looking at CDN edges, not clients. Skip the whole vhost. A search
+    ### engine's own addresses are in csf.allow too and are no edges: they
+    ### leave the count.
     _wl=0; _tot=0
     for _rec in ${_C_IPS["${_id}"]}; do
       _ip="${_rec%%:*}"
+      if _is_whitelisted_ip "${_ip}"; then
+        _is_crawler_allow "${_ip}" && continue
+        (( _wl++ ))
+      fi
       (( _tot++ ))
-      _is_whitelisted_ip "${_ip}" && (( _wl++ ))
     done
     (( _tot )) || continue
     if (( 100 * _wl / _tot >= _NGINX_HARVEST_ALLOW_PCT )); then
@@ -1952,6 +2380,9 @@ _handle_harvest_blocking() {
       (( _excl < _NGINX_HARVEST_EXCL_PCT )) && _elig="shared-ip"
       [[ -n "${_BANNED_IPS["${_ip}"]:-}" ]] && _elig="already-banned"
       [[ -n "${_ALLOWED_IPS["${_ip}"]:-}" ]] && _elig="allowed"
+      ### csf.allow is refreshed once a day, the lists every six hours: a real
+      ### crawler can be on its vendor's list and not in csf.allow yet.
+      [[ -n "${_clm}" ]] && _crawl_confirmed "${_clm}" "${_ip}" && _elig="listed"
       _is_whitelisted_ip "${_ip}" && _elig="whitelisted"
       _is_logged_in "${_ip}" > /dev/null 2>&1 && _elig="logged-in"
       [[ "${_ip}" = "${_MYIP}" ]] && _elig="local"
@@ -2180,23 +2611,27 @@ fi
 # allow for every port and direction, the form operators write by hand) is
 # trusted too, as guest-fire's ban step trusts it. Destination-only rules
 # (DNS/DHCP use d=<ip>, not s=) stay out: they name a server this box calls.
-declare -A _CSF_ALLOW_IPS            # exact host -> 1
-declare -A _CSF_ALLOW_SEEN           # address/bits already parsed
+declare -A _CSF_ALLOW_IPS            # exact host -> 1, or 2: a crawler's only
+declare -A _CSF_ALLOW_SEEN           # address/bits already parsed, and as what
 declare -A _CSF_ALLOW_CIDR_OCTET1    # first octet -> 1  (cheap prescreen)
 _CIDR_NET=()                         # masked network as 32-bit int  (indexed)
 _CIDR_MASK=()                        # 32-bit subnet mask             (indexed)
 _CIDR_O1=()                          # first octet, parallel to above (indexed)
+_CIDR_BOT=()                         # 1: a crawler's only, else 0    (indexed)
 _CSF_ALLOW_FILE="/etc/csf/csf.allow"
 _CSF_ALLOW_CACHE="/var/xdrago/monitor/log/csf.allow.parsed"
 # A plain entry is the line's first field (csf strips leading whitespace) and
 # ends at whitespace or the line's end (the comment is cut off before the match).
 _CSF_PLAIN_RE='^[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(/([0-9]+))?([[:space:]]|$)'
+# The comment guest-water.sh ends a search engine's lines with. An address
+# listed without it as well is not a crawler's only.
+_CSF_BOT_RE='#[[:space:]]*(googlebot|googlespecial|microsoft) ips[[:space:]]*$'
 if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
   # The parsed tables are kept as data, keyed by the list's checksum and
   # length, so a pass re-parses the list only after it changed (a restore of
   # an older copy included). The tag names this parser: bump it whenever the
   # parsing below changes.
-  _CSF_ALLOW_KEY="v1 $(cksum 2>/dev/null < "${_CSF_ALLOW_FILE}")"
+  _CSF_ALLOW_KEY="v2 $(cksum 2>/dev/null < "${_CSF_ALLOW_FILE}")"
   _CSF_ALLOW_HIT=0
   if [[ -f "${_CSF_ALLOW_CACHE}" && ! -L "${_CSF_ALLOW_CACHE}" ]] \
     && IFS= read -r _aline < "${_CSF_ALLOW_CACHE}" \
@@ -2206,14 +2641,15 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
     # Only digits and dots are taken: the numbers reach (( )) later, where a
     # subscript in a value would run as a command. Fields split on the space
     # the writer puts there, not on the script's IFS.
-    while IFS=' ' read -r _ca_t _ca_x _ca_y _ca_z; do
+    while IFS=' ' read -r _ca_t _ca_x _ca_y _ca_z _ca_w; do
       case "${_ca_t}" in
-        I) [[ -n "${_ca_x}" && "${_ca_x}" != *[!0-9.]* ]] || continue
-           _CSF_ALLOW_IPS["${_ca_x}"]=1
+        I) [[ -n "${_ca_x}" && "${_ca_x}" != *[!0-9.]* && "${_ca_y}" == [12] ]] || continue
+           _CSF_ALLOW_IPS["${_ca_x}"]="${_ca_y}"
            _ca_rows=$(( _ca_rows + 1 )) ;;
         C) [[ -n "${_ca_x}" && -n "${_ca_y}" && -n "${_ca_z}" \
-              && "${_ca_x}${_ca_y}${_ca_z}" != *[!0-9]* ]] || continue
+              && "${_ca_x}${_ca_y}${_ca_z}" != *[!0-9]* && "${_ca_w}" == [01] ]] || continue
            _CIDR_NET+=( "${_ca_x}" ); _CIDR_MASK+=( "${_ca_y}" ); _CIDR_O1+=( "${_ca_z}" )
+           _CIDR_BOT+=( "${_ca_w}" )
            _CSF_ALLOW_CIDR_OCTET1["${_ca_z}"]=1
            _ca_rows=$(( _ca_rows + 1 )) ;;
         "#") [[ "${_ca_x}" == "end" ]] && _ca_end="${_ca_y}" ;;
@@ -2225,7 +2661,7 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
       # A cache cut short, or with a row that is not plain numbers, would drop
       # allowed addresses: parse the list afresh instead of trusting part of it.
       _CSF_ALLOW_IPS=(); _CSF_ALLOW_CIDR_OCTET1=()
-      _CIDR_NET=(); _CIDR_MASK=(); _CIDR_O1=()
+      _CIDR_NET=(); _CIDR_MASK=(); _CIDR_O1=(); _CIDR_BOT=()
     fi
   fi
   if (( ! _CSF_ALLOW_HIT )); then
@@ -2234,6 +2670,8 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
       # Skip full-line comments; an address named only in a comment is not an
       # allow.
       [[ "${_aline}" =~ ^[[:space:]]*# ]] && continue
+      _abot=0
+      [[ "${_aline}" =~ ${_CSF_BOT_RE} ]] && _abot=1
       _aline="${_aline%%#*}"
       # Match any s=A.B.C.D or s=A.B.C.D/N (port/direction-agnostic), else a
       # plain first-field A.B.C.D or A.B.C.D/N.
@@ -2241,9 +2679,19 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
         || [[ "${_aline}" =~ ${_CSF_PLAIN_RE} ]] || continue
       _addr="${BASH_REMATCH[1]}"
       _bits="${BASH_REMATCH[3]}"
-      # A provider entry repeats once per web port: parse each address once.
-      [[ -n "${_CSF_ALLOW_SEEN["${_addr}/${_bits}"]:-}" ]] && continue
-      _CSF_ALLOW_SEEN["${_addr}/${_bits}"]=1
+      # A provider entry repeats once per web port: parse each address once,
+      # but for the word that it is not a crawler's only.
+      _aseen="${_CSF_ALLOW_SEEN["${_addr}/${_bits}"]:-}"
+      if [[ -n "${_aseen}" ]]; then
+        if (( ! _abot )); then
+          case "${_aseen}" in
+            host) _CSF_ALLOW_IPS["${_addr}"]=1 ;;
+            cidr*) _CIDR_BOT[${_aseen#cidr}]=0 ;;
+          esac
+        fi
+        continue
+      fi
+      _CSF_ALLOW_SEEN["${_addr}/${_bits}"]="none"
       # Split by expansion, not a here-string: the regex leaves exactly four
       # digit groups, and a here-string costs a pipe read byte by byte.
       _a="${_addr%%.*}"; _d="${_addr##*.}"; _b="${_addr#*.}"; _c="${_b#*.}"
@@ -2252,7 +2700,12 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
       (( _a<=255 && _b<=255 && _c<=255 && _d<=255 )) || continue
       if [[ -z "${_bits}" || "${_bits}" == "32" ]]; then
         # Bare host or explicit /32 — exact lookup is sufficient
-        _CSF_ALLOW_IPS["${_addr}"]=1
+        _CSF_ALLOW_SEEN["${_addr}/${_bits}"]="host"
+        if (( _abot )); then
+          _CSF_ALLOW_IPS["${_addr}"]="${_CSF_ALLOW_IPS["${_addr}"]:-2}"
+        else
+          _CSF_ALLOW_IPS["${_addr}"]=1
+        fi
       else
         # CIDR — precompute masked network int and mask once at load time so
         # _is_whitelisted_ip never needs subshells or external tools at runtime
@@ -2262,6 +2715,8 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
         _CIDR_NET+=( $(( _ni & _mk )) )
         _CIDR_MASK+=( "${_mk}" )
         _CIDR_O1+=( "${_a}" )
+        _CIDR_BOT+=( "${_abot}" )
+        _CSF_ALLOW_SEEN["${_addr}/${_bits}"]="cidr$(( ${#_CIDR_NET[@]} - 1 ))"
         _CSF_ALLOW_CIDR_OCTET1["${_a}"]=1
       fi
     done < "${_CSF_ALLOW_FILE}"
@@ -2269,17 +2724,17 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
     # guest-water rebuilds it in steps (a sed -i, then one append per
     # address), and tables parsed from one state filed under another's key
     # would be served whenever that other state comes back.
-    if [[ "${_CSF_ALLOW_KEY}" == "v1 "[0-9]*" "[0-9]* ]] \
-      && [[ "v1 $(cksum 2>/dev/null < "${_CSF_ALLOW_FILE}")" == "${_CSF_ALLOW_KEY}" ]]; then
+    if [[ "${_CSF_ALLOW_KEY}" == "v2 "[0-9]*" "[0-9]* ]] \
+      && [[ "v2 $(cksum 2>/dev/null < "${_CSF_ALLOW_FILE}")" == "${_CSF_ALLOW_KEY}" ]]; then
       # Mode 0600, like the list it is parsed from; replaced whole by a rename.
       # One fixed temp name: the lock keeps one scorer at a time, and a run
       # stopped mid-write leaves nothing the next one does not overwrite.
       ( umask 077
         {
           printf '# %s\n' "${_CSF_ALLOW_KEY}"
-          for _addr in "${!_CSF_ALLOW_IPS[@]}"; do printf 'I %s\n' "${_addr}"; done
+          for _addr in "${!_CSF_ALLOW_IPS[@]}"; do printf 'I %s %s\n' "${_addr}" "${_CSF_ALLOW_IPS["${_addr}"]}"; done
           for _ca_i in "${!_CIDR_NET[@]}"; do
-            printf 'C %s %s %s\n' "${_CIDR_NET[_ca_i]}" "${_CIDR_MASK[_ca_i]}" "${_CIDR_O1[_ca_i]}"
+            printf 'C %s %s %s %s\n' "${_CIDR_NET[_ca_i]}" "${_CIDR_MASK[_ca_i]}" "${_CIDR_O1[_ca_i]}" "${_CIDR_BOT[_ca_i]}"
           done
           printf '# end %s\n' "$(( ${#_CSF_ALLOW_IPS[@]} + ${#_CIDR_NET[@]} ))"
         } > "${_CSF_ALLOW_CACHE}.new" ) 2>/dev/null \
@@ -2665,6 +3120,9 @@ _check_fpm_saturation() {
   # is the site's own text: it is dropped before the pattern is matched. Not a
   # setting, so no cnf can turn the filter off.
   local _wl=' child [0-9]+ said into std(err|out): '
+  # A cron-only pool (<account>.c<ver>) has two workers by design and serves
+  # BOA's own scheduled cron calls alone: its lines are no visitor pool's.
+  local _cl='\[pool [a-z0-9][a-z0-9_-]*\.c[0-9]+\] '
   [[ -d "${_I18N_DIR}" ]] || mkdir -p "${_I18N_DIR}" 2>/dev/null
   declare -A _POS
   if [[ -f "${_posfile}" ]]; then
@@ -2694,7 +3152,8 @@ _check_fpm_saturation() {
     (( _sz < _off )) && _off=0
     if (( _sz > _off )); then
       _new="$(tail -c +$(( _off + 1 )) "${_f}" 2>/dev/null \
-        | LC_ALL=C grep -a -v -E "${_wl}" | LC_ALL=C grep -a -c -- "${_NGINX_FPM_SAT_PATTERN}")"
+        | LC_ALL=C grep -a -v -E "${_wl}" | LC_ALL=C grep -a -v -E "${_cl}" \
+        | LC_ALL=C grep -a -c -- "${_NGINX_FPM_SAT_PATTERN}")"
       [[ "${_new}" =~ ^[0-9]+$ ]] || _new=0
       if (( _new > 0 )); then
         _hits=$(( _hits + _new ))
@@ -2822,8 +3281,10 @@ _handle_http10_auth_flood() {
 #     guest-water.sh publishes, so the UA list is what protects Applebot,
 #     DuckDuckBot, Yandex, Baiduspider, archive.org_bot, the social unfurlers,
 #     the uptime probes and the space-tokened Google Favicon fetcher, exactly
-#     as it does for the harvest detector),
-#   * the query-stripped URI matches the guard-family path class.
+#     as it does for the harvest detector; where forged search engines are
+#     refused, _se_forged takes the exemption from one),
+#   * the query-stripped URI matches the guard-family path class (tried first:
+#     the claim check reads files, and few lines get that far).
 # Status, method, URI, Referer and UA are all read positionally from the log
 # line's quoted fields via the same traversal-rejecting parse as
 # _track_http10_auth, so a token smuggled into any single field can never fake
@@ -2866,16 +3327,16 @@ _track_guard404() {
   _ua="${_ua#*\"}"              # past the referer's closing quote
   _ua="${_ua#*\"}"              # past the UA's opening quote
   _ua="${_ua%%\"*}"
-  if [[ -n "${_NGINX_HARVEST_UA_EXEMPT}" && -n "${_ua}" ]] \
-    && [[ "${_ua}" =~ ${_NGINX_HARVEST_UA_EXEMPT} ]]; then
-    return
-  fi
   _uri="${_req#* }"              # strip METHOD
   _uri="${_uri%% *}"            # strip PROTO
   _uri="${_uri%%\?*}"          # strip query string
   [[ "${_uri}" == /* && "${_uri}" != *".."* ]] || return
   while [[ "${_uri}" == *//* ]]; do _uri="${_uri//\/\//\/}"; done
   [[ "${_uri}" =~ ${_NGINX_GUARD404_PATHS} ]] || return
+  if [[ -n "${_NGINX_HARVEST_UA_EXEMPT}" && -n "${_ua}" ]] \
+    && [[ "${_ua}" =~ ${_NGINX_HARVEST_UA_EXEMPT} ]]; then
+    _se_forged "${_IP}" "${_ua}" || return
+  fi
   (( _G404["${_IP}"] += 1 ))
 }
 

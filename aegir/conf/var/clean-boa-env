@@ -15,6 +15,91 @@ NAME=clean-boa-env
 DESC=clean-boa-env
 PIDFILE=/run/clean-boa-env.pid
 
+# The stop branch purges csf.deny before an ordinary shutdown or reboot, so
+# the next boot does not load thousands of deny lines one by one. csf keeps
+# the lines marked "do not delete". The other persistent blocks would go
+# with the purge: the abuse guard's escalations (guest-water.sh, an address
+# with 12 or more archived SSH, web or FTP attacks), back only at its next
+# daily run, and lfd's permanent address and network blocks, never back. So
+# they are put aside before the purge, and the start branch puts them back
+# in the background once the box is up.
+_DENY_KEPT="/var/backups/csf/reboot/escalations.deny"
+_DENY_KEPT_RX='^[0-9A-Fa-f:.]+(/[0-9]{1,3})? # (Brute force (SSH|Web|FTP) Server [0-9]+ attacks|lfd: \((PERMBLOCK|NETBLOCK)\) )'
+_DENY_LOG="/var/log/boa/deny-restore.log"
+
+# A major OS upgrade drives its own reboots and its own purge: nothing is
+# put aside or put back while one is under way.
+_os_upgrade_markers() {
+  compgen -G "/root/.run-auto-major-os-reboot*-one.cnf" > /dev/null \
+    || compgen -G "/root/.run-auto-major-os-reboot*-two.cnf" > /dev/null \
+    || compgen -G "/root/.run-to-*.cnf" > /dev/null
+}
+
+_deny_keep() {
+  local _dir="${_DENY_KEPT%/*}"
+  [[ -s "/etc/csf/csf.deny" ]] || return 0
+  _os_upgrade_markers && return 0
+  mkdir -p "${_dir}"
+  chmod 700 "${_dir}"
+  # Appended, never replaced: a boa reboot runs this branch twice, and the
+  # second run reads the file the first one purged.
+  ( umask 077
+    grep -E "${_DENY_KEPT_RX}" /etc/csf/csf.deny >> "${_DENY_KEPT}" 2> /dev/null )
+  [[ -s "${_DENY_KEPT}" ]] || rm -f "${_DENY_KEPT}"
+}
+
+_deny_restore() {
+  local _n=0 _new="" _cnt=0 _all=0 _how="none"
+  [[ -s "${_DENY_KEPT}" ]] || return 0
+  [[ -x "/usr/sbin/csf" ]] && [[ -e "/etc/csf/csf.deny" ]] || return 0
+  # A BOA pass or guest-water.sh's own sweep rewrites the firewall: let it
+  # finish first, for an hour at most.
+  while [[ -e "/run/boa_run.pid" || -e "/run/boa_wait.pid" || -e "/run/water.pid" ]] \
+    && [[ "${_n}" -lt 360 ]]; do
+    _n=$(( _n + 1 ))
+    sleep 10
+  done
+  _new="$(mktemp /run/.deny-restore.XXXXXX 2> /dev/null)" || return 1
+  _all=$(grep -cE "${_DENY_KEPT_RX}" "${_DENY_KEPT}" 2> /dev/null)
+  # Under csf's own lock of the file: each kept line whose address the file
+  # does not hold by now, once.
+  {
+    if flock -w 60 8; then
+      grep -E "${_DENY_KEPT_RX}" "${_DENY_KEPT}" 2> /dev/null \
+        | awk 'NR == FNR { if ($0 !~ /^[ \t]*(#|$)/) _h[$1] = 1; next }
+          !($1 in _h) { _h[$1] = 1; print }' /etc/csf/csf.deny - > "${_new}"
+      if [[ -s "${_new}" ]]; then
+        [[ -z "$(tail -c 1 /etc/csf/csf.deny)" ]] || echo >> /etc/csf/csf.deny
+        cat "${_new}" >> /etc/csf/csf.deny
+      fi
+    else
+      echo "$(date +%y%m%d-%H%M%S) csf.deny stayed locked, kept lines left for the next start" >> "${_DENY_LOG}"
+      rm -f "${_new}"
+      return 1
+    fi
+  } 8< /etc/csf/csf.deny
+  _cnt=$(wc -l < "${_new}")
+  # No csf restart: it drops every rule before it loads the list again. The
+  # lines go into the live deny sets the way csf -d puts one there, after
+  # they are in the file, so a csf start that runs meanwhile loads them from
+  # the file instead. Without the sets (csf disabled, or not using ipset) the
+  # file alone carries them to csf's next start.
+  if [[ "${_cnt}" -gt 0 ]]; then
+    _how="file"
+    if ipset -n list chain_DENY &> /dev/null; then
+      awk '$1 !~ /:/ { print "add -exist chain_DENY " $1 }' "${_new}" \
+        | ipset restore &> /dev/null && _how="ipset" || _how="ipset failed"
+    fi
+    if ipset -n list chain_6_DENY &> /dev/null; then
+      awk '$1 ~ /:/ { print "add -exist chain_6_DENY " $1 }' "${_new}" \
+        | ipset restore &> /dev/null || _how="${_how}, ipset6 failed"
+    fi
+  fi
+  rm -f "${_new}"
+  mv -f "${_DENY_KEPT}" "${_DENY_KEPT}.last"
+  echo "$(date +%y%m%d-%H%M%S) kept ${_all} persistent blocks, put back ${_cnt}, live: ${_how}" >> "${_DENY_LOG}"
+}
+
 case "$1" in
   start)
     echo -n "Starting $DESC: "
@@ -110,6 +195,13 @@ case "$1" in
     [ -e "/run/manage_ltd_users.pid" ] && rm -f /run/manage_ltd_users.pid
     [ -e "/run/daily-fix.pid" ] && rm -f /run/daily-fix.pid
     [ -e "/run/boa_cron_wait.pid" ] && rm -f /run/boa_cron_wait.pid
+    if [[ -s "${_DENY_KEPT}" ]]; then
+      if _os_upgrade_markers; then
+        rm -f "${_DENY_KEPT}"
+      else
+        ( trap '' HUP; _deny_restore ) < /dev/null &> /dev/null &
+      fi
+    fi
   ;;
   stop)
     echo -n "Stopping $DESC: "
@@ -169,6 +261,7 @@ case "$1" in
       killall php &> /dev/null
       pkill -9 -f '^php-fpm: '
       echo "Nginx, PHP-CLI and PHP-FPM have been stopped"
+      _deny_keep
       csf -df &> /dev/null
       csf -tf &> /dev/null
       echo "Firewall has been purged"

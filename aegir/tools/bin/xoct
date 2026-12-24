@@ -2674,16 +2674,35 @@ _xoct_imported_hint() {
       ;;
   esac
 }
+### An import cut by INT, TERM or HUP after its stamp (_xoct_import_open): the
+### run again it names loads a site whose load was cut from the start. Until
+### then the sending server's proxy refuses the account, and a cut while the
+### sites load leaves them behind the 503 gate the transfer brought.
+_xoct_import_cut_say() {
+  echo "ERROR: import for ${_oct} was cut before its end -- this import is INCOMPLETE (log/import_failed.pid)"
+  _xoct_imported_hint
+}
+### The end of a run cut by INT, TERM or HUP, status 130: an import cut after
+### its stamp says first how it runs again. Signals are ignored from here on.
+_XOCT_IMPORT_OPEN=""
+_xoct_sig_end() {
+  trap '' INT TERM HUP
+  [ "${_XOCT_IMPORT_OPEN:-}" = "YES" ] && _xoct_import_cut_say
+  exit 130
+}
 ### The stamp of an import, put when the panel's dump is in, is on disk long
 ### before the import ends, and the 503 gate comes down before the rename: a run
 ### cut there would read as a finished import to the sending server's proxy, to
 ### the next import and to an export here. log/import_failed.pid says otherwise
-### from before the stamp on, until a clean end takes it away.
+### from before the stamp on, until a clean end takes it away; a signal from then
+### on ends the run with the way to run it again (_xoct_sig_end).
 _xoct_import_open() {
   {
     echo "stopped=before the import's end"
     echo "time=$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
   } | _xoct_in_real_dir "${_USR}/log" _xoct_write_here import_failed.pid 022
+  _XOCT_IMPORT_OPEN=YES
+  trap '_xoct_sig_end' INT TERM HUP
 }
 ### An older sender's pretransfer or transfer brought its own import's records
 ### along (log/imported.pid, import_failed.pid and panel_db.txt): they say
@@ -3640,6 +3659,31 @@ _xoct_panel_maint_off() {
   return 0
 }
 
+### True when the control panel this import loaded (${_HDB}) answers that it
+### has no site $1, or only a deleted one. Without an answer it is not true:
+### a Verify asked for in vain does no harm, a site's Verify left out would.
+_xoct_panel_lacks_site() {
+  local _n
+  [ -n "${_HDB}" ] && [[ "${1}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  _n=$(mysql --silent -u root -h${_SQL_CONNECT} -P${_THIS_DB_PORT} \
+    --protocol=tcp -N -B "${_HDB}" -e "SELECT COUNT(*) FROM node s \
+    JOIN hosting_site hs ON hs.vid = s.vid WHERE s.type = 'site' \
+    AND s.title = '${1}' AND hs.status <> -2" 2> /dev/null)
+  [ "${_n}" = "0" ]
+}
+### The Verify of the site ${_Dom} after its import. A static copy can be on
+### the disk alone, its files, alias and vhost carried over with the account
+### while the panel holds no site of that name: there is nothing to verify
+### then, which is said, and the copy stays as it is.
+_xoct_site_verify() {
+  if [ "${_IS_COPY}" = "YES" ] && _xoct_panel_lacks_site "${_Dom}"; then
+    echo "ALRT: static copy ${_Dom} on ${_oct} is on the disk and not in the control panel: ${_Dir} stays as it is, without a Verify"
+    return 0
+  fi
+  _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
+  echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+}
+
 _run_drush8_nosilent_cmd() {
   su -s /bin/bash - ${_THIS_HM_USER} -c "drush8 @${_Dom} $1"
   wait
@@ -4303,6 +4347,70 @@ _mydumper_session() {
   trap - INT TERM HUP
   [ -n "${_old}" ] && eval "${_old}"
   return "${_rc}"
+}
+### A site's load cut by INT, TERM or HUP (_xoct_load_session) leaves its
+### database part loaded, so the account goes on 503 until the import runs
+### whole: the gate the transfer brought is down already when the import cut
+### was one run again after its rename began. The run again lifts it before
+### its rename, as it lifts the transfer's. What the probes cached goes too.
+_xoct_load_cut_gate() {
+  [ -n "${_USR:-}" ] || return 0
+  if _xoct_in_real_dir "${_USR}/static/control" test -f ./http-off.pid \
+    && ! _xoct_in_real_dir "${_USR}/static/control" test -L ./http-off.pid; then
+    return 0
+  fi
+  if _xoct_in_real_dir "${_USR}/static" _xoct_ctrl_dir_here \
+    && _xoct_in_real_dir "${_USR}/static/control" _xoct_gate_names_here \
+    && _xoct_in_real_dir "${_USR}/static/control" \
+      _xoct_gate_put_here http-off.pid "${_XOCT_GATE_TTL:-3600}" \
+      "${_THIS_HM_USER}:$(_acct_group "${_USR}")" \
+    && _xoct_gate_own "${_USR}" t > /dev/null; then
+    echo "INFO: account ${_THIS_HM_USER} is put on 503 (static/control/http-off.pid): a site's load was cut, and its sites stay on 503 until the import runs whole"
+  else
+    echo "ALRT: account ${_THIS_HM_USER} could NOT be put on 503 (static/control/http-off.pid): a site whose load was cut serves from this box"
+  fi
+  if [ -d "/var/lib/nginx/speed" ]; then
+    find /var/lib/nginx/speed -type f -delete &> /dev/null
+  fi
+  return 0
+}
+### A site's myloader command line ($3 on), run as _mydumper_session runs
+### mydumper: myloader 1.0 stops its threads at a SIGTERM and then never ends,
+### and in the foreground it kept the import waiting on it for good. In a
+### session of its own a Ctrl-C at the terminal or a dropped login never
+### reaches it; this script's own INT, TERM or HUP ends it at once by SIGKILL,
+### puts the account on 503 (_xoct_load_cut_gate) and ends the import with the
+### way to run it again (_xoct_sig_end). In the
+### real directory $1, which must resolve to exactly $2; stdin is /dev/null.
+### Returns myloader's status, or 1 when the directory check fails.
+_xoct_load_session() {
+  local _d="${1}" _want="${2}" _old _rc
+  shift 2
+  _old="$(trap -p INT TERM HUP)"
+  _XOCT_LOAD_PID=""
+  _XOCT_LOAD_PREV="$!"
+  trap '_p="${_XOCT_LOAD_PID}"; [ -z "${_p}" ] && [ "$!" != "${_XOCT_LOAD_PREV}" ] && _p="$!"; [ -n "${_p}" ] && kill -9 "${_p}" 2> /dev/null; trap "" INT TERM HUP; _xoct_load_cut_gate; _xoct_sig_end' INT TERM HUP
+  ( cd -P -- "${_d}" 2> /dev/null && [ "$(/bin/pwd -P)" = "${_want}" ] \
+    && exec setsid -w "$@" ) < /dev/null &
+  _XOCT_LOAD_PID=$!
+  wait "${_XOCT_LOAD_PID}"
+  _rc=$?
+  _XOCT_LOAD_PID=""
+  trap - INT TERM HUP
+  [ -n "${_old}" ] && eval "${_old}"
+  return "${_rc}"
+}
+### myloader 1.0 keeps a file named resume in the directory it loads and
+### removes it at a clean end; a load cut short leaves it, and the next
+### myloader refuses that directory without --resume. A cut load is loaded
+### from the start, every table dropped and made again, so the file goes
+### first. Run inside the site's real dump directory; status 1 when it is
+### there and could not be removed.
+_xoct_resume_drop_here() {
+  [ -e ./resume ] || [ -L ./resume ] || return 0
+  rm -f -- ./resume 2> /dev/null
+  { [ ! -e ./resume ] && [ ! -L ./resume ]; } || return 1
+  echo "INFO: site ${_Dom}: the load of ${_DBN} before this one was cut (src/${_DBN}/resume): it is loaded again from the start"
 }
 ### On Percona 5.7 mydumper's default lock mode syncs its threads with FLUSH
 ### TABLES WITH READ LOCK (FTWRL) and also takes Percona's backup lock (LOCK
@@ -6102,8 +6210,7 @@ _migrate_sites() {
         _XOCT_MET_DIRS="${_XOCT_MET_DIRS} ${_SIDN}"
         case " ${_XOCT_LOADED_DIRS} " in
           *" ${_SIDN} "*)
-            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
-            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+            _xoct_site_verify
           ;;
           *)
             echo "ALRT: site ${_Dom} verify NOT scheduled on ${_oct}: db import did not complete"
@@ -6166,7 +6273,7 @@ _migrate_sites() {
         echo "INFO: site ${_Dom} db_host on ${_TGT_HM_USER} fixed"
         if [ "${_IS_COPY}" = "YES" ]; then
           ### Nothing to load: it counts as loaded, and its Verify follows as
-          ### any site's does.
+          ### any site's does, where the panel knows the copy.
           echo "INFO: site ${_Dom} is a static copy, with no database to import"
           if [ "${_XOCT_SITES_STAGE}" = "load" ]; then
             if [ -n "${_SIDN}" ]; then
@@ -6174,8 +6281,7 @@ _migrate_sites() {
               _XOCT_LOADED_NAMES="${_XOCT_LOADED_NAMES} ${_SIDN}=${_Dom}"
             fi
           else
-            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
-            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+            _xoct_site_verify
           fi
         elif [ ! -z "${_DBN}" ] && [ ! -z "${_DBP}" ]; then
           _DB_FRESH=NO
@@ -6273,13 +6379,19 @@ EOFMYSQL
             ### loading it would silently restore an incomplete database.
             ### The load is binlogged, so a replica of this box gets it too.
             ### A 5.7 dump's utf8mb4 tables keep utf8mb4_general_ci on 8.x.
+            ### A load cut before this one is loaded from the start, in a
+            ### session of its own that a signal to this run ends at once.
             _myloader_binlog_opts
             _myloader_utf8mb4_opts
             if ! _xoct_in_real_dir "${_USR}/src/${_DBN}" test -e ./metadata; then
               _XOCT_IMPORT_FAIL=$(( ${_XOCT_IMPORT_FAIL:-0} + 1 ))
               _XOCT_IMPORT_FAILED_DBS="${_XOCT_IMPORT_FAILED_DBS} ${_DBN}"
               echo "ALRT: site ${_Dom} db import SKIPPED on ${_oct}: no restorable dump (metadata missing in src/${_DBN})"
-            elif _xoct_in_real_dir "${_USR}/src/${_DBN}" myloader \
+            elif ! _xoct_in_real_dir "${_USR}/src/${_DBN}" _xoct_resume_drop_here; then
+              _XOCT_IMPORT_FAIL=$(( ${_XOCT_IMPORT_FAIL:-0} + 1 ))
+              _XOCT_IMPORT_FAILED_DBS="${_XOCT_IMPORT_FAILED_DBS} ${_DBN}"
+              echo "ALRT: site ${_Dom} db import FAILED on ${_oct}: src/${_DBN}/resume, left by a cut load, could not be removed"
+            elif _xoct_load_session "${_USR}/src/${_DBN}" "$(_xoct_real_want "${_USR}/src/${_DBN}")" myloader \
               --database=${_DBN} \
               --host=localhost \
               --defaults-file=/root/.my.cnf \
@@ -6338,8 +6450,7 @@ EOFMYSQL
               _XOCT_LOADED_NAMES="${_XOCT_LOADED_NAMES} ${_SIDN}=${_Dom}"
             fi
           elif [ -e "${_USR}/.drush/${_Dom}.alias.drushrc.php" ]; then
-            _run_drush8_hmr_cmd "hosting-task @${_Dom} verify --force$(_xoct_runner_wait_opt)"
-            echo "INFO: site ${_Dom} verify on ${_oct} scheduled"
+            _xoct_site_verify
           else
             echo "ALRT: site ${_Dom} verify failure due to missing ${_USR}/.drush/${_Dom}.alias.drushrc.php"
           fi
@@ -8114,7 +8225,7 @@ _xoct_push_target_octopus_cnf() {
     _GHOST_PLATFORMS_CLEANUP _GHOST_VHOSTS_CLEANUP _GHOST_SITES_CLEANUP \
     _GHOST_SITE_FILES_CLEANUP _GHOST_ALIASES_CLEANUP _SEND_UPGRADE_EMAIL \
     _DEL_OLD_BACKUPS _DEL_OLD_TMP _DEL_OLD_EMPTY_PLATFORMS \
-    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _HOT_SAUCE \
+    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_TWO_FACTOR _HOT_SAUCE \
     _USE_CURRENT _PLATFORMS_LIST \
     _AUTOPILOT _DNS_SETUP_TEST _DB_COUNT_MAX"
   echo "_USER=\"${_dst}\"" > "${_lTmp}"
@@ -10192,15 +10303,34 @@ _migrate_prepare() {
     ### import being finished, so the block below takes this server's panel: a
     ### dump kept there would be refused at the transfer, with the client told
     ### and the sites on 503. This server's own dump, an interrupted or failed
-    ### export's, stays: its re-run goes on from it.
-    if [ "$(_xoct_dump_state)" = "done" ]; then
+    ### export's, stays while the 503 gate that export put after it is up: the
+    ### sites and the panel have answered 503 since, so it is the panel's last
+    ### state, and the re-run goes on from it. With no gate up the account has
+    ### served since that dump (a failed xcopy export leaves one, its source
+    ### serving on): it goes too. One line says which dump this export uses.
+    _XOCT_DUMP_NOW="$(_xoct_dump_state)"
+    if [ "${_XOCT_DUMP_NOW}" = "own" ] \
+      && { ! _xoct_in_real_dir "${_USR}/static/control" test -f ./http-off.pid \
+        || _xoct_in_real_dir "${_USR}/static/control" test -L ./http-off.pid; }; then
+      _XOCT_DUMP_NOW=served
+    fi
+    _XOCT_DUMP_AT="$(_xoct_in_real_dir "${_USR}/src" stat -c %Y -- ./prev_hostmaster.sql 2> /dev/null)"
+    [[ "${_XOCT_DUMP_AT}" =~ ^[0-9]+$ ]] \
+      && _XOCT_DUMP_AT="$(date -u -d "@${_XOCT_DUMP_AT}" '+%Y-%m-%d %H:%M:%S UTC' 2> /dev/null)"
+    if [ "${_XOCT_DUMP_NOW}" = "done" ] || [ "${_XOCT_DUMP_NOW}" = "served" ]; then
       _xoct_in_real_dir "${_USR}/src" rm -f -- ./prev_hostmaster.sql
       if [ "$(_xoct_dump_state)" != "none" ]; then
-        echo "ERROR: ${_USR##*/} not exported: src/prev_hostmaster.sql, left by the move that brought the account here, could not be removed"
+        echo "ERROR: ${_USR##*/} not exported: src/prev_hostmaster.sql, an older control panel dump, could not be removed"
         echo "ERROR: nothing was exported and the client was not told; fix the cause and re-run"
         exit 1
       fi
-      echo "INFO: the control panel dump of the move that brought ${_oct} here is removed (src/prev_hostmaster.sql): this export takes a new one"
+      if [ "${_XOCT_DUMP_NOW}" = "done" ]; then
+        echo "INFO: the control panel dump of the move that brought ${_oct} here is removed (src/prev_hostmaster.sql): this export takes a new one"
+      else
+        echo "INFO: the control panel dump an earlier export here took (src/prev_hostmaster.sql, ${_XOCT_DUMP_AT:-of an unknown time}) is removed: no 503 gate held the account since, so this export takes a new one"
+      fi
+    elif [ "${_XOCT_DUMP_NOW}" = "own" ]; then
+      echo "INFO: this export keeps the control panel dump of the export before it (src/prev_hostmaster.sql, ${_XOCT_DUMP_AT:-of an unknown time}): the account has been on 503 since"
     fi
   fi
 
@@ -11201,6 +11331,7 @@ _migrate_prepare() {
       _XOCT_RUN_FAIL=YES
     else
       _xoct_in_real_dir "${_USR}/log" rm -f -- ./import_failed.pid
+      _XOCT_IMPORT_OPEN=""
     fi
   fi
   _xoct_sql_maint_release

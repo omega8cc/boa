@@ -1,0 +1,241 @@
+#!/bin/bash
+###
+### ngxname -- whether a host name is free for an account on this server
+###
+### A hosted account's backend task asks before it writes a vhost, through
+### its sudo line (the master's backend user, aegir, has one too):
+###
+###   sudo /usr/local/bin/ngxname <name>...
+###
+### and root may ask for an account (or for the master as aegir):
+###
+###   ngxname --account <account> <name>...
+###
+### One line a name, in the order given:
+###
+###   FREE    no other account's vhost and none of the server's own config
+###           serves it
+###   HELD    one does
+###   UNREAD  none that could be read does, but a file could not be read
+###
+### and nothing else: no account, site or path. The caller is the one sudo
+### names, never an argument. Root's log, /var/log/boa/ngxname.log, has each
+### HELD and UNREAD answer with what holds the name or what was not read,
+### and each call that found no turn (BUSY): calls take turns, one at a time
+### a caller and four on the server.
+### Exit 0 all free, 1 some held, 3 some unread and none held, 2 a call it
+### does not take, 4 no answer (the store's tool missing or failing, or no
+### turn within the wait).
+###
+export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin
+export SHELL=/bin/bash
+export LC_ALL=C
+umask 077
+cd / || exit 4
+
+_NGXN_TOOL="/opt/local/bin/ngxstore"
+_NGXN_LOG="/var/log/boa/ngxname.log"
+_NGXN_RUN="/run/ngxname"
+_NGXN_WAIT=50
+_NGXN_DISK="/data/disk"
+_NGXN_RHOME="/root"
+_NGXN_MASTER="/var/aegir"
+_NGXN_TEST=NO
+# the test switches never reach a run that sudo started
+if [ -z "${SUDO_UID:-}${SUDO_USER:-}" ] && [ "${NGXN_TEST:-}" = "1" ]; then
+  _NGXN_TEST=YES
+  _NGXN_TOOL="${NGXN_TOOL:-${_NGXN_TOOL}}"
+  _NGXN_LOG="${NGXN_LOG:-${_NGXN_LOG}}"
+  _NGXN_RUN="${NGXN_RUN:-${_NGXN_RUN}}"
+  [[ "${NGXN_WAIT:-}" =~ ^[1-9][0-9]?$ ]] && _NGXN_WAIT="${NGXN_WAIT}"
+  _NGXN_DISK="${NGXN_DISK:-${_NGXN_DISK}}"
+  _NGXN_RHOME="${NGXN_RHOME:-${_NGXN_RHOME}}"
+  _NGXN_MASTER="${NGXN_MASTER:-${_NGXN_MASTER}}"
+fi
+
+_die() {
+  echo "ngxname: ${2}" >&2
+  exit "${1}"
+}
+
+# A user whose passwd home is $2, a real folder (no link on the way) that
+# the user owns. Sets _HOME_UID.
+_home_ok() {
+  local _u="${1}" _want="${2}" _pw _n _x _uid _gid _gecos _home _shell _real _up
+  [[ "${_u}" =~ ^[a-z][a-z0-9_]{0,31}$ ]] || return 1
+  _pw=$(getent passwd "${_u}" 2> /dev/null | head -n 1)
+  IFS=: read -r _n _x _uid _gid _gecos _home _shell <<< "${_pw}"
+  [[ "${_n}" == "${_u}" && "${_uid}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${_home%/}" == "${_want}" ]] || return 1
+  [[ -d "${_want}" && ! -L "${_want}" ]] || return 1
+  _up="${_want%/*}"
+  _real="$(cd -P -- "${_up}" 2> /dev/null && /bin/pwd -P)/${_want##*/}"
+  [[ "$(cd -P -- "${_want}" 2> /dev/null && /bin/pwd -P)" == "${_real}" ]] || return 1
+  [[ "$(stat -c %u -- "${_real}" 2> /dev/null)" == "${_uid}" ]] || return 1
+  _HOME_UID="${_uid}"
+  return 0
+}
+
+# An Octopus account: home in the disk folder, root's cnf for it.
+_acct_ok() {
+  _home_ok "${1}" "${_NGXN_DISK}/${1}" && [[ -f "${_NGXN_RHOME}/.${1}.octopus.cnf" ]]
+}
+
+# The master's backend user.
+_master_ok() {
+  [[ "${1}" == "aegir" ]] && _home_ok "${1}" "${_NGXN_MASTER}"
+}
+
+# The caller: the account sudo names (SUDO_USER, its uid as SUDO_UID), when
+# sudo ran this tool itself or SUDO_USER is an account; else root, who names
+# one with --account. A root shell opened with sudo -i hands its SUDO_* to
+# all it starts, so those alone never make a call an account's.
+_caller() {
+  local _cmd="${SUDO_COMMAND:-}"
+  _cmd="${_cmd%% *}"
+  [[ "$(id -u)" == "0" ]] || [[ "${_NGXN_TEST}" == "YES" ]] || _die 4 "not run as root"
+  if [[ "${_NGXN_TEST}" == "YES" && -n "${NGXN_TEST_CALLER:-}" ]]; then
+    _CALLER="${NGXN_TEST_CALLER}"
+    _WHO="test:${NGXN_TEST_CALLER}"
+    return 0
+  fi
+  if [[ -n "${SUDO_USER+x}" ]] \
+    && { [[ "${_cmd##*/}" == "ngxname" ]] || _acct_ok "${SUDO_USER}" || _master_ok "${SUDO_USER}"; }; then
+    [[ -z "${_OPT_ACCOUNT}" ]] || _die 2 "only root names an account"
+    if _acct_ok "${SUDO_USER}" && [[ "${SUDO_UID:-}" == "${_HOME_UID}" ]]; then
+      _CALLER="${SUDO_USER}"
+    elif _master_ok "${SUDO_USER}" && [[ "${SUDO_UID:-}" == "${_HOME_UID}" ]]; then
+      _CALLER="@master"
+    else
+      _die 2 "the caller is no account"
+    fi
+    _WHO="${SUDO_USER}"
+    return 0
+  fi
+  [[ -n "${_OPT_ACCOUNT}" ]] || _die 2 "usage: ngxname --account <account> <name>..."
+  if _acct_ok "${_OPT_ACCOUNT}"; then
+    _CALLER="${_OPT_ACCOUNT}"
+  elif _master_ok "${_OPT_ACCOUNT}"; then
+    _CALLER="@master"
+  else
+    _die 2 "not an account: ${_OPT_ACCOUNT}"
+  fi
+  _WHO="root:${_OPT_ACCOUNT}"
+}
+
+# One line to root's log, root's alone whatever made it first.
+_log() {
+  local _d="${_NGXN_LOG%/*}"
+  ( umask 022; mkdir -p "${_d}" ) 2> /dev/null
+  [[ -e "${_NGXN_LOG}" ]] || : > "${_NGXN_LOG}" 2> /dev/null
+  chmod 0600 "${_NGXN_LOG}" 2> /dev/null
+  printf '%s %s %s\n' "$(date '+%F %T %Z')" "${_WHO}" "${1}" >> "${_NGXN_LOG}" 2> /dev/null
+}
+
+_OPT_ACCOUNT=
+_NAMES=()
+while [[ $# -gt 0 ]]; do
+  case "${1}" in
+    --account)
+      [[ $# -ge 2 ]] || _die 2 "usage: ngxname --account <account> <name>..."
+      _OPT_ACCOUNT="${2}"
+      shift 2
+      ;;
+    --)
+      shift
+      _NAMES+=("$@")
+      break
+      ;;
+    -*)
+      _die 2 "usage: ngxname [--account <account>] <name>..."
+      ;;
+    *)
+      _NAMES+=("${1}")
+      shift
+      ;;
+  esac
+done
+
+_caller
+
+# Host names as a vhost takes them: up to 64, each a name or a *. wildcard
+# of letters, digits, hyphens and dots, at most 253 long.
+[[ "${#_NAMES[@]}" -ge 1 && "${#_NAMES[@]}" -le 64 ]] || _die 2 "usage: ngxname <name>... (1 to 64 names)"
+_ASK=()
+for _n in "${_NAMES[@]}"; do
+  _n="${_n,,}"
+  _n="${_n%.}"
+  [[ "${#_n}" -le 253 ]] \
+    && [[ "${_n}" =~ ^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$ ]] \
+    || _die 2 "not a host name"
+  _ASK+=("${_n}")
+done
+
+# Each call walks root's config and every account's vhosts: one at a time for
+# each caller, and four at a time on the whole server. A call that has no turn
+# after about 50 s of each wait answers nothing (exit 4), as when the store
+# gives no answer.
+_turn_take() {
+  local _i _n
+  command -v flock > /dev/null 2>&1 || return 0
+  mkdir -p "${_NGXN_RUN}" 2> /dev/null
+  exec 7>> "${_NGXN_RUN}/caller.${_CALLER//[^a-z0-9_]/_}.lock" || return 1
+  flock -w "${_NGXN_WAIT}" 7 || return 1
+  for (( _i = 0; _i < _NGXN_WAIT; _i++ )); do
+    for _n in 1 2 3 4; do
+      exec 8>> "${_NGXN_RUN}/slot.${_n}.lock" || return 1
+      flock -n 8 && return 0
+      exec 8>&-
+    done
+    sleep 1
+  done
+  return 1
+}
+
+if [[ "${_NGXN_TEST}" == "YES" ]]; then
+  [[ -f "${_NGXN_TOOL}" ]] || _die 4 "no answer: ${_NGXN_TOOL} is missing"
+else
+  [[ -x "${_NGXN_TOOL}" ]] || _die 4 "no answer: ${_NGXN_TOOL} is missing"
+fi
+if ! _turn_take 2> /dev/null; then
+  _log "BUSY no turn within the wait: nothing answered"
+  _die 4 "no answer: the server is busy"
+fi
+if [[ "${_NGXN_TEST}" == "YES" ]]; then
+  _OUT=$(printf '%s\n' "${_ASK[@]}" | timeout 60 bash "${_NGXN_TOOL}" ask "${_CALLER}" 2> /dev/null 7>&- 8>&-)
+else
+  _OUT=$(printf '%s\n' "${_ASK[@]}" | env -i PATH="${PATH}" timeout 60 "${_NGXN_TOOL}" ask "${_CALLER}" 2> /dev/null 7>&- 8>&-)
+fi
+_RC=$?
+[[ "${_RC}" == "0" || "${_RC}" == "1" || "${_RC}" == "3" ]] || _die 4 "no answer: the store's tool failed (${_RC})"
+
+# The answers, in the order asked; anything else from the tool goes to the log.
+_SAID=()
+_HELD=0
+_UNREAD=0
+_I=0
+while IFS= read -r _l; do
+  case "${_l}" in
+    "ANS "*)
+      read -r _x _v _name _why <<< "${_l}"
+      [[ "${_I}" -lt "${#_ASK[@]}" && "${_name}" == "${_ASK[${_I}]}" ]] || _die 4 "no answer: the store's tool answered out of order"
+      case "${_v}" in
+        FREE) ;;
+        HELD) _HELD=$((_HELD + 1)); _log "HELD ${_name} ${_why}" ;;
+        UNREAD) _UNREAD=$((_UNREAD + 1)); _log "UNREAD ${_name}" ;;
+        *) _die 4 "no answer: the store's tool answered ${_v}" ;;
+      esac
+      _SAID+=("${_v}")
+      _I=$((_I + 1))
+      ;;
+    "UNREAD "*)
+      _log "${_l}"
+      ;;
+  esac
+done <<< "${_OUT}"
+[[ "${#_SAID[@]}" -eq "${#_ASK[@]}" ]] || _die 4 "no answer: the store's tool left names unanswered"
+
+printf '%s\n' "${_SAID[@]}"
+[[ "${_HELD}" -gt 0 ]] && exit 1
+[[ "${_UNREAD}" -gt 0 ]] && exit 3
+exit 0
