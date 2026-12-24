@@ -457,6 +457,10 @@
     * The control panel has an optional interface for programs on the same
       server, off by default (_PANEL_API in the account's Octopus settings).
 
+    * The control panel can ask for a code from an app after the password, off
+      by default (_PANEL_TWO_FACTOR in the account's Octopus settings,
+      _MASTER_TWO_FACTOR in /root/.barracuda.cnf for the Master panel).
+
 @=> Important Fixes
 
     * fpmreport no longer reports a full cron-only pool as a starving pool.

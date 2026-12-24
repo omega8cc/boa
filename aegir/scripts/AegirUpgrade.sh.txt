@@ -265,6 +265,77 @@ _hostmaster_dr_tt() {
   exit 1
 }
 #
+# The number a COUNT query $1 gives in the panel's database, nothing when the
+# panel does not answer.
+_hostmaster_panel_count() {
+  ${_DRUSHCMD} @hostmaster sqlq "${1}" 2> /dev/null | grep -E '^[0-9]+$' | tail -n 1
+}
+#
+# _MASTER_TWO_FACTOR, the second step of the Master panel's sign-in: a code
+# from an app (the tfa and tfa_basic modules, which the panel's profile
+# carries). YES lets every account set it up for itself, ADMIN requires it of
+# the administrator role as well, NO switches it off and keeps what was set up.
+# No line in root's file, or a word that is none of these, changes nothing.
+_hostmaster_two_factor() {
+  local _q _c _mode="" _said _root
+  local _want="${_MASTER_TWO_FACTOR^^}"
+  # quoted: the table's name is a reserved word in MySQL 8
+  _q="SELECT COUNT(*) FROM \`system\` WHERE name IN ('tfa','tfa_basic') AND status=1"
+  _c="$(_hostmaster_panel_count "${_q}")"
+  case "${_want}" in
+    NO)
+      [[ "${_c}" =~ ^[12]$ ]] || return 0
+      ${_DRUSHCMD} @hostmaster dis tfa_basic tfa -y &> /dev/null
+      if [ "$(_hostmaster_panel_count "${_q}")" = "0" ]; then
+        _msg "INFO: Two-factor sign-in is off in the Master panel: everybody signs in with the password. What the accounts set up is kept"
+      else
+        _msg "ALRT: Two-factor sign-in could not be switched off in the Master panel. Upgrade again"
+      fi
+      return 0
+      ;;
+    YES)
+      _mode=choose
+      ;;
+    ADMIN)
+      _mode=administrators
+      ;;
+    "")
+      [[ "${_c}" =~ ^[12]$ ]] \
+        && _msg "NOTE: Two-factor sign-in stays on in the Master panel: /root/.barracuda.cnf has no _MASTER_TWO_FACTOR line. NO there switches it off"
+      return 0
+      ;;
+    *)
+      _msg "NOTE: _MASTER_TWO_FACTOR=${_MASTER_TWO_FACTOR} is not NO, YES or ADMIN: nothing is changed about two-factor sign-in in the Master panel"
+      return 0
+      ;;
+  esac
+  _root=$(cat ${_ROOT}/.drush/hostmaster.alias.drushrc.php 2> /dev/null \
+    | grep "root'" \
+    | cut -d: -f2 \
+    | awk '{ print $3}' \
+    | sed "s/[\,']//g" 2>&1)
+  if [ ! -f "${_root%/}/profiles/hostmaster/modules/boa/tfa_basic/tfa_basic.info" ]; then
+    _msg "NOTE: Two-factor sign-in is not there yet: this version of the Master panel does not have it"
+    return 0
+  fi
+  [ "${_c}" = "2" ] || ${_DRUSHCMD} @hostmaster en tfa_basic -y &> /dev/null
+  _said="$(${_DRUSHCMD} @hostmaster two-factor-mode "${_mode}" 2> /dev/null \
+    | grep -E "^two-factor-mode: ${_mode} (new|as before)$" | tail -n 1)"
+  if [ -z "${_said}" ] || [ "$(_hostmaster_panel_count "${_q}")" != "2" ]; then
+    _msg "ALRT: Two-factor sign-in could not be switched on in the Master panel. Upgrade again"
+    return 0
+  fi
+  if [ "${_c}" = "2" ] && [ "${_said##* }" = "before" ]; then
+    return 0
+  fi
+  if [ "${_mode}" = "administrators" ]; then
+    _msg "INFO: Two-factor sign-in is on in the Master panel, and required of the administrator role, which is led to the set-up page. Everybody else may set it up"
+  else
+    _msg "INFO: Two-factor sign-in is on in the Master panel: each account may set it up on its own page"
+  fi
+  return 0
+}
+#
 _hostmaster_mi_up() {
   _msg "INFO: Running hostmaster-migrate, please wait..."
   ### Every @hostmaster call below runs the old panel, on PHP 8.
@@ -452,6 +523,7 @@ _hostmaster_mi_up() {
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
     ${_DRUSHCMD} @hostmaster updb -y &> /dev/null
   fi
+  _hostmaster_two_factor
   export DEBIAN_FRONTEND=text
   mv -f ${_ROOT}/.drush/xts/security_review/foo.txt \
     ${_ROOT}/.drush/xts/security_review/security_review.drush.inc &> /dev/null

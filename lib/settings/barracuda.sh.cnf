@@ -2708,6 +2708,41 @@ _HM_FPM_VERSION=
 
 
 ###----------------------------------------###
+### TWO-FACTOR SIGN-IN TO THE MASTER PANEL ###
+###----------------------------------------###
+###
+### A second step at the sign-in to the
+### server's own Master control panel: a code
+### from an app, after the password. NO, the
+### default, has none. With YES each account
+### of that panel may set it up for itself.
+### With ADMIN its administrator role has to
+### have it as well, and is led to the set-up
+### page after the password. It changes with
+### the next upgrade of the Master panel
+### (barracuda up-<tree>, not its "system"
+### part alone, and not with the first
+### install). NO set later switches it off
+### and keeps what was set up; a missing line,
+### or any other word, changes nothing. BOA
+### writes no line of its own.
+###
+### For an account that lost its phone and
+### its recovery codes, as root:
+###
+### su -s /bin/bash - aegir -c \
+###   "drush8 @hostmaster two-factor-off <name>"
+###
+### Each Octopus instance has a setting of its
+### own, _PANEL_TWO_FACTOR in
+### /root/.<oN>.octopus.cnf.
+###
+### _MASTER_TWO_FACTOR=YES
+###
+_MASTER_TWO_FACTOR=NO
+
+
+###----------------------------------------###
 ### SCHEDULED CRON OF DRUPAL 9.5+ SITES    ###
 ###----------------------------------------###
 ###
