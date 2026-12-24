@@ -1085,6 +1085,10 @@
       general location without them. A site gets it when its vhost is
       rendered again by this release's Provision.
 
+    * Nginx serves .mjs files as application/javascript. They went out as
+      application/octet-stream, which browsers refuse to load as JavaScript
+      modules, PDF.js on Drupal 11 among them.
+
     * Discord shows link previews of hosted sites again. The nginx list of
       refused crawlers held DBot without word boundaries, so it also
       matched Discordbot, FeedBot and GravGuardBot and every site answered
