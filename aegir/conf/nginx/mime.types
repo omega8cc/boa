@@ -2,7 +2,7 @@ types {
   application/atom+xml                  atom;
   application/iphone                    pxl ipa;
   application/java-archive              jar war ear;
-  application/javascript                js;
+  application/javascript                js mjs;
   application/json                      json;
   application/mac-binhex40              hqx;
   application/msword                    doc;
