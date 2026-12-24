@@ -1104,7 +1104,7 @@
 
     * The control panel opens its confirm forms and task logs as full pages
       instead of in a pop-up, so they fit a phone, keep the browser's Back
-      button and lead back to the page a task was started from. Drupal's
+      button and lead back to the site or platform of the task. Drupal's
       Overlay module goes off with the account's next Octopus upgrade; it
       stays on until the one after when a module still in use needs it.
 
