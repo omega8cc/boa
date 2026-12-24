@@ -277,10 +277,12 @@ _hostmaster_panel_count() {
 # the administrator role as well, NO switches it off and keeps what was set up.
 # No line in root's file, or a word that is none of these, changes nothing.
 _hostmaster_two_factor() {
-  local _q _c _mode="" _said _root
+  local _q _e _c _mode="" _said _root
   local _want="${_MASTER_TWO_FACTOR^^}"
   # quoted: the table's name is a reserved word in MySQL 8
   _q="SELECT COUNT(*) FROM \`system\` WHERE name IN ('tfa','tfa_basic') AND status=1"
+  # the modules alone ask nobody for a code: this says whether the sign-in does
+  _e="SELECT COUNT(*) FROM variable WHERE name='tfa_enabled' AND value LIKE '%1%' AND value NOT LIKE '%0%'"
   _c="$(_hostmaster_panel_count "${_q}")"
   case "${_want}" in
     NO)
@@ -300,7 +302,7 @@ _hostmaster_two_factor() {
       _mode=administrators
       ;;
     "")
-      [[ "${_c}" =~ ^[12]$ ]] \
+      [[ "${_c}" =~ ^[12]$ ]] && [ "$(_hostmaster_panel_count "${_e}")" = "1" ] \
         && _msg "NOTE: Two-factor sign-in stays on in the Master panel: /root/.barracuda.cnf has no _MASTER_TWO_FACTOR line. NO there switches it off"
       return 0
       ;;

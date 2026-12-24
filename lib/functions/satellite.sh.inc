@@ -13731,10 +13731,12 @@ _satellite_child_b_overlay_off() {
 # after the settings feature, which holds the panel's roles. Who signed in
 # through the panel's interface signs in again once it is required.
 _satellite_child_b_two_factor() {
-  local _q _c _mode="" _said
+  local _q _e _c _mode="" _said
   local _want="${_PANEL_TWO_FACTOR^^}"
   # quoted: the table's name is a reserved word in MySQL 8
   _q="SELECT COUNT(*) FROM \`system\` WHERE name IN ('tfa','tfa_basic') AND status=1"
+  # the modules alone ask nobody for a code: this says whether the sign-in does
+  _e="SELECT COUNT(*) FROM variable WHERE name='tfa_enabled' AND value LIKE '%1%' AND value NOT LIKE '%0%'"
   _c="$(_satellite_child_b_panel_count "${_q}")"
   case "${_want}" in
     NO)
@@ -13754,7 +13756,7 @@ _satellite_child_b_two_factor() {
       _mode=administrators
       ;;
     "")
-      [[ "${_c}" =~ ^[12]$ ]] \
+      [[ "${_c}" =~ ^[12]$ ]] && [ "$(_satellite_child_b_panel_count "${_e}")" = "1" ] \
         && _msg "NOTE: two-factor sign-in stays on in the panel of ${_USER}: /root/.${_USER}.octopus.cnf has no _PANEL_TWO_FACTOR line. NO there switches it off"
       return 0
       ;;
