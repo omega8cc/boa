@@ -1162,6 +1162,9 @@
       account nginx store armed the changed account files are judged too; a
       file the store refuses holds up only its own account.
 
+    * pkgbuild leaves a folder out of make_local.tar.gz when the panel's
+      makefiles no longer name it, and stops when one they name is missing.
+
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw
