@@ -17,6 +17,10 @@
 ###                upgrades check the panel against
 ###   --put        a folder replaced from a tarball under the webroot or an
 ###                https URL, holding one top folder (a new contrib release)
+###   left out     any other folder of make_local that no active line of the
+###                panel's own hostmaster.make and drupal-org.make names as
+###                /opt/tmp/make_local/<folder>: no panel gets it. A folder
+###                they do name and the package lacks stops the build
 ###
 ### Each tree's archive is staged in one rename into the staging folder
 ### (/var/www/static-staged/dev/<tree>/, which no mirror serves); getboa
@@ -120,6 +124,41 @@ _pb_check_folder() {
   esac
 }
 
+# The folders of make_local the panel's two makefiles in $1 name, into
+# _PB_NAMED: every /opt/tmp/make_local/<folder> on a line that is no comment.
+# A makefile that is missing, cannot be read or names none stops the build, and
+# so does one that takes in a makefile not read here or speaks of make_local in
+# another form: a package is never emptied on a file that was not understood.
+_pb_read_named() {
+  local _f _a _n _l
+  _PB_NAMED=()
+  for _f in hostmaster.make drupal-org.make; do
+    [[ -f "$1/${_f}" ]] && [[ -r "$1/${_f}" ]] || _die "no hostmaster/${_f} to read: which folders the panel uses is not known"
+    _a="$(tr -d '\r' < "$1/${_f}" | grep -v '^[[:space:]]*;')"
+    _l="$(grep -E '^[[:space:]]*(includes|overrides)[[:space:]]*\[' <<< "${_a}" \
+      | grep -vE "=[[:space:]]*[\"']?drupal-org\.make[\"']?[[:space:]]*\$" | head -n 1)"
+    [[ -z "${_l}" ]] || _die "hostmaster/${_f} takes in a makefile that is not read here: ${_l}"
+    _l="$(grep -F make_local <<< "${_a}" | grep -vE "/opt/tmp/make_local/[^\"'[:space:]/]" | head -n 1)"
+    [[ -z "${_l}" ]] || _die "hostmaster/${_f} names a folder of make_local in a form that is not read here: ${_l}"
+    _n="$(sed -n "s#.*/opt/tmp/make_local/\([^\"'[:space:]]*\).*#\1#p" <<< "${_a}" | sed 's#/*$##' | grep . | sort -u)"
+    [[ -n "${_n}" ]] || _die "hostmaster/${_f} names no folder of make_local"
+    while IFS= read -r _l; do
+      _pb_check_folder "${_l}"
+      _PB_NAMED+=("${_l}")
+    done <<< "${_n}"
+  done
+}
+
+# Is the folder $1 one of _PB_NAMED, or around one?
+_pb_is_named() {
+  local _n
+  for _n in "${_PB_NAMED[@]}"; do
+    [[ "${_n}" == "$1" ]] || [[ "${_n}" == "$1"/* ]] || continue
+    return 0
+  done
+  return 1
+}
+
 # Unpack the tarball $1 into the folder $2, which must end up as the one top
 # folder the tarball holds.
 _pb_unpack_one() {
@@ -188,7 +227,7 @@ _pb_place() {
 
 _pb_build() {
   local _arc="$1" _br="dev" _keep="" _puts=() _trees=() _p _fold _repo _src _base _b _old _line
-  local _kind _u _brn _cmt _pin _core _out _t _bad
+  local _kind _u _brn _cmt _pin _core _out _t _bad _PB_NAMED=()
   shift
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
@@ -255,6 +294,7 @@ _pb_build() {
   done
   # the panel core from the pinned core tarball
   if [[ "${_arc}" == "make_local" ]]; then
+    _pb_read_named "${_b}/hostmaster"
     _pin="$(sed -n 's/^_SMALLCORE7_V=\([0-9.]*\).*/\1/p' "${_PB_WEBROOT}/versions/${_br}/boa/BARRACUDA.sh.txt" 2>/dev/null | head -n 1)"
     [[ -n "${_pin}" ]] || _die "no _SMALLCORE7_V in ${_PB_WEBROOT}/versions/${_br}/boa/BARRACUDA.sh.txt"
     _core="core/drupal-${_pin}.tar.gz"
@@ -270,6 +310,7 @@ _pb_build() {
     _pb_check_folder "${_fold}"
     [[ "${_parts[${_fold}]}" == git\ * ]] && _die "--put ${_fold}: a git part comes from its repo"
     [[ "${_fold}" == "drupal" ]] && [[ "${_arc}" == "make_local" ]] && _die "--put drupal: the panel core follows the pin"
+    [[ "${_arc}" != "make_local" ]] || _pb_is_named "${_fold}" || _die "--put ${_fold}: the panel's makefile does not name it"
     _pb_fetch_source "${_src}"
     _pb_unpack_one "${_PB_W}/src.tar.gz" "${_b}/${_fold}"
     _parts["${_fold}"]="other ${_PB_SRC_WORD} - -"
@@ -278,6 +319,26 @@ _pb_build() {
   for _fold in "${!_parts[@]}"; do
     [[ -d "${_b}/${_fold}" ]] || { _alrt "part ${_fold} has no folder, dropped"; unset "_parts[${_fold}]"; }
   done
+  # make_local holds what the panel's makefiles name, all of it and no more
+  if [[ "${_arc}" == "make_local" ]]; then
+    for _fold in "${_PB_NAMED[@]}"; do
+      [[ -n "$(find "${_b}/${_fold}" ! -type d 2>/dev/null | head -n 1)" ]] \
+        || _die "the panel's makefile names ${_fold}, which is not in the package"
+    done
+    # its parts are top folders: one below another would be taken out of it
+    for _fold in "${!_parts[@]}"; do
+      [[ "${_fold}" != */* ]] || _die "part ${_fold}: a part of make_local is a top folder"
+    done
+    while IFS= read -r _fold; do
+      if [[ "${_parts[${_fold}]}" == git\ * ]] || [[ "${_fold}" == "drupal" ]] || _pb_is_named "${_fold}"; then
+        continue
+      fi
+      _pb_check_folder "${_fold}"
+      rm -rf "${_b:?}/${_fold}" || _die "cannot leave ${_fold} out"
+      unset "_parts[${_fold}]"
+      _msg "${_fold} left out: the panel's makefile does not name it"
+    done < <(printf '%s\n' "${!_parts[@]}" | sort)
+  fi
   [[ -z "$(find "${_b}" -name .git)" ]] || _die "a .git is in the archive: $(find "${_b}" -name .git | head -n 3)"
   # every file in a part, and no two names a case-folding unpack would merge
   ( cd "${_b}" && find . ! -type d | sed 's#^\./##' ) > "${_PB_W}/files"

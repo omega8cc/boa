@@ -5029,6 +5029,9 @@ _octopus_cleanup() {
           /var/backups/boa/remote-db/${_usEr}-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]; do
           [ -e "${_rootCnf}" ] && mv -f "${_rootCnf}" ${_zombie_dir}root/
         done
+        # The key of its panel's interface goes for good, kept nowhere: a
+        # later account of the name gets another.
+        rm -f -- "/opt/etc/fpm/panel-api/${_usEr}.conf"
         # And its sudo lines: a later account of the name gets its own at
         # its install.
         _purge_sudoers_drop "${_usEr}" "${_zombie_dir}root"
@@ -5087,7 +5090,14 @@ _octopus_cleanup() {
             rm -f /opt/php${e}/etc/pool.d/${_usEr}.hm.conf
             _dfltV="${_dfltV} ${e}"
           fi
+          # so does the cron-only pool of the version's pool
+          if [ -e "/opt/php${e}/etc/pool.d/${_usEr}.c${e}.conf" ]; then
+            rm -f /opt/php${e}/etc/pool.d/${_usEr}.c${e}.conf
+            _dfltV="${_dfltV} ${e}"
+          fi
         done
+        # root's line of the account in the cron-only pools' map
+        rm -f /data/conf/nginx_cron_pool.d/${_usEr}.map
         # Pool files gone, workers still up: deluser refuses a user with
         # running processes (the home is already removed by then), so the
         # web users (<account>.web of the default pool, <account>.NN.web of
@@ -5332,6 +5342,24 @@ _octopus_cleanup() {
           mkdir -p "${_zombie_dir}left/${_NOW}/var/log/lsh"
           mv -f "${_lftLog}" "${_zombie_dir}left/${_NOW}/var/log/lsh/"
         done
+        # The account's folders of upgrade markers (its own and root's) are
+        # remade by each of its octopus passes and read by nothing else, so
+        # they go: left, they keep its uid and gid for the next account given
+        # either. By exact path, only when the state roots and the folder
+        # itself are real directories (rm takes a final link as the link),
+        # before any group below is decided. The master's state/aegir is no
+        # account's.
+        if [[ "${_usEr}" =~ ^[a-z][a-z0-9_]{0,31}$ ]] && [ "${_usEr}" != "aegir" ] \
+          && [ -d /opt/tmp ] && [ ! -L /opt/tmp ] \
+          && [ -d /opt/tmp/state ] && [ ! -L /opt/tmp/state ]; then
+          for _stDir in "/opt/tmp/state/${_usEr}" "/opt/tmp/state/.root/${_usEr}"; do
+            if [ "${_stDir}" = "/opt/tmp/state/.root/${_usEr}" ]; then
+              [ -d /opt/tmp/state/.root ] && [ ! -L /opt/tmp/state/.root ] || continue
+            fi
+            [ -d "${_stDir}" ] && [ ! -L "${_stDir}" ] || continue
+            rm -rf -- "${_stDir}" && echo "removed ${_stDir}"
+          done
+        fi
         # A parked tree is a remnant: none of its numbers is a living
         # identity's to keep (one freed earlier may be another account's by
         # now), so it goes to root before the groups below are freed: shut

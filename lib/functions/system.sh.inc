@@ -2156,10 +2156,11 @@ _tune_memory_limits() {
         fi
       fi
     elif [ "${_VMFAMILY}" != "XEN" ] && [ "${_VMFAMILY}" != "AWS" ]; then
-      # Legacy OpenVZ (and any unknown virtualisation): keep the PHP budget
-      # pinned low regardless of installed RAM. OpenVZ OOM killing is aggressive
-      # and this path is untested here, so the low ceiling is deliberate, not
-      # just preserved legacy behaviour. Do not raise it without OpenVZ testing.
+      # Legacy OpenVZ (VZ; an unknown virtualisation counts as XEN above): keep
+      # the PHP budget pinned low regardless of installed RAM. OpenVZ OOM
+      # killing is aggressive and this path is untested here, so the low
+      # ceiling is deliberate, not just preserved legacy behaviour. Do not
+      # raise it without OpenVZ testing.
       _USE_PHP=512
       _USE_OPC=512
       _USE_CLI=512
@@ -2169,8 +2170,10 @@ _tune_memory_limits() {
       _LBF_SQL=64M
     fi
   fi
+  # Never below 256 MB: from PHP 8.1 on the interned strings buffer alone takes
+  # 128 MB of it (_fix_php_ini_opcache)
   if [ "${_VMFAMILY}" = "VZ" ]; then
-    _USE_OPC=64
+    _USE_OPC=256
   fi
   # read_buffer_size follows read_rnd_buffer_size's tier (caps included) but
   # never above 8M: it is allocated per session for sequential scans, so a
@@ -4725,6 +4728,7 @@ _barracuda_cnf() {
     echo "_HM_CLI_FLOOR=${_HM_CLI_FLOOR:-7.4}"                >> ${_barCnf}
     echo "_HM_FPM_POOL=${_HM_FPM_POOL:-YES}"                  >> ${_barCnf}
     echo "_HM_FPM_VERSION=${_HM_FPM_VERSION}"                 >> ${_barCnf}
+    echo "_PHP_CRON_POOL=${_PHP_CRON_POOL:-YES}"              >> ${_barCnf}
     echo "_PHP_CLI_VERSION=${_PHP_CLI_VERSION}"               >> ${_barCnf}
     echo "_PHP_EXTRA_CONF=\"${_PHP_EXTRA_CONF}\""             >> ${_barCnf}
     echo "_PHP_FPM_VERSION=${_PHP_FPM_VERSION}"               >> ${_barCnf}
@@ -5120,6 +5124,11 @@ _barracuda_cnf() {
     _HM_FPM_VERSION_TEST=$(grep "^_HM_FPM_VERSION=" ${_barCnf} 2>&1)
     if [[ ! "${_HM_FPM_VERSION_TEST}" =~ "_HM_FPM_VERSION=" ]]; then
       echo "_HM_FPM_VERSION=${_HM_FPM_VERSION}" >> ${_barCnf}
+    fi
+    ### The cron-only pools of Drupal 9.5+ scheduled cron (on by default)
+    _PHP_CRON_POOL_TEST=$(grep "^_PHP_CRON_POOL=" ${_barCnf} 2>&1)
+    if [[ ! "${_PHP_CRON_POOL_TEST}" =~ "_PHP_CRON_POOL=" ]]; then
+      echo "_PHP_CRON_POOL=${_PHP_CRON_POOL:-YES}" >> ${_barCnf}
     fi
     _DENY_SOLR9_TEST=$(grep "^_DENY_SOLR9=" ${_barCnf} 2>&1)
     if [[ ! "${_DENY_SOLR9_TEST}" =~ "_DENY_SOLR9=" ]]; then
@@ -11404,7 +11413,7 @@ _run_apt_get_dist_upgrade() {
   _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
   for e in ${_PHP_V}; do
     if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
-      _mrun "service php${e}-fpm reload"
+      _php_fpm_reload_say "${e}"
     fi
   done
   nohup /var/xdrago/minute.sh > /dev/null 2>&1 &
@@ -11517,7 +11526,7 @@ _if_post_major_os_upgrade() {
     _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
     for e in ${_PHP_V}; do
       if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
-        _mrun "service php${e}-fpm reload"
+        _php_fpm_reload_say "${e}"
       fi
     done
 
@@ -12393,7 +12402,7 @@ _if_major_os_upgrade() {
     _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
     for e in ${_PHP_V}; do
       if [ -e "/etc/init.d/php${e}-fpm" ] && [ -e "/opt/php${e}/bin/php" ]; then
-        _mrun "service php${e}-fpm reload"
+        _php_fpm_reload_say "${e}"
       fi
     done
     nohup /var/xdrago/minute.sh > /dev/null 2>&1 &
@@ -16482,7 +16491,7 @@ _initd_update() {
       done
       for e in ${_PHP_V}; do
         if [ -e "/etc/init.d/php${e}-fpm" ]; then
-          _mrun "service php${e}-fpm reload"
+          _php_fpm_reload_say "${e}"
         fi
       done
       _check_mysql_version
@@ -16723,7 +16732,7 @@ _sysctl_update() {
       _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
       for e in ${_PHP_V}; do
         if [ -e "/etc/init.d/php${e}-fpm" ]; then
-          _mrun "service php${e}-fpm reload"
+          _php_fpm_reload_say "${e}"
         fi
       done
     fi

@@ -4,6 +4,15 @@
 
 @=> Security
 
+    * The account nginx store (ngxstore) refuses an account's nginx file
+      that names a cron-only pool, its socket, the variables of its route or
+      the panel's cron header, and keeps a FastCGI timeout in such a file
+      only as BOA's own cron locations write it.
+
+    * ngxstore keeps $user_socket only from a plain set naming one of the
+      account's own pools, in any letter case, and refuses every other
+      directive or named capture that would set it.
+
     * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, upstream's security
       releases of 17 December 2026, replace 8.2.36, 8.3.37, 8.4.28, 8.5.13
       and 8.6.0 wherever those versions are installed. A box takes them
@@ -83,14 +92,15 @@
       never step down. The platform's row and its .advisories file name
       the move.
 
-    * New Grav platforms are built on Grav 2.2.47. Since 2.2.46 Twig in page
+    * New Grav platforms are built on Grav 2.2.48. Since 2.2.46 Twig in page
       content no longer prints an unpublished page, or one with access rules,
       through yaml_encode, json_encode and the other serializing filters, and
       theme_var(), header_var() and body_class() skip such a page. In 2.2.47
       Flex collections can keep their content and their labels in several
       languages, and the permission editor offers every action for a Flex
-      collection group, not List alone. An existing site gets both releases
-      with Upgrade Grav.
+      collection group, not List alone. In 2.2.48 an HTML page summary
+      reaches its configured length and gains no ellipsis when nothing was
+      cut. An existing site gets all three releases with Upgrade Grav.
 
     * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
       PHP version. From PHP 8.4 the setting off still sets up the JIT's
@@ -100,7 +110,49 @@
       changes an existing ini on its next run and reloads the master after
       its config test.
 
+    * A hosted account can no longer take a domain name another account on
+      the same server serves, as a site name, an alias or a redirect, nor
+      one the server's own config serves: its host name, the www. of its
+      own names, another account's control panel. The control panel
+      refuses such a name when a site is created, an alias added, a site
+      renamed or cloned; a request that reaches the task queue past the
+      form fails before any vhost is written, through a root broker,
+      ngxname, that answers each name free or held and nothing more. A
+      name an account already serves stays its own. ngxstore conflicts
+      lists every name more than one holder serves on a server and which
+      of them nginx answers it with.
+
+    * Drupal 7 core 7.110.1 (D7ES) for the panel and the Drupal 7 platforms,
+      with Drupal 7.109's security release: install.php is gone from the
+      core, and BOA no longer links it on new Drupal 7 platforms. A page
+      right after a module was enabled or disabled no longer answers 500 on
+      PHP 8.4 to 8.6 on a site that reports deprecations.
+
+    * The Aegir panel holds a site's client and certificate, the backup a
+      task names, the target of Migrate and Clone and the values of Git
+      tasks to what the account and the site may use, for every role.
+
 @=> New Features
+
+    * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
+      seconds, so a queued item that needs a few minutes can finish. Each
+      PHP-FPM pool of an Octopus account (PHP 7.3 and newer) gets a
+      cron-only twin, oN.c<ver>, with two workers and the pool's own
+      identity and settings. Only the control panel's own cron call to such
+      a site's cron route reaches it, through a route root writes while the
+      twin answers. Visitor requests, Drupal 7, Drupal 8 to 9.4 and Backdrop
+      keep 180 seconds. _PHP_CRON_POOL=NO in /root/.barracuda.cnf removes
+      the twins.
+
+    * A Migrate, Clone, Restore or Delete of a Drupal 9.5+ site waits up to
+      ten minutes for a long scheduled cron run of that site to end, and
+      says so in its task log.
+
+    * The monitors leave the cron-only pools out of their judgements: the
+      PHP worker-count notice and the FPM saturation check do not count
+      their two workers, and after a database start container_guard ends
+      their running requests instead of waiting 540 seconds, so its sweep
+      still waits 190 seconds.
 
     * Static copies of retired sites, off by default on every system. With
       _STATIC_COPIES=YES beside _GRAV_SUPPORT=YES in an account's
@@ -110,11 +162,402 @@
       name of their own. "Replace with static copy" takes a last full backup
       of the site, deletes the site and gives its name, aliases and
       certificate to the copy, which needs no database and runs no PHP. The
-      nightly maintenance, an account move, a host rename, a mirror and the
-      off-site backups all know the copies. NO set later leaves the copies,
-      their tasks and their platform as they are.
+      panel marks the copies and their platform with a badge. The nightly
+      maintenance, an account move, a host rename, a mirror and the off-site
+      backups all know the copies. NO set later leaves the copies, their
+      tasks and their platform as they are.
+
+    * multiback keeps an account's static copies whole, whatever the patterns
+      of its exclude list say about stylesheets, scripts or media of working
+      sites. A line of that list with the plain path of the account, of its
+      static-copies folder or of something below it holds for the copies too.
+
+    * An account import by xoct names a static copy that came over with the
+      account's files while the control panel has no such site. It stays on
+      the disk as it is, and neither the import nor the host rename inside it
+      queues a Verify for it any more.
+
+    * guest-water.sh downloads, once a day, the address ranges AI vendors and
+      search engines publish for their crawlers, into
+      /var/lib/boa/crawler-ranges, readable by root alone. It fetches only
+      what something on the server reads: the AI vendors' lists while
+      _ENABLE_GOACCESS=YES and _GOACCESS_AI_REPORT=YES, and the lists of the
+      vendors whose crawlers _NGINX_HARVEST_UA_EXEMPT passes over while the
+      document-harvest detector is on. A server that uses neither contacts
+      nobody. Every list is tried once, all at once, after the firewall
+      refresh, so the step ends in about a minute when a vendor does not
+      answer. A download that is not a list of ranges, or holds one wider
+      than a /8 or a /19, never replaces the last good copy. The firewall
+      never reads these lists.
+
+    * The AI agents report has a new block, Agents by address, right after
+      Agents. It splits each agent's requests four ways: Confirmed, from an
+      address its vendor publishes; Claimed, the vendor's list is fresh and
+      the address is not on it; No list, the vendor publishes none; Not
+      checked, the list is missing or more than a week old, the request came
+      through a proxy, a Google fetcher that people start came from the
+      addresses Google's cloud lends to such fetchers, or the request is one
+      of the probes the server runs on itself. Only the address that
+      connected can confirm, never a forwarded header. The block shows no
+      visitor's address, and every other block of the report is as before.
+
+    * The document-harvest detector's EXEMPT line says how many of the
+      group's addresses are on the list of the vendor whose name the group
+      gives, as "M/N in <vendor> list", with CLAIMED when fewer than half
+      are, or "no list" or "<vendor> list unchecked". The addresses Google
+      lends to the fetchers people start, and the server's own probes, are
+      counted apart. The group is passed over as before.
+
+    * The crawler fleet guard also refuses one address that keeps a PHP
+      worker busy on one site on its own. When, over its five-minute window,
+      a single address sent at least 60 requests to a site's PHP, kept PHP
+      busy for at least 180 seconds in all, asked for a different URL with at
+      least 80% of them and kept at it for three minutes or more,
+      nginx_fleet.sh lists that site and address, and nginx answers 429 to
+      its requests that carry no session cookie, whatever agent or Referer
+      they send. A logged-in visitor behind the same address passes. An
+      address in csf.allow or csf.ignore, the server's own addresses, and
+      the search and monitoring agents the guard exempts are never listed.
+      Nor is an address that sent the site more than four different user
+      agents in the window: an office, a campus or a carrier NAT, whose
+      people browse with many browsers and phones, is left to the other
+      guards (_NGINX_FLEET_HEAVY_MAX_UAS, 0 turns this off). A managed fleet
+      of desktops that all send one browser string behind one address is
+      still listed: put its address in csf.allow or csf.ignore. A request
+      counts as PHP only when its log line carries an upstream time. The
+      listing lasts while the address keeps coming and ends an hour after
+      it slows down, or at the next run once its address is added to
+      csf.allow or csf.ignore. _NGINX_FLEET_HEAVY_ACTION=REPORT logs the
+      address without refusing it. nginx refuses it once the server has the
+      zones file of its next barracuda upgrade; until then the guard lists
+      and logs it only. The fleet scopes now also leave out addresses in
+      csf.ignore and every address of the server, not only its main one.
+
+    * An address listed for keeping PHP busy on one vhost is refused
+      whatever its cookie once its listing has not stopped it. The first
+      listing still lets a request with a session cookie through, so a
+      logged-in visitor who trips the heavy gates once is not locked out.
+      A listed address whose requests still reach PHP once its listing is
+      live can only be sending a session cookie, and one observed crawler
+      kept the anonymous session a Drupal site hands every visitor, so it
+      was never refused. When those requests alone pass the request,
+      PHP-second and distinct-URL gates again, the address is listed a
+      second time, logged HEAVY-SESSION in fleet.log and refused on that
+      vhost with 429 whatever its cookie. Every exemption of the first
+      listing holds for it, and it is renewed and ends as the first
+      listing is. _NGINX_FLEET_HEAVY_SESSION=PASS keeps the cookie pass
+      for good. A server whose zones file is older refuses such an address
+      only without a session cookie, with a NOTE, until the script update
+      or its next barracuda upgrade installs the new zones file.
+
+    * A large crawler fleet stays refused while it keeps coming. One fleet
+      of thousands of addresses came back the minute its one-hour
+      declaration lapsed; it walked paged listings that its other
+      addresses fetched again, so only 72-75% of its URLs were distinct,
+      under the 80% gate, and it went undeclared for ten minutes. A
+      fingerprint of an outdated browser (the stale scope in BAN) or of a
+      self-declared crawler, declared or held from at least 200 addresses
+      in the window, is now kept for 30 days with its route classes
+      (_NGINX_FLEET_LARGE_IPS, _NGINX_FLEET_LARGE_TTL, at most 90 days); a
+      current browser string keeps the hour, since real visitors send it
+      too. A stored fingerprint whose refused requests alone still pass
+      the gates is renewed with the stored route classes they reach,
+      logged HOLD in fleet.log, while its requests on the vhost as a whole
+      still come without a Referer. A declaration never shortens an expiry
+      already stored, so a longer entry put in by hand stands; an agent
+      added to _NGINX_FLEET_UA_EXEMPT is released within a minute of its
+      next request, logged RELEASE.
+
+    * For an outdated browser the fleet guard's distinct-URL gate also
+      passes at 200 distinct URLs, whatever their share
+      (_NGINX_FLEET_UNIQ_MIN): the visitors one mail or one post sends share
+      a handful, and the users of one app send its one current agent string,
+      so a current agent keeps the share alone.
+
+    * A full store of crawler fleets (_NGINX_FLEET_MAX_FP) no longer lets
+      any new fleet push out a stored one. A new fleet takes a free slot,
+      else that of the stored fleet no longer seen, the one gone longest
+      first, else that of the smallest one still coming if it has at least
+      one and a half times the addresses its refusal covers, logged CAP ...
+      replaced; otherwise it stays out, logged CAP ... not stored, and is
+      tried again on the next run. Fleets of about one size so never trade
+      slots from minute to minute, which would reload nginx each time. An
+      entry put in by hand that refuses nothing can lose its slot at a full cap.
+
+    * The crawler fleet guard judges Firefox by its age. A desktop Firefox
+      whose version came out more than a year ago now counts as an outdated
+      browser, as an old Chrome does, so a fleet that sends it is refused by
+      its agent on the whole site; before, only versions below 100 did. The
+      dates are Mozilla's. The extended-support releases (102, 115, 128, 140,
+      153) and the last ones old systems can run (52, 78 and, on Linux, 144)
+      never count as outdated.
+
+    * A crawler that takes one address after another is refused by its
+      outdated browser. No minute holds the addresses of a fleet, and each
+      address was gone before its own refusal went live. When one address
+      keeps PHP busy on a site with an outdated browser string, that exact
+      string is now refused there from any address, without a Referer and a
+      session cookie, for an hour (_NGINX_FLEET_TTL), logged DECLARE ...
+      via=heavy in fleet.log, and for as long as its refused requests keep
+      coming, logged HOLD ... via=heavy. A current browser string is never
+      refused this way, and _NGINX_FLEET_STALE_ACTION=REPORT only logs it.
+
+    * An agent that names itself a crawler is refused on a site it crawls
+      over many kinds of page at once. The guard judged such an agent one
+      route class at a time, and one observed crawl of about 160 addresses
+      kept each class under the share gate while it held PHP busy for
+      minutes. Its requests to a site are now also judged together, and it
+      is refused when they pass the other gates and kept PHP busy for at
+      least 180 seconds in the five-minute window
+      (_NGINX_FLEET_HEAVY_PHP_S), logged DECLARE ... scope=N class=* ...
+      php= in fleet.log. One request counts for 18 of them at most, so a
+      crawler nginx answers from its cache is not refused for a few requests
+      that ran into the time limit. The networks it comes from get 429 on
+      that site with that agent, with or without a Referer or a cookie;
+      other agents from there pass. It stays refused while it keeps coming,
+      whatever share of its requests carry a Referer or ask again for a
+      refused page. One that sends a single address from each /16 has no
+      network to refuse and is only logged (UNBANNABLE), unless a kind of
+      page it was declared on refuses it. At a full store it counts with the
+      addresses its refusal covers, so one that is hardly refused does not
+      take the place of a fleet that is. The agents the guard exempts stay
+      exempt, an agent known only by a URL in it is not judged so, and
+      _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it. An entry put in by
+      hand that refuses a crawler from any address is no longer narrowed to
+      single addresses.
+
+    * A crawler fleet that rotates its browser version is judged as one
+      fleet. One observed fleet sent about a dozen version numbers of the
+      same browser string, 10 to 80 requests with each in ten minutes, so no
+      exact string passed the guard's gates. The browser strings that differ
+      only in their version numbers, on the same system, are now also tested
+      together on each route class, the refused requests included. When they
+      pass, each version with at least 10 requests there in the five-minute
+      window (_NGINX_FLEET_SHAPE_MIN_REQS), nearly all without a Referer and
+      from many addresses, is refused by its exact string for an hour, and
+      for as long as the fleet keeps sending it (once a day it has to pass
+      as new again): an outdated version on the whole site, a current one on
+      the kinds of page it walked. A group is refused only when an outdated
+      version is among its members, because the visitors of a site whose
+      pages send no Referer look alike too; one without is logged and left
+      alone. Visitors who come with a Referer or a session pass, and the
+      browser strings of search engines and of any exempt agent are never
+      grouped. One group gets no new version while it holds half of the
+      guard's slots (_NGINX_FLEET_MAX_FP), unless one of its own gives way.
+      fleet.log has a SHAPE line with the figures of the group and its
+      versions, and DECLARE ... via=shape for each. _NGINX_FLEET_SHAPE=NO
+      switches it off.
+
+    * A search engine's name is checked against its own addresses. Any client
+      can call itself Googlebot, Bingbot or Applebot, and the crawler rules
+      let those names pass. nginx_fleet.sh now compares each such request
+      with the address ranges Google, Microsoft and Apple publish. It only
+      reports at first: fleet.log names each network that would have been
+      refused, as SE-WOULD-REFUSE, and nginx refuses nothing. With
+      _NGINX_FLEET_SE_ACTION=BAN in /root/.barracuda.cnf nginx answers 429
+      to a name sent from a foreign address, logged SE-FORGED, and OFF
+      switches the check off.
+
+    * The search engine check lets every doubtful request pass. A list that
+      is missing, more than three days old, cut short or half gone judges
+      nobody, and the ranges carry the dates they may be used on, so nginx
+      stops refusing by itself when nothing refreshes them. Addresses in
+      csf.allow, csf.ignore and the IPv6 allow store, the server's own,
+      private and reserved networks, trusted proxies, requests with a
+      session cookie and requests through an unknown proxy pass too.
+
+    * A crawler's new address that a published list does not have yet is
+      cleared by its reverse DNS name, when the name is one the engine gives
+      its crawlers and leads back to the address (SE-RDNS-VERIFIED in
+      fleet.log). At most eight addresses are asked about in one run, all at
+      once. _NGINX_FLEET_SE_RDNS=NO turns the lookups off.
+
+    * With _NGINX_FLEET_SE_ACTION=BAN a crawler's name sent from an address
+      that is not that crawler's no longer exempts its sender from the
+      heavy-address refusal, the document-harvest detector and the guard-404
+      count. An address on the vendor's list is still passed over. By
+      default all three pass crawlers over by name, as before.
+
+    * The crawler fleet guard exempts the search engines' names in any
+      spelling, msnbot among them. Its roster is case-sensitive, but nginx
+      compares an agent without case, so a fleet that sent Googlebot's string
+      in lower case was declared, and the real Googlebot refused with it.
+      That needs the search engine check on, as a report or a refusal.
+
+    * guest-water.sh --crawl-ranges downloads the crawler address lists and
+      does nothing else. Root's cron runs it every six hours, beside the
+      daily firewall refresh, and it fetches Google's, Bing's and Apple's
+      lists wherever the search engine check is on. An argument
+      guest-water.sh does not know now ends it with a usage line, before it
+      touches the firewall.
+
+    * The script update keeps the installed nginx zones file on a server
+      whose nginx is older than 1.29.8, when the new file includes a file
+      inside a geo block that may be absent, which such an nginx refuses. It
+      logs one NOTE to /var/log/boa/nginx-zones.log and installs the file
+      once nginx is upgraded.
+
+    * The script update installs the nginx zones file
+      (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
+      a release and reloads nginx, so a new zone or map, such as the
+      heavy-address refusal, no longer waits for the server's next
+      barracuda upgrade. It travels with nginx_fleet.sh: a server with
+      _SKYNET_MODE=OFF gets neither from the script update, and its next
+      barracuda upgrade installs both. The barracuda upgrade and the script
+      update install the file the same way, under the nginx config lock the
+      other nginx writers take: the new file is tested with nginx -t, and
+      when nginx rejects it the previous file is put back and one ALERT
+      names nginx's first error. The script update logs to
+      /var/log/boa/nginx-zones.log and tries a rejected file again only
+      when a different one is published. When nginx -t fails with the
+      previous file back too, the file is not judged. Such a file, like one
+      that could not be put in place, is tried again an hour later at the
+      earliest, and only once nginx -t passes without it or fails there on
+      another first error, so a server broken elsewhere sees it put in
+      place once for each first error it shows. A file that itself changes
+      the first error nginx -t names, where the error without it is a
+      variable or zone the file declares and the error with it is not the
+      file's own, is tried every hour while that stays so, until it goes
+      in, is refused or another file is published; a file whose own lines
+      nginx names, or one using a variable or zone the server lacks, waits
+      like any held file. When the reload fails, because nginx is stopped
+      or held down on a replication standby, the tested file stays in place
+      for nginx's next start.
+
+    * A site's anonymous searches in flight are capped, by default at a
+      quarter of the server's CPU cores and at least 2. A search is uncached
+      PHP, and an observed search crawl that sent each request from a new
+      address under a new agent stayed under every rate limit and filled
+      every core. The cap counts a request with no session cookie and no
+      Authorization header to a search path (/search, /de/search,
+      /zh-hans/search and the subdirectory forms) and refuses the next one
+      before it reaches PHP: with 429 on a site whose vhost was rendered by
+      this release's Provision, with 503 until then. It lives in the nginx
+      zones file and one line the script update writes from the cores it
+      counts at each run, /data/conf/nginx_search_anon_conn.conf, so a
+      server gets it within about an hour of the release, without a render;
+      on a server with _SKYNET_MODE=OFF the script update skips this step,
+      and nothing writes the line there, so it has no cap.
+      _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf sets the cap: 0 turns
+      it off, a whole number 1 to 65535 is used as it is, and anything else
+      gives the default. A value is refused only on an nginx -t error in
+      that line itself; any other failure, such as another writer changing
+      the config at the same moment, is held and tried again an hour later.
+      A site with heavy legitimate search shows 429 or 503 answers to
+      ordinary visitors on search paths in its access log. On a server a
+      site has moved from, the site proxies xoct and xcopy write from this
+      release's templates leave the count to the new host, which runs the
+      PHP; a proxy written earlier counts the search there too, under that
+      server's cap, until that server's next barracuda upgrade adds the
+      template's line to it. Raising _NGINX_SEARCH_ANON_CONN there lifts that
+      cap meanwhile. The upgrade leaves alone a proxy edited so that it no
+      longer has the template's shape; an xoct proxy run with --repair after
+      that upgrade writes it again, with the line.
+
+    * The control panel has an optional interface for programs on the same
+      server, off by default (_PANEL_API in the account's Octopus settings).
+
+    * The control panel can ask for a code from an app after the password, off
+      by default (_PANEL_TWO_FACTOR in the account's Octopus settings,
+      _MASTER_TWO_FACTOR in /root/.barracuda.cnf for the Master panel).
 
 @=> Important Fixes
+
+    * fpmreport no longer reports a full cron-only pool as a starving pool.
+      Such a pool has two workers by design and fills whenever two sites'
+      crons overlap; it is now one informational CRONFULL line, with the
+      times it was full and its queue peak, and in --json a finding of kind
+      cron_pool_full. An ordinary pool's report is as before.
+
+    * An Octopus upgrade no longer writes the account's PHP-FPM pool over the
+      line its nginx cron location for Drupal 8 and newer sites takes the
+      pool from. After an upgrade of 22 or 23 December 2026 every scheduled
+      cron call of such a site was answered 502; no other request was
+      affected. The Barracuda upgrade had the same loose replacement for the
+      control panel's own nginx files.
+
+    * An account whose nginx files lost that line to an earlier upgrade gets
+      it back without another upgrade: once the script update has brought the
+      new user manager, its next run, within minutes, repairs the account's
+      nginx include, the two Provision templates it is written from and the
+      nginx files of its subdirectory sites, tests the nginx config and
+      reloads nginx once. Where nothing is missing it changes nothing.
+
+    * The control panel no longer sends a scheduled cron call again when
+      the first one was cut or answered an error page: a run that may have
+      started is never repeated, by name or by address, so a queue item is
+      never worked twice at once. A call is tried again only when no
+      connection opened.
+
+    * Two control panel cron runners at the same moment no longer call the
+      same site twice: each claims the site in the database before calling
+      it, and a site whose run is still going is not due again meanwhile.
+
+    * The list of Drupal core lines that still get security fixes, which
+      the catalogue build publishes for the servers, leaves out a line once
+      its announced end of life has come, even while drupal.org still names
+      it. drupal.org kept 10.6 listed after Drupal 10 ended, so the control
+      panel told Drupal 10.6 sites they still get security fixes, the
+      nightly upgrade report sent their owners no notice, and eolreport
+      counted them as supported. Servers take the corrected list with their
+      daily tools refresh once the core files are next published.
+
+    * staticbuild's advisories check lists BOA's own contrib outside
+      Composer for the Drupal 12 bundle too, and lists the Redis module of
+      every bundle again, with the version its pin sets, so each can be
+      checked against drupal.org's advisories.
+
+    * The web abuse scorer scores BOA's built-in pattern of blind-timing
+      and encoded SQL-injection probes on every box. The pattern became the
+      default of _NGINX_DOS_STOP in April 2026, but a box whose one-time
+      reset of these keys had run before then kept its old value, foobar or
+      a token of its own, and scored no such probe. _NGINX_DOS_STOP now
+      adds to the built-in pattern instead of replacing it: empty, foobar
+      or the pattern itself add nothing, and a regex that is invalid or
+      matches every line is ignored. Like _NGINX_DOS_LOG, it is written
+      into /root/.barracuda.cnf only when missing, so a value set there is kept.
+      An ignored value is reported in /var/log/scan_nginx_debug.log whatever
+      _NGINX_DOS_LOG says, once per value and once in each new file after a
+      rotation, so the current log shows it until the value is fixed.
+
+    * The web abuse scorer reports a harvest setting it cannot use in
+      /var/log/scan_nginx_debug.log the same way: an _NGINX_HARVEST_UA_EXEMPT
+      that is no valid regex (the shipped list is used), an
+      _NGINX_HARVEST_BAN_UA that is no valid regex (named bans are off), and
+      _NGINX_HARVEST_ACTION=BAN_NAMED without _NGINX_HARVEST_BAN_UA (the
+      action falls back to REPORT). These notices reached only the scorer's
+      own output, which nobody reads, so a bad value could switch a
+      protection off unseen.
+
+    * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
+      every box at its next autoupboa run. The one-time reset that writes
+      them into /root/.barracuda.cnf now runs once for each set of default
+      values, not once per serial set by hand, and its marker in /root
+      holds the values it wrote. A box whose keys were last reset to the
+      current defaults keeps its own values: no default of these keys has
+      changed since that reset, so a box that ran it does not reset them
+      again with this change.
+
+    * The crawler fleet refusal stops a fleet that never uses an address
+      twice. Its agent is refused from any address on each route class it
+      was declared on, with no Referer and no session cookie, from the next
+      map reload; before, only the addresses already seen were refused, so
+      most of such a fleet reached PHP. The front page, in any language,
+      stays refused per member address, so a visitor typing the address
+      never loses a first page view to a current browser string.
+
+    * Internet Explorer of any version, and any agent on Windows XP or
+      Server 2003, counts as a stale browser: a fleet using one is refused
+      by its agent on the whole vhost, as an outdated Chrome is.
+      Self-declared crawlers keep their own scope.
+
+    * The crawler fleet refusal no longer misses a fleet while the localized
+      in-flight cap sheds part of it. A fleet was not declared when more
+      than 5% of its requests were answered 444 or 5xx, so a fleet that
+      filled the cap, or pushed its site into 502s, stayed undeclared for as
+      long as it did the most harm. _NGINX_FLEET_BAD_PCT now defaults to 90:
+      only a cohort almost all refused already, such as banned members or a
+      scanner the bad-path rules answer, is left undeclared.
 
     * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
       imagettfbbox() and the other functions that draw text with a font
@@ -151,6 +594,26 @@
       its front page until it has a public one, counts as a served answer,
       so the AI bot and rate-limit checks run for such a site too.
 
+    * edgetest --full proves the realip rewrite and the web ban again. It
+      wrote its localhost trust to a file nginx no longer includes, so the
+      banned address it sends in a CF-Connecting-IP header reached the site
+      and the proof failed on a healthy server. It now trusts localhost for
+      the run through the migration proxy trust file and its writer, checks
+      that nginx loaded that trust, skips the proof where the file holds a
+      migration proxy's entries, and takes its own line back afterwards.
+
+    * edgetest --full removes the control files and folders, the generator
+      markers and the request stamps it made in the account under test,
+      where it used to leave empty root-owned control files behind.
+
+    * Core's dr on a platform whose local Drush is locked no longer ends
+      without a word. It cannot load the Symfony Console that a locked
+      platform keeps for the control panel's Drush 8, and exited with
+      status 255 and no message. The shell of an account's logins now
+      stops it, says it runs only while the platform is unlocked and how
+      to unlock it (the platform's Unlock Local Drush task, or the Drush
+      window of a platform developer account), and exits with status 1.
+
     * A PHP-FPM reload no longer takes a PHP version down on a broken
       config: a reload makes the master read every config file again, and
       a config that failed its test ended it, so every site on that version
@@ -165,7 +628,12 @@
       the reload due to its next pass, logs the version once a pass with
       the test's first error line and mails that notice at most once a day,
       and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
-      script gains the configtest action.
+      script gains the configtest action. A barracuda pass prints a version
+      it could not reload in one ALRT line, once a pass, with the version and
+      the test's error line.
+      Where the monitor finds a version's error log missing and its reload
+      is refused, the running master reopens its logs, so the log is there
+      to read.
 
     * A PHP version no longer goes down when an account's pool moves to it.
       The pool of an account in single-FPM mode and the pool of a control
@@ -183,6 +651,11 @@
       refuse the reload, or the restart of a running master, and name the
       pool, the socket and the version that serves it; the worker's notice
       and php.incident.log give that reason too.
+
+    * The OpenVZ memory profile gives OPcache 256 MB, as the smallest tier
+      gets, instead of 64 MB, which is less than the interned strings buffer
+      of PHP 8.1 and newer. BOA's OpenVZ test matches no known guest, so no
+      server is tuned differently.
 
     * Adminer answers again on a server whose control panel was converted
       to its own web group (the web group conversion, off by default): the
@@ -310,6 +783,17 @@
 
     * codebasecheck --deep knows the four words Percona 8.4 reserves beyond
       its list: qualify, tablesample, clustering and percona_sequence_table.
+
+    * redis_edge 7.x-3.19.4 (Drupal 7): the module's own test files no longer
+      end a Drupal 7 test run (run-tests.sh) in a fatal error.
+
+    * redis_edge 7.x-3.19.5 (Drupal 7): links go to the newest address of a
+      page again, also after a visit to an old one, and a full cache clear
+      empties the kept path lookups.
+
+    * redis_edge 7.x-3.19.5 (Drupal 6 and 7): a lock is never given to two
+      processes at once; two requests that asked for a free lock at the same
+      moment could both get it and do the same work twice.
 
     * A Drupal 8 or newer site never saves a service container with no
       modules: a request whose kernel read its module list while the
@@ -456,6 +940,18 @@
       the commands of the way out. The name is read from the site's vhost
       when its drushrc.php is gone.
 
+    * A task no longer drops a database that sites of two accounts of the
+      server name, when the login each site records opens it. Such a pair
+      can stay from a move made before xoct and xcopy refused it, and a
+      Delete or a Migrate of either site dropped the other's live data. The
+      nightly finds each database two accounts name on one database server,
+      tells the operator once with the accounts and their sites, and leaves
+      each such account the list of its own, /data/conf/<user>_shared_dbs.txt,
+      which the account can read and cannot change. Its tasks keep a listed
+      database with its login: a Delete, a forced reinstall and a deploy
+      keep it and say so; a Backup holds the files alone; a Clone, a Migrate
+      and a Restore stop before they change anything.
+
     * xtrim shrink refuses to drop the databases of an account while a site
       of another account on the server uses one of them, and names both.
 
@@ -514,6 +1010,87 @@
       that moves, and refuse with the way to delete them. Only the import
       refused them, when the sites were on 503 already.
 
+    * An import by xoct or xcopy cut while it loads the databases, by
+      Ctrl-C, a TERM or a dropped ssh login, ends at once, keeps the
+      account's sites on 503 and says how to run it again. It could hang,
+      or end without a word while a half-loaded database served, and the
+      next run refused on what the cut load had left. The import run again
+      loads every database from the start.
+
+    * An xoct export that follows a failed xcopy export takes a new control
+      panel dump, so the sites added in the panel since then move with
+      their own records. An export run again after its own failure keeps
+      the dump it took, as the account has been on 503 since.
+
+    * A control panel whose platform changed name in a cutover or in a
+      promotion by hand keeps working. The platform alias xmass made under
+      the new name still declared the old one inside, so drush found no
+      such alias and every drush @hostmaster call there failed. xmass now
+      declares the new name in it, and its panel rewire renames the key of
+      an alias an earlier run left this way.
+
+    * boa cleanup purge removes the account's two folders of upgrade
+      markers under /opt/tmp/state, which kept its user and group numbers
+      for the next account given them.
+
+    * Escalated bans and lfd's permanent blocks survive an ordinary
+      reboot. The shutdown empties the firewall's deny list to keep the
+      next boot fast, and that took the abuse guard's repeat offenders
+      with it until its next daily run, and lfd's permanent blocks for
+      good. They are now set aside before the purge and put back in the
+      background within seconds of boot, straight into csf's live deny
+      sets: no csf restart, which opens the firewall while the list
+      loads. The reboots of an automated OS upgrade are left as they were.
+
+    * An escalation of the abuse guard lasts while its address keeps 12
+      or more archived bans in the last 90 days, and lfd's permanent
+      blocks last 90 days. The ban archives are never trimmed, so every
+      address that ever reached 12 bans stayed on the deny list until a
+      reboot purged it; the daily guest-water run now removes the ones
+      the window no longer supports, which bounds the list without the
+      purge. Lines marked "do not delete" and operators' lines stay.
+
+    * A csf restart leaves the server without firewall rules for two to
+      three seconds instead of most of a minute. csf loaded csf.allow and
+      csf.deny one line at a time and kept the INPUT policy at ACCEPT until
+      the last line was in, 45 to 60 seconds with the provider ranges
+      allowed, and the daily guest-water run restarts it twice. csf's
+      FASTSTART, which loads each list in one batch with the same rules in
+      the same order, is now on: a server is switched once, outside a BOA
+      pass, with a restart whose result is checked. A server whose lists a
+      batch refuses goes back to the old load for good, with an alert in
+      the incident log and by mail. Where a refused batch has stopped csf,
+      the minute monitor does this within a minute, during a BOA pass or
+      the nightly SQL backup too. _CUSTOM_CONFIG_CSF=YES keeps csf.conf as
+      it is.
+
+    * The abuse guard's ban archives keep the 90 days its escalations
+      count, where they grew by thousands of lines a month for good. The
+      daily guest-water run drops the older lines under the locks of the
+      monitors that write and read them, and moves the XDR9000 harvest's
+      place in each file with them, so no line is lost or read twice. The
+      escalations stay the same, and lines without a date stay, as the
+      count reads them too.
+
+    * The search guards of a vhost, the bot and facet checks and the search
+      rate limits, cover a language prefix with a script or region suffix,
+      such as /zh-hans/search and /pt-br/search. Such a search went to the
+      general location without them. A site gets it when its vhost is
+      rendered again by this release's Provision.
+
+    * Discord shows link previews of hosted sites again. The nginx list of
+      refused crawlers held DBot without word boundaries, so it also
+      matched Discordbot, FeedBot and GravGuardBot and every site answered
+      them with 444. It now matches DBot as a whole word only; the rest of
+      the list is unchanged. The script update sets this on every server,
+      in the templates of the Aegir master and of each account and in the
+      files rendered from them, so no upgrade is needed. In a list edited
+      by hand only that token changes. A replication standby takes it once
+      it is promoted.
+
+    * BOA gives the server root's home folder back to root by itself when
+      its owner or mode would lock root out.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
@@ -546,9 +1123,47 @@
       400 GB, per engine. An account is no longer told it is over its limits
       at half of what its plan includes.
 
+    * Pressflow 6 core 6.60.6 for the Drupal 6 platforms: its SimpleTest
+      module stores test results on Percona 8.4, and runs on PHP 8 with test
+      classes written for SimpleTest 6.x-1.x.
+
     * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
       update hook updates number components safely, where 4.26.7's could
       corrupt their configuration, and warns of a component already corrupted.
+
+    * The control panel opens its confirm forms and task logs as full pages
+      instead of in a pop-up, so they fit a phone, keep the browser's Back
+      button and lead back to the site or platform of the task. Drupal's
+      Overlay module goes off with the account's next Octopus upgrade; it
+      stays on until the one after when a module still in use needs it.
+
+    * The control panel opens a site's domain aliases, on its page and its
+      edit form, in a new browser tab, so the panel's own tab stays open, as
+      the site's Go to link already did.
+
+    * AI search crawlers (the search class, such as OAI-SearchBot,
+      PerplexityBot and ShapBot) are paced at 10 requests a minute per
+      vendor across the server, with a burst of 5, where they had one
+      request a second with a burst of 20. One such crawler held a whole PHP
+      worker on a site with costly uncached pages, three times that site's
+      Googlebot crawl. Requests over the pace are refused with 444, as
+      before. The script update sets both values on every server, in the
+      templates of the Aegir master and of each account and in the files
+      rendered from them, so no upgrade is needed. A rate or a burst an
+      operator set to another value stays as it is. A replication standby
+      takes them once it is promoted.
+
+    * The script update's crawler-access fixes write nothing while nginx
+      already fails its configuration test, and log that at most once an
+      hour. Until now each run patched its files, failed on the unrelated
+      fault and put them back, every five minutes. After a change of their
+      own fails the test they wait an hour before the next attempt. They
+      now test the way an nginx reload does, so on a server with the
+      account nginx store armed the changed account files are judged too; a
+      file the store refuses holds up only its own account.
+
+    * pkgbuild leaves a folder out of make_local.tar.gz when the panel's
+      makefiles no longer name it, and stops when one they name is missing.
 
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION

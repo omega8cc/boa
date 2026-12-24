@@ -4409,7 +4409,7 @@ _php_upgrade_all() {
         _THIS_FILE=/opt/php86/lib/php.ini
         _php_ini_drop_unbuilt_ext
       fi
-      _mrun "service php${e}-fpm reload"
+      _php_fpm_reload_say "${e}"
       _PHP_VERSION=""
       _T_PHP_VRN=""
       _T_PHP_PTH=""

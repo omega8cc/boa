@@ -240,6 +240,88 @@ _STATIC_COPIES=NO
 
 
 ###----------------------------------------###
+### PANEL INTERFACE FOR A LOCAL PROGRAM    ###
+###----------------------------------------###
+###
+### The control panel can answer one other
+### program on the same server, which shows a
+### person their sites, tasks and backups
+### after they sign in with their own panel
+### account. It is off by default on all
+### systems, hosted ones too. With YES the
+### next full install or upgrade of this
+### Octopus instance enables the module in
+### its control panel and makes a key that
+### only root and the panel's own PHP pool
+### can read (_HM_FPM_POOL=YES, the default
+### in /root/.barracuda.cnf); a call without
+### that key is refused. What is missing for
+### it, the upgrade says. Beside the panel's
+### first account nobody can sign in until a
+### role gets the permission "use the panel
+### interface" in the control panel.
+###
+### Unlike static copies, NO set later turns
+### it off again with the next full upgrade:
+### everybody is signed out, the module is
+### disabled and the key is removed. An
+### upgrade with _PLATFORMS_ONLY=YES turns
+### nothing on, and of NO it does one part:
+### without its key every call is refused.
+###
+### _PANEL_API=YES
+###
+_PANEL_API=NO
+
+
+###----------------------------------------###
+### TWO-FACTOR SIGN-IN TO THE PANEL        ###
+###----------------------------------------###
+###
+### A second step at the sign-in to the
+### control panel: a code from an app on the
+### person's phone, after the password. It
+### is off by default on all systems, hosted
+### ones too, and changes with the next full
+### install or upgrade of this Octopus
+### instance:
+###
+### NO     no second step; everybody signs in
+###        with the password alone
+### YES    each account of the panel may set
+###        it up for itself, none has to
+### ADMIN  as YES, and the panel's
+###        administrator role has to have it:
+###        whoever has that role gets to the
+###        set-up page after the password,
+###        until it is set up
+###
+### NO set later switches it off again and
+### keeps what the accounts set up: with YES
+### or ADMIN their apps work as before. A
+### missing line, or any other word, changes
+### nothing, and BOA writes no line of its
+### own, so a panel that is moved keeps what
+### it has. An upgrade with
+### _PLATFORMS_ONLY=YES does not act on this
+### setting.
+###
+### For an account that lost its phone and
+### its recovery codes, as root:
+###
+### su -s /bin/bash - <oN> -c \
+###   "drush8 @hostmaster two-factor-off <name>"
+###
+### The server's own Master panel has the same
+### setting in /root/.barracuda.cnf, named
+### _MASTER_TWO_FACTOR.
+###
+### _PANEL_TWO_FACTOR=YES
+###
+_PANEL_TWO_FACTOR=NO
+
+
+###----------------------------------------###
 ### DRUSH DEBUG MODE                       ###
 ###----------------------------------------###
 ###

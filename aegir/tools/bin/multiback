@@ -1377,6 +1377,46 @@ _lst_exclude_ops() {
   done < "${_EXCLUDE_LIST}"
 }
 
+# What the run's exclude filelist says about an account's static copies of
+# retired sites, as a filelist of its own ahead of every other operand. The
+# run's exclude operands begin by including those copies whole, so that no
+# pattern written for a working site thins them out, and duplicity takes the
+# first match. A plain path of the folder or of one above it is a rule for
+# the folder, a line that begins with the folder's own path is taken as it
+# is, and every other line, such as **files/css/**, is for the rest of the
+# account alone. The lines are read as duplicity reads them. An account's run
+# has the rules for its own copies, the data run those for every account's.
+_static_copies_rules() {
+  local _f="${_LISTS_TMP}/static-copies.rules" _c _l _o
+  [ -n "${_EXCLUDE_LIST}" ] && [ -f "${_EXCLUDE_LIST}" ] \
+    && [ -d "${_LISTS_TMP}" ] || return 0
+  for _c in /data/disk/*/static-copies; do
+    [ -d "${_c}" ] || continue
+    [ "${_USER}" = "data" ] \
+      || [ "${_c}" = "/data/disk/${_USER}/static-copies" ] || continue
+    while IFS= read -r _l || [ -n "${_l}" ]; do
+      _l="${_l#"${_l%%[![:space:]]*}"}"
+      _l="${_l%"${_l##*[![:space:]]}"}"
+      _o="-"
+      case "${_l}" in
+        ""|"#"*) continue ;;
+        "+ "*|"- "*) _o="${_l%% *}"; _l="${_l:2}" ;;
+      esac
+      case "${_l}" in
+        \"?*\"|\'?*\') _l="${_l:1:${#_l}-2}" ;;
+      esac
+      case "${_c}/" in
+        "${_l%/}/"*) _l="${_c}" ;;
+      esac
+      case "${_l}" in
+        "${_c}"|"${_c}"[/*?[]*) printf '%s "%s"\n' "${_o}" "${_l}" ;;
+      esac
+    done < "${_EXCLUDE_LIST}"
+  done > "${_f}"
+  [ -s "${_f}" ] && _BATCH_EXCLUDE="--exclude-filelist ${_f} ${_BATCH_EXCLUDE}"
+  return 0
+}
+
 # Backups never follow links, so content held behind one is added to the
 # include set by its own path: an account's relocated files store for a
 # per-account run, every included account's for the data run, and root-made
@@ -1439,6 +1479,7 @@ _backup_prepare() {
   [ -n "${_USER_MERGED_ALL_EXCLUDE}" ] && _BATCH_EXCLUDE="${_USER_MERGED_ALL_EXCLUDE}"
   [ -n "${_LST_EXCLUDE}" ] && _BATCH_EXCLUDE="${_BATCH_EXCLUDE} ${_LST_EXCLUDE}"
   #
+  _static_copies_rules
   _acct_store_includes
   export _BATCH_INCLUDE
   export _BATCH_EXCLUDE

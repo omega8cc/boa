@@ -76,7 +76,7 @@ _satellite_not_root_alone() {
 # The provision-backdrop-d6-upgrade task copies module directories from this
 # on-box cache and never downloads anything itself; without the staged kit
 # the task fails closed in validate. One pinned tarball on the /core/ shelf
-# (the pressflow-6.60.5 pattern), stamp-gated for idempotency, re-checked on
+# (the pressflow-6.60.6 pattern), stamp-gated for idempotency, re-checked on
 # every up-* run. A kit version bump means editing _D6D7_KIT_V here. It
 # works by path in /data/all/000: this pass's AegirSetupA checked the store
 # and 000 before (_satellite_store_dirs_back, run whatever _HM_ONLY says):
@@ -2573,6 +2573,9 @@ _satellite_cnf() {
     echo "_GRAV_SUPPORT=${_GRAV_SUPPORT}"                       >> ${_octCnf}
     echo "_TXP_SUPPORT=${_TXP_SUPPORT}"                         >> ${_octCnf}
     echo "_STATIC_COPIES=${_STATIC_COPIES}"                     >> ${_octCnf}
+    echo "_PANEL_API=${_PANEL_API:-NO}"                         >> ${_octCnf}
+    # No _PANEL_TWO_FACTOR line here, not even NO: on the target of a move it
+    # would switch off what the arriving panel has on
     _if_hosted_sys
     if [ "${_hostedSys}" = "YES" ]; then
       echo "### _GRAV_TXP_SUPPORT_MIGRATED"                     >> "${_octCnf}"
@@ -2625,12 +2628,13 @@ _satellite_cnf() {
           echo "${_seedLine}" >> ${_octCnf}
         fi
         # this run reads these from the variables, not from the file: the
-        # switch, static copies, and the database server the install builds
-        # the account on, or the INIT built it on this box and its first
-        # upgrade then synced the account to the seeded server
+        # switch, static copies, the panel's interface and second sign-in
+        # step, and the database server the install builds the account on, or
+        # the INIT built it on this box and its first upgrade then synced the
+        # account to the seeded server
         case "${_seedKey}" in
-          _INSTANCE_GROUP|_STATIC_COPIES|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
-            printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')"
+          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_PANEL_TWO_FACTOR|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+            printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | sed 's/[[:space:]]#.*//' | tr -d '"'"'"' ')"
             ;;
         esac
       done <<< "${_octSeed}"
@@ -3419,9 +3423,12 @@ _satellite_sub_satellite_force_advanced_nginx_config() {
       _PHP_SV=84
     fi
     if [ -e "/opt/php${_PHP_SV}/etc/php${_PHP_SV}-fpm.conf" ]; then
-      sed -i "s/set.*user_socket.*/set \$user_socket \"${_USER}\";/g" ${_octTpl}/Inc/vhost_include.tpl.php &> /dev/null
-      sed -i "s/set.*user_socket.*/set \$user_socket \"${_USER}\";/g" ${_octTpl}/subdir.tpl.php            &> /dev/null
-      sed -i "s/set.*user_socket.*/set \$user_socket \"${_USER}\";/g" ${_octInc}/nginx_vhost_common.conf   &> /dev/null
+      # Only the line that sets $user_socket, matched from its start: the Drupal
+      # 8+ cron locations set $boa_cron_pool from it, and a rewrite of that
+      # line leaves every scheduled cron call without a socket (502).
+      sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_USER}\";/" ${_octTpl}/Inc/vhost_include.tpl.php &> /dev/null
+      sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_USER}\";/" ${_octTpl}/subdir.tpl.php &> /dev/null
+      sed -i "s/^\([[:space:]]*\)set \$user_socket .*/\1set \$user_socket \"${_USER}\";/" ${_octInc}/nginx_vhost_common.conf &> /dev/null
     fi
     if [ ! -z "${_CUSTOM_COLLATION_SQL}" ]; then
       _SITES_COLLATION_SQL=${_CUSTOM_COLLATION_SQL}
@@ -7606,6 +7613,7 @@ _satellite_run_pre_install() {
     # The database broker: it serves an account only while the account's
     # root-owned /data/conf/<oN>_db_broker.txt exists.
     _dbctl_sudo_line "${_USER}"
+    _ngxname_sudo_line "${_USER}"
     _ftpbuild_sudo_line "${_USER}"
   else
     _sudoers_safe_append /etc/sudoers \
@@ -7617,6 +7625,7 @@ _satellite_run_pre_install() {
         "${_USER} ALL=NOPASSWD: /usr/local/bin/${_SCRIPT}.sh"
     done
     _dbctl_sudo_line "${_USER}"
+    _ngxname_sudo_line "${_USER}"
     _ftpbuild_sudo_line "${_USER}"
     if [ -e "/data/conf/${_USER}_use_proxysql.txt" ]; then
       _SQL_CONNECT=127.0.0.1
@@ -7804,12 +7813,115 @@ _satellite_server_master_modes() {
 }
 
 #
+# Whether the panel's interface is on: YES, NO, or nothing where the panel
+# does not answer.
+_satellite_panel_api_on() {
+  local _tCliPth="" _c
+  if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
+    _tCliPth="PATH=${_T_CLI}:\${PATH} "
+  fi
+  # quoted for MySQL 8, where the table's name is a reserved word
+  _c="$(su -s /bin/bash - ${_USER} -c "${_tCliPth}${_DRUSHCMD:-drush8} @hostmaster \
+    sqlq \"SELECT COUNT(*) FROM \\\`system\\\` WHERE name='hosting_api' AND status=1\"" 2> /dev/null \
+    | grep -E '^[0-9]+$' | tail -n 1)"
+  case "${_c}" in
+    1) echo YES ;;
+    0) echo NO ;;
+  esac
+}
+
+#
+# Take the key of the panel's interface away. Its folder stays: the pool file
+# includes the key by a pattern until the limited-shell worker writes it again,
+# and PHP-FPM refuses its whole configuration, every site's pools with it, over
+# a pattern in a folder that is not there.
+_satellite_panel_api_drop() {
+  local _kf="/opt/etc/fpm/panel-api/${_USER}.conf"
+  [ -e "${_kf}" ] || [ -L "${_kf}" ] || return 0
+  rm -f -- "${_kf}"
+  if [ -e "${_kf}" ] || [ -L "${_kf}" ]; then
+    _msg "${_STATUS} A: ALRT: the key of the panel interface of ${_USER} could not be removed: delete ${_kf}, then upgrade again"
+    return 0
+  fi
+  _SAT_PANEL_API_OFF=YES
+  _msg "${_STATUS} A: INFO: the key of the panel interface of ${_USER} is removed"
+}
+
+#
+# With the switch off the key goes before the panel is touched, so an upgrade
+# that stops in child B, or leaves the panel alone (_PLATFORMS_ONLY), still
+# ends the interface. Child B then puts the module off.
+_satellite_panel_api_off() {
+  _SAT_PANEL_API_OFF=""
+  [ "${_PANEL_API}" = "YES" ] || _satellite_panel_api_drop
+}
+
+#
+# The key of the panel's interface (_PANEL_API): 256 random bits, another for
+# every account on every server, in a file of root's that the limited-shell
+# worker includes in the panel's own PHP pool alone (_ltd_panel_api_inc). It
+# stands beside the pools' other includes because FPM's AppArmor profile keeps
+# FPM out of /root. Made here once child B has the module on, and kept from
+# then on; with the switch off (_satellite_panel_api_off), or a panel whose
+# module is not on, it goes, while a panel that does not answer keeps it. It is
+# never in the database, the account's files, a command line or a message, and
+# no tool that copies or moves an account takes it along: the panel there gets
+# its own from the next pass.
+_satellite_panel_api_key() {
+  local _kd="/opt/etc/fpm/panel-api" _kf _new _on="" _made=""
+  local _re='^env\[AEGIR_PANEL_API_KEY\] = [0-9a-f]{64}$'
+  _kf="${_kd}/${_USER}.conf"
+  _new="${_kd}/.${_USER}.new"
+  if [ "${_PANEL_API}" != "YES" ]; then
+    # child B says what became of the module where the panel answered it
+    [ "${_SAT_PANEL_API_OFF}" = "YES" ] && [ -z "$(_satellite_panel_api_on)" ] \
+      && _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether its interface is off; without its key it refuses every call. Upgrade again"
+    return 0
+  fi
+  _satellite_hm_switches
+  if [[ "${_HM_FPM_POOL}" =~ ^[Nn][Oo]$ ]]; then
+    _on=NO
+  else
+    _on="$(_satellite_panel_api_on)"
+  fi
+  if [ "${_on}" = "NO" ]; then
+    # child B has said why
+    _satellite_panel_api_drop
+    return 0
+  elif [ "${_on}" != "YES" ]; then
+    _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether its interface is on: nothing is changed about its key. Upgrade again"
+    return 0
+  fi
+  if [ -L "${_kf}" ] || ! grep -qE "${_re}" "${_kf}" 2> /dev/null; then
+    if ! ( umask 077
+      mkdir -p "${_kd}" && chmod 0700 "${_kd}" && rm -f -- "${_new}" \
+        && { printf 'env[AEGIR_PANEL_API_KEY] = '
+          od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n'
+          echo; } > "${_new}" \
+        && grep -qE "${_re}" "${_new}" \
+        && mv -f -T "${_new}" "${_kf}" ) 2> /dev/null; then
+      rm -f -- "${_new}"
+      _msg "${_STATUS} A: ALRT: the panel interface stays off for ${_USER}: its key could not be written to ${_kd}"
+      return 0
+    fi
+    _made=YES
+  fi
+  if ! grep -q "_ltd_panel_api_inc" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
+    _msg "${_STATUS} A: NOTE: the panel interface is on for ${_USER}, but refuses every call until this server's own tools are as new as its Octopus: run barracuda up"
+  elif [ "${_made}" = "YES" ]; then
+    _msg "${_STATUS} A: INFO: the panel interface is on for ${_USER}: it answers within a few minutes, to accounts whose role has the permission for it"
+  fi
+  return 0
+}
+
+#
 # Run child B.
 _satellite_run_child_b() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_run_child_b"
     _debug_proc
   fi
+  _satellite_panel_api_off
   _find_correct_ip
   _USE_RESOLVEIP="${_LOC_IP}"
   if [ "${_LOCAL_STATUS}" = "INIT" ]; then
@@ -7844,6 +7956,7 @@ _satellite_run_child_b() {
     chmod 0700 /data/u &> /dev/null
     chown root:root /data/u &> /dev/null
     _msg "${_STATUS} A: Ægir Satellite Instance installed"
+    _satellite_panel_api_key
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
@@ -8017,6 +8130,7 @@ _satellite_run_child_b() {
       chmod 0700 /data/u &> /dev/null
       chown root:root /data/u &> /dev/null
       _msg "${_STATUS} A: Ægir Satellite Instance upgrade completed"
+      _satellite_panel_api_key
     fi
   fi
 }
@@ -9792,6 +9906,15 @@ _satellite_make() {
   echo "export _TXP_SUPPORT=\"${_TXP_SUPPORT}\""             >> ${_writeTo}
   # The same for the static copies of retired sites: child B reads it here.
   echo "export _STATIC_COPIES=\"${_STATIC_COPIES}\""         >> ${_writeTo}
+  # And for the panel's interface; the key it needs is root's and never here.
+  echo "export _PANEL_API=\"${_PANEL_API:-NO}\""             >> ${_writeTo}
+  # The second step of the panel's sign-in. A file that lost the line must not
+  # take it away from the accounts, so no line is passed on as no word, never
+  # as the NO of the settings file.
+  if ! grep -aqE '^[[:space:]]*(export[[:space:]]+)?_PANEL_TWO_FACTOR=' "${_octCnf}" 2> /dev/null; then
+    _PANEL_TWO_FACTOR=""
+  fi
+  echo "export _PANEL_TWO_FACTOR=\"$(printf '%s' "${_PANEL_TWO_FACTOR}" | tr -cd 'A-Za-z0-9_-' | cut -c1-32)\"" >> ${_writeTo}
 
   echo "export _DRUSH_VERSION=\"${_DRUSH_VERSION}\""         >> ${_writeTo}
   echo "export _F_TIME=\"${_F_TIME}\""                       >> ${_writeTo}
@@ -13147,6 +13270,47 @@ _satellite_child_b_static_copies() {
   fi
   return 0
 }
+
+#
+# _PANEL_API=YES: the panel's hosting_api module, by which one program on this
+# server can show the panel to a person who signs in, is on; with anything else
+# it is off, and everybody who signed in through it is signed out with it.
+# Nothing runs but one question to the panel where it is as it should be. The
+# key without which the module refuses every call is root's to make and remove
+# (_satellite_panel_api_key), after this script.
+_satellite_child_b_panel_api() {
+  # an ALRT makes the upgrade end WITH ERRORS: for what failed, not for what
+  # is not there yet
+  local _q _c _w="" _l="NOTE"
+  local _m="${_HM_ROOT}/profiles/hostmaster/modules/aegir/hosting/api/hosting_api.info"
+  # quoted: the table's name is a reserved word in MySQL 8
+  _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_api' AND status=1"
+  _c="$(_satellite_child_b_panel_count "${_q}")"
+  if [ "${_PANEL_API}" != "YES" ]; then
+    [ "${_c}" = "1" ] || return 0
+    ${_DRUSHCMD} @hostmaster dis hosting_api -y &> /dev/null
+    if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
+      _msg "INFO: the panel interface is off for ${_USER}: everybody is signed out of it"
+    else
+      _msg "ALRT: the panel's hosting_api module could not be disabled for ${_USER}; without its key it refuses every call. Upgrade again"
+    fi
+    return 0
+  fi
+  if [[ "${_HM_FPM_POOL}" =~ ^[Nn][Oo]$ ]]; then
+    _w="it needs the panel's own PHP pool: set _HM_FPM_POOL=YES in /root/.barracuda.cnf, then upgrade again"
+  elif [ ! -f "${_m}" ]; then
+    _w="this version of the control panel does not have it yet"
+  elif [ "${_c}" != "1" ]; then
+    ${_DRUSHCMD} @hostmaster en hosting_api -y &> /dev/null
+    # of a panel that does not answer root's step speaks
+    if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
+      _l="ALRT"
+      _w="the panel's hosting_api module could not be enabled. Upgrade again"
+    fi
+  fi
+  [ -z "${_w}" ] || _msg "${_l}: the panel interface stays off for ${_USER}: ${_w}"
+  return 0
+}
 _satellite_child_b_aegir_ui_enhance() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_aegir_ui_enhance"
@@ -13201,9 +13365,8 @@ _satellite_child_b_aegir_ui_enhance() {
     ### Static copies of retired sites, behind _STATIC_COPIES; after Grav,
     ### whose module the static copies' own module needs.
     _satellite_child_b_static_copies
+    _satellite_child_b_panel_api
     ${_DRUSHCMD} @hostmaster en libraries -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en overlay -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en overlay_paths -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en revision_deletion -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en timeago -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en userprotect -y &> /dev/null
@@ -13530,6 +13693,102 @@ _satellite_child_b_symlink_global_inc() {
   fi
 }
 
+#
+# The panel opens its confirm forms and task logs as full pages, so Drupal's
+# Overlay goes off. The panel's own code does it, once the settings feature is
+# enabled for good, and leaves Overlay on while an enabled module still needs
+# it: an older settings feature would be switched off with it. A panel older
+# than that code keeps Overlay. Either is said, and the next pass tries again.
+_satellite_child_b_overlay_off() {
+  local _ev _o
+  _ev='module_load_install("hostmaster");
+    $n = function_exists("hostmaster_overlay_off") ? hostmaster_overlay_off() : array("older panel");
+    $on = module_exists("overlay") || module_exists("overlay_paths");
+    echo "OVERLAY=" . ($on ? "on:" . implode(" ", $n) : "off") . "\n";'
+  _o=$(${_DRUSHCMD} @hostmaster ev "${_ev}" 2> /dev/null \
+    | grep -E '^OVERLAY=(off|on:[a-z0-9_ ]*)$' | tail -n 1)
+  case "${_o#OVERLAY=}" in
+    off)
+      ;;
+    "on:older panel")
+      _msg "INFO: ${_USER}: the panel is older than its full page forms, Overlay stays on until the next upgrade"
+      ;;
+    on:?*)
+      _msg "INFO: ${_USER}: Overlay stays on until the next upgrade, still needed by: ${_o#OVERLAY=on:}"
+      ;;
+    *)
+      _msg "NOTE: ${_USER}: Overlay could not be switched off in the panel, the next upgrade tries again"
+      ;;
+  esac
+}
+
+#
+# _PANEL_TWO_FACTOR, the second step of the panel's sign-in: a code from an app
+# (the tfa and tfa_basic modules, which the panel's profile carries). YES lets
+# every account set it up for itself, ADMIN requires it of the administrator
+# role as well, NO switches it off and keeps what the accounts set up. No line
+# in root's file, or a word that is none of these, changes nothing. It runs
+# after the settings feature, which holds the panel's roles. Who signed in
+# through the panel's interface signs in again once it is required.
+_satellite_child_b_two_factor() {
+  local _q _e _c _mode="" _said
+  local _want="${_PANEL_TWO_FACTOR^^}"
+  # quoted: the table's name is a reserved word in MySQL 8
+  _q="SELECT COUNT(*) FROM \`system\` WHERE name IN ('tfa','tfa_basic') AND status=1"
+  # the modules alone ask nobody for a code: this says whether the sign-in does
+  _e="SELECT COUNT(*) FROM variable WHERE name='tfa_enabled' AND value LIKE '%1%' AND value NOT LIKE '%0%'"
+  _c="$(_satellite_child_b_panel_count "${_q}")"
+  case "${_want}" in
+    NO)
+      [[ "${_c}" =~ ^[12]$ ]] || return 0
+      ${_DRUSHCMD} @hostmaster dis tfa_basic tfa -y &> /dev/null
+      if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
+        _msg "INFO: two-factor sign-in is off in the panel of ${_USER}: everybody signs in with the password. What the accounts set up is kept"
+      else
+        _msg "ALRT: two-factor sign-in could not be switched off in the panel of ${_USER}. Upgrade again"
+      fi
+      return 0
+      ;;
+    YES)
+      _mode=choose
+      ;;
+    ADMIN)
+      _mode=administrators
+      ;;
+    "")
+      [[ "${_c}" =~ ^[12]$ ]] && [ "$(_satellite_child_b_panel_count "${_e}")" = "1" ] \
+        && _msg "NOTE: two-factor sign-in stays on in the panel of ${_USER}: /root/.${_USER}.octopus.cnf has no _PANEL_TWO_FACTOR line. NO there switches it off"
+      return 0
+      ;;
+    *)
+      _msg "NOTE: _PANEL_TWO_FACTOR=${_PANEL_TWO_FACTOR} is not NO, YES or ADMIN: nothing is changed about two-factor sign-in in the panel of ${_USER}"
+      return 0
+      ;;
+  esac
+  if [ ! -f "${_HM_ROOT}/profiles/hostmaster/modules/boa/tfa_basic/tfa_basic.info" ]; then
+    _msg "NOTE: two-factor sign-in is not there yet for ${_USER}: this version of the control panel does not have it"
+    return 0
+  fi
+  [ "${_c}" = "2" ] || ${_DRUSHCMD} @hostmaster en tfa_basic -y &> /dev/null
+  _said="$(${_DRUSHCMD} @hostmaster two-factor-mode "${_mode}" 2> /dev/null \
+    | grep -E "^two-factor-mode: ${_mode} (new|as before)$" | tail -n 1)"
+  if [ -z "${_said}" ] || [ "$(_satellite_child_b_panel_count "${_q}")" != "2" ]; then
+    _msg "ALRT: two-factor sign-in could not be switched on in the panel of ${_USER}. Upgrade again"
+    return 0
+  fi
+  if [ "${_c}" = "2" ] && [ "${_said##* }" = "before" ]; then
+    return 0
+  fi
+  if [ "${_mode}" = "administrators" ]; then
+    # nobody is signed in there on a panel without the interface
+    ${_DRUSHCMD} @hostmaster hosting-api-end-all &> /dev/null
+    _msg "INFO: two-factor sign-in is on in the panel of ${_USER}, and required of the administrator role, which is led to the set-up page. Everybody else may set it up"
+  else
+    _msg "INFO: two-factor sign-in is on in the panel of ${_USER}: each account may set it up on its own page"
+  fi
+  return 0
+}
+
 _satellite_child_b_redis_enable_finalize() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_redis_enable_finalize"
@@ -13549,10 +13808,14 @@ _satellite_child_b_redis_enable_finalize() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
+    _satellite_child_b_overlay_off
+    _satellite_child_b_two_factor
     ${_DRUSHCMD} @hostmaster cache-clear all
   else
     ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y &> /dev/null
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y &> /dev/null
+    _satellite_child_b_overlay_off
+    _satellite_child_b_two_factor
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
   fi
 }

@@ -4170,6 +4170,19 @@ _reload_nginx() {
 
 ###-------------§7 AEGIR TASK QUEUE------###
 
+_panel_lacks_copy() {
+  # A static copy can be on the disk alone, its files, alias and vhost there
+  # and no site of its name in the control panel: hosting-task finds nothing
+  # to verify then. True only for such a copy and a panel that answers 0:
+  # without an answer the verify is queued as before. $1 = the site's name.
+  local _DIR="${_AEGIR_ROOT}/static-copies/sites/${1}"
+  [ -d "${_DIR}" ] && [ "$(_site_capsule_class "${_DIR}")" = "static" ] \
+    || return 1
+  [ "$(_sql "SELECT COUNT(*) FROM node n JOIN hosting_site s ON s.vid = n.vid \
+    WHERE n.type = 'site' AND n.title = '${1}' AND s.status <> -2" \
+    2> /dev/null)" = "0" ]
+}
+
 _queue_renamed_site_verifies() {
   # Restored from the old xboa procedure, which scheduled `hosting-task
   # @<site> verify --force` for every site it moved. The rewrite dropped it
@@ -4205,6 +4218,10 @@ _queue_renamed_site_verifies() {
       continue
     fi
     _safe_name "${_U}" "site uri" || continue
+    if _panel_lacks_copy "${_U}"; then
+      _info "    no site verify for ${_U}: a static copy the control panel does not have"
+      continue
+    fi
     _info "    queueing site verify: ${_U}"
     _run_as_aegir "drush8 @hostmaster hosting-task @${_U} verify --force"
   done
