@@ -2573,6 +2573,7 @@ _satellite_cnf() {
     echo "_GRAV_SUPPORT=${_GRAV_SUPPORT}"                       >> ${_octCnf}
     echo "_TXP_SUPPORT=${_TXP_SUPPORT}"                         >> ${_octCnf}
     echo "_STATIC_COPIES=${_STATIC_COPIES}"                     >> ${_octCnf}
+    echo "_PANEL_API=${_PANEL_API:-NO}"                         >> ${_octCnf}
     _if_hosted_sys
     if [ "${_hostedSys}" = "YES" ]; then
       echo "### _GRAV_TXP_SUPPORT_MIGRATED"                     >> "${_octCnf}"
@@ -2625,11 +2626,12 @@ _satellite_cnf() {
           echo "${_seedLine}" >> ${_octCnf}
         fi
         # this run reads these from the variables, not from the file: the
-        # switch, static copies, and the database server the install builds
-        # the account on, or the INIT built it on this box and its first
-        # upgrade then synced the account to the seeded server
+        # switch, static copies, the panel's interface, and the database
+        # server the install builds the account on, or the INIT built it on
+        # this box and its first upgrade then synced the account to the
+        # seeded server
         case "${_seedKey}" in
-          _INSTANCE_GROUP|_STATIC_COPIES|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
             printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | tr -d '"'"'"' ')"
             ;;
         esac
@@ -7809,12 +7811,109 @@ _satellite_server_master_modes() {
 }
 
 #
+# Whether the panel's interface is on: YES, NO, or nothing where the panel
+# does not answer.
+_satellite_panel_api_on() {
+  local _tCliPth="" _c
+  if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
+    _tCliPth="PATH=${_T_CLI}:\${PATH} "
+  fi
+  # quoted for MySQL 8, where the table's name is a reserved word
+  _c="$(su -s /bin/bash - ${_USER} -c "${_tCliPth}${_DRUSHCMD:-drush8} @hostmaster \
+    sqlq \"SELECT COUNT(*) FROM \\\`system\\\` WHERE name='hosting_api' AND status=1\"" 2> /dev/null \
+    | grep -E '^[0-9]+$' | tail -n 1)"
+  case "${_c}" in
+    1) echo YES ;;
+    0) echo NO ;;
+  esac
+}
+
+#
+# Take the key of the panel's interface away. Its folder stays: the pool file
+# includes the key by a pattern until the limited-shell worker writes it again,
+# and PHP-FPM refuses its whole configuration, every site's pools with it, over
+# a pattern in a folder that is not there.
+_satellite_panel_api_drop() {
+  local _kf="/opt/etc/fpm/panel-api/${_USER}.conf"
+  [ -e "${_kf}" ] || [ -L "${_kf}" ] || return 0
+  rm -f -- "${_kf}"
+  _SAT_PANEL_API_OFF=YES
+  _msg "${_STATUS} A: INFO: the key of the panel interface of ${_USER} is removed"
+}
+
+#
+# With the switch off the key goes before the panel is touched, so an upgrade
+# that stops in child B, or leaves the panel alone (_PLATFORMS_ONLY), still
+# ends the interface. Child B then puts the module off.
+_satellite_panel_api_off() {
+  _SAT_PANEL_API_OFF=""
+  [ "${_PANEL_API}" = "YES" ] || _satellite_panel_api_drop
+}
+
+#
+# The key of the panel's interface (_PANEL_API): 256 random bits, another for
+# every account on every server, in a file of root's that the limited-shell
+# worker includes in the panel's own PHP pool alone (_ltd_panel_api_inc). It
+# stands beside the pools' other includes because FPM's AppArmor profile keeps
+# FPM out of /root. Made here once child B has the module on, and kept from
+# then on; with the switch off (_satellite_panel_api_off), or a panel whose
+# module is not on, it goes, while a panel that does not answer keeps it. It is
+# never in the database, the account's files, a command line or a message, and
+# no tool that copies or moves an account takes it along: the panel there gets
+# its own from the next pass.
+_satellite_panel_api_key() {
+  local _kd="/opt/etc/fpm/panel-api" _kf _new _on=""
+  local _re='^env\[AEGIR_PANEL_API_KEY\] = [0-9a-f]{64}$'
+  _kf="${_kd}/${_USER}.conf"
+  _new="${_kd}/.${_USER}.new"
+  if [ "${_PANEL_API}" != "YES" ]; then
+    # child B says what became of the module where the panel answered it
+    [ "${_SAT_PANEL_API_OFF}" = "YES" ] && [ -z "$(_satellite_panel_api_on)" ] \
+      && _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether its interface is off; without its key it refuses every call. Upgrade again"
+    return 0
+  fi
+  _satellite_hm_switches
+  if [[ "${_HM_FPM_POOL}" =~ ^[Nn][Oo]$ ]]; then
+    _on=NO
+  else
+    _on="$(_satellite_panel_api_on)"
+  fi
+  if [ "${_on}" = "NO" ]; then
+    # child B has said why
+    _satellite_panel_api_drop
+    return 0
+  elif [ "${_on}" != "YES" ]; then
+    _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether its interface is on: nothing is changed about its key. Upgrade again"
+    return 0
+  fi
+  if [ -L "${_kf}" ] || ! grep -qE "${_re}" "${_kf}" 2> /dev/null; then
+    if ! ( umask 077
+      mkdir -p "${_kd}" && chmod 0700 "${_kd}" && rm -f -- "${_new}" \
+        && { printf 'env[AEGIR_PANEL_API_KEY] = '
+          od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n'
+          echo; } > "${_new}" \
+        && grep -qE "${_re}" "${_new}" \
+        && mv -f -T "${_new}" "${_kf}" ) 2> /dev/null; then
+      rm -f -- "${_new}"
+      _msg "${_STATUS} A: ALRT: the panel interface stays off for ${_USER}: its key could not be written to ${_kd}"
+      return 0
+    fi
+    _msg "${_STATUS} A: INFO: the panel interface is on for ${_USER}: it answers within a few minutes, to accounts whose role has the permission for it"
+  fi
+  if ! grep -q "_ltd_panel_api_inc" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
+    _msg "${_STATUS} A: ALRT: the panel interface of ${_USER} refuses every call until this server's own tools are as new as its Octopus: run barracuda up"
+  fi
+  return 0
+}
+
+#
 # Run child B.
 _satellite_run_child_b() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_run_child_b"
     _debug_proc
   fi
+  _satellite_panel_api_off
   _find_correct_ip
   _USE_RESOLVEIP="${_LOC_IP}"
   if [ "${_LOCAL_STATUS}" = "INIT" ]; then
@@ -7849,6 +7948,7 @@ _satellite_run_child_b() {
     chmod 0700 /data/u &> /dev/null
     chown root:root /data/u &> /dev/null
     _msg "${_STATUS} A: Ægir Satellite Instance installed"
+    _satellite_panel_api_key
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
@@ -8022,6 +8122,7 @@ _satellite_run_child_b() {
       chmod 0700 /data/u &> /dev/null
       chown root:root /data/u &> /dev/null
       _msg "${_STATUS} A: Ægir Satellite Instance upgrade completed"
+      _satellite_panel_api_key
     fi
   fi
 }
@@ -9797,6 +9898,8 @@ _satellite_make() {
   echo "export _TXP_SUPPORT=\"${_TXP_SUPPORT}\""             >> ${_writeTo}
   # The same for the static copies of retired sites: child B reads it here.
   echo "export _STATIC_COPIES=\"${_STATIC_COPIES}\""         >> ${_writeTo}
+  # And for the panel's interface; the key it needs is root's and never here.
+  echo "export _PANEL_API=\"${_PANEL_API:-NO}\""             >> ${_writeTo}
 
   echo "export _DRUSH_VERSION=\"${_DRUSH_VERSION}\""         >> ${_writeTo}
   echo "export _F_TIME=\"${_F_TIME}\""                       >> ${_writeTo}
@@ -13152,6 +13255,43 @@ _satellite_child_b_static_copies() {
   fi
   return 0
 }
+
+#
+# _PANEL_API=YES: the panel's hosting_api module, by which one program on this
+# server can show the panel to a person who signs in, is on; with anything else
+# it is off, and everybody who signed in through it is signed out with it.
+# Nothing runs but one question to the panel where it is as it should be. The
+# key without which the module refuses every call is root's to make and remove
+# (_satellite_panel_api_key), after this script.
+_satellite_child_b_panel_api() {
+  local _q _c _w=""
+  local _m="${_HM_ROOT}/profiles/hostmaster/modules/aegir/hosting/api/hosting_api.info"
+  # quoted: the table's name is a reserved word in MySQL 8
+  _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_api' AND status=1"
+  _c="$(_satellite_child_b_panel_count "${_q}")"
+  if [ "${_PANEL_API}" != "YES" ]; then
+    [ "${_c}" = "1" ] || return 0
+    ${_DRUSHCMD} @hostmaster dis hosting_api -y &> /dev/null
+    if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
+      _msg "INFO: the panel interface is off for ${_USER}: everybody is signed out of it"
+    else
+      _msg "ALRT: the panel's hosting_api module could not be disabled for ${_USER}; without its key it refuses every call. Upgrade again"
+    fi
+    return 0
+  fi
+  if [[ "${_HM_FPM_POOL}" =~ ^[Nn][Oo]$ ]]; then
+    _w="it needs the panel's own PHP pool: set _HM_FPM_POOL=YES in /root/.barracuda.cnf, then upgrade again"
+  elif [ ! -f "${_m}" ]; then
+    _w="this version of the control panel does not have it yet"
+  elif [ "${_c}" != "1" ]; then
+    ${_DRUSHCMD} @hostmaster en hosting_api -y &> /dev/null
+    # of a panel that does not answer root's step speaks
+    [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ] \
+      && _w="the panel's hosting_api module could not be enabled. Upgrade again"
+  fi
+  [ -z "${_w}" ] || _msg "ALRT: the panel interface stays off for ${_USER}: ${_w}"
+  return 0
+}
 _satellite_child_b_aegir_ui_enhance() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_aegir_ui_enhance"
@@ -13206,6 +13346,7 @@ _satellite_child_b_aegir_ui_enhance() {
     ### Static copies of retired sites, behind _STATIC_COPIES; after Grav,
     ### whose module the static copies' own module needs.
     _satellite_child_b_static_copies
+    _satellite_child_b_panel_api
     ${_DRUSHCMD} @hostmaster en libraries -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en revision_deletion -y &> /dev/null
     ${_DRUSHCMD} @hostmaster en timeago -y &> /dev/null

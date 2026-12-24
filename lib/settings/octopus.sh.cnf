@@ -240,6 +240,39 @@ _STATIC_COPIES=NO
 
 
 ###----------------------------------------###
+### Panel interface for a program on this server
+###----------------------------------------###
+###
+### The control panel can answer one other
+### program on the same server, which shows a
+### person their sites, tasks and backups
+### after they sign in with their own panel
+### account. It is off by default on all
+### systems, hosted ones too. With YES the
+### next full install or upgrade of this
+### Octopus instance enables the module in
+### its control panel and makes a key that
+### only root and the panel's own PHP pool
+### can read (_HM_FPM_POOL=YES, the default
+### in /root/.barracuda.cnf); a call without
+### that key is refused. Nobody can sign in
+### until a role gets the permission "use the
+### panel interface" in the control panel.
+###
+### Unlike static copies, NO set later turns
+### it off again with the next full upgrade:
+### everybody is signed out, the module is
+### disabled and the key is removed. An
+### upgrade with _PLATFORMS_ONLY=YES turns
+### nothing on, and of NO it does one part:
+### without its key every call is refused.
+###
+### _PANEL_API=YES
+###
+_PANEL_API=NO
+
+
+###----------------------------------------###
 ### DRUSH DEBUG MODE                       ###
 ###----------------------------------------###
 ###

@@ -454,6 +454,9 @@
       longer has the template's shape; an xoct proxy run with --repair after
       that upgrade writes it again, with the line.
 
+    * The control panel has an optional interface for programs on the same
+      server, off by default (_PANEL_API in the account's Octopus settings).
+
 @=> Important Fixes
 
     * fpmreport no longer reports a full cron-only pool as a starving pool.
