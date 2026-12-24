@@ -1104,6 +1104,8 @@
       only on a task that still allows it, and a site's tasks follow the site
       to another client.
 
+    * A task cancelled as the queue takes it no longer runs all the same.
+
     * Deleting a platform leaves the folder of its Git repository in place
       while another platform or a site uses it, when it is no Git repository,
       and when it is a folder of the account itself.
