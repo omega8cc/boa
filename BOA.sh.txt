@@ -83,6 +83,128 @@ _INITINS="/usr/bin/apt-get ${_aptAllow} -y install"
 #
 [ -d "${_pthLog}" ] || mkdir -p "${_pthLog}"
 #
+# sshd takes no key of root while /root, /root/.ssh or the key file belongs to
+# anyone else or can be written by anyone else, and then nobody logs in as
+# root: the console is the only way back. A command run in the wrong folder is
+# enough for that. Root's cron still runs this script, so /root is put back
+# here, on every run and before anything that could end or stall the run.
+# $1 is root's home: root:root, and 0700 when group or others can write it. Its
+# .ssh gets 0700 the same way when it is root's already. Both are opened as
+# themselves, never through a link, and judged and changed through that handle;
+# any other mode stays. A .ssh of anyone else and the key files are never
+# changed: whoever owned the home meanwhile could put a key there, and made
+# root's it would open root to them. They are named, and sshd goes on refusing
+# them until a person has read the keys. One line a repair on stdout, then KEYS
+# (what sshd refuses under .ssh) and, after a repair, LEFT (every other entry
+# there that is not root's).
+_ROOT_HOME_PL='use Fcntl;
+my ($top) = @ARGV;
+my ($ru, $rg, $did) = (0, 0, 0);
+my (@keys, @left);
+sub who {
+  my ($u, $g) = @_;
+  my ($n, $m) = (scalar(getpwuid($u)), scalar(getgrgid($g)));
+  return (defined($n) ? $n : $u) . ":" . (defined($m) ? $m : $g);
+}
+sub fix {
+  my ($n, $p, $take) = @_;
+  sysopen(my $h, $n, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return;
+  my @s = stat($h) or return;
+  return unless -d _;
+  return $h if !$take && $s[4] != $ru;
+  my $md = $s[2] & 07777;
+  my $to = ($md & 022) ? 0700 : $md;
+  my $own = $take && ($s[4] != $ru || $s[5] != $rg);
+  return $h unless $own || $to != $md;
+  my $ok = (!$own || chown($ru, $rg, $h)) && ($to == $md || chmod($to, $h));
+  my @e = stat($h);
+  $did++;
+  printf("%s was %s %04o, %s %s %04o\n", $p, who(@s[4, 5]), $md,
+    ($ok ? "set to" : "NOT set, still"), who(@e[4, 5]), $e[2] & 07777);
+  return $h;
+}
+sub look {
+  my ($p, @k) = @_;
+  opendir(my $d, ".") or return;
+  for my $n (sort(readdir($d))) {
+    next if $n eq "." || $n eq "..";
+    my @l = lstat($n) or next;
+    my $key = grep { $_ eq $n } @k;
+    next if $l[4] == $ru && !($key && -f _ && ($l[2] & 022));
+    my $f = -f _;
+    (my $t = $n) =~ s/([^\x21-\x7e])/sprintf("\\x%02x", ord($1))/ge;
+    $t = "$p/$t (" . who(@l[4, 5]);
+    if ($key) {
+      push @keys, sprintf("%s %04o%s)", $t, $l[2] & 07777, $f ? ", written " . localtime($l[9]) : "");
+    } else {
+      push @left, "$t)";
+    }
+  }
+}
+my $r = fix($top, $top, 1) or exit 0;
+chdir($r) or exit 0;
+my $s = fix(".ssh", "$top/.ssh", 0);
+look($top, ".ssh");
+look("$top/.ssh", "authorized_keys", "authorized_keys2") if $s && chdir($s);
+print "KEYS " . join(", ", @keys) . "\n" if @keys;
+exit 0 unless $did && @left;
+my $more = @left > 20 ? " and " . (@left - 20) . " more" : "";
+print "LEFT " . join(", ", splice(@left, 0, 20)) . $more . "\n";
+exit 0;'
+_root_home_fix() {
+  local _top="/root" _l _odd="NO" _was="" _keys="" _left="" _cM _cS
+  [ "${EUID}" -eq 0 ] || return 0
+  while IFS= read -r _l; do
+    [[ "${_l}" =~ ^0:0\ [0-7]*[0145][0145]\ directory$ ]] && continue
+    [[ "${_l}" =~ ^0:[0-9]+\ [0-7]*[0145][0145]\ regular ]] && continue
+    [[ -z "${_l}" || "${_l}" =~ ^0:[0-9]+\ [0-7]+\ symbolic\ link$ ]] && continue
+    _odd="YES"
+  done <<< "$(LC_ALL=C stat -c '%u:%g %a %F' "${_top}" "${_top}/.ssh" \
+    "${_top}/.ssh/authorized_keys" "${_top}/.ssh/authorized_keys2" 2> /dev/null)"
+  [ "${_odd}" = "YES" ] || return 0
+  while IFS= read -r _l; do
+    case "${_l}" in
+      "") : ;;
+      "KEYS "*) _keys="${_l#KEYS }" ;;
+      "LEFT "*) _left="${_l#LEFT }" ;;
+      *) _was="${_was:+${_was}; }${_l}" ;;
+    esac
+  done <<< "$(perl -e "${_ROOT_HOME_PL}" "${_top}" 2> /dev/null < /dev/null)"
+  [ -n "${_was}${_keys}" ] || return 0
+  _cM="ALRT: root's home is not root's alone, and sshd takes no key of root from what others own or can write"
+  [ -z "${_was}" ] || _cM="${_cM}: ${_was}; find what changed it"
+  [ -z "${_keys}" ] || _cM="${_cM}; left as found, a person has to read the keys before anybody trusts them: ${_keys}"
+  [ -z "${_left}" ] || _cM="${_cM}; not root's and left as found, look at them: ${_left}"
+  _cS="root's home put back to root"
+  if [[ "${_was}" != *", set to "* ]]; then
+    # nothing was put back: said once, not on every run, as long as the log
+    # still names the same (after a repair its line already did)
+    grep -qsF -- "${_was}" "${_pthLog}/system.incident.log" \
+      && grep -qsF -- "${_keys}" "${_pthLog}/system.incident.log" && return 0
+    _cS="root's home is not root's alone"
+  fi
+  echo "${_cM}"
+  # a line the log cannot take (a full disk) would be mailed on every run
+  { echo "$(date) ${_cM}" >> "${_pthLog}/system.incident.log"; } 2> /dev/null \
+    || [[ "${_was}" == *", set to "* ]] || return 0
+  # the mail settings are read apart, the run itself reads them further down;
+  # they are run as code, so only from a file of root's own, and s-nail reads
+  # no .mailrc, which can hold commands too
+  (
+    [ -f "${_barCnf}" ] && [ ! -L "${_barCnf}" ] && [ -O "${_barCnf}" ] \
+      && source "${_barCnf}" &> /dev/null
+    _INCIDENT_REPORT="${_INCIDENT_REPORT//[^A-Za-z]/}"
+    case "${_INCIDENT_REPORT^^}" in
+      NO|OFF) exit 0 ;;
+    esac
+    [ -n "${_MY_EMAIL}" ] || exit 0
+    _hName="$(tr -d '\n' 2> /dev/null < /etc/hostname)"
+    echo "${_cM}" | MAILRC=/dev/null s-nail -s "${_cS} on [${_hName:-$(hostname -f 2> /dev/null)}]" ${_MY_EMAIL} &> /dev/null
+  )
+  return 0
+}
+_root_home_fix
+#
 if [ ! -e "${_pthLog}/.migrated.txt" ] && [ -d "${_xpthLog}" ]; then
   cp -a ${_xpthLog}/*.pid ${_pthLog}/
   cp -a ${_xpthLog}/.*pid ${_pthLog}/

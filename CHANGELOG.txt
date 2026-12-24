@@ -1073,6 +1073,9 @@
       by hand only that token changes. A replication standby takes it once
       it is promoted.
 
+    * BOA gives the server root's home folder back to root by itself when
+      its owner or mode would lock root out.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
