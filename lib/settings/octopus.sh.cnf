@@ -275,6 +275,53 @@ _PANEL_API=NO
 
 
 ###----------------------------------------###
+### TWO-FACTOR SIGN-IN TO THE PANEL        ###
+###----------------------------------------###
+###
+### A second step at the sign-in to the
+### control panel: a code from an app on the
+### person's phone, after the password. It
+### is off by default on all systems, hosted
+### ones too, and changes with the next full
+### install or upgrade of this Octopus
+### instance:
+###
+### NO     no second step; everybody signs in
+###        with the password alone
+### YES    each account of the panel may set
+###        it up for itself, none has to
+### ADMIN  as YES, and the panel's
+###        administrator role has to have it:
+###        whoever has that role gets to the
+###        set-up page after the password,
+###        until it is set up
+###
+### NO set later switches it off again and
+### keeps what the accounts set up: with YES
+### or ADMIN their apps work as before. A
+### missing line, or any other word, changes
+### nothing, and BOA writes no line of its
+### own, so a panel that is moved keeps what
+### it has. An upgrade with
+### _PLATFORMS_ONLY=YES does not act on this
+### setting.
+###
+### For an account that lost its phone and
+### its recovery codes, as root:
+###
+### su -s /bin/bash - <oN> -c \
+###   "drush8 @hostmaster two-factor-off <name>"
+###
+### The server's own Master panel has the same
+### setting in /root/.barracuda.cnf, named
+### _MASTER_TWO_FACTOR.
+###
+### _PANEL_TWO_FACTOR=YES
+###
+_PANEL_TWO_FACTOR=NO
+
+
+###----------------------------------------###
 ### DRUSH DEBUG MODE                       ###
 ###----------------------------------------###
 ###
