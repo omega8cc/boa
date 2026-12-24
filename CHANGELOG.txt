@@ -128,6 +128,10 @@
       right after a module was enabled or disabled no longer answers 500 on
       PHP 8.4 to 8.6 on a site that reports deprecations.
 
+    * The Aegir panel holds a site's client and certificate, the backup a
+      task names, the target of Migrate and Clone and the values of Git
+      tasks to what the account and the site may use, for every role.
+
 @=> New Features
 
     * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
