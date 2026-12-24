@@ -7905,7 +7905,7 @@ _satellite_panel_api_key() {
     _msg "${_STATUS} A: INFO: the panel interface is on for ${_USER}: it answers within a few minutes, to accounts whose role has the permission for it"
   fi
   if ! grep -q "_ltd_panel_api_inc" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
-    _msg "${_STATUS} A: ALRT: the panel interface of ${_USER} refuses every call until this server's own tools are as new as its Octopus: run barracuda up"
+    _msg "${_STATUS} A: NOTE: the panel interface of ${_USER} refuses every call until this server's own tools are as new as its Octopus: run barracuda up"
   fi
   return 0
 }
@@ -13268,7 +13268,9 @@ _satellite_child_b_static_copies() {
 # key without which the module refuses every call is root's to make and remove
 # (_satellite_panel_api_key), after this script.
 _satellite_child_b_panel_api() {
-  local _q _c _w=""
+  # an ALRT makes the upgrade end WITH ERRORS: for what failed, not for what
+  # is not there yet
+  local _q _c _w="" _l="NOTE"
   local _m="${_HM_ROOT}/profiles/hostmaster/modules/aegir/hosting/api/hosting_api.info"
   # quoted: the table's name is a reserved word in MySQL 8
   _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_api' AND status=1"
@@ -13290,10 +13292,12 @@ _satellite_child_b_panel_api() {
   elif [ "${_c}" != "1" ]; then
     ${_DRUSHCMD} @hostmaster en hosting_api -y &> /dev/null
     # of a panel that does not answer root's step speaks
-    [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ] \
-      && _w="the panel's hosting_api module could not be enabled. Upgrade again"
+    if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
+      _l="ALRT"
+      _w="the panel's hosting_api module could not be enabled. Upgrade again"
+    fi
   fi
-  [ -z "${_w}" ] || _msg "ALRT: the panel interface stays off for ${_USER}: ${_w}"
+  [ -z "${_w}" ] || _msg "${_l}: the panel interface stays off for ${_USER}: ${_w}"
   return 0
 }
 _satellite_child_b_aegir_ui_enhance() {
