@@ -357,7 +357,15 @@ if ($conf['install_profile'] == 'hostmaster') {
   $conf['hosting_require_disable_before_delete'] = 0;
   $conf['hosting_task_refresh_timeout'] = 5555;
   $conf['theme_link'] = FALSE;
-  $conf['cache'] = 0;
+  // No page of the panel is kept: a kept refusal went to the next visitor. The
+  // variable stays on for its pages all the same, and global-settings.inc
+  // leaves it alone: with it off Drupal deletes an entry for every finished
+  // form, the filter form of a plain list too, and on a standby, whose
+  // database is read-only, the page fails with it.
+  $conf['cache'] = $is_backend ? 0 : 1;
+  if (!$is_backend && function_exists('drupal_page_is_cacheable')) {
+    drupal_page_is_cacheable(FALSE);
+  }
   if (!$is_backend && isset($_SERVER['HTTP_USER_AGENT'])) {
     $conf['environment_indicator_overwrite'] = TRUE;
     $conf['environment_indicator_overwritten_position'] = 'top';
@@ -394,15 +402,22 @@ if ($conf['install_profile'] == 'hostmaster') {
         exit;
       }
     }
-    if (isset($_SERVER['HTTP_HOST']) &&
-        preg_match("/\.(?:host8|boa|aegir|o8)\.(?:biz|io|cc)$/i", $_SERVER['HTTP_HOST'])) {
-      if (preg_match("/^\/admin\/user\/user\/create/", $_SERVER['REQUEST_URI']) ||
-          preg_match("/^\/node\/add\/server/", $_SERVER['REQUEST_URI']) ||
-          preg_match("/^\/node\/(?:1|2|4|5|7|8|10)\/(?:edit|delete)/", $_SERVER['REQUEST_URI'])) {
-        header('X-Accel-Expires: 5');
-        header("Location: https://" . $_SERVER['HTTP_HOST'] . "/hosting/sites", true, 301);
-        exit;
-      }
+  }
+  // Pages of a hosted panel that stay closed. Drupal has the page in q by
+  // now, from the address or from its query alike, and finds it whatever the
+  // case of its letters and however the node's number is written, so the
+  // page is what is asked here, never the address.
+  if (!$is_backend && isset($_SERVER['HTTP_HOST']) &&
+      preg_match("/\.(?:host8|boa|aegir|o8)\.(?:biz|io|cc)\.?(?::[0-9]+)?$/i", $_SERVER['HTTP_HOST'])) {
+    $panel_page = isset($_GET['q']) && is_string($_GET['q']) ? explode('/', strtolower(trim($_GET['q'], '/'))) : array();
+    $panel_page += array('', '', '', '');
+    if (($panel_page[0] == 'admin' && $panel_page[1] == 'user' && $panel_page[2] == 'user' && strpos($panel_page[3], 'create') === 0) ||
+        ($panel_page[0] == 'node' && $panel_page[1] == 'add' && strpos($panel_page[2], 'server') === 0) ||
+        ($panel_page[0] == 'node' && in_array((int) $panel_page[1], array(1, 2, 4, 5, 7, 8, 10), TRUE) &&
+          preg_match("/^(?:edit|delete)/", $panel_page[2]))) {
+      header('X-Accel-Expires: 5');
+      header("Location: https://" . $_SERVER['HTTP_HOST'] . "/hosting/sites", true, 301);
+      exit;
     }
   }
 }

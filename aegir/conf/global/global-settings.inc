@@ -192,9 +192,11 @@ if (!$is_backend) {
 
 /**
  * Enable page caching if disable_drupal_page_cache is not set to TRUE,
- * but only on non-dev URLs and only for the front-end.
+ * but only on non-dev URLs and only for the front-end. The control panel keeps
+ * no page and has its own setting in global-main.inc.
  */
-if (!$is_backend && !$is_dev) {
+if (!$is_backend && !$is_dev &&
+    (!isset($conf['install_profile']) || $conf['install_profile'] != 'hostmaster')) {
   if (!$is_bot && $all_ini['disable_drupal_page_cache']) {
     if ($drupal_core >= 8) {
       $config['system.performance']['cache.page.max_age'] = 0;
