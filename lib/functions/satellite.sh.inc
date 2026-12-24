@@ -7837,6 +7837,10 @@ _satellite_panel_api_drop() {
   local _kf="/opt/etc/fpm/panel-api/${_USER}.conf"
   [ -e "${_kf}" ] || [ -L "${_kf}" ] || return 0
   rm -f -- "${_kf}"
+  if [ -e "${_kf}" ] || [ -L "${_kf}" ]; then
+    _msg "${_STATUS} A: ALRT: the key of the panel interface of ${_USER} could not be removed: delete ${_kf}, then upgrade again"
+    return 0
+  fi
   _SAT_PANEL_API_OFF=YES
   _msg "${_STATUS} A: INFO: the key of the panel interface of ${_USER} is removed"
 }
