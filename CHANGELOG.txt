@@ -132,6 +132,13 @@
       task names, the target of Migrate and Clone and the values of Git
       tasks to what the account and the site may use, for every role.
 
+    * A hosted control panel keeps its closed pages closed, and no page of a
+      control panel is kept for the next visitor.
+
+    * The address a Git service calls to start a Pull has a random code in it
+      for each site and platform. The address in use today goes on working
+      until the new one, shown on the edit form, gets its first push.
+
 @=> New Features
 
     * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
@@ -1090,6 +1097,16 @@
 
     * BOA gives the server root's home folder back to root by itself when
       its owner or mode would lock root out.
+
+    * The control panel's client, platform, server, alias and build forms
+      refuse a wrong entry with a message, where some ended in an error page
+      or saved something else. Delete Server asks first, Retry and Cancel act
+      only on a task that still allows it, and a site's tasks follow the site
+      to another client.
+
+    * Deleting a platform leaves the folder of its Git repository in place
+      while another platform or a site uses it, when it is no Git repository,
+      and when it is a folder of the account itself.
 
 @=> Changes and Upgrades
 
