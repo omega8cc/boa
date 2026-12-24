@@ -255,9 +255,11 @@ _STATIC_COPIES=NO
 ### only root and the panel's own PHP pool
 ### can read (_HM_FPM_POOL=YES, the default
 ### in /root/.barracuda.cnf); a call without
-### that key is refused. Nobody can sign in
-### until a role gets the permission "use the
-### panel interface" in the control panel.
+### that key is refused. What is missing for
+### it, the upgrade says. Beside the panel's
+### first account nobody can sign in until a
+### role gets the permission "use the panel
+### interface" in the control panel.
 ###
 ### Unlike static copies, NO set later turns
 ### it off again with the next full upgrade:

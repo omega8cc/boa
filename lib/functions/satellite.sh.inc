@@ -7866,7 +7866,7 @@ _satellite_panel_api_off() {
 # no tool that copies or moves an account takes it along: the panel there gets
 # its own from the next pass.
 _satellite_panel_api_key() {
-  local _kd="/opt/etc/fpm/panel-api" _kf _new _on=""
+  local _kd="/opt/etc/fpm/panel-api" _kf _new _on="" _made=""
   local _re='^env\[AEGIR_PANEL_API_KEY\] = [0-9a-f]{64}$'
   _kf="${_kd}/${_USER}.conf"
   _new="${_kd}/.${_USER}.new"
@@ -7902,10 +7902,12 @@ _satellite_panel_api_key() {
       _msg "${_STATUS} A: ALRT: the panel interface stays off for ${_USER}: its key could not be written to ${_kd}"
       return 0
     fi
-    _msg "${_STATUS} A: INFO: the panel interface is on for ${_USER}: it answers within a few minutes, to accounts whose role has the permission for it"
+    _made=YES
   fi
   if ! grep -q "_ltd_panel_api_inc" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
-    _msg "${_STATUS} A: NOTE: the panel interface of ${_USER} refuses every call until this server's own tools are as new as its Octopus: run barracuda up"
+    _msg "${_STATUS} A: NOTE: the panel interface is on for ${_USER}, but refuses every call until this server's own tools are as new as its Octopus: run barracuda up"
+  elif [ "${_made}" = "YES" ]; then
+    _msg "${_STATUS} A: INFO: the panel interface is on for ${_USER}: it answers within a few minutes, to accounts whose role has the permission for it"
   fi
   return 0
 }
