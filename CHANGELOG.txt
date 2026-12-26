@@ -999,6 +999,12 @@
       not. The next server no longer takes the account for one it imported
       already, and the moved control panel never arrives in maintenance mode.
 
+    * An account that arrives by xoct under another name keeps its
+      platforms built from Git or Composer working: renameaegirhost
+      renames the account's folder in the build folder the control panel
+      has on record for them too. Their next Verify looked for the old
+      account's folder and failed.
+
     * An import by xoct no longer takes the record of an account's earlier
       move for leave to load the dumps of that move over the live account,
       which an account that then came along with its whole server still

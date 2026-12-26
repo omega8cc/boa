@@ -3950,7 +3950,7 @@ _rename_account_in_database() {
 
   if [ "${_DRY_RUN}" = "YES" ]; then
     _info "(dry-run) Would move panel identity ${_OLD_FRONT} -> ${_NEW_FRONT} (nid-keyed)"
-    _info "(dry-run) Would re-path /data/disk/${_OLD_ACCT} -> /data/disk/${_NEW_ACCT} in platform/git/backup/package rows"
+    _info "(dry-run) Would re-path /data/disk/${_OLD_ACCT} -> /data/disk/${_NEW_ACCT} in platform/build folder/git/backup/package rows"
     _info "(dry-run) Would repair path/front values in serialized variables via php/mysqli"
     return
   fi
@@ -3976,6 +3976,14 @@ _rename_account_in_database() {
   _sql_replace_path_col hosting_git repo_path
   _sql_replace_path_col hosting_site_backups filename
   _sql_replace_path_col hosting_package_instance filename
+  # The build folder of a platform the panel built from Git or Composer: every
+  # task of the platform sends it to the backend, and a Verify that finds no
+  # folder there starts a build. A panel without a strategy has no such table.
+  local _F
+  for _F in git_repository_path composer_project_path composer_git_path; do
+    _sql_replace_path_col "field_data_field_${_F}" "field_${_F}_value"
+    _sql_replace_path_col "field_revision_field_${_F}" "field_${_F}_value"
+  done
 
   _repair_account_variables
 
