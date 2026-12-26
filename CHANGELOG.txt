@@ -1130,6 +1130,9 @@
       password, and says that nothing mails a new SSH password when the old
       one expires.
 
+    * The mail about broken leftover site records sends its reader straight
+      to Delete Site, with no Disable first.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
