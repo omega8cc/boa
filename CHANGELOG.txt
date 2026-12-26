@@ -470,6 +470,15 @@
 
 @=> Important Fixes
 
+    * The last line of an account's access.txt, user_admin.txt and policy.txt
+      counts when the file does not end with a line end. The site on such a
+      line was passed over without a word, so its addresses, its login lock
+      or its AI policy never applied, and a file of one such line did
+      nothing. Each file is read again once after this update: a site that
+      was passed over gets its lock or its policy then, over HTTP and HTTPS,
+      with no change to the file. The server's own access.txt is read the
+      same way.
+
     * fpmreport no longer reports a full cron-only pool as a starving pool.
       Such a pool has two workers by design and fills whenever two sites'
       crons overlap; it is now one informational CRONFULL line, with the

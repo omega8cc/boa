@@ -24,9 +24,9 @@
 # cloudflare_realip / nginx_deny / ai_policy) never overlap their
 # configtest+reload; wait up to 30s, then skip this run and retry next tick.
 _lock_file="/run/boa_nginx_config.lock"
-# Bump when the emitted directive shape changes, to force regeneration
-# independent of the control-file mtime.
-_emit_version="2"
+# Bump when the emitted directive shape changes, or how the control file is
+# read, to force regeneration independent of the control-file mtime.
+_emit_version="3"
 _site_name_regex="^([a-zA-Z0-9_-]+\.)*[a-zA-Z0-9_-]+\.[a-zA-Z]{2,}$"
 
 # Re-entrancy guard for the whole global run.
@@ -538,7 +538,7 @@ _process_instance() {
   local _line _flag _site _body
   rm -rf -- "${_new}"
   mkdir -m 0755 -- "${_new}" || return 1
-  while LC_ALL=C IFS= read -r _line; do
+  while LC_ALL=C IFS= read -r _line || [[ -n "${_line}" ]]; do
     _line="${_line%%#*}"
     [[ -z "${_line// /}" ]] && continue
     read -ra _fields <<< "${_line}"
