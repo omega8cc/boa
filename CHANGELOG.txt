@@ -141,6 +141,11 @@
       person there leaves the person's sites, platforms and clients in the
       panel. A panel on a name of its own is as it was.
 
+    * The control panel's role root no longer changes permissions and roles, on
+      any panel: a person with it opens neither page and gives no roles to
+      people. The panel's first account (user 1) does both, in the panel or by
+      Drush. A permission given back by hand lasts until the next night.
+
     * The address a Git service calls to start a Pull has a random code in it
       for each site and platform. The address in use today goes on working
       until the new one, shown on the edit form, gets its first push.
