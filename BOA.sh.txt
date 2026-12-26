@@ -2295,6 +2295,133 @@ _shared_module_update() {
       ;;
   esac
 }
+#
+# The program of the new panel (_PANEL_UI), root's and one for the whole
+# server, a folder for each version in /data/all/panel-ui. Only this script
+# brings and removes it, in the part that also runs with _SKYNET_MODE=OFF:
+# people type their passwords into it, so a fix of it has to reach every
+# server that has it. The archive's version and its SHA-256 stand here, so
+# they come over the same road as this script, beside the mirror's own
+# signature. Without a version no server asks for the program.
+#
+# What version $1 in the current (pinned) directory is made of: the type,
+# mode and owner of every entry and the content of every file, as one sum.
+_panel_ui_sum_here() {
+  ( cd -P -- "./${1}" 2> /dev/null || exit 1
+    { find . -printf '%P %y %m %U %n\n' | LC_ALL=C sort \
+        | sed -E '/ d [0-7]+ [0-9]+ [0-9]+$/s/ [0-9]+$//'
+      find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum --
+    } | sha256sum | cut -d' ' -f1 )
+}
+# The versions of the current (pinned) directory but the one in force ($1),
+# the one before it and any that an account's addresses still name, removed.
+_panel_ui_prune_here() {
+  local _d _prev
+  _prev="$(_acct_read_here previous.txt | tr -cd '0-9.')"
+  for _d in ./[0-9]*; do
+    [ -d "${_d}" ] || continue
+    _d="${_d#./}"
+    [ "${_d}" = "${1}" ] || [ "${_d}" = "${_prev}" ] && continue
+    grep -qsF "/panel-ui/${_d}/" /data/conf/nginx_panel_ui.d/*.conf && continue
+    rm -rf -- "./${_d}" "./.${_d}.sum"
+  done
+}
+# Version $1 with the archive's SHA-256 $2 put in force in the current
+# (pinned) directory. It is fetched and unpacked aside, gets its name in one
+# rename once it is whole, and only then current.txt, which the limited-shell
+# worker reads, names it: that worker then points nginx at it, and no PHP is
+# reloaded. A copy that is no longer what was unpacked is fetched again. What
+# fails leaves everything as it was. Status 1: the new version is not there.
+_panel_ui_update_here() {
+  local _ver="${1}" _sum="${2}" _n="panel-ui-${1}" _u _cur _tmp _why=""
+  _cur="$(_acct_read_here current.txt | tr -cd '0-9.')"
+  if [ ! -d "./${_ver}" ] || [ -L "./${_ver}" ] \
+    || [ "$(_acct_read_here ".${_ver}.sum")" != "${_sum} $(_panel_ui_sum_here "${_ver}")" ]; then
+    # a directory a killed run left behind; a live run's is never this old
+    find . -maxdepth 1 -type d -name '.new.*' -mmin +60 -exec rm -rf -- {} + &> /dev/null
+    _u="${_urlDev}/${_tRee}/contrib/${_n}.tar.gz"
+    if ! _tmp="$(mktemp -d ./.new.XXXXXX)"; then
+      echo "OOPS: ${_n} was not updated (no unpack directory)"
+      return 1
+    fi
+    # shellcheck disable=SC2086
+    if ! curl ${_crlGet} --max-time 300 "${_u}" -o "${_tmp}/a.tgz"; then
+      _why="download failed"
+    elif [ "$(sha256sum < "${_tmp}/a.tgz" | cut -d' ' -f1)" != "${_sum}" ]; then
+      _why="not the archive this script names"
+    elif ! _boa_sign_url "${_u}" "${_tmp}/a.tgz"; then
+      _why="not the signed copy"
+    elif ! mkdir "${_tmp}/x" \
+      || ! tar --no-same-owner --no-same-permissions -xzf "${_tmp}/a.tgz" -C "${_tmp}/x" &> /dev/null \
+      || [ ! -f "${_tmp}/x/${_n}/index.php" ] || [ ! -d "${_tmp}/x/${_n}/public" ] \
+      || [ -n "$(find "${_tmp}/x" \( ! -type f ! -type d \) -print -quit)" ]; then
+      _why="unpack failed"
+    else
+      chown -R root:root "${_tmp}/x/${_n}" &> /dev/null
+      _acct_in_real_dir "${_tmp}/x/${_n}" _shared_module_modes_here &> /dev/null
+      if { [ -e "./${_ver}" ] || [ -L "./${_ver}" ]; } \
+        && ! mv -T -- "./${_ver}" "${_tmp}/old"; then
+        _why="the copy in place could not be moved aside"
+      elif ! mv -T -- "${_tmp}/x/${_n}" "./${_ver}"; then
+        [ -e "${_tmp}/old" ] && mv -T -- "${_tmp}/old" "./${_ver}"
+        _why="could not be put in place"
+      else
+        _acct_put_here ".${_ver}.sum" "${_sum} $(_panel_ui_sum_here "${_ver}")"
+      fi
+    fi
+    rm -rf -- "${_tmp}"
+    if [ -n "${_why}" ]; then
+      echo "OOPS: ${_n} was not updated (${_why}); what is in place is kept"
+      return 1
+    fi
+  fi
+  if [ "${_cur}" != "${_ver}" ]; then
+    [ -n "${_cur}" ] && _acct_put_here previous.txt "${_cur}"
+    _acct_put_here current.txt "${_ver}" || return 1
+    echo "INFO: the new panel's program is at version ${_ver}"
+  fi
+  _panel_ui_prune_here "${_ver}"
+}
+# The program kept on a server while an account has the new panel on (its mark
+# in /etc/boa/control, written by its Octopus pass), and removed once none has
+# and no account's addresses name it. Nothing is fetched on a replication
+# standby, as for the shared modules above, and the store's directory is
+# entered as there.
+_panel_ui_update() {
+  # empty until the first version is published
+  local _PANEL_UI_VERSION=""
+  local _PANEL_UI_SHA256=""
+  local _f _on="" _st
+  [ -e "/root/.standby.cnf" ] && return 0
+  for _f in /etc/boa/control/panel-ui.*.txt; do
+    [ -f "${_f}" ] && _on=YES && break
+  done
+  if [ -z "${_on}" ]; then
+    [ -e "/data/all/panel-ui" ] || return 0
+    for _f in /data/conf/nginx_panel_ui.d/*.conf; do
+      [ -e "${_f}" ] && return 0
+    done
+  else
+    [[ "${_PANEL_UI_VERSION}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] \
+      && [[ "${_PANEL_UI_SHA256}" =~ ^[0-9a-f]{64}$ ]] || return 0
+  fi
+  _st="$(perl -e "${_ROOT_REAL_PATH_PL}" -- /data/all 2> /dev/null)"
+  if [ "${_st}" != "/data/all" ]; then
+    perl -e "${_SAT_STORE_TARGET_PL}" -- "${_st}" &> /dev/null || return 0
+  fi
+  if [ -z "${_on}" ]; then
+    _acct_in_real_dir "${_st}" rm -rf -- ./panel-ui
+    return 0
+  fi
+  _acct_in_real_dir "${_st}" mkdir -p -m 0755 -- ./panel-ui &> /dev/null
+  # noted here: the real directory is entered in a shell of its own
+  _acct_in_real_dir "${_st}" _acct_in_real_dir ./panel-ui \
+    _panel_ui_update_here "${_PANEL_UI_VERSION}" "${_PANEL_UI_SHA256}" \
+    || _fetch_failed_note "panel-ui-${_PANEL_UI_VERSION}" \
+      "${_urlDev}/${_tRee}/contrib/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "not updated"
+  return 0
+}
+
 _fetch_failed_report() {
   local _ctx="$1" _msg
   [ "${_FETCH_FAIL_CNT:-0}" -gt 0 ] 2> /dev/null || return 0
@@ -7579,6 +7706,8 @@ CSFSTANDBY
 
   # _MISC (755): misc user-space utilities
   chmod 755 ${_optBin}/{backchain,boa-ftp-build,checkmyperms,mybackup,randpass,sqlmagic,thinkdifferent,websh} &> /dev/null
+
+  _panel_ui_update
 
   _fetch_failed_report "the tools pass"
 }
