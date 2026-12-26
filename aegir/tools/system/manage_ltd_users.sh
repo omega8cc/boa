@@ -7833,6 +7833,7 @@ _ltd_panel_api_inc() {
 # on every pass, standbys included.
 _ltd_hm_pool() {
   local _hv _web _pool _pTpl _pNew _pFile _dom _inc _incTxt _old _e _chg=NO _rld=" " _rldOld=" " _pWt
+  local _put=NO _fp0=""
   _pool="${_USER}.hm"
   _inc="${_dscUsr}/config/server_master/nginx/post.d"
   _dom=$(_ltd_read_in "${_dscUsr}/.drush" hostmaster.alias.drushrc.php 2>/dev/null \
@@ -8009,14 +8010,28 @@ _ltd_hm_pool() {
   if _ltd_hm_sock_ok "${_pool}" "${_hv}"; then
     _old=$(_ltd_read_in "${_inc}" fpm_include_panel.inc 2>/dev/null)
     if [ "${_old}" != "${_incTxt}" ]; then
+      _fp0="$(_ltd_ngx_fpm_fp)"
       _ltd_swap_in "${_inc}" fpm_include_panel.inc "${_incTxt}"
       _chg=YES
+      _put=YES
     fi
   elif [ -e "${_inc}/fpm_include_panel.inc" ]; then
     _ltd_rm_in "${_inc}" fpm_include_panel.inc
     _chg=YES
   fi
-  [ "${_chg}" = "YES" ] && _ltd_hm_pool_apply
+  [ "${_chg}" = "YES" ] || return 0
+  _ltd_hm_pool_apply && return 0
+  [ "${_put}" = "YES" ] || return 0
+  # an include written here with which nginx refuses its config does not stay:
+  # every later test of the whole server's config would fail with it, whoever
+  # asks. The one before comes back, and the next pass tries again
+  if [ -n "${_old}" ]; then
+    _ltd_swap_in "${_inc}" fpm_include_panel.inc "${_old}"
+  else
+    _ltd_rm_in "${_inc}" fpm_include_panel.inc
+  fi
+  # the same content again gives nginx nothing to reload for
+  [ "${_fp0}" = "${_ltdNgxFpBefore:-}" ] && _ltdNgxFpBefore="$(_ltd_ngx_fpm_fp)"
   return 0
 }
 
