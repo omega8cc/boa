@@ -13275,6 +13275,19 @@ _satellite_child_b_panel_count() {
 }
 
 #
+# Enables the panel's module $1, and tries once more when the panel does not
+# say it is on. The queue can run the panel's own Verify at the same moment:
+# both write what is new in the code into the panel's list of modules, and the
+# one that comes second with a row fails.
+_satellite_child_b_panel_en() {
+  local _q="SELECT COUNT(*) FROM \`system\` WHERE name='${1}' AND status=1"
+  ${_DRUSHCMD} @hostmaster en "${1}" -y &> /dev/null
+  [ "$(_satellite_child_b_panel_count "${_q}")" = "1" ] \
+    || ${_DRUSHCMD} @hostmaster en "${1}" -y &> /dev/null
+  return 0
+}
+
+#
 # _STATIC_COPIES=YES: the account gets the panel's hosting_static module, its
 # static-copies directory with the marker provision knows it by, and the
 # platform "Static copies" on it. The directory comes before the platform and
@@ -13314,7 +13327,7 @@ _satellite_child_b_static_copies() {
       return 0
     fi
   fi
-  ${_DRUSHCMD} @hostmaster en hosting_static -y &> /dev/null
+  _satellite_child_b_panel_en hosting_static
   # quoted: the table's name is a reserved word in MySQL 8
   _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_static' AND status=1"
   if [ "$(_satellite_child_b_panel_count "${_q}")" != "1" ]; then
@@ -13370,7 +13383,7 @@ _satellite_child_b_panel_api() {
   elif [ ! -f "${_m}" ]; then
     _w="this version of the control panel does not have it yet"
   elif [ "${_c}" != "1" ]; then
-    ${_DRUSHCMD} @hostmaster en hosting_api -y &> /dev/null
+    _satellite_child_b_panel_en hosting_api
     # of a panel that does not answer root's step speaks
     if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
       _l="ALRT"

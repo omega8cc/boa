@@ -476,6 +476,13 @@
 
 @=> Important Fixes
 
+    * A Verify of the control panel's own site no longer fails with a
+      "Duplicate entry" while an Octopus upgrade enables a module of the
+      panel. Both wrote what is new in the code into the panel's list of
+      modules. The panel's list of features only reads it now, a Drupal 7
+      site's Verify tries once more when another process was first, and so
+      does the upgrade before it says that a module could not be enabled.
+
     * The last line of an account's access.txt, user_admin.txt and policy.txt
       counts when the file does not end with a line end. The site on such a
       line was passed over without a word, so its addresses, its login lock
