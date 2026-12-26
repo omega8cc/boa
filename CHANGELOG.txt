@@ -476,7 +476,7 @@
 
 @=> Important Fixes
 
-    * Classic Drush 8.5.26 (Ægir's Drush 8): a command no longer hides others
+    * Classic Drush 8.5.27 (Ægir's Drush 8): a command no longer hides others
       from those that follow it. Drush keeps a list of the files its commands
       are in. When the first command after "drush cc drush" was a sign-in
       link (uli), the list it left was short, and the panel's queue stood
