@@ -301,13 +301,17 @@ _PANEL_API=NO
 ### Whoever can sign in to the control panel
 ### can sign in to the new one: the role
 ### "authenticated user" gets the permission
-### "use the panel interface" for it.
+### "use the panel interface" for it, and
+### the control panel links to /app/. A
+### permission or a link that is there
+### already, set by hand, stays as it is.
 ###
 ### NO set later takes the address, the
-### permission and the program's PHP pool
+### program's PHP pool, and the permission
+### and the link where this setting gave them
 ### away again, also with
 ### _PLATFORMS_ONLY=YES, which turns nothing
-### on and leaves the permission.
+### on.
 ###
 ### _PANEL_UI=YES
 ###

@@ -7927,6 +7927,50 @@ _satellite_panel_api_off() {
 }
 
 #
+# What the panel has of the new one, as one number asked in one go; nothing from
+# a panel that does not answer. 1: this step's record is there (the variable
+# boa_panel_ui); 2 and 4: by it the step gave the link and the permission; 8:
+# there is a link (the variable hosting_api_interface), 16: to /app/; 32:
+# whoever can sign in has the permission (role 2, "authenticated user").
+_satellite_panel_ui_has() {
+  local _r="SELECT COUNT(*) FROM variable WHERE name='boa_panel_ui'"
+  local _l="SELECT COUNT(*) FROM variable WHERE name='hosting_api_interface'"
+  ${_DRUSHCMD} @hostmaster sqlq "SELECT (${_r}) + 2 * (${_r} AND value LIKE '%link%') \
+    + 4 * (${_r} AND value LIKE '%permission%') \
+    + 8 * (${_l}) + 16 * (${_l} AND value='s:5:\"/app/\";') \
+    + 32 * (SELECT COUNT(*) FROM role_permission WHERE rid=2 AND permission='use the panel interface')" \
+    2> /dev/null | grep -E '^[0-9]+$' | tail -n 1
+}
+
+#
+# Taken back what the step gave by its record, and nothing else: a link or a
+# permission an administrator made by hand is in no record, and a link they
+# led somewhere else since is theirs. The permission goes through the panel's
+# own function, as Drush's command refuses one of a module that is off. The
+# record goes last. Status 1: something would not go, and the next pass tries
+# again; 2: the panel does not answer. Asked by its account (child B) and by
+# root.
+_satellite_panel_ui_back() {
+  local _h
+  _h="$(_satellite_panel_ui_has)"
+  [ -n "${_h}" ] || return 2
+  [ "$(( _h & 1 ))" = "1" ] || return 0
+  if [ "$(( _h & 36 ))" = "36" ]; then
+    ${_DRUSHCMD} @hostmaster php-eval \
+      "user_role_revoke_permissions(DRUPAL_AUTHENTICATED_RID, array('use the panel interface'));" &> /dev/null
+  fi
+  if [ "$(( _h & 18 ))" = "18" ]; then
+    ${_DRUSHCMD} @hostmaster vdel hosting_api_interface -y --exact &> /dev/null
+  fi
+  _h="$(_satellite_panel_ui_has)"
+  if [ -n "${_h}" ] && [ "$(( _h & 36 ))" != "36" ] && [ "$(( _h & 18 ))" != "18" ]; then
+    ${_DRUSHCMD} @hostmaster vdel boa_panel_ui -y --exact &> /dev/null
+    _h="$(_satellite_panel_ui_has)"
+  fi
+  [ -n "${_h}" ] && [ "$(( _h & 1 ))" = "0" ]
+}
+
+#
 # The mark by which root's own tools know that the new panel at /app/
 # (_PANEL_UI) is on for the account: the limited-shell worker makes its PHP
 # pool and its addresses while it is there and takes both away when it is
@@ -7951,44 +7995,71 @@ _satellite_panel_ui_off() {
 }
 
 #
-# The mark made, once child B has given the permission and said so in the
-# panel (_satellite_child_b_panel_ui) and the key is there. A panel that does
-# not answer changes nothing; what is missing on the server is said here, what
-# is missing in the panel child B has said.
-_satellite_panel_ui_mark() {
-  local _mk="/etc/boa/control/panel-ui.${_USER}.txt" _c _w="" _tCliPth=""
-  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] || return 0
+# The command $@, one of the two above, run by root: its Drush runs as the
+# account.
+_satellite_panel_ui_ask() {
+  local _tCliPth="" _hmDrush="${_DRUSHCMD:-drush8}" _DRUSHCMD="_satellite_panel_ui_drush"
   if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
     _tCliPth="PATH=${_T_CLI}:\${PATH} "
   fi
-  _c="$(su -s /bin/bash - ${_USER} -c "${_tCliPth}${_DRUSHCMD:-drush8} @hostmaster \
-    sqlq \"SELECT COUNT(*) FROM variable WHERE name='hosting_api_interface'\"" 2> /dev/null \
-    | grep -E '^[0-9]+$' | tail -n 1)"
-  if [ "${_c}" = "0" ]; then
-    _satellite_panel_ui_drop
-    return 0
-  elif [ "${_c}" != "1" ]; then
+  "$@"
+}
+_satellite_panel_ui_drush() {
+  su -s /bin/bash - ${_USER} -c "${_tCliPth}${_hmDrush}$(printf ' %q' "$@")"
+}
+
+#
+# An upgrade that leaves the panel alone (_PLATFORMS_ONLY=YES) runs no child B:
+# with the switch off its link and permission go here, as the mark did.
+_satellite_panel_ui_alone() {
+  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] && return 0
+  _satellite_panel_ui_ask _satellite_panel_ui_back
+  [ "$?" != "1" ] \
+    || _msg "${_STATUS} A: ALRT: what the new panel was given in the panel of ${_USER} could not be taken back. Upgrade again"
+}
+
+#
+# The mark made, once child B has given what the new panel needs in the control
+# panel and noted it there (_satellite_child_b_panel_ui), and the key is there.
+# A panel that does not answer changes nothing. What is missing on the server
+# is said here, what is missing in the panel child B has said. Without the mark
+# what child B gave goes in the same pass, or everybody would find a link in
+# the panel to an address that is not there.
+_satellite_panel_ui_mark() {
+  local _mk="/etc/boa/control/panel-ui.${_USER}.txt" _h _w="" _l="NOTE"
+  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] || return 0
+  _h="$(_satellite_panel_ui_ask _satellite_panel_ui_has)"
+  if [ -z "${_h}" ]; then
     _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether the new panel is on: nothing is changed about it. Upgrade again"
+    return 0
+  elif [ "$(( _h & 1 ))" = "0" ]; then
+    _satellite_panel_ui_drop
     return 0
   fi
   if [ ! -f "/opt/etc/fpm/panel-api/${_USER}.conf" ]; then
     _w="the panel's interface has no key"
   elif ! grep -q "_ltd_panel_ui" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
     _w="this server's own tools are older than its Octopus: run barracuda up, then upgrade again"
-  fi
-  if [ -n "${_w}" ]; then
-    _satellite_panel_ui_drop
-    _msg "${_STATUS} A: NOTE: the new panel stays off for ${_USER}: ${_w}"
+  elif [ -f "${_mk}" ] && [ ! -L "${_mk}" ]; then
     return 0
-  fi
-  [ -f "${_mk}" ] && [ ! -L "${_mk}" ] && return 0
-  if ! { mkdir -p /etc/boa/control && rm -f -- "${_mk}" \
+  elif ! { mkdir -p /etc/boa/control && rm -f -- "${_mk}" \
     && echo "The new panel at /app/ is on for ${_USER} since ${_TODAY:-$(date +%y%m%d)} (_PANEL_UI)" > "${_mk}"; } 2> /dev/null \
     || [ ! -s "${_mk}" ]; then
-    _msg "${_STATUS} A: ALRT: the new panel stays off for ${_USER}: ${_mk} could not be written"
+    _l="ALRT"
+    _w="${_mk} could not be written"
+  fi
+  if [ -z "${_w}" ]; then
+    _msg "${_STATUS} A: INFO: the new panel is on for ${_USER}: it answers at /app/ on the panel's address within about ten minutes"
     return 0
   fi
-  _msg "${_STATUS} A: INFO: the new panel is on for ${_USER}: it answers at /app/ on the panel's address within about ten minutes"
+  _satellite_panel_ui_drop
+  if _satellite_panel_ui_ask _satellite_panel_ui_back; then
+    _w="${_w}. What it was given in the control panel is taken back"
+  else
+    _l="ALRT"
+    _w="${_w}. What it was given in the control panel could not be taken back"
+  fi
+  _msg "${_STATUS} A: ${_l}: the new panel stays off for ${_USER}: ${_w}"
 }
 
 #
@@ -8097,6 +8168,7 @@ _satellite_run_child_b() {
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
+      _satellite_panel_ui_alone
       _satellite_panel_pass_store late
     else
       ### .drush is the instance user's: root removes names there only
@@ -14010,20 +14082,18 @@ _satellite_child_b_two_factor() {
 # the panel through its interface. Here the permission to sign in through that
 # interface goes to whoever can sign in to the panel at all, as the new panel
 # shows each login what the classic one does; and the panel's variable
-# hosting_api_interface says where the new panel is: the classic panel links
-# to it, and root's step after this script goes by it. Anything but YES, or
-# something missing, takes both back, but only where this step gave them: a
-# role given the permission by hand keeps it. It runs after the settings
-# feature, which does not name the permission, so the nightly's revert of that
-# feature leaves it where it is.
+# hosting_api_interface says where the new panel is, to which the classic one
+# links. Each is given only where it is not there, and noted in the panel's
+# variable boa_panel_ui, by which root's step after this script goes as well.
+# Anything but YES, or something missing, takes back what is noted there. It
+# runs after the settings feature, which does not name the permission, so the
+# nightly's revert of that feature leaves it where it is.
 _satellite_child_b_panel_ui() {
-  local _q _c _p _v _n=0 _w="" _l="NOTE" _r="authenticated user"
-  local _perm="use the panel interface" _var="hosting_api_interface"
+  local _h _v _g="" _w="" _l="NOTE"
   local _m="${_HM_ROOT}/profiles/hostmaster/modules/aegir/hosting/api/hosting_api.module"
-  _q="SELECT COUNT(*) FROM variable WHERE name='${_var}'"
-  _p="SELECT COUNT(*) FROM role_permission p INNER JOIN \`role\` r ON r.rid=p.rid \
-    WHERE p.permission='${_perm}' AND r.name='${_r}'"
-  _c="$(_satellite_child_b_panel_count "${_q}")"
+  _h="$(_satellite_panel_ui_has)"
+  # of a panel that does not answer root's step speaks
+  [ -n "${_h}" ] || return 0
   if [ "${_PANEL_UI}" = "YES" ]; then
     _v="$(sed -n "s/^define('HOSTING_API_VERSION', '\([0-9][0-9.]*\)');.*/\1/p" "${_m}" 2> /dev/null | head -n 1)"
     if [ "${_PANEL_API}" != "YES" ]; then
@@ -14041,33 +14111,34 @@ _satellite_child_b_panel_ui() {
       _w="the panel's interface is not on"
     fi
     if [ -z "${_w}" ]; then
-      if [ "${_c}" != "1" ] || [ "$(_satellite_child_b_panel_count "${_p}")" != "1" ]; then
-        # the variable first: by it alone a later pass knows that the
-        # permission is this step's to take back
-        ${_DRUSHCMD} @hostmaster ${_vSet} "${_var}" "/app/" &> /dev/null
-        _c="$(_satellite_child_b_panel_count "${_q}")"
-        [ "${_c}" = "1" ] \
-          && ${_DRUSHCMD} @hostmaster role-add-perm "${_r}" "${_perm}" -y &> /dev/null
-        _n="$(_satellite_child_b_panel_count "${_p}")"
-        # of a panel that does not answer root's step speaks
-        if [[ "${_n}" =~ ^[0-9]+$ ]] && { [ "${_n}" != "1" ] || [ "${_c}" != "1" ]; }; then
-          _l="ALRT"
-          _w="the permission \"${_perm}\" could not be given in the panel. Upgrade again"
-        fi
+      [ "$(( _h & 41 ))" = "41" ] && return 0
+      if [ "$(( _h & 2 ))" != "0" ] || [ "$(( _h & 8 ))" = "0" ]; then
+        _g="link"
       fi
-      [ -n "${_w}" ] || return 0
+      if [ "$(( _h & 4 ))" != "0" ] || [ "$(( _h & 32 ))" = "0" ]; then
+        _g="${_g} permission"
+      fi
+      # noted first: nothing is given that no later pass would take back
+      ${_DRUSHCMD} @hostmaster ${_vSet} boa_panel_ui "on ${_g}" &> /dev/null
+      if [ "$(( $(_satellite_panel_ui_has) & 1 ))" = "1" ]; then
+        [ "$(( _h & 8 ))" != "0" ] \
+          || ${_DRUSHCMD} @hostmaster ${_vSet} hosting_api_interface "/app/" &> /dev/null
+        [ "$(( _h & 32 ))" != "0" ] \
+          || ${_DRUSHCMD} @hostmaster role-add-perm "authenticated user" "use the panel interface" -y &> /dev/null
+      fi
+      _h="$(_satellite_panel_ui_has)"
+      if [ -z "${_h}" ] || [ "$(( _h & 41 ))" = "41" ]; then
+        return 0
+      fi
+      _l="ALRT"
+      _w="the permission \"use the panel interface\" could not be given in the panel. Upgrade again"
     fi
   fi
-  if [ "${_c}" = "1" ]; then
-    ${_DRUSHCMD} @hostmaster role-remove-perm "${_r}" "${_perm}" -y &> /dev/null
-    # it stays with a permission that would not go, and the next pass tries again
-    [ "$(_satellite_child_b_panel_count "${_p}")" = "0" ] \
-      && ${_DRUSHCMD} @hostmaster vdel "${_var}" -y --exact &> /dev/null
-    if [ "$(_satellite_child_b_panel_count "${_p}")" = "0" ] \
-      && [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
-      [ -n "${_w}" ] || _msg "INFO: the new panel is off for ${_USER}: its permission is taken back in the control panel"
-    else
-      _msg "ALRT: the permission of the new panel could not be taken back in the panel of ${_USER}. Upgrade again"
+  if [ "$(( _h & 1 ))" = "1" ]; then
+    if ! _satellite_panel_ui_back; then
+      _msg "ALRT: what the new panel was given in the panel of ${_USER} could not be taken back. Upgrade again"
+    elif [ -z "${_w}" ]; then
+      _msg "INFO: the new panel is off for ${_USER}: what it was given in the control panel is taken back"
     fi
   fi
   [ -z "${_w}" ] || _msg "${_l}: the new panel stays off for ${_USER}: ${_w}"
