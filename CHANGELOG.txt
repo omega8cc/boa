@@ -1002,8 +1002,10 @@
     * An account that arrives by xoct under another name keeps its
       platforms built from Git or Composer working: renameaegirhost
       renames the account's folder in the build folder the control panel
-      has on record for them too. Their next Verify looked for the old
-      account's folder and failed.
+      has on record for them too, and in the address of a repository or
+      makefile inside the account's own folder. Their next Verify looked
+      for the old account's folder and failed, and saving the platform's
+      form put the old path back.
 
     * An import by xoct no longer takes the record of an account's earlier
       move for leave to load the dumps of that move over the live account,
