@@ -488,8 +488,8 @@ END {
         nfind++
         if (json) printf "{\"json\":\"fpm-tune-report/1\",\"type\":\"finding\",\"kind\":\"%s\",\"host\":\"%s\",\"pool\":\"%s\",\"mcr_delta\":%d,\"per_day\":%.1f,\"cap_inferred\":%d,\"max_listen_queue\":%d}\n", \
           (PP[pk] ~ /\.u/ ? "panel_ui_pool_full" : "cron_pool_full"), h, PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mactW[pk], mlqW[pk] + 0
-        else printf "%s pool %-10s %s full %d times (%.1f/day); later calls waited, queue peak %d (informational)\n", \
-          (PP[pk] ~ /\.u/ ? "PANELFULL" : "CRONFULL"), PP[pk], (PP[pk] ~ /\.u/ ? "new-panel pool" : "cron-only pool"), mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mlqW[pk] + 0
+        else printf "%s pool %-10s %s full %d times (%.1f/day); later %scalls waited, queue peak %d (informational)\n", \
+          (PP[pk] ~ /\.u/ ? "PANELFULL" : "CRONFULL"), PP[pk], (PP[pk] ~ /\.u/ ? "new-panel pool" : "cron-only pool"), mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), (PP[pk] ~ /\.u/ ? "" : "cron "), mlqW[pk] + 0
       } else if (mcrD[pk] > 0) {
         nfind++
         if (json) printf "{\"json\":\"fpm-tune-report/1\",\"type\":\"finding\",\"kind\":\"starving_pool\",\"host\":\"%s\",\"pool\":\"%s\",\"mcr_delta\":%d,\"per_day\":%.1f,\"cap_inferred\":%d,\"active_p95\":%d}\n", \

@@ -508,6 +508,7 @@
       modules. The panel's list of features only reads it now, a Drupal 7
       site's Verify tries once more when another process was first, and so
       does the upgrade before it says that a module could not be enabled.
+
     * An nginx include written for the control panel's own PHP pool that
       nginx refuses is taken back. It stayed on disk, and every later test
       of the server's nginx config failed with it.
