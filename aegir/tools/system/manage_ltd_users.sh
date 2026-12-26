@@ -8287,13 +8287,15 @@ _LTD_UI_STATE=/var/backups/ltd/panelui
 
 #
 # The PHP version the new panel runs on (_LTD_UI_PHP): 8.5, and 8.6 on a server
-# that has that one alone; but for an hour after another did not come up or was
-# refused (_uiNoAt) the one whose pool the addresses $1 name. Status 1 where
-# there is neither: the pool keeps its name.
+# that has that one alone; but for an hour after another did not come up
+# (_uiPhAt) or was refused (_uiNoAt) the one whose pool the addresses $1 name.
+# Status 1 where there is neither: the pool keeps its name.
 _ltd_ui_php() {
   local _v="" _first=""
   [[ "${1}" =~ \.u(8[56])\.fpm\.socket ]] && _v="${BASH_REMATCH[1]}"
-  [ "$(( _now - _uiNoAt ))" -lt 3600 ] && _first="${_v}"
+  if [ "$(( _now - _uiPhAt ))" -lt 3600 ] || [ "$(( _now - _uiNoAt ))" -lt 3600 ]; then
+    _first="${_v}"
+  fi
   for _LTD_UI_PHP in ${_first} 85 86; do
     [ -x "/opt/php${_LTD_UI_PHP}/bin/php" ] \
       && [ -e "/etc/init.d/php${_LTD_UI_PHP}-fpm" ] && return 0
@@ -8386,6 +8388,12 @@ LTDUINONE
   fastcgi_intercept_errors @ERRS@;
   fastcgi_cache off;
   fastcgi_read_timeout 95s;
+  ### The last one is sent by nginx here as well; a location with a line of
+  ### its own inherits none, so the server's three stand here too.
+  fastcgi_hide_header Link;
+  fastcgi_hide_header X-Generator;
+  fastcgi_hide_header X-Powered-By;
+  fastcgi_hide_header X-Content-Type-Options;
   fastcgi_param QUERY_STRING $query_string;
   fastcgi_param REQUEST_METHOD $request_method;
   fastcgi_param CONTENT_TYPE $content_type;
@@ -8491,16 +8499,56 @@ _ltd_ui_stored() {
 }
 
 #
+# Every addresses file in the current (pinned) folder removed but that of panel
+# $1. The ending is this worker's own, so one that a killed run left there
+# under another name goes too. Status 1: something with it is still there.
+_ltd_ui_rm_here() {
+  local _f _rc=0
+  for _f in ./*.conf.ui; do
+    [ -e "${_f}" ] || [ -L "${_f}" ] || continue
+    [ "${_f}" = "./${1}.conf.ui" ] && continue
+    rm -rf -- "${_f}"
+    if [ -e "${_f}" ] || [ -L "${_f}" ]; then
+      _rc=1
+    fi
+  done
+  return "${_rc}"
+}
+
+#
+# The same in the account's folder. Status 1 too where that, or one above it,
+# is no real folder: it is not entered, and nginx may read a file through it.
+# With no such folder there is nothing to remove.
+_ltd_ui_rm() {
+  local _d
+  for _d in "${_dscUsr}/config" "${_dscUsr}/config/includes" "${_dscUsr}/config/includes/ai_policy"; do
+    [ -L "${_d}" ] && return 1
+    [ -e "${_d}" ] || return 0
+  done
+  _ltd_in_real_dir "${_d}" _ltd_ui_rm_here "${1}"
+}
+
+#
+# The addresses nginx was last seen to take: root's record, but what
+# <account>.owed says while there is one (see _ltd_ui_put).
+_ltd_ui_taken() {
+  local _f="${_LTD_UI_REC}/${_USER}.conf"
+  [ -f "${_LTD_UI_STATE}/${_USER}.owed" ] && _f="${_LTD_UI_STATE}/${_USER}.owed"
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] && cat "${_f}" 2> /dev/null
+}
+
+#
 # Text $1 put as the addresses of panel $2, or with no text taken away: first
 # as root's own record, by which ngxstore knows the account's file as this
-# worker's, then as that file; the file of a panel name the record had before
-# goes. It stays only with a config that passes its own test, else both are
-# put back as they were (status 1), which is said. Under the lock of BOA's
-# other nginx writers. Status 2: nothing changed, the lock
-# was busy or the account's folder is not a real one. While the state folder has
-# <account>.owed, what is on disk was never seen through to nginx, as this
-# worker can be killed at any line: it is not what to go back to, and the next
-# run puts it again.
+# worker's, then as that file, the only one of its ending there. It stays only
+# with a config that passes its own test, else both are put back as they were
+# (status 1), which is said. Under the lock of BOA's other nginx writers.
+# Status 2: nothing changed, the lock was busy or the account's folder is not a
+# real one. From before the first change until a reload has gone through,
+# <account>.owed in the state folder holds the text nginx was last seen to
+# take, an empty line for none: this worker can be killed at any line, so what
+# is on disk then is not what nginx has, nor what to go back to. The next run
+# puts it again, and no pool goes while it is there.
 _ltd_ui_put() (
   IFS=$' \t\n'
   _txt="${1}"
@@ -8509,19 +8557,20 @@ _ltd_ui_put() (
   _inc="${_dscUsr}/config/includes"
   _dir="${_inc}/ai_policy"
   _owed="${_LTD_UI_STATE}/${_USER}.owed"
-  _old=""
   _was=""
-  _fOld=""
   _rc=0
   { exec 8> /run/boa_nginx_config.lock; } 2> /dev/null
   flock -w 30 8 2> /dev/null || exit 2
-  if [ -f "${_rec}" ] && [ ! -L "${_rec}" ]; then
-    _old=$(cat "${_rec}" 2> /dev/null)
-    read -r _ _ _ _was _ <<< "${_old%%$'\n'*}"
-    [[ "${_was}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || _was=""
-  fi
+  _old=$(_ltd_ui_taken)
+  read -r _ _ _ _was _ <<< "${_old%%$'\n'*}"
+  [[ "${_was}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || _was=""
   if [ -z "${_txt}" ]; then
-    [ -n "${_was}" ] && _ltd_rm_in "${_dir}" "${_was}.conf.ui"
+    if ! _ltd_ui_rm ""; then
+      _ltd_notice "panel-ui-off-${_USER}" \
+        "The addresses of the new panel of ${_USER} could not be taken away" \
+        "config/includes/ai_policy in the account, or a folder above it, is not a folder of its own: they stay until it is"
+      exit 1
+    fi
     _ltd_in_real_dir "${_inc}" rmdir ./ai_policy 2> /dev/null
     # a config nginx refuses now is refused for something else, and it goes
     # on with the one it has until a reload goes through: the record stays
@@ -8535,20 +8584,16 @@ _ltd_ui_put() (
   fi
   _ltd_in_real_dir "${_inc}" mkdir -p ./ai_policy 2> /dev/null
   _ltd_in_real_dir "${_dir}" true || exit 2
-  if [ -e "${_owed}" ]; then
-    _old=""
-  else
-    _fOld=$(_ltd_read_in "${_dir}" "${_dom}.conf.ui")
-  fi
-  if ! { mkdir -p "${_LTD_UI_STATE}" && chmod 700 "${_LTD_UI_STATE}" && : > "${_owed}" \
+  if ! { mkdir -p "${_LTD_UI_STATE}" && chmod 700 "${_LTD_UI_STATE}" \
+    && printf '%s\n' "${_old}" > "${_owed}.new" && mv -f -T -- "${_owed}.new" "${_owed}" \
     && mkdir -p "${_LTD_UI_REC}" && chmod 700 "${_LTD_UI_REC}" \
     && ( umask 077; printf '%s\n' "${_txt}" > "${_rec}.new" ) \
     && mv -f -T -- "${_rec}.new" "${_rec}"; }; then
-    rm -f -- "${_rec}.new"
+    rm -f -- "${_rec}.new" "${_owed}.new"
     exit 2
   fi
   _ltd_swap_in "${_dir}" "${_dom}.conf.ui" "${_txt}" || _rc=1
-  [ -n "${_was}" ] && [ "${_was}" != "${_dom}" ] && _ltd_rm_in "${_dir}" "${_was}.conf.ui"
+  _ltd_ui_rm "${_dom}"
   if [ "${_rc}" = "0" ] && nginx -t &> /dev/null; then
     _ltd_ui_ngx_reload 8>&-
     if _ltd_ui_stored "${_dom}"; then
@@ -8559,19 +8604,14 @@ _ltd_ui_put() (
   else
     _why=$(nginx -t 2>&1 | tail -3 | tr '\n' ' ')
   fi
-  if [ -n "${_fOld}" ]; then
-    _ltd_swap_in "${_dir}" "${_dom}.conf.ui" "${_fOld}"
-  else
-    _ltd_rm_in "${_dir}" "${_dom}.conf.ui"
-  fi
-  if [ -n "${_old}" ]; then
+  if [ -n "${_was}" ]; then
     ( umask 077; printf '%s\n' "${_old}" > "${_rec}.new" ) && mv -f -T -- "${_rec}.new" "${_rec}"
-    [ -n "${_was}" ] && [ "${_was}" != "${_dom}" ] && _ltd_swap_in "${_dir}" "${_was}.conf.ui" "${_old}"
+    _ltd_swap_in "${_dir}" "${_was}.conf.ui" "${_old}"
   else
     rm -f -- "${_rec}"
     rmdir "${_LTD_UI_REC}" 2> /dev/null
   fi
-  rm -f -- "${_owed}"
+  _ltd_ui_rm "${_was}"
   _ltd_notice "nginx-configtest-${_USER}" \
     "nginx -t FAILED after the addresses of the new panel of ${_USER} changed -- NOT reloaded, put back, tried again in an hour" \
     "${_why}"
@@ -8692,30 +8732,55 @@ _ltd_ui_sock() {
 }
 
 #
+# The config of the pool's PHP fails its test because of the new panel's own
+# file $1: it goes (status 0), or it would keep that PHP down for every account
+# at its next start. Status 1: the config passes; 2: it fails for something
+# else, and the file stays.
+_ltd_ui_pool_bad() {
+  local _o="${1%/*}/.${1##*/}.off"
+  _ltd_fpm_conftest "${_LTD_UI_PHP}" && return 1
+  [ -f "${1}" ] && mv -f -T -- "${1}" "${_o}" || return 2
+  if _ltd_fpm_conftest "${_LTD_UI_PHP}"; then
+    rm -f -- "${_o}"
+    return 0
+  fi
+  mv -f -T -- "${_o}" "${1}"
+  return 2
+}
+
+#
 # The new panel's pool put in place and answering, for the user of the panel's
-# own pool ($1). PHP is reloaded, for every account on that version, only when
-# the file changed, or for a pool nobody is at: at the first run that finds it
-# so and then once in twenty; never for one that is only busy, which any
-# visitor can bring about. A file with which the version's config fails its test
-# goes, or the one before comes back: left there, it would keep that PHP down
-# for every account at its next start.
+# own pool ($1); status 2 for one whose queue is full. PHP is reloaded, for every
+# account on that version, only when the file changed, or for a pool nobody is
+# at: at the first run that finds it so and then once in twenty (_uiPool); never
+# for one that is only busy, which any visitor can bring about. A file with
+# which the version's config fails its test goes, or the one before comes back;
+# while it fails for something else, what PHP read before goes on. While a
+# reload is owed (_ltd_fpm_owe) the file can be one put there by a run that was
+# killed before its test: the master that answers never read it.
 _ltd_ui_pool() {
-  local _web="${1}" _d="/opt/php${_LTD_UI_PHP}/etc/pool.d" _p="${_USER}.u${_LTD_UI_PHP}" _wt=0
+  local _web="${1}" _d="/opt/php${_LTD_UI_PHP}/etc/pool.d" _p="${_USER}.u${_LTD_UI_PHP}" _wt=0 _had=NO
+  local _ow="/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${_LTD_UI_PHP}"
   _ltd_ui_log "${_web}"
   _ltd_ui_pool_make "${_d}/.${_p}.conf.new" "${_web}" || { rm -f -- "${_d}/.${_p}.conf.new"; return 1; }
+  [ -e "${_ow}" ] && _had=YES
   if [ -f "${_d}/${_p}.conf" ] && [ ! -L "${_d}/${_p}.conf" ] \
     && cmp -s -- "${_d}/.${_p}.conf.new" "${_d}/${_p}.conf"; then
     rm -f -- "${_d}/.${_p}.conf.new"
-    _ltd_ui_sock
-    case "$?" in 0) return 0 ;; 2) return 1 ;; esac
-    [ "$(( _uiFail % 20 ))" = "0" ] || return 1
-    # a file put here by a run that was killed before its test
-    _ltd_fpm_conftest "${_LTD_UI_PHP}" || { rm -f -- "${_d}/${_p}.conf"; return 1; }
+    if [ "${_had}" = "NO" ]; then
+      _ltd_ui_sock
+      case "$?" in 0) return 0 ;; 2) return 2 ;; esac
+      [ "$(( _uiPool % 20 ))" = "0" ] || return 1
+    fi
+    _ltd_ui_pool_bad "${_d}/${_p}.conf"
+    case "$?" in 0) return 1 ;; 2) _ltd_ui_sock; return ;; esac
   else
-    if ! _ltd_fpm_conftest "${_LTD_UI_PHP}"; then
+    _ltd_ui_pool_bad "${_d}/${_p}.conf"
+    if [ "$?" = "2" ]; then
       rm -f -- "${_d}/.${_p}.conf.new"
       echo "The PHP ${_LTD_UI_PHP} FPM config fails its own test: the pool of the new panel of ${_USER} waits"
-      return 1
+      _ltd_ui_sock
+      return
     fi
     rm -f -- "${_d}/.${_p}.conf.old"
     [ -f "${_d}/${_p}.conf" ] && [ ! -L "${_d}/${_p}.conf" ] \
@@ -8728,10 +8793,13 @@ _ltd_ui_pool() {
       else
         rm -f -- "${_d}/${_p}.conf"
       fi
+      # all is as PHP read it: no reload of every account's PHP for this one
+      [ "${_had}" = "YES" ] || rm -f -- "${_ow}"
       _ltd_notice "panel-ui-pool-${_USER}" \
         "The PHP pool of the new panel of ${_USER} was not made" \
         "the PHP ${_LTD_UI_PHP} FPM config test failed with its file, which is taken back"
-      return 1
+      _ltd_ui_sock
+      return
     fi
     rm -f -- "${_d}/.${_p}.conf.old"
   fi
@@ -8772,7 +8840,7 @@ _ltd_ui_pool_drop() {
     _v="${_v%%/*}"
     [ -n "${1:-}" ] && [ "${_v}" = "${1}" ] && [ "${_f##*/}" = "${_USER}.u${1}.conf" ] && continue
     _ltd_fpm_owe "${_v}"
-    rm -f -- "${_f}"
+    rm -f -- "${_f}" "${_f%/*}/.${_f##*/}".{new,old,off}
     _ltd_fpm_reload "${_v}"
     rm -f -- "/run/${_USER}.u${_v}.fpm.socket"
   done
@@ -8784,9 +8852,9 @@ _ltd_ui_pool_drop() {
 # on a pool that is gone. Asked on every run of every account that has no
 # new panel: a few names looked up and no command run where there is nothing.
 _ltd_ui_off() {
-  if [ -e "${_LTD_UI_REC}/${_USER}.conf" ]; then
-    # refused by nginx: the pool stays for this run, as nginx goes on with
-    # the config that names it
+  if [ -e "${_LTD_UI_REC}/${_USER}.conf" ] || [ -e "${_LTD_UI_STATE}/${_USER}.owed" ]; then
+    # not seen through to nginx: the pool stays for this run, as nginx goes on
+    # with a config that can name it
     _ltd_ui_put "" "" || return 0
   fi
   _ltd_ui_pool_drop ""
@@ -8804,8 +8872,11 @@ _ltd_ui_off() {
 # The new panel's state between runs, in root's own folder: how many runs in a
 # row it did not answer (_uiFail), whether that was said (_uiSaid), the version
 # that did not answer when it came, with the time (_uiBad, _uiBadAt; a "+"
-# behind it: not said yet), the last one that did (_uiGood), and when nginx
-# last refused the addresses, or another PHP's pool did not come up (_uiNoAt).
+# behind it: not said yet), the last one that did (_uiGood), when nginx last
+# refused the addresses (_uiNoAt), when the pool of another PHP last did not
+# come up (_uiPhAt), and how many runs in a row nobody was at the pool's socket
+# (_uiPool). Each is a word, "-" for no version, as they are told apart by their
+# places.
 _ltd_ui_state_read() {
   local IFS=$' \t\n'
   _uiFail=0
@@ -8814,17 +8885,22 @@ _ltd_ui_state_read() {
   _uiBadAt=0
   _uiGood="-"
   _uiNoAt=0
+  _uiPhAt=0
+  _uiPool=0
   [ -f "${_LTD_UI_STATE}/${_USER}.state" ] \
-    && read -r _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt < "${_LTD_UI_STATE}/${_USER}.state"
+    && read -r _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool \
+      < "${_LTD_UI_STATE}/${_USER}.state"
   [[ "${_uiFail}" =~ ^[0-9]{1,6}$ ]] || _uiFail=0
   [[ "${_uiBadAt}" =~ ^[0-9]{1,12}$ ]] || _uiBadAt=0
   [[ "${_uiNoAt}" =~ ^[0-9]{1,12}$ ]] || _uiNoAt=0
+  [[ "${_uiPhAt}" =~ ^[0-9]{1,12}$ ]] || _uiPhAt=0
+  [[ "${_uiPool}" =~ ^[0-9]{1,6}$ ]] || _uiPool=0
   [ -n "${_uiGood}" ] || _uiGood="-"
   [ -n "${_uiBad}" ] || _uiBad="-"
   [ "${_uiSaid}" = "YES" ] || _uiSaid=NO
 }
 _ltd_ui_state_put() {
-  local _l="${_uiFail} ${_uiSaid} ${_uiBad} ${_uiBadAt} ${_uiGood} ${_uiNoAt}"
+  local _l="${_uiFail} ${_uiSaid} ${_uiBad:--} ${_uiBadAt} ${_uiGood:--} ${_uiNoAt} ${_uiPhAt} ${_uiPool}"
   [ "$(cat "${_LTD_UI_STATE}/${_USER}.state" 2> /dev/null)" = "${_l}" ] && return 0
   mkdir -p "${_LTD_UI_STATE}" && chmod 700 "${_LTD_UI_STATE}"
   printf '%s\n' "${_l}" > "${_LTD_UI_STATE}/${_USER}.state"
@@ -8873,7 +8949,7 @@ _ltd_panel_ui() {
   local IFS=$' \t\n'
   local _dom _web _t _ver="-" _in _old="" _oDom="" _oVer="" _oIn="" _why="" _new=NO _now
   local _back _bIn=YES _try=NO _held=NO
-  local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt
+  local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool
   local _mark="/etc/boa/control/panel-ui.${_USER}.txt"
   # a standby serves nothing: what the account has stays as it is
   [ -e "/root/.standby.cnf" ] && return 0
@@ -8882,10 +8958,13 @@ _ltd_panel_ui() {
     return 0
   fi
   # with nginx down nothing can be asked, so nothing is judged; addresses it
-  # was never seen to take go, or they could be what keeps it down
+  # was never seen to take go, or they could be what keeps it down, but not
+  # those it had, put back after it refused others
   _t=$( { tr -dc '0-9' < /run/nginx.pid; } 2> /dev/null )
   if [ -z "${_t}" ] || ! kill -0 "${_t}" 2> /dev/null; then
-    [ -e "${_LTD_UI_STATE}/${_USER}.owed" ] && _ltd_ui_put "" ""
+    [ -e "${_LTD_UI_STATE}/${_USER}.owed" ] \
+      && ! cmp -s "${_LTD_UI_STATE}/${_USER}.owed" "${_LTD_UI_REC}/${_USER}.conf" \
+      && _ltd_ui_put "" ""
     return 0
   fi
   # a panel whose name cannot be read keeps what it has
@@ -8894,17 +8973,18 @@ _ltd_panel_ui() {
   [[ "${_dom}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || return 0
   _ltd_ui_state_read
   _now=$(date +%s)
-  if [ -f "${_LTD_UI_REC}/${_USER}.conf" ] && [ ! -L "${_LTD_UI_REC}/${_USER}.conf" ]; then
-    _old=$(cat "${_LTD_UI_REC}/${_USER}.conf" 2> /dev/null)
-    read -r _ _ _ _oDom _oVer _oIn <<< "${_old%%$'\n'*}"
-  fi
+  _old=$(_ltd_ui_taken)
+  read -r _ _ _ _oDom _oVer _oIn <<< "${_old%%$'\n'*}"
   _web=$(cat /opt/php*/etc/pool.d/"${_USER}".hm.conf 2> /dev/null | sed -n 's/^user = //p' | tail -n 1)
   if ! _ltd_ui_php "${_old}"; then
     _why="neither PHP 8.5 nor 8.6 is installed"
   elif ! [[ "${_web}" =~ ^"${_USER}"(\.[0-9][0-9])?\.web$ ]] \
     || ! getent passwd "${_web}" > /dev/null 2>&1; then
     _why="the panel has no PHP pool of its own"
-  elif ! _ltd_ui_pool "${_web}"; then
+  elif _ltd_ui_pool "${_web}"; then
+    _uiPool=0
+  else
+    case "$?" in 2) _uiPool=0 ;; *) _uiPool=$(( _uiPool + 1 )) ;; esac
     _why="its PHP pool ${_USER}.u${_LTD_UI_PHP} does not answer"
     # on the way to another PHP: the pool nginx has goes on, the new one goes
     # again below, and it is tried once more in an hour
@@ -8913,7 +8993,8 @@ _ltd_panel_ui() {
       _LTD_UI_PHP="${BASH_REMATCH[1]}"
       if _ltd_ui_pool "${_web}"; then
         _why=""
-        _uiNoAt="${_now}"
+        _uiPhAt="${_now}"
+        _uiPool=0
       else
         _LTD_UI_PHP="${_t}"
       fi
@@ -8952,8 +9033,8 @@ _ltd_panel_ui() {
   if ! _ltd_ui_same "${_t}" "${_dom}" "${_old}" && ! _ltd_ui_give "${_t}" "${_dom}"; then
     # nginx goes on with what it had, and that is what is judged
     _why="${_why:-nginx does not take its addresses, see /var/log/boa/manage_ltd.incident.log}"
-    _ver="${_oVer}"
-    _in="${_oIn}"
+    _ver="${_oVer:--}"
+    _in="${_oIn:-NO}"
     _new=NO
     _try=NO
     _held=YES
@@ -8962,12 +9043,13 @@ _ltd_panel_ui() {
     [ "${_uiSaid}" = "YES" ] && echo "INFO: the new panel of ${_USER} answers again"
     _uiFail=0
     _uiSaid=NO
-    _uiGood="${_ver}"
+    [ "${_ver}" = "-" ] || _uiGood="${_ver}"
     if [ "${_ver}" = "${_uiBad%+}" ]; then
       _uiBad="-"
       _uiBadAt=0
     fi
-    [ "${_in}" = "YES" ] || _ltd_ui_give "$(_ltd_ui_text "${_dom}" "${_ver}" YES)" "${_dom}"
+    [ "${_in}" = "YES" ] || [ "${_held}" = "YES" ] \
+      || _ltd_ui_give "$(_ltd_ui_text "${_dom}" "${_ver}" YES)" "${_dom}"
     # a pool on another PHP: nginx names it no more, unless it did not get the
     # addresses with the new one
     [ "${_held}" = "YES" ] || _ltd_ui_pool_drop "${_LTD_UI_PHP}"
