@@ -1126,6 +1126,10 @@
       while another platform or a site uses it, when it is no Git repository,
       and when it is a folder of the account itself.
 
+    * The welcome mail names My Account as the way to the control panel's
+      password, and says that nothing mails a new SSH password when the old
+      one expires.
+
 @=> Changes and Upgrades
 
     * A site backup that carries files holds the content of the site's own
