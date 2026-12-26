@@ -1130,6 +1130,12 @@
     * Migrate and Clone offer a client every platform open to it for a site
       with HTTPS on too, where only the site's own platform was listed.
 
+    * An edit of a site or platform that is saved in the control panel while
+      a task of it runs stays, and its own Verify brings it onto the server.
+      The end of the task put the old settings back without a word: HTTPS
+      turned on right after a site was made was lost to the Verify that
+      follows its Install.
+
     * Deleting a platform leaves the folder of its Git repository in place
       while another platform or a site uses it, when it is no Git repository,
       and when it is a folder of the account itself.
