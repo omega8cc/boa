@@ -1110,6 +1110,9 @@
 
     * A task cancelled as the queue takes it no longer runs all the same.
 
+    * Migrate and Clone offer a client every platform open to it for a site
+      with HTTPS on too, where only the site's own platform was listed.
+
     * Deleting a platform leaves the folder of its Git repository in place
       while another platform or a site uses it, when it is no Git repository,
       and when it is a folder of the account itself.
