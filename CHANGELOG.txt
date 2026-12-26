@@ -479,6 +479,13 @@
       by default (_PANEL_TWO_FACTOR in the account's Octopus settings,
       _MASTER_TWO_FACTOR in /root/.barracuda.cnf for the Master panel).
 
+    * A server is ready for a second, simpler panel at /app/ on the control
+      panel's own address, off by default (_PANEL_UI in the account's Octopus
+      settings). It runs in a PHP pool of its own on PHP 8.5 or 8.6, which
+      the server's own tools make, test and heal; when it does not answer,
+      the control panel goes on as it is. Its program is not published yet:
+      until then YES shows nobody more than a page that says so.
+
 @=> Important Fixes
 
     * An Octopus upgrade says when a module of the control panel could not be

@@ -2013,7 +2013,7 @@ _satellite_fpm_socks_held() {
     _p="${_p##*/}"
     _p="${_p%.conf}"
     # a pool named after its version has a socket no other version uses
-    case "${_p}" in *".${1}"|"www${1}") continue ;; esac
+    case "${_p}" in *".${1}"|*.[cu]"${1}"|"www${1}") continue ;; esac
     [ -S "/run/${_p}.fpm.socket" ] || continue
     _w=$(_satellite_fpm_sock_ver "/run/${_p}.fpm.socket")
     [ -n "${_w}" ] && [ "${_w}" != "${1}" ] \
@@ -2643,6 +2643,7 @@ _satellite_cnf() {
     echo "_TXP_SUPPORT=${_TXP_SUPPORT}"                         >> ${_octCnf}
     echo "_STATIC_COPIES=${_STATIC_COPIES}"                     >> ${_octCnf}
     echo "_PANEL_API=${_PANEL_API:-NO}"                         >> ${_octCnf}
+    echo "_PANEL_UI=${_PANEL_UI:-NO}"                           >> ${_octCnf}
     # No _PANEL_TWO_FACTOR line here, not even NO: on the target of a move it
     # would switch off what the arriving panel has on
     _if_hosted_sys
@@ -2702,7 +2703,7 @@ _satellite_cnf() {
         # the INIT built it on this box and its first upgrade then synced the
         # account to the seeded server
         case "${_seedKey}" in
-          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_PANEL_TWO_FACTOR|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_PANEL_UI|_PANEL_TWO_FACTOR|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
             printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | sed 's/[[:space:]]#.*//' | tr -d '"'"'"' ')"
             ;;
         esac
@@ -7926,6 +7927,71 @@ _satellite_panel_api_off() {
 }
 
 #
+# The mark by which root's own tools know that the new panel at /app/
+# (_PANEL_UI) is on for the account: the limited-shell worker makes its PHP
+# pool and its addresses while it is there and takes both away when it is
+# not, and BOA.sh.txt keeps the program on the server while any account has
+# one. It never travels: a server the account moves to makes its own.
+_satellite_panel_ui_drop() {
+  local _mk="/etc/boa/control/panel-ui.${_USER}.txt"
+  [ -e "${_mk}" ] || [ -L "${_mk}" ] || return 0
+  rm -f -- "${_mk}"
+  if [ -e "${_mk}" ] || [ -L "${_mk}" ]; then
+    _msg "${_STATUS} A: ALRT: the new panel of ${_USER} could not be switched off: delete ${_mk}, then upgrade again"
+    return 0
+  fi
+  _msg "${_STATUS} A: INFO: the new panel at /app/ is off for ${_USER}: its address is gone within a few minutes"
+}
+
+#
+# As the key above, the mark goes first, also when the panel is left alone. It
+# means nothing without the interface the new panel asks for everything.
+_satellite_panel_ui_off() {
+  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] || _satellite_panel_ui_drop
+}
+
+#
+# The mark made, once child B has given the permission and said so in the
+# panel (_satellite_child_b_panel_ui) and the key is there. A panel that does
+# not answer changes nothing; what is missing on the server is said here, what
+# is missing in the panel child B has said.
+_satellite_panel_ui_mark() {
+  local _mk="/etc/boa/control/panel-ui.${_USER}.txt" _c _w="" _tCliPth=""
+  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] || return 0
+  if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
+    _tCliPth="PATH=${_T_CLI}:\${PATH} "
+  fi
+  _c="$(su -s /bin/bash - ${_USER} -c "${_tCliPth}${_DRUSHCMD:-drush8} @hostmaster \
+    sqlq \"SELECT COUNT(*) FROM variable WHERE name='hosting_api_interface'\"" 2> /dev/null \
+    | grep -E '^[0-9]+$' | tail -n 1)"
+  if [ "${_c}" = "0" ]; then
+    _satellite_panel_ui_drop
+    return 0
+  elif [ "${_c}" != "1" ]; then
+    _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether the new panel is on: nothing is changed about it. Upgrade again"
+    return 0
+  fi
+  if [ ! -f "/opt/etc/fpm/panel-api/${_USER}.conf" ]; then
+    _w="the panel's interface has no key"
+  elif ! grep -q "_ltd_panel_ui" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
+    _w="this server's own tools are older than its Octopus: run barracuda up, then upgrade again"
+  fi
+  if [ -n "${_w}" ]; then
+    _satellite_panel_ui_drop
+    _msg "${_STATUS} A: NOTE: the new panel stays off for ${_USER}: ${_w}"
+    return 0
+  fi
+  [ -f "${_mk}" ] && [ ! -L "${_mk}" ] && return 0
+  if ! { mkdir -p /etc/boa/control && rm -f -- "${_mk}" \
+    && echo "The new panel at /app/ is on for ${_USER} since ${_TODAY:-$(date +%y%m%d)} (_PANEL_UI)" > "${_mk}"; } 2> /dev/null \
+    || [ ! -s "${_mk}" ]; then
+    _msg "${_STATUS} A: ALRT: the new panel stays off for ${_USER}: ${_mk} could not be written"
+    return 0
+  fi
+  _msg "${_STATUS} A: INFO: the new panel is on for ${_USER}: it answers at /app/ on the panel's address within about ten minutes"
+}
+
+#
 # The key of the panel's interface (_PANEL_API): 256 random bits, another for
 # every account on every server, in a file of root's that the limited-shell
 # worker includes in the panel's own PHP pool alone (_ltd_panel_api_inc). It
@@ -7990,6 +8056,7 @@ _satellite_run_child_b() {
     _msg "PROC: _satellite_run_child_b"
     _debug_proc
   fi
+  _satellite_panel_ui_off
   _satellite_panel_api_off
   _find_correct_ip
   _USE_RESOLVEIP="${_LOC_IP}"
@@ -8026,6 +8093,7 @@ _satellite_run_child_b() {
     chown root:root /data/u &> /dev/null
     _msg "${_STATUS} A: Ægir Satellite Instance installed"
     _satellite_panel_api_key
+    _satellite_panel_ui_mark
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
@@ -8200,6 +8268,7 @@ _satellite_run_child_b() {
       chown root:root /data/u &> /dev/null
       _msg "${_STATUS} A: Ægir Satellite Instance upgrade completed"
       _satellite_panel_api_key
+      _satellite_panel_ui_mark
     fi
   fi
 }
@@ -9977,6 +10046,8 @@ _satellite_make() {
   echo "export _STATIC_COPIES=\"${_STATIC_COPIES}\""         >> ${_writeTo}
   # And for the panel's interface; the key it needs is root's and never here.
   echo "export _PANEL_API=\"${_PANEL_API:-NO}\""             >> ${_writeTo}
+  # The new panel beside it, whose permission and link child B gives and takes.
+  echo "export _PANEL_UI=\"${_PANEL_UI:-NO}\""               >> ${_writeTo}
   # The second step of the panel's sign-in. A file that lost the line must not
   # take it away from the accounts, so no line is passed on as no word, never
   # as the NO of the settings file.
@@ -13934,6 +14005,75 @@ _satellite_child_b_two_factor() {
   return 0
 }
 
+#
+# _PANEL_UI=YES: the new panel at /app/, a program on this server that shows
+# the panel through its interface. Here the permission to sign in through that
+# interface goes to whoever can sign in to the panel at all, as the new panel
+# shows each login what the classic one does; and the panel's variable
+# hosting_api_interface says where the new panel is: the classic panel links
+# to it, and root's step after this script goes by it. Anything but YES, or
+# something missing, takes both back, but only where this step gave them: a
+# role given the permission by hand keeps it. It runs after the settings
+# feature, which does not name the permission, so the nightly's revert of that
+# feature leaves it where it is.
+_satellite_child_b_panel_ui() {
+  local _q _c _p _v _n=0 _w="" _l="NOTE" _r="authenticated user"
+  local _perm="use the panel interface" _var="hosting_api_interface"
+  local _m="${_HM_ROOT}/profiles/hostmaster/modules/aegir/hosting/api/hosting_api.module"
+  _q="SELECT COUNT(*) FROM variable WHERE name='${_var}'"
+  _p="SELECT COUNT(*) FROM role_permission p INNER JOIN \`role\` r ON r.rid=p.rid \
+    WHERE p.permission='${_perm}' AND r.name='${_r}'"
+  _c="$(_satellite_child_b_panel_count "${_q}")"
+  if [ "${_PANEL_UI}" = "YES" ]; then
+    _v="$(sed -n "s/^define('HOSTING_API_VERSION', '\([0-9][0-9.]*\)');.*/\1/p" "${_m}" 2> /dev/null | head -n 1)"
+    if [ "${_PANEL_API}" != "YES" ]; then
+      _w="it needs the panel's interface: set _PANEL_API=YES beside _PANEL_UI=YES in /root/.${_USER}.octopus.cnf, then upgrade again"
+    elif [[ "${_HM_FPM_POOL}" =~ ^[Nn][Oo]$ ]]; then
+      _w="it needs the panel's own PHP pool: set _HM_FPM_POOL=YES in /root/.barracuda.cnf, then upgrade again"
+    elif ! { [ -x "/opt/php85/bin/php" ] && [ -e "/etc/init.d/php85-fpm" ]; } \
+      && ! { [ -x "/opt/php86/bin/php" ] && [ -e "/etc/init.d/php86-fpm" ]; }; then
+      _w="it needs PHP 8.5 or 8.6, which this server does not have: add 8.5 to _PHP_MULTI_INSTALL in /root/.barracuda.cnf, run barracuda up, then upgrade again"
+    elif [[ ! "${_v}" =~ ^([0-9]+)\.([0-9]+) ]] \
+      || [ "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} ))" -lt 1001 ]; then
+      _w="this version of the control panel does not have what it needs yet"
+    elif [ "$(_satellite_child_b_panel_count \
+      "SELECT COUNT(*) FROM \`system\` WHERE name='hosting_api' AND status=1")" = "0" ]; then
+      _w="the panel's interface is not on"
+    fi
+    if [ -z "${_w}" ]; then
+      if [ "${_c}" != "1" ] || [ "$(_satellite_child_b_panel_count "${_p}")" != "1" ]; then
+        # the variable first: by it alone a later pass knows that the
+        # permission is this step's to take back
+        ${_DRUSHCMD} @hostmaster ${_vSet} "${_var}" "/app/" &> /dev/null
+        _c="$(_satellite_child_b_panel_count "${_q}")"
+        [ "${_c}" = "1" ] \
+          && ${_DRUSHCMD} @hostmaster role-add-perm "${_r}" "${_perm}" -y &> /dev/null
+        _n="$(_satellite_child_b_panel_count "${_p}")"
+        # of a panel that does not answer root's step speaks
+        if [[ "${_n}" =~ ^[0-9]+$ ]] && { [ "${_n}" != "1" ] || [ "${_c}" != "1" ]; }; then
+          _l="ALRT"
+          _w="the permission \"${_perm}\" could not be given in the panel. Upgrade again"
+        fi
+      fi
+      [ -n "${_w}" ] || return 0
+    fi
+  fi
+  if [ "${_c}" = "1" ]; then
+    ${_DRUSHCMD} @hostmaster role-remove-perm "${_r}" "${_perm}" -y &> /dev/null
+    # it stays with a permission that would not go, and the next pass tries again
+    [ "$(_satellite_child_b_panel_count "${_p}")" = "0" ] \
+      && ${_DRUSHCMD} @hostmaster vdel "${_var}" -y --exact &> /dev/null
+    if [ "$(_satellite_child_b_panel_count "${_p}")" = "0" ] \
+      && [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
+      [ -n "${_w}" ] || _msg "INFO: the new panel is off for ${_USER}: its permission is taken back in the control panel"
+    else
+      _msg "ALRT: the permission of the new panel could not be taken back in the panel of ${_USER}. Upgrade again"
+    fi
+  fi
+  [ -z "${_w}" ] || _msg "${_l}: the new panel stays off for ${_USER}: ${_w}"
+  return 0
+}
+
 _satellite_child_b_redis_enable_finalize() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_redis_enable_finalize"
@@ -13955,12 +14095,14 @@ _satellite_child_b_redis_enable_finalize() {
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
     _satellite_child_b_overlay_off
     _satellite_child_b_two_factor
+    _satellite_child_b_panel_ui
     ${_DRUSHCMD} @hostmaster cache-clear all
   else
     _satellite_child_b_panel_mods on hosting_custom_settings
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y &> /dev/null
     _satellite_child_b_overlay_off
     _satellite_child_b_two_factor
+    _satellite_child_b_panel_ui
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
   fi
 }
