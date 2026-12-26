@@ -6184,7 +6184,7 @@ _ltd_fpm_socks_held() {
     _p="${_p##*/}"
     _p="${_p%.conf}"
     # a pool named after its version has a socket no other version uses
-    case "${_p}" in *".${1}"|*".c${1}"|"www${1}") continue ;; esac
+    case "${_p}" in *".${1}"|*.[cu]"${1}"|"www${1}") continue ;; esac
     [ -S "/run/${_p}.fpm.socket" ] || continue
     _w=$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket" "${_ss}")
     [ -n "${_w}" ] && [ "${_w}" != "${1}" ] \
@@ -8267,6 +8267,742 @@ _ltd_cron_pool() {
 }
 
 #
+# The new panel (_PANEL_UI): a program of its own at /app/ on the control
+# panel's name, beside that panel, which it asks for everything (_PANEL_API).
+# Its code is root's, a folder for each version below /data/all/panel-ui, and
+# BOA.sh.txt alone brings and removes it and names the version in force in
+# current.txt there. The account's Octopus pass, once it has found all
+# that needs, leaves /etc/boa/control/panel-ui.<account>.txt, and takes
+# it away with the switch. This worker makes and heals the rest: the PHP pool
+# <account>.u<ver>, and one file with the addresses, which the panel's vhost
+# alone includes (config/includes/ai_policy/<panel>.conf.ui; the panel's own
+# HTTPS proxy does not read that folder, and its generator leaves a name that
+# does not end in .conf alone). Without that mark it only takes away what it
+# made. A pool is named after its version, so another PHP gets a pool beside
+# the old one and two masters never want one socket.
+_LTD_UI_PHP=""
+_LTD_UI_CODE=/data/all/panel-ui
+_LTD_UI_REC=/data/conf/nginx_panel_ui.d
+_LTD_UI_STATE=/var/backups/ltd/panelui
+
+#
+# The PHP version the new panel runs on (_LTD_UI_PHP): 8.5, and 8.6 on a server
+# that has that one alone; but for an hour after another did not come up or was
+# refused (_uiNoAt) the one whose pool the addresses $1 name. Status 1 where
+# there is neither: the pool keeps its name.
+_ltd_ui_php() {
+  local _v="" _first=""
+  [[ "${1}" =~ \.u(8[56])\.fpm\.socket ]] && _v="${BASH_REMATCH[1]}"
+  [ "$(( _now - _uiNoAt ))" -lt 3600 ] && _first="${_v}"
+  for _LTD_UI_PHP in ${_first} 85 86; do
+    [ -x "/opt/php${_LTD_UI_PHP}/bin/php" ] \
+      && [ -e "/etc/init.d/php${_LTD_UI_PHP}-fpm" ] && return 0
+  done
+  _LTD_UI_PHP="${_v:-${_LTD_UI_PHP}}"
+  return 1
+}
+
+#
+# Version $1 of the program is on this server, whole enough to be named: its
+# folder gets its name only once everything is in it.
+_ltd_ui_ver_ok() {
+  [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || return 1
+  [ -f "${_LTD_UI_CODE}/${1}/index.php" ] && [ ! -L "${_LTD_UI_CODE}/${1}" ] \
+    && [ -d "${_LTD_UI_CODE}/${1}/public" ]
+}
+
+#
+# The new panel's addresses for nginx: panel $1, version $2 ("-": none on this
+# server), and with $3 YES the way in from the panel's front page. Its first
+# line says what the text was made for, and is read back from root's record.
+#
+# The locations stand in a file read before BOA's own rules, yet every rule of
+# the vhost's server level (a banned address, a crawler, a secret path) runs
+# first: nginx picks a location only after those. The way in alone is such a
+# rule itself, and gives nothing but the address of the new panel. The panel's database login
+# is a FastCGI parameter of the server level, which a location inherits only
+# while it has none of its own: here each one is written out. The program's
+# own errors are its own pages, and a pool that does not answer is a page of
+# nginx's, as is a program that dies once it is known not to answer ($3 NO);
+# without an error_page here the server level's would hand the request to the
+# panel. The two rules at the top of /app/ are not asked for the static files
+# below it, which are the same for everybody.
+_ltd_ui_text() {
+  local _dom="${1}" _ver="${2}" _in="${3}" _t="" _p
+  _t="# panel-ui ${_USER} ${_dom} ${_ver} ${_in}"$'\n'
+  _t="${_t}# Written by BOA's worker, which puts it back when it is changed."$'\n'
+  if [ "${_in}" = "YES" ]; then
+    IFS= read -r -d '' _p <<'LTDUIIN'
+### The panel's front page leads whoever is not signed in to the panel itself
+### to the new one. Not a location: one of the account's own for the same
+### address would stand against it. Any other request for that page goes on as
+### it did.
+set $boa_ui_in "$request_method:$uri:$cache_uid:$arg_q";
+if ( $boa_ui_in ~ "^(?:GET|HEAD):/::$" ) {
+  return 302 https://$host/app/;
+}
+LTDUIIN
+    _t="${_t}${_p}"
+  fi
+  IFS= read -r -d '' _p <<'LTDUITOP'
+### $boa_ua_lk_self is set at the server level where the owner's list of
+### addresses for /user and /admin names the panel; the line here lets nginx
+### know the name where there is no such list.
+location = /app {
+  set $boa_ua_lk_self "";
+  return 301 https://$host/app/;
+}
+location @boa_panel_ui_off {
+  default_type text/html;
+  charset utf-8;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "SAMEORIGIN" always;
+  add_header Cache-Control "no-store" always;
+  return 503 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not available</title></head><body><p>The control panel is not available at the moment. Please try again in a few minutes.</p><p><a href="/user">Open the classic panel</a></p></body></html>';
+}
+location ^~ /app/ {
+  uninitialized_variable_warn off;
+  if ( $boa_ua_lk_self = "1" ) {
+    return 403;
+  }
+  if ( $boa_visitor_scheme != "https" ) {
+    return 301 https://$host$request_uri;
+  }
+LTDUITOP
+  _t="${_t}${_p}"
+  if [ "${_ver}" = "-" ]; then
+    IFS= read -r -d '' _p <<'LTDUINONE'
+  error_page 503 = @boa_panel_ui_off;
+  return 503;
+}
+LTDUINONE
+    _t="${_t}${_p}"
+    printf '%s' "${_t%$'\n'}"
+    return 0
+  fi
+  IFS= read -r -d '' _p <<'LTDUIAPP'
+  client_max_body_size 1m;
+  error_page @E500@502 504 = @boa_panel_ui_off;
+  fastcgi_intercept_errors @ERRS@;
+  fastcgi_cache off;
+  fastcgi_read_timeout 95s;
+  fastcgi_param QUERY_STRING $query_string;
+  fastcgi_param REQUEST_METHOD $request_method;
+  fastcgi_param CONTENT_TYPE $content_type;
+  fastcgi_param CONTENT_LENGTH $content_length;
+  fastcgi_param REQUEST_URI $request_uri;
+  fastcgi_param SERVER_PROTOCOL $server_protocol;
+  fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+  fastcgi_param REDIRECT_STATUS 200;
+  fastcgi_param SCRIPT_FILENAME @CODE@/@VER@/index.php;
+  fastcgi_param SCRIPT_NAME /app/index.php;
+  fastcgi_param SERVER_NAME $host;
+  fastcgi_param SERVER_PORT 443;
+  fastcgi_param REQUEST_SCHEME https;
+  fastcgi_param HTTPS on;
+  fastcgi_param HTTP_HOST $host;
+  fastcgi_param HTTP_PROXY "";
+  ### Who asks, as BOA's own settings read it: the client nginx resolved when
+  ### it differs from the peer, else what a proxy on this server says.
+  fastcgi_param BOA_NGINX_CLIENT $remote_addr;
+  fastcgi_param REMOTE_ADDR $realip_remote_addr;
+  fastcgi_param SERVER_ADDR $server_addr;
+  fastcgi_param HTTP_X_REAL_IP $http_x_real_ip;
+  fastcgi_param PANEL_UI_HOST @DOM@;
+  fastcgi_param PANEL_UI_API http://127.0.0.1/aegir-api/v1/;
+  fastcgi_param PANEL_UI_VERSION @VER@;
+  fastcgi_param PANEL_UI_STATIC /app/static/@VER@/;
+  fastcgi_param PANEL_UI_FILES /app/_files/;
+  fastcgi_pass unix:/run/@POOL@.fpm.socket;
+  ### The version is in the address: a page the version before drew goes on
+  ### getting its own files, and a browser may keep each for good.
+  location ~ "^/app/static/(?<boa_ui_ver>[0-9]+(?:\.[0-9]+)+)(?<boa_ui_file>(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)+)$" {
+    access_log off;
+    log_not_found off;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Cache-Control "public, max-age=31536000, immutable";
+    alias @CODE@/$boa_ui_ver/public$boa_ui_file;
+  }
+}
+### A backup file the program names in X-Accel-Redirect; the folder of a
+### random name it lies in stands in no file nginx reads.
+location ^~ /app/_files/ {
+  internal;
+  log_not_found off;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "SAMEORIGIN" always;
+  alias /data/disk/@ACCT@/backup-exports/;
+}
+LTDUIAPP
+  _t="${_t}${_p}"
+  if [ "${_in}" = "YES" ]; then
+    _t="${_t/@E500@/}"
+    _t="${_t/@ERRS@/off}"
+  else
+    _t="${_t/@E500@/500 }"
+    _t="${_t/@ERRS@/on}"
+  fi
+  _t="${_t//@CODE@/${_LTD_UI_CODE}}"
+  _t="${_t//@VER@/${_ver}}"
+  _t="${_t//@DOM@/${_dom}}"
+  _t="${_t//@POOL@/${_USER}.u${_LTD_UI_PHP}}"
+  _t="${_t//@ACCT@/${_USER}}"
+  printf '%s' "${_t%$'\n'}"
+}
+
+#
+# nginx reloaded, and waited for until every worker of before is gone or has
+# stopped taking new connections (60 s at most: on a server with many vhosts
+# the master reads for seconds), so that what is asked next is answered by the
+# config just read.
+_ltd_ui_ngx_reload() {
+  local IFS=$' \t\n' _ngx _ngxW="" _w _live _wt=0
+  _ngx=$( { tr -dc '0-9' < /run/nginx.pid; } 2> /dev/null )
+  [ -n "${_ngx}" ] && _ngxW=$(pgrep -P "${_ngx}" 2> /dev/null | tr '\n' ' ')
+  service nginx reload &> /dev/null
+  while [ -n "${_ngxW}" ] && [ "${_wt}" -lt 120 ]; do
+    _live=""
+    for _w in ${_ngxW}; do
+      [ -d "/proc/${_w}" ] || continue
+      grep -qa 'worker process is shutting down' "/proc/${_w}/cmdline" 2> /dev/null && continue
+      _live=YES
+      break
+    done
+    [ -z "${_live}" ] && break
+    sleep 0.5
+    _wt=$(( _wt + 1 ))
+  done
+  return 0
+}
+
+#
+# What nginx reads of the addresses of panel $1 is what the account's file
+# says. With the account store armed (_NGINX_ACCT_STORE) that is a copy root's
+# ngxstore makes at each reload, and it keeps the one before where nginx
+# refuses the new one: a test asked before the reload does not see that.
+_ltd_ui_stored() {
+  local _s="/etc/nginx/boa-acct.d/${_USER}" _c="config/includes/ai_policy/${1}.conf.ui" _f
+  [ -d "${_s}" ] && [ -x "/opt/local/bin/ngxstore" ] \
+    && grep -qE "^[[:space:]]*(export[[:space:]]+)?_NGINX_ACCT_STORE=[\"']?YES" /root/.barracuda.cnf 2> /dev/null \
+    || return 0
+  _f=$(/opt/local/bin/ngxstore canon "${_dscUsr}/${_c}" 2> /dev/null)
+  [ "${_f}" = "$(sed 1d "${_s}/${_c}" 2> /dev/null)" ]
+}
+
+#
+# Text $1 put as the addresses of panel $2, or with no text taken away: first
+# as root's own record, by which ngxstore knows the account's file as this
+# worker's, then as that file; the file of a panel name the record had before
+# goes. It stays only with a config that passes its own test, else both are
+# put back as they were (status 1), which is said. Under the lock of BOA's
+# other nginx writers. Status 2: nothing changed, the lock
+# was busy or the account's folder is not a real one. While the state folder has
+# <account>.owed, what is on disk was never seen through to nginx, as this
+# worker can be killed at any line: it is not what to go back to, and the next
+# run puts it again.
+_ltd_ui_put() (
+  IFS=$' \t\n'
+  _txt="${1}"
+  _dom="${2}"
+  _rec="${_LTD_UI_REC}/${_USER}.conf"
+  _inc="${_dscUsr}/config/includes"
+  _dir="${_inc}/ai_policy"
+  _owed="${_LTD_UI_STATE}/${_USER}.owed"
+  _old=""
+  _was=""
+  _fOld=""
+  _rc=0
+  { exec 8> /run/boa_nginx_config.lock; } 2> /dev/null
+  flock -w 30 8 2> /dev/null || exit 2
+  if [ -f "${_rec}" ] && [ ! -L "${_rec}" ]; then
+    _old=$(cat "${_rec}" 2> /dev/null)
+    read -r _ _ _ _was _ <<< "${_old%%$'\n'*}"
+    [[ "${_was}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || _was=""
+  fi
+  if [ -z "${_txt}" ]; then
+    [ -n "${_was}" ] && _ltd_rm_in "${_dir}" "${_was}.conf.ui"
+    _ltd_in_real_dir "${_inc}" rmdir ./ai_policy 2> /dev/null
+    # a config nginx refuses now is refused for something else, and it goes
+    # on with the one it has until a reload goes through: the record stays
+    # until then, so the next run asks again
+    nginx -t &> /dev/null || exit 1
+    _ltd_ui_ngx_reload 8>&-
+    [ -z "${_was}" ] || _ltd_ui_stored "${_was}" || exit 1
+    rm -f -- "${_rec}" "${_owed}"
+    rmdir "${_LTD_UI_REC}" 2> /dev/null
+    exit 0
+  fi
+  _ltd_in_real_dir "${_inc}" mkdir -p ./ai_policy 2> /dev/null
+  _ltd_in_real_dir "${_dir}" true || exit 2
+  if [ -e "${_owed}" ]; then
+    _old=""
+  else
+    _fOld=$(_ltd_read_in "${_dir}" "${_dom}.conf.ui")
+  fi
+  if ! { mkdir -p "${_LTD_UI_STATE}" && chmod 700 "${_LTD_UI_STATE}" && : > "${_owed}" \
+    && mkdir -p "${_LTD_UI_REC}" && chmod 700 "${_LTD_UI_REC}" \
+    && ( umask 077; printf '%s\n' "${_txt}" > "${_rec}.new" ) \
+    && mv -f -T -- "${_rec}.new" "${_rec}"; }; then
+    rm -f -- "${_rec}.new"
+    exit 2
+  fi
+  _ltd_swap_in "${_dir}" "${_dom}.conf.ui" "${_txt}" || _rc=1
+  [ -n "${_was}" ] && [ "${_was}" != "${_dom}" ] && _ltd_rm_in "${_dir}" "${_was}.conf.ui"
+  if [ "${_rc}" = "0" ] && nginx -t &> /dev/null; then
+    _ltd_ui_ngx_reload 8>&-
+    if _ltd_ui_stored "${_dom}"; then
+      rm -f -- "${_owed}"
+      exit 0
+    fi
+    _why="with the account store: see /var/log/boa/ngxstore.incident.log"
+  else
+    _why=$(nginx -t 2>&1 | tail -3 | tr '\n' ' ')
+  fi
+  if [ -n "${_fOld}" ]; then
+    _ltd_swap_in "${_dir}" "${_dom}.conf.ui" "${_fOld}"
+  else
+    _ltd_rm_in "${_dir}" "${_dom}.conf.ui"
+  fi
+  if [ -n "${_old}" ]; then
+    ( umask 077; printf '%s\n' "${_old}" > "${_rec}.new" ) && mv -f -T -- "${_rec}.new" "${_rec}"
+    [ -n "${_was}" ] && [ "${_was}" != "${_dom}" ] && _ltd_swap_in "${_dir}" "${_was}.conf.ui" "${_old}"
+  else
+    rm -f -- "${_rec}"
+    rmdir "${_LTD_UI_REC}" 2> /dev/null
+  fi
+  rm -f -- "${_owed}"
+  _ltd_notice "nginx-configtest-${_USER}" \
+    "nginx -t FAILED after the addresses of the new panel of ${_USER} changed -- NOT reloaded, put back, tried again in an hour" \
+    "${_why}"
+  exit 1
+)
+
+#
+# The new panel beside panel $1 answers through nginx on this server, as a visitor
+# behind one of its HTTPS proxies reaches it: the program runs, and the panel
+# behind it answered. Asked again for $2 seconds.
+_ltd_ui_alive() {
+  local _a _end=$(( SECONDS + ${2:-0} ))
+  while :; do
+    _a=$(curl -s -m 10 -A iCab -H "Host: ${1}" -H "X-Forwarded-Proto: https" \
+      -w '|%{http_code}' "http://127.0.0.1/app/health" 2> /dev/null | tr -d '\r\n')
+    [ "${_a}" = "ok|200" ] && return 0
+    [ "${SECONDS}" -lt "${_end}" ] || return 1
+    sleep 1
+  done
+}
+
+#
+# The new panel's pool, made aside at $1 for the system user $2, whose
+# temporary folder it has. The lines above the common include win over it (FPM
+# applies a pool's php_admin_value lines last first, so the first of a name
+# stands), and below it a plain setting wins. Two to four workers, one less
+# than the server has cores, and a short queue, so a full pool answers at once
+# instead of holding everybody. A request is 1 MB at most and nothing is
+# uploaded. The code is read at its parent folder, never at a version: a new
+# version then changes no pool and reloads no PHP. What PHP logs goes to a
+# file of its own (_ltd_ui_log) without the arguments of a call, which can be
+# what a person typed. The list of functions switched off is the template's
+# own (see _ltd_pool_deny_heal).
+_ltd_ui_pool_make() {
+  local _new="${1}" _web="${2}" _ref _n
+  _ref=$(grep -m 1 '^php_admin_value\[disable_functions\]' /var/xdrago/conf/fpm-pool-foo-multi.conf 2> /dev/null)
+  [ -n "${_ref}" ] && [ -e "/opt/etc/fpm/fpm-pool-common-modern.conf" ] || return 1
+  _n=$(( ${_CPU_NR:-2} - 1 ))
+  [ "${_n}" -ge 2 ] || _n=2
+  [ "${_n}" -le 4 ] || _n=4
+  rm -f -- "${_new}"
+  {
+    echo "[${_USER}.u${_LTD_UI_PHP}]"
+    echo
+    echo "user = ${_web}"
+    echo "listen = /run/${_USER}.u${_LTD_UI_PHP}.fpm.socket"
+    echo
+    echo "php_admin_value[memory_limit] = 128M"
+    echo "php_admin_value[post_max_size] = 1M"
+    echo "php_admin_value[upload_max_filesize] = 1M"
+    echo "php_admin_flag[file_uploads] = off"
+    echo "php_admin_value[max_execution_time] = 60"
+    echo "php_admin_value[max_input_time] = 30"
+    echo "php_admin_value[default_socket_timeout] = 35"
+    echo
+    echo "include = /opt/etc/fpm/fpm-pool-common-modern.conf"
+    echo
+    echo "listen.backlog = 16"
+    echo "pm.max_children = ${_n}"
+    echo "request_terminate_timeout = 90s"
+    echo
+    echo "php_admin_flag[log_errors] = on"
+    echo "php_admin_flag[display_errors] = off"
+    echo "php_admin_value[error_log] = /var/log/php/panel-ui-${_USER}.log"
+    echo "php_admin_flag[zend.exception_ignore_args] = on"
+    echo
+    echo "php_admin_value[sys_temp_dir] = \"/home/${_web}/.tmp\""
+    echo "php_admin_value[upload_tmp_dir] = \"/home/${_web}/.tmp\""
+    echo "php_admin_value[session.save_path] = \"/home/${_web}/.tmp\""
+    echo "php_admin_value[soap.wsdl_cache_dir] = \"/home/${_web}/.tmp\""
+    echo "php_admin_value[open_basedir] = \"${_LTD_UI_CODE}:/home/${_web}/.tmp\""
+    echo
+    echo "${_ref}"
+  } > "${_new}" || return 1
+  # off where this PHP loads New Relic, and no line of it where it does not
+  if _newrelic_in_ini "${_LTD_UI_PHP}"; then
+    {
+      echo "php_admin_value[newrelic.license] = \"\""
+      echo "php_admin_value[newrelic.enabled] = \"false\""
+    } >> "${_new}"
+  fi
+  # the account's own web group, once its pools run in it: as the panel's pool
+  grep -h '^group = ' /opt/php*/etc/pool.d/"${_USER}".hm.conf 2> /dev/null | tail -n 1 >> "${_new}"
+  _ltd_panel_api_inc "${_new}"
+  return 0
+}
+
+#
+# The file the pool's PHP logs to, for its user $1. FPM drops what a worker
+# writes, no worker can make a file in this folder, and the system log's
+# socket is closed to every account (RESTRICT_SYSLOG in csf.conf), so root
+# makes the file and keeps it at 10 MB, with the one before beside it.
+_ltd_ui_log() {
+  local _f="/var/log/php/panel-ui-${_USER}.log" _s
+  _s=$(stat -c '%F|%U|%s' -- "${_f}" 2> /dev/null)
+  if [ "${_s%%|*}" = "regular file" ] && [ "${_s##*|}" -gt 10485760 ]; then
+    mv -f -T -- "${_f}" "${_f}.1"
+    _s=""
+  fi
+  case "${_s}" in "regular file|${1}|"*|"regular empty file|${1}|"*) return 0 ;; esac
+  [ -d "${_f%/*}" ] || return 0
+  if [ -e "${_f}" ] || [ -L "${_f}" ]; then
+    rm -rf -- "${_f}"
+  fi
+  install -m 0600 -o "${1}" -g root /dev/null "${_f}"
+}
+
+#
+# Whether somebody is at the socket of the new panel's pool: 0 it takes a
+# connection, 2 its queue is full (Linux says so at once, with errno 11), 1
+# nobody is there.
+_ltd_ui_sock() {
+  local _s="/run/${_USER}.u${_LTD_UI_PHP}.fpm.socket"
+  [ -S "${_s}" ] || return 1
+  "/opt/php${_LTD_UI_PHP}/bin/php" -n -r \
+    '$c = @stream_socket_client("unix://" . $argv[1], $n, $s, 2); exit($c ? 0 : ($n == 11 ? 2 : 1));' \
+    "${_s}" 2> /dev/null
+}
+
+#
+# The new panel's pool put in place and answering, for the user of the panel's
+# own pool ($1). PHP is reloaded, for every account on that version, only when
+# the file changed, or for a pool nobody is at: at the first run that finds it
+# so and then once in twenty; never for one that is only busy, which any
+# visitor can bring about. A file with which the version's config fails its test
+# goes, or the one before comes back: left there, it would keep that PHP down
+# for every account at its next start.
+_ltd_ui_pool() {
+  local _web="${1}" _d="/opt/php${_LTD_UI_PHP}/etc/pool.d" _p="${_USER}.u${_LTD_UI_PHP}" _wt=0
+  _ltd_ui_log "${_web}"
+  _ltd_ui_pool_make "${_d}/.${_p}.conf.new" "${_web}" || { rm -f -- "${_d}/.${_p}.conf.new"; return 1; }
+  if [ -f "${_d}/${_p}.conf" ] && [ ! -L "${_d}/${_p}.conf" ] \
+    && cmp -s -- "${_d}/.${_p}.conf.new" "${_d}/${_p}.conf"; then
+    rm -f -- "${_d}/.${_p}.conf.new"
+    _ltd_ui_sock
+    case "$?" in 0) return 0 ;; 2) return 1 ;; esac
+    [ "$(( _uiFail % 20 ))" = "0" ] || return 1
+    # a file put here by a run that was killed before its test
+    _ltd_fpm_conftest "${_LTD_UI_PHP}" || { rm -f -- "${_d}/${_p}.conf"; return 1; }
+  else
+    if ! _ltd_fpm_conftest "${_LTD_UI_PHP}"; then
+      rm -f -- "${_d}/.${_p}.conf.new"
+      echo "The PHP ${_LTD_UI_PHP} FPM config fails its own test: the pool of the new panel of ${_USER} waits"
+      return 1
+    fi
+    rm -f -- "${_d}/.${_p}.conf.old"
+    [ -f "${_d}/${_p}.conf" ] && [ ! -L "${_d}/${_p}.conf" ] \
+      && cp -a -- "${_d}/${_p}.conf" "${_d}/.${_p}.conf.old"
+    _ltd_fpm_owe "${_LTD_UI_PHP}"
+    mv -f -T -- "${_d}/.${_p}.conf.new" "${_d}/${_p}.conf"
+    if ! _ltd_fpm_conftest "${_LTD_UI_PHP}"; then
+      if [ -f "${_d}/.${_p}.conf.old" ]; then
+        mv -f -T -- "${_d}/.${_p}.conf.old" "${_d}/${_p}.conf"
+      else
+        rm -f -- "${_d}/${_p}.conf"
+      fi
+      _ltd_notice "panel-ui-pool-${_USER}" \
+        "The PHP pool of the new panel of ${_USER} was not made" \
+        "the PHP ${_LTD_UI_PHP} FPM config test failed with its file, which is taken back"
+      return 1
+    fi
+    rm -f -- "${_d}/.${_p}.conf.old"
+  fi
+  # a socket PHP holds open but whose file is gone is handed on nameless by a
+  # reload: the pool goes out first, and comes back with a new one
+  if [ ! -S "/run/${_p}.fpm.socket" ] \
+    && [ -n "$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket")" ]; then
+    _ltd_fpm_owe "${_LTD_UI_PHP}"
+    mv -f -T -- "${_d}/${_p}.conf" "${_d}/.${_p}.conf.old"
+    _ltd_fpm_reload "${_LTD_UI_PHP}"
+    # PHP reads its config again only when the requests it has are done, 5 s at
+    # most, and lets the socket go then
+    while [ -n "$(_ltd_fpm_sock_ver "/run/${_p}.fpm.socket")" ] && [ "${_wt}" -lt 20 ]; do
+      sleep 0.5
+      _wt=$(( _wt + 1 ))
+    done
+    _wt=0
+    mv -f -T -- "${_d}/.${_p}.conf.old" "${_d}/${_p}.conf"
+  fi
+  _ltd_fpm_owe "${_LTD_UI_PHP}"
+  _ltd_fpm_reload "${_LTD_UI_PHP}"
+  while ! _ltd_ui_sock && [ "${_wt}" -lt 30 ]; do
+    sleep 0.5
+    _wt=$(( _wt + 1 ))
+  done
+  _ltd_ui_sock
+}
+
+#
+# The new panel's pools of the account but the one of version $1 (empty: all
+# of them) taken away, each version reloaded once; only when nginx names none
+# of them any more.
+_ltd_ui_pool_drop() {
+  local _f _v
+  for _f in /opt/php*/etc/pool.d/"${_USER}".u[0-9]*.conf; do
+    [ -e "${_f}" ] || [ -L "${_f}" ] || continue
+    _v="${_f#/opt/php}"
+    _v="${_v%%/*}"
+    [ -n "${1:-}" ] && [ "${_v}" = "${1}" ] && [ "${_f##*/}" = "${_USER}.u${1}.conf" ] && continue
+    _ltd_fpm_owe "${_v}"
+    rm -f -- "${_f}"
+    _ltd_fpm_reload "${_v}"
+    rm -f -- "/run/${_USER}.u${_v}.fpm.socket"
+  done
+  return 0
+}
+
+#
+# Everything of the new panel taken away, the addresses first, so nobody waits
+# on a pool that is gone. Asked on every run of every account that has no
+# new panel: a few names looked up and no command run where there is nothing.
+_ltd_ui_off() {
+  if [ -e "${_LTD_UI_REC}/${_USER}.conf" ]; then
+    # refused by nginx: the pool stays for this run, as nginx goes on with
+    # the config that names it
+    _ltd_ui_put "" "" || return 0
+  fi
+  _ltd_ui_pool_drop ""
+  if [ -e "${_LTD_UI_STATE}/${_USER}.state" ] || [ -e "${_LTD_UI_STATE}/${_USER}.owed" ]; then
+    rm -f -- "${_LTD_UI_STATE}/${_USER}.state" "${_LTD_UI_STATE}/${_USER}.owed"
+    rmdir "${_LTD_UI_STATE}" 2> /dev/null
+  fi
+  if [ -e "/var/log/php/panel-ui-${_USER}.log" ]; then
+    rm -f -- "/var/log/php/panel-ui-${_USER}.log" "/var/log/php/panel-ui-${_USER}.log.1"
+  fi
+  return 0
+}
+
+#
+# The new panel's state between runs, in root's own folder: how many runs in a
+# row it did not answer (_uiFail), whether that was said (_uiSaid), the version
+# that did not answer when it came, with the time (_uiBad, _uiBadAt; a "+"
+# behind it: not said yet), the last one that did (_uiGood), and when nginx
+# last refused the addresses, or another PHP's pool did not come up (_uiNoAt).
+_ltd_ui_state_read() {
+  local IFS=$' \t\n'
+  _uiFail=0
+  _uiSaid=NO
+  _uiBad="-"
+  _uiBadAt=0
+  _uiGood="-"
+  _uiNoAt=0
+  [ -f "${_LTD_UI_STATE}/${_USER}.state" ] \
+    && read -r _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt < "${_LTD_UI_STATE}/${_USER}.state"
+  [[ "${_uiFail}" =~ ^[0-9]{1,6}$ ]] || _uiFail=0
+  [[ "${_uiBadAt}" =~ ^[0-9]{1,12}$ ]] || _uiBadAt=0
+  [[ "${_uiNoAt}" =~ ^[0-9]{1,12}$ ]] || _uiNoAt=0
+  [ -n "${_uiGood}" ] || _uiGood="-"
+  [ -n "${_uiBad}" ] || _uiBad="-"
+  [ "${_uiSaid}" = "YES" ] || _uiSaid=NO
+}
+_ltd_ui_state_put() {
+  local _l="${_uiFail} ${_uiSaid} ${_uiBad} ${_uiBadAt} ${_uiGood} ${_uiNoAt}"
+  [ "$(cat "${_LTD_UI_STATE}/${_USER}.state" 2> /dev/null)" = "${_l}" ] && return 0
+  mkdir -p "${_LTD_UI_STATE}" && chmod 700 "${_LTD_UI_STATE}"
+  printf '%s\n' "${_l}" > "${_LTD_UI_STATE}/${_USER}.state"
+}
+
+#
+# One more run without an answer, for the reason $1. The fifth in a row says
+# so, once until it answers again.
+_ltd_ui_failed() {
+  _uiFail=$(( _uiFail + 1 ))
+  if [ "${_uiFail}" -ge 5 ] && [ "${_uiSaid}" = "NO" ]; then
+    _uiSaid=YES
+    _ltd_notice "" "The new panel of ${_USER} (/app/) does not answer" "${1}"
+  fi
+}
+
+#
+# Text $1 is what nginx has for panel $2: root's record ($3) and the account's
+# file both say it, and it was seen through to nginx.
+_ltd_ui_same() {
+  [ "${1}" = "${3}" ] && [ ! -e "${_LTD_UI_STATE}/${_USER}.owed" ] \
+    && [ "${1}" = "$(_ltd_read_in "${_dscUsr}/config/includes/ai_policy" "${2}.conf.ui")" ]
+}
+
+#
+# Text $1 given to nginx for panel $2 (_ltd_ui_put), but not within an hour
+# after it refused one: whatever stands against it would do so on every run.
+_ltd_ui_give() {
+  [ "$(( _now - _uiNoAt ))" -ge 3600 ] || return 1
+  _ltd_ui_put "${1}" "${2}"
+  case "$?" in
+    0) _uiNoAt=0; return 0 ;;
+    1) _uiNoAt="${_now}" ;;
+  esac
+  return 1
+}
+
+#
+# The new panel of the account, on every pass (see the top of this part). A
+# version is tried only with a pool that answers, and kept only when it answers
+# itself: one that does not gives way for an hour to the last that did. While
+# the new panel does not answer, whoever opens it is told that it is not
+# available, and from the third run in a row on the panel's front page leads
+# nobody there.
+_ltd_panel_ui() {
+  local IFS=$' \t\n'
+  local _dom _web _t _ver="-" _in _old="" _oDom="" _oVer="" _oIn="" _why="" _new=NO _now
+  local _back _bIn=YES _try=NO _held=NO
+  local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt
+  local _mark="/etc/boa/control/panel-ui.${_USER}.txt"
+  # a standby serves nothing: what the account has stays as it is
+  [ -e "/root/.standby.cnf" ] && return 0
+  if [ ! -f "${_mark}" ] || [ -L "${_mark}" ]; then
+    _ltd_ui_off
+    return 0
+  fi
+  # with nginx down nothing can be asked, so nothing is judged; addresses it
+  # was never seen to take go, or they could be what keeps it down
+  _t=$( { tr -dc '0-9' < /run/nginx.pid; } 2> /dev/null )
+  if [ -z "${_t}" ] || ! kill -0 "${_t}" 2> /dev/null; then
+    [ -e "${_LTD_UI_STATE}/${_USER}.owed" ] && _ltd_ui_put "" ""
+    return 0
+  fi
+  # a panel whose name cannot be read keeps what it has
+  _dom=$(_ltd_read_in "${_dscUsr}/.drush" hostmaster.alias.drushrc.php 2>/dev/null \
+    | grep "'uri'" | head -n 1 | cut -d"'" -f4 | tr -cd 'a-zA-Z0-9.-' | tr '[:upper:]' '[:lower:]')
+  [[ "${_dom}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || return 0
+  _ltd_ui_state_read
+  _now=$(date +%s)
+  if [ -f "${_LTD_UI_REC}/${_USER}.conf" ] && [ ! -L "${_LTD_UI_REC}/${_USER}.conf" ]; then
+    _old=$(cat "${_LTD_UI_REC}/${_USER}.conf" 2> /dev/null)
+    read -r _ _ _ _oDom _oVer _oIn <<< "${_old%%$'\n'*}"
+  fi
+  _web=$(cat /opt/php*/etc/pool.d/"${_USER}".hm.conf 2> /dev/null | sed -n 's/^user = //p' | tail -n 1)
+  if ! _ltd_ui_php "${_old}"; then
+    _why="neither PHP 8.5 nor 8.6 is installed"
+  elif ! [[ "${_web}" =~ ^"${_USER}"(\.[0-9][0-9])?\.web$ ]] \
+    || ! getent passwd "${_web}" > /dev/null 2>&1; then
+    _why="the panel has no PHP pool of its own"
+  elif ! _ltd_ui_pool "${_web}"; then
+    _why="its PHP pool ${_USER}.u${_LTD_UI_PHP} does not answer"
+    # on the way to another PHP: the pool nginx has goes on, the new one goes
+    # again below, and it is tried once more in an hour
+    if [[ "${_old}" =~ \.u(8[56])\.fpm\.socket ]] && [ "${BASH_REMATCH[1]}" != "${_LTD_UI_PHP}" ]; then
+      _t="${_LTD_UI_PHP}"
+      _LTD_UI_PHP="${BASH_REMATCH[1]}"
+      if _ltd_ui_pool "${_web}"; then
+        _why=""
+        _uiNoAt="${_now}"
+      else
+        _LTD_UI_PHP="${_t}"
+      fi
+    fi
+  fi
+  # the version in force, but the last that answered here stays while that one
+  # is not whole, or cannot be judged, or did not answer within the last hour
+  _back="${_uiGood}"
+  _ltd_ui_ver_ok "${_back}" || _back="${_oVer}"
+  _ltd_ui_ver_ok "${_back}" || _back=""
+  _t=$(head -c 32 "${_LTD_UI_CODE}/current.txt" 2> /dev/null | tr -d '\r\n')
+  _ltd_ui_ver_ok "${_t}" && _ver="${_t}"
+  if [ -n "${_back}" ] && [ "${_ver}" != "${_back}" ]; then
+    if [ "${_ver}" = "-" ] || [ -n "${_why}" ] \
+      || { [ "${_ver}" = "${_uiBad%+}" ] && [ "$(( _now - _uiBadAt ))" -lt 3600 ]; }; then
+      _ver="${_back}"
+    else
+      _try=YES
+      [ "${_oVer}" = "${_back}" ] && _bIn="${_oIn}"
+    fi
+  fi
+  if [ "${_ver}" = "-" ]; then
+    _ltd_ui_failed "${_why:-its program is not on this server yet}. Whoever opens it is told that it is not available"
+    _t=$(_ltd_ui_text "${_dom}" "-" NO)
+    _ltd_ui_same "${_t}" "${_dom}" "${_old}" || _ltd_ui_give "${_t}" "${_dom}"
+    _ltd_ui_state_put
+    return 0
+  fi
+  _in="${_oIn:-YES}"
+  if [ "${_ver}" != "${_oVer}" ] || [ "${_dom}" != "${_oDom}" ]; then
+    _new=YES
+    _in=YES
+    [ -z "${_why}" ] || _in=NO
+  fi
+  _t=$(_ltd_ui_text "${_dom}" "${_ver}" "${_in}")
+  if ! _ltd_ui_same "${_t}" "${_dom}" "${_old}" && ! _ltd_ui_give "${_t}" "${_dom}"; then
+    # nginx goes on with what it had, and that is what is judged
+    _why="${_why:-nginx does not take its addresses, see /var/log/boa/manage_ltd.incident.log}"
+    _ver="${_oVer}"
+    _in="${_oIn}"
+    _new=NO
+    _try=NO
+    _held=YES
+  fi
+  if _ltd_ui_alive "${_dom}" "$([ "${_new}${_try}" = "NONO" ] || echo 8)"; then
+    [ "${_uiSaid}" = "YES" ] && echo "INFO: the new panel of ${_USER} answers again"
+    _uiFail=0
+    _uiSaid=NO
+    _uiGood="${_ver}"
+    if [ "${_ver}" = "${_uiBad%+}" ]; then
+      _uiBad="-"
+      _uiBadAt=0
+    fi
+    [ "${_in}" = "YES" ] || _ltd_ui_give "$(_ltd_ui_text "${_dom}" "${_ver}" YES)" "${_dom}"
+    # a pool on another PHP: nginx names it no more, unless it did not get the
+    # addresses with the new one
+    [ "${_held}" = "YES" ] || _ltd_ui_pool_drop "${_LTD_UI_PHP}"
+    _ltd_ui_state_put
+    return 0
+  fi
+  if [ "${_try}" = "YES" ] \
+    && _ltd_ui_give "$(_ltd_ui_text "${_dom}" "${_back}" "${_bIn}")" "${_dom}"; then
+    _t="${_uiBad}"
+    _uiBad="${_ver}+"
+    _uiBadAt="${_now}"
+    if _ltd_ui_alive "${_dom}" 8; then
+      _uiBad="${_ver}"
+      _uiFail=0
+      _uiSaid=NO
+      [ "${_t}" = "${_ver}" ] || _ltd_notice "" \
+        "Version ${_ver} of the new panel does not answer for ${_USER}" \
+        "version ${_back} is back in its place, and the new one is tried again every hour"
+      _ltd_ui_state_put
+      return 0
+    fi
+    # neither answers: it is not the version
+    _ver="${_back}"
+    _in="${_bIn}"
+    _new=NO
+  fi
+  _ltd_ui_failed "${_why:-/app/health on ${_dom} does not say that the program and the panel behind it answer}. The control panel itself is as it was; what PHP says is in /var/log/php/panel-ui-${_USER}.log"
+  if [ "${_in}" = "YES" ] && { [ "${_new}" = "YES" ] || [ "${_uiFail}" -ge 3 ]; }; then
+    _ltd_ui_give "$(_ltd_ui_text "${_dom}" "${_ver}" NO)" "${_dom}"
+  fi
+  _ltd_ui_state_put
+  return 0
+}
+
+#
 # The sed script that puts the cron location's own line back in the nginx
 # file on stdin, empty when there is nothing to put back. An earlier Octopus
 # pass wrote the account's pool over "set $boa_cron_pool $user_socket;", and
@@ -8807,9 +9543,10 @@ _switch_php() {
           _PHP_M_V="${_PHP_SV}"
           _pUp="/run/${_USER}.fpm.socket"
           for _pf in /opt/php*/etc/pool.d/"${_USER}".*.conf; do
-            # the control panel's own pool and the cron-only pools
-            # (_ltd_cron_pool) are not the other mode's
-            case "${_pf}" in */"${_USER}".hm.conf|*/"${_USER}".c[0-9]*.conf) continue ;; esac
+            # the control panel's own pool, the cron-only pools
+            # (_ltd_cron_pool) and the new panel's (_ltd_panel_ui) are not the
+            # other mode's
+            case "${_pf}" in */"${_USER}".hm.conf|*/"${_USER}".[cu][0-9]*.conf) continue ;; esac
             if [ -e "${_pf}" ] || [ -L "${_pf}" ]; then
               _pOld="${_pOld}${_pf} "
             fi
@@ -10919,6 +11656,9 @@ _manage_user() {
       _ltd_cron_route_heal
       _ltdNgxFpBefore="$(_ltd_ngx_fpm_fp)"
       [ "${_ltdCtrlOwn}" = "YES" ] && _switch_php
+      # the new panel, whose pool runs as the user of the control panel's own;
+      # nothing of it is read from static/control
+      _ltd_panel_ui
       if [ "${_ltdCtrlOwn}" = "YES" ] && [ -z ${_nrCheck} ]; then
         if [ -z ${_PHP_SV} ]; then
           _PHP_SV=${_PHP_FPM_VERSION//[^0-9]/}

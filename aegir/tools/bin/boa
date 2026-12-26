@@ -5095,6 +5095,13 @@ _octopus_cleanup() {
         # The key of its panel's interface goes for good, kept nowhere: a
         # later account of the name gets another.
         rm -f -- "/opt/etc/fpm/panel-api/${_usEr}.conf"
+        # So does what root keeps of its new panel (_PANEL_UI): the mark that
+        # it is on, its addresses and the worker's state.
+        rm -f -- "/etc/boa/control/panel-ui.${_usEr}.txt" \
+          "/data/conf/nginx_panel_ui.d/${_usEr}.conf" \
+          "/var/backups/ltd/panelui/${_usEr}.state" "/var/backups/ltd/panelui/${_usEr}.owed" \
+          "/var/log/php/panel-ui-${_usEr}.log" "/var/log/php/panel-ui-${_usEr}.log.1"
+        rmdir /data/conf/nginx_panel_ui.d /var/backups/ltd/panelui 2> /dev/null
         # And its sudo lines: a later account of the name gets its own at
         # its install.
         _purge_sudoers_drop "${_usEr}" "${_zombie_dir}root"
@@ -5156,6 +5163,13 @@ _octopus_cleanup() {
           # so does the cron-only pool of the version's pool
           if [ -e "/opt/php${e}/etc/pool.d/${_usEr}.c${e}.conf" ]; then
             rm -f /opt/php${e}/etc/pool.d/${_usEr}.c${e}.conf
+            _dfltV="${_dfltV} ${e}"
+          fi
+          # and the new panel's pool, which runs as the panel pool's user: a
+          # pool that names a user who is gone keeps that PHP down for every
+          # account at its next start
+          if [ -e "/opt/php${e}/etc/pool.d/${_usEr}.u${e}.conf" ]; then
+            rm -f /opt/php${e}/etc/pool.d/${_usEr}.u${e}.conf
             _dfltV="${_dfltV} ${e}"
           fi
         done

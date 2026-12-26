@@ -3920,6 +3920,13 @@ _php_if_versions_cleanup_cnf() {
         _hmFpmV="$(_php_vrn_dotted "${_hmFpmV}")"
         [ -n "${_hmFpmV}" ] && _local_PHP_MULTI_INSTALL="${_local_PHP_MULTI_INSTALL} ${_hmFpmV}"
       fi
+      ### So does the version of each new panel's pool (_PANEL_UI)
+      for _uiFpmV in /opt/php[0-9][0-9]/etc/pool.d/*.u[0-9][0-9].conf; do
+        [ -e "${_uiFpmV}" ] || continue
+        _uiFpmV="${_uiFpmV#/opt/php}"
+        _uiFpmV="$(_php_vrn_dotted "${_uiFpmV%%/*}")"
+        [ -n "${_uiFpmV}" ] && _local_PHP_MULTI_INSTALL="${_local_PHP_MULTI_INSTALL} ${_uiFpmV}"
+      done
 
       ### Include only used PHP versions on major automated OS upgrades
       _STRICT_LIMIT_PHP=NO

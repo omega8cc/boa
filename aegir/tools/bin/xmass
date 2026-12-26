@@ -5059,7 +5059,7 @@ _xmass_push_account_cnf() {
     _GHOST_PLATFORMS_CLEANUP _GHOST_VHOSTS_CLEANUP _GHOST_SITES_CLEANUP \
     _GHOST_SITE_FILES_CLEANUP _GHOST_ALIASES_CLEANUP _SEND_UPGRADE_EMAIL \
     _DEL_OLD_BACKUPS _DEL_OLD_TMP _DEL_OLD_EMPTY_PLATFORMS \
-    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_TWO_FACTOR _HOT_SAUCE \
+    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_UI _PANEL_TWO_FACTOR _HOT_SAUCE \
     _USE_CURRENT _PLATFORMS_LIST \
     _AUTOPILOT _DNS_SETUP_TEST _DB_COUNT_MAX"
   echo "_USER=\"${_acct}\"" > "${_lTmp}"
@@ -16890,6 +16890,13 @@ if [ -e '${_MIG_REC_DIR}/.${_oct}.migproxy.proxied' ] || [ -L '${_MIG_REC_DIR}/.
   rm -f -- '${_MIG_REC_DIR}/.${_oct}.migproxy.proxied'
   echo "  ${_oct}: removed stale root proxied marker"
 fi
+# The new panel (_PANEL_UI) starts on a promoted box as on any other the
+# account comes to, with its own next Octopus pass: a mark from the time before
+# this box was a standby can say what the account has switched off since.
+if [ -e '/etc/boa/control/panel-ui.${_oct}.txt' ]; then
+  rm -f -- '/etc/boa/control/panel-ui.${_oct}.txt'
+  echo "  ${_oct}: the new panel at /app/ waits for the next Octopus pass here"
+fi
 ( cd -P -- "/data/disk/${_oct}/log" 2>/dev/null && [ "\$(/bin/pwd -P)" = "\${_w}/log" ] \
     || exit 0
   # self-authored = its host address is one of this box's; a record without
@@ -20790,6 +20797,7 @@ _xmass_lay_account() {
     --exclude=/backups --exclude=/backup-exports --exclude=/undo --exclude=/src --exclude=/.drush \
     '--exclude=/.tmp/*' '--exclude=/tmp/*' --exclude=/u --exclude=/tools/le --exclude=/config/ssl.d \
     --exclude=/config/server_master/ssl.d '--exclude=/config/server_master/nginx/*/*' \
+    '--exclude=/config/includes/ai_policy/*.conf.ui' \
     --exclude=/remote_backups
   # A second panel dir under one name stops a cutover's rewire. A panel this lane
   # did not begin keeps its place (an install that lost one witness), and one it

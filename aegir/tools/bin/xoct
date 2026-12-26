@@ -8225,7 +8225,7 @@ _xoct_push_target_octopus_cnf() {
     _GHOST_PLATFORMS_CLEANUP _GHOST_VHOSTS_CLEANUP _GHOST_SITES_CLEANUP \
     _GHOST_SITE_FILES_CLEANUP _GHOST_ALIASES_CLEANUP _SEND_UPGRADE_EMAIL \
     _DEL_OLD_BACKUPS _DEL_OLD_TMP _DEL_OLD_EMPTY_PLATFORMS \
-    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_TWO_FACTOR _HOT_SAUCE \
+    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_UI _PANEL_TWO_FACTOR _HOT_SAUCE \
     _USE_CURRENT _PLATFORMS_LIST \
     _AUTOPILOT _DNS_SETUP_TEST _DB_COUNT_MAX"
   echo "_USER=\"${_dst}\"" > "${_lTmp}"
@@ -12874,6 +12874,38 @@ _xoct_abandon_dumps() {
     echo "ALRT: ${_oct}'s src/*.sql could not be cleared: a fresh export would reuse the panel dump"
   fi
 }
+### The new panel (_PANEL_UI) of an account that has moved away ends on this
+### box: the limited-shell worker takes it off everywhere else, but leaves a
+### proxied account alone. Its addresses go first, by a config that passes
+### its test, then its PHP pool; the mark goes too, so nothing makes them
+### again before an Octopus pass of the account on the box that serves it. $1
+### the account.
+_xoct_panel_ui_off() {
+  local IFS=$' \t\n' _rec="/data/conf/nginx_panel_ui.d/${1}.conf" _dom="" _p _v _vs=" "
+  rm -f -- "/etc/boa/control/panel-ui.${1}.txt" "/var/backups/ltd/panelui/${1}.state" \
+    "/var/backups/ltd/panelui/${1}.owed" \
+    "/var/log/php/panel-ui-${1}.log" "/var/log/php/panel-ui-${1}.log.1"
+  if [ -f "${_rec}" ]; then
+    read -r _ _ _ _dom _ < "${_rec}"
+    [[ "${_dom}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] \
+      && _xoct_in_real_dir "/data/disk/${1}/config/includes/ai_policy" rm -f -- "./${_dom}.conf.ui"
+    rm -f -- "${_rec}"
+    rmdir "${_rec%/*}" 2> /dev/null
+    nginx -t &> /dev/null && service nginx reload &> /dev/null
+    echo "INFO: the new panel of ${1} at /app/ is off on this box"
+  fi
+  for _p in /opt/php*/etc/pool.d/"${1}".u[0-9]*.conf; do
+    [ -e "${_p}" ] || continue
+    _v="${_p#/opt/php}"
+    _v="${_v%%/*}"
+    rm -f -- "${_p}"
+    [[ "${_vs}" == *" ${_v} "* ]] || _vs="${_vs}${_v} "
+  done
+  for _v in ${_vs}; do
+    [ -x "/etc/init.d/php${_v}-fpm" ] && service "php${_v}-fpm" reload &> /dev/null
+  done
+  return 0
+}
 ### Export puts the account's control panel into Drupal's maintenance mode
 ### (proxy keeps it there, the canary of a moved account): a move given up
 ### takes it out, and flushes the panel's page cache as export did, or the
@@ -14910,6 +14942,8 @@ _migrate_init() {
           if [ -d "/var/lib/nginx/speed" ]; then
             find /var/lib/nginx/speed -type f -delete &> /dev/null
           fi
+          ### Its new panel, beside it at /app/, ends here.
+          _xoct_panel_ui_off "${_oct}"
           ### The panel stays online here as the box's monitoring canary, in
           ### Drupal's own maintenance mode: clients can no longer log in or
           ### queue tasks against a database that now lives on the target,
