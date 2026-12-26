@@ -476,6 +476,15 @@
 
 @=> Important Fixes
 
+    * Classic Drush 8.5.26 (Ægir's Drush 8): a command no longer hides others
+      from those that follow it. Drush keeps a list of the files its commands
+      are in. When the first command after "drush cc drush" was a sign-in
+      link (uli), the list it left was short, and the panel's queue stood
+      until the next clear, since its own command was unknown. Two platforms
+      with the same modules shared one list as well, though one could lack a
+      command the other has. Every list is whole now, each platform has its
+      own, and none is read while it is half written.
+
     * A Verify of the control panel's own site no longer fails with a
       "Duplicate entry" while an Octopus upgrade enables a module of the
       panel. Both wrote what is new in the code into the panel's list of
