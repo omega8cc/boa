@@ -137,7 +137,9 @@
 
     * A hosted control panel's servers, its own platform and its own site are
       changed by the host alone, on their pages, by their tasks and from the
-      lists. A panel on a name of its own is as it was.
+      lists, and its settings open to who administers hosting. Cancelling a
+      person there leaves the person's sites, platforms and clients in the
+      panel. A panel on a name of its own is as it was.
 
     * The address a Git service calls to start a Pull has a random code in it
       for each site and platform. The address in use today goes on working
