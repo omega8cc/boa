@@ -476,6 +476,11 @@
 
 @=> Important Fixes
 
+    * An Octopus upgrade says when a module of the control panel could not be
+      switched on or off. It asks the panel once for all of them, tries again
+      what is not as wanted, and names in its log what is left. Until now
+      such a module stayed off without a word.
+
     * Classic Drush 8.5.27 (Ægir's Drush 8): a command no longer hides others
       from those that follow it. Drush keeps a list of the files its commands
       are in. When the first command after "drush cc drush" was a sign-in

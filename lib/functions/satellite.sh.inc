@@ -12621,6 +12621,95 @@ _satellite_child_b_drush_test() {
   fi
 }
 
+# One Drush call of the function below, with its output in debug mode.
+_satellite_child_b_panel_mod() {
+  # unquoted on purpose: "tfa_basic tfa" is two modules
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    ${_DRUSHCMD} @hostmaster "${1}" ${2} -y
+  else
+    ${_DRUSHCMD} @hostmaster "${1}" ${2} -y &> /dev/null
+  fi
+}
+
+#
+# Which of the modules $1 are on in the panel, "<name>=1" or "<name>=0" a line,
+# nothing for one the panel does not carry. Its own system module is always on:
+# without that line there was no answer, and it is asked once more.
+_satellite_child_b_panel_said() {
+  local _said _try
+  for _try in 1 2; do
+    # quoted: the table's name is a reserved word in MySQL 8
+    _said="$(${_DRUSHCMD} @hostmaster sqlq "SELECT CONCAT(name, '=', status) FROM \`system\` \
+      WHERE type='module' AND (name='system' OR name IN ('$(echo "${1}" | sed "s/  */','/g")'))" 2> /dev/null)"
+    grep -qx "system=1" <<< "${_said}" && break
+  done
+  printf '%s\n' "${_said}"
+}
+
+#
+# Switches modules of the panel on or off, "on" or "off" and then the modules,
+# each word a Drush call of its own in the order given ("tfa_basic tfa" is one
+# call). The panel is asked once for all of them. What is not as wanted is
+# tried once more: the queue can run the panel's own Verify at the same moment,
+# both write what is new in the code into the panel's list of modules, and the
+# one that comes second with a row fails. What is still not as wanted then is
+# one line in the pass's log. An ALRT makes the upgrade end WITH ERRORS, so a
+# module this panel does not carry and a panel that gives no answer are a NOTE.
+# First word "note": always a NOTE, for the panel an upgrade is about to
+# replace. First word "quiet": no line, for a caller that says it itself.
+_satellite_child_b_panel_mods() {
+  local _tell=ALRT _want _do _m _w _said _wrong _lacks _try
+  case "${1}" in
+    quiet|note) _tell="${1}"; shift ;;
+  esac
+  _want="${1}"; shift
+  _do=en; [ "${_want}" = "on" ] || _do=dis
+  for _m in "$@"; do
+    _satellite_child_b_panel_mod "${_do}" "${_m}"
+  done
+  for _try in 1 2; do
+    _said="$(_satellite_child_b_panel_said "$*")"
+    if ! grep -qx "system=1" <<< "${_said}"; then
+      [ "${_tell}" = "quiet" ] \
+        || _msg "NOTE: the panel of ${_USER} does not say whether these modules are ${_want}: $*"
+      return 1
+    fi
+    _wrong=""
+    _lacks=""
+    for _w in $*; do
+      if [ "${_want}" = "on" ]; then
+        if grep -qx "${_w}=0" <<< "${_said}"; then
+          _wrong="${_wrong} ${_w}"
+        elif ! grep -qx "${_w}=1" <<< "${_said}"; then
+          _lacks="${_lacks} ${_w}"
+        fi
+      elif grep -qx "${_w}=1" <<< "${_said}"; then
+        _wrong="${_wrong} ${_w}"
+      fi
+    done
+    [ -n "${_wrong}${_lacks}" ] && [ "${_try}" = "1" ] || break
+    for _m in "$@"; do
+      for _w in ${_m}; do
+        [[ " ${_wrong}${_lacks} " == *" ${_w} "* ]] || continue
+        _satellite_child_b_panel_mod "${_do}" "${_m}"
+        break
+      done
+    done
+  done
+  [ -n "${_wrong}${_lacks}" ] || return 0
+  if [ "${_tell}" = "quiet" ]; then
+    return 1
+  fi
+  [ -z "${_lacks}" ] \
+    || _msg "NOTE: the panel of ${_USER} does not list these modules, so they are not on:${_lacks}"
+  if [ -n "${_wrong}" ] && [ "${_tell}" = "note" ]; then
+    _msg "NOTE: modules of the panel of ${_USER} could not be switched ${_want} before its upgrade:${_wrong}"
+  elif [ -n "${_wrong}" ]; then
+    _msg "ALRT: modules of the panel of ${_USER} could not be switched ${_want}:${_wrong}. Upgrade again"
+  fi
+  return 1
+}
+
 _satellite_child_b_aegir_build() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_aegir_build"
@@ -12842,7 +12931,7 @@ _satellite_child_b_aegir_build() {
       rm -rf ${_PREV_HM_ROOT}/${_pthA}
       cd ${_PREV_HM_ROOT}/profiles/hostmaster/modules/contrib
       _get_dev_stc "entity-7.x-1.12.tar.gz"
-      ${_DRUSHCMD} @hostmaster en entity -y
+      _satellite_child_b_panel_mods note on entity
       ${_DRUSHCMD} @hostmaster sqlq "DELETE FROM hosting_service WHERE service LIKE 'http'" &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "INSERT INTO hosting_service (nid, vid, service, type, restart_cmd, port, available) VALUES ('2', '2', 'http', 'nginx_ssl', 'sudo /etc/init.d/nginx reload', '80', '1')" &> /dev/null
       ${_DRUSHCMD} @hostmaster hosting-task @server_master verify --force
@@ -12864,25 +12953,25 @@ _satellite_child_b_aegir_build() {
 
     if [ -e "${_PREV_HM_ROOT}/modules/path_alias_cache" ]; then
       if [ "${_DEBUG_MODE}" = "YES" ]; then
-        ${_DRUSHCMD} @hostmaster dis aegir_custom_settings -y
+        _satellite_child_b_panel_mods note off aegir_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall aegir_custom_settings -y
-        ${_DRUSHCMD} @hostmaster dis hosting_advanced_cron -y
-        ${_DRUSHCMD} @hostmaster en ctools -y
+        _satellite_child_b_panel_mods note off hosting_advanced_cron
+        _satellite_child_b_panel_mods note on ctools
         ${_DRUSHCMD} @hostmaster registry-rebuild
       else
-        ${_DRUSHCMD} @hostmaster dis aegir_custom_settings -y &> /dev/null
+        _satellite_child_b_panel_mods note off aegir_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall aegir_custom_settings -y &> /dev/null
-        ${_DRUSHCMD} @hostmaster dis hosting_advanced_cron -y &> /dev/null
-        ${_DRUSHCMD} @hostmaster en ctools -y &> /dev/null
+        _satellite_child_b_panel_mods note off hosting_advanced_cron
+        _satellite_child_b_panel_mods note on ctools
         ${_DRUSHCMD} @hostmaster registry-rebuild &> /dev/null
       fi
     else
       if [ "${_DEBUG_MODE}" = "YES" ]; then
-        ${_DRUSHCMD} @hostmaster dis hosting_custom_settings -y
+        _satellite_child_b_panel_mods note off hosting_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall hosting_custom_settings -y
         ${_DRUSHCMD} @hostmaster registry-rebuild
       else
-        ${_DRUSHCMD} @hostmaster dis hosting_custom_settings -y &> /dev/null
+        _satellite_child_b_panel_mods note off hosting_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall hosting_custom_settings -y &> /dev/null
         ${_DRUSHCMD} @hostmaster registry-rebuild &> /dev/null
       fi
@@ -13275,19 +13364,6 @@ _satellite_child_b_panel_count() {
 }
 
 #
-# Enables the panel's module $1, and tries once more when the panel does not
-# say it is on. The queue can run the panel's own Verify at the same moment:
-# both write what is new in the code into the panel's list of modules, and the
-# one that comes second with a row fails.
-_satellite_child_b_panel_en() {
-  local _q="SELECT COUNT(*) FROM \`system\` WHERE name='${1}' AND status=1"
-  ${_DRUSHCMD} @hostmaster en "${1}" -y &> /dev/null
-  [ "$(_satellite_child_b_panel_count "${_q}")" = "1" ] \
-    || ${_DRUSHCMD} @hostmaster en "${1}" -y &> /dev/null
-  return 0
-}
-
-#
 # _STATIC_COPIES=YES: the account gets the panel's hosting_static module, its
 # static-copies directory with the marker provision knows it by, and the
 # platform "Static copies" on it. The directory comes before the platform and
@@ -13327,7 +13403,7 @@ _satellite_child_b_static_copies() {
       return 0
     fi
   fi
-  _satellite_child_b_panel_en hosting_static
+  _satellite_child_b_panel_mods quiet on hosting_static
   # quoted: the table's name is a reserved word in MySQL 8
   _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_static' AND status=1"
   if [ "$(_satellite_child_b_panel_count "${_q}")" != "1" ]; then
@@ -13370,7 +13446,7 @@ _satellite_child_b_panel_api() {
   _c="$(_satellite_child_b_panel_count "${_q}")"
   if [ "${_PANEL_API}" != "YES" ]; then
     [ "${_c}" = "1" ] || return 0
-    ${_DRUSHCMD} @hostmaster dis hosting_api -y &> /dev/null
+    _satellite_child_b_panel_mods quiet off hosting_api
     if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
       _msg "INFO: the panel interface is off for ${_USER}: everybody is signed out of it"
     else
@@ -13383,7 +13459,7 @@ _satellite_child_b_panel_api() {
   elif [ ! -f "${_m}" ]; then
     _w="this version of the control panel does not have it yet"
   elif [ "${_c}" != "1" ]; then
-    _satellite_child_b_panel_en hosting_api
+    _satellite_child_b_panel_mods quiet on hosting_api
     # of a panel that does not answer root's step speaks
     if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
       _l="ALRT"
@@ -13394,6 +13470,7 @@ _satellite_child_b_panel_api() {
   return 0
 }
 _satellite_child_b_aegir_ui_enhance() {
+  local _mods
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_aegir_ui_enhance"
     _debug_proc
@@ -13412,47 +13489,37 @@ _satellite_child_b_aegir_ui_enhance() {
     cd ${_HM_ROOT}/sites/${_DOMAIN}
     ${_DRUSHCMD} cc drush &> /dev/null
     rm -rf ${_ROOT}/.tmp/cache
-    ${_DRUSHCMD} @hostmaster en aegir_objects -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en fix_ownership -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en fix_permissions -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_civicrm -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_civicrm_cron -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_client -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_cron -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_deploy -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_platform_composer -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_platform_composer_git -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_platform_git -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_tasks_extra -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_site_backup_manager -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_http_basic_auth -y &> /dev/null
+    ### One list in this order, so the panel is asked about them once.
+    _mods=(aegir_objects fix_ownership fix_permissions hosting_civicrm
+      hosting_civicrm_cron hosting_client hosting_cron hosting_deploy
+      hosting_platform_composer hosting_platform_composer_git
+      hosting_platform_git hosting_tasks_extra hosting_site_backup_manager
+      hosting_http_basic_auth)
     ### Backdrop platform awareness in the hostmaster frontend; gated dark
     ### behind _BACKDROP_SUPPORT. Enabling the module also enables
     ### its 'backdropcms' hosting feature via hosting_modules_enabled().
     if [ "${_BACKDROP_SUPPORT}" = "YES" ]; then
-      ${_DRUSHCMD} @hostmaster en hosting_backdrop -y &> /dev/null
+      _mods+=(hosting_backdrop)
     fi
     ### Grav platform awareness in the hostmaster frontend; gated dark
     ### behind _GRAV_SUPPORT. Enabling the module also
     ### enables its 'gravcms' hosting feature via hosting_modules_enabled().
     if [ "${_GRAV_SUPPORT}" = "YES" ]; then
-      ${_DRUSHCMD} @hostmaster en hosting_grav -y &> /dev/null
+      _mods+=(hosting_grav)
     fi
     ### Textpattern platform awareness in the hostmaster frontend; gated dark
     ### behind _TXP_SUPPORT. Enabling the module also enables
     ### its 'txpcms' hosting feature via hosting_modules_enabled().
     if [ "${_TXP_SUPPORT}" = "YES" ]; then
-      ${_DRUSHCMD} @hostmaster en hosting_txp -y &> /dev/null
+      _mods+=(hosting_txp)
     fi
+    _satellite_child_b_panel_mods on "${_mods[@]}"
     ### Static copies of retired sites, behind _STATIC_COPIES; after Grav,
     ### whose module the static copies' own module needs.
     _satellite_child_b_static_copies
     _satellite_child_b_panel_api
-    ${_DRUSHCMD} @hostmaster en libraries -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en revision_deletion -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en timeago -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en userprotect -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en environment_indicator -y &> /dev/null
+    _satellite_child_b_panel_mods on libraries revision_deletion timeago userprotect \
+      environment_indicator
     ${_DRUSHCMD} @hostmaster ${_vSet} client 1 &> /dev/null
     ${_DRUSHCMD} @hostmaster ${_vSet} clone 1 &> /dev/null
     ${_DRUSHCMD} @hostmaster ${_vSet} hosting_admin_client 1 &> /dev/null
@@ -13654,10 +13721,8 @@ MKCLIENTEOF
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_format"  &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_formats" &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter"         &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_le -y
-      ${_DRUSHCMD} @hostmaster en hosting_le_vhost -y
-      ${_DRUSHCMD} @hostmaster en hosting_migrate_source -y
-      ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y
+      _satellite_child_b_panel_mods on hosting_le hosting_le_vhost \
+        hosting_migrate_source hosting_custom_settings
       ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
       ${_DRUSHCMD} @hostmaster cache-clear all
       ${_DRUSHCMD} @hostmaster updb -y
@@ -13665,10 +13730,8 @@ MKCLIENTEOF
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_format"  &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_formats" &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter"         &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_le -y               &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_le_vhost -y         &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_migrate_source -y   &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y  &> /dev/null
+      _satellite_child_b_panel_mods on hosting_le hosting_le_vhost \
+        hosting_migrate_source hosting_custom_settings
       ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y  &> /dev/null
       ${_DRUSHCMD} @hostmaster cache-clear all                &> /dev/null
       ${_DRUSHCMD} @hostmaster updb -y                        &> /dev/null
@@ -13823,7 +13886,7 @@ _satellite_child_b_two_factor() {
   case "${_want}" in
     NO)
       [[ "${_c}" =~ ^[12]$ ]] || return 0
-      ${_DRUSHCMD} @hostmaster dis tfa_basic tfa -y &> /dev/null
+      _satellite_child_b_panel_mods quiet off "tfa_basic tfa"
       if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
         _msg "INFO: two-factor sign-in is off in the panel of ${_USER}: everybody signs in with the password. What the accounts set up is kept"
       else
@@ -13851,7 +13914,7 @@ _satellite_child_b_two_factor() {
     _msg "NOTE: two-factor sign-in is not there yet for ${_USER}: this version of the control panel does not have it"
     return 0
   fi
-  [ "${_c}" = "2" ] || ${_DRUSHCMD} @hostmaster en tfa_basic -y &> /dev/null
+  [ "${_c}" = "2" ] || _satellite_child_b_panel_mods quiet on tfa_basic
   _said="$(${_DRUSHCMD} @hostmaster two-factor-mode "${_mode}" 2> /dev/null \
     | grep -E "^two-factor-mode: ${_mode} (new|as before)$" | tail -n 1)"
   if [ -z "${_said}" ] || [ "$(_satellite_child_b_panel_count "${_q}")" != "2" ]; then
@@ -13888,13 +13951,13 @@ _satellite_child_b_redis_enable_finalize() {
     fi
   fi
   if [ "${_DEBUG_MODE}" = "YES" ]; then
-    ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y
+    _satellite_child_b_panel_mods on hosting_custom_settings
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
     _satellite_child_b_overlay_off
     _satellite_child_b_two_factor
     ${_DRUSHCMD} @hostmaster cache-clear all
   else
-    ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y &> /dev/null
+    _satellite_child_b_panel_mods on hosting_custom_settings
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y &> /dev/null
     _satellite_child_b_overlay_off
     _satellite_child_b_two_factor
