@@ -479,6 +479,20 @@
       with no change to the file. The server's own access.txt is read the
       same way.
 
+    * A line in /etc/hosts that names the server at a private address the
+      server does not have is removed. Such a line, left by the system's
+      installer when the server later moved to another address, wins over
+      DNS, so the server reached another machine under its own name. The file
+      before the change is kept as /etc/.was.hosts. A server with no public
+      address of its own, or in local network mode, keeps its lines. BOA's
+      older removal of a line with the server's public address now matches
+      that address alone, not a longer one that begins with it.
+
+    * boa-dbctl logs in to the database by the server's own name only while
+      that name leads to the server itself. Otherwise it leaves that way out
+      and says so, and no longer offers a site's password to another machine
+      or waits for it to answer.
+
     * fpmreport no longer reports a full cron-only pool as a starving pool.
       Such a pool has two workers by design and fills whenever two sites'
       crons overlap; it is now one informational CRONFULL line, with the
