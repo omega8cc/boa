@@ -135,6 +135,10 @@
     * A hosted control panel keeps its closed pages closed, and no page of a
       control panel is kept for the next visitor.
 
+    * A hosted control panel's servers, its own platform and its own site are
+      changed by the host alone, on their pages, by their tasks and from the
+      lists. A panel on a name of its own is as it was.
+
     * The address a Git service calls to start a Pull has a random code in it
       for each site and platform. The address in use today goes on working
       until the new one, shown on the edit form, gets its first push.

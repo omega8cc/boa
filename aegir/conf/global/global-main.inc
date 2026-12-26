@@ -409,7 +409,11 @@ if ($conf['install_profile'] == 'hostmaster') {
   // page is what is asked here, never the address.
   if (!$is_backend && isset($_SERVER['HTTP_HOST']) &&
       preg_match("/\.(?:host8|boa|aegir|o8)\.(?:biz|io|cc)\.?(?::[0-9]+)?$/i", $_SERVER['HTTP_HOST'])) {
-    $panel_page = isset($_GET['q']) && is_string($_GET['q']) ? explode('/', strtolower(trim($_GET['q'], '/'))) : array();
+    // Told here, since the panel does not know its host's names: it keeps every
+    // server, its own platform and its own site to who may administer servers.
+    // The numbers below stay for a panel whose hosting does not know this yet.
+    $conf['hosting_panel_hosted'] = TRUE;
+    $panel_page = isset($_GET['q']) && is_string($_GET['q']) ?explode('/', strtolower(trim($_GET['q'], '/'))) : array();
     $panel_page += array('', '', '', '');
     if (($panel_page[0] == 'admin' && $panel_page[1] == 'user' && $panel_page[2] == 'user' && strpos($panel_page[3], 'create') === 0) ||
         ($panel_page[0] == 'node' && $panel_page[1] == 'add' && strpos($panel_page[2], 'server') === 0) ||
