@@ -2313,8 +2313,10 @@ _panel_ui_sum_here() {
       find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum --
     } | sha256sum | cut -d' ' -f1 )
 }
-# The versions of the current (pinned) directory but the one in force ($1),
-# the one before it and any that an account's addresses still name, removed.
+# The versions of the current (pinned) directory removed but the one in force
+# ($1), the one before it, any that an account's addresses name or named when
+# nginx last took them, and the last that answered for an account (the fifth
+# word of its state), to which it goes back from one that does not.
 _panel_ui_prune_here() {
   local _d _prev
   _prev="$(_acct_read_here previous.txt | tr -cd '0-9.')"
@@ -2322,7 +2324,10 @@ _panel_ui_prune_here() {
     [ -d "${_d}" ] || continue
     _d="${_d#./}"
     [ "${_d}" = "${1}" ] || [ "${_d}" = "${_prev}" ] && continue
-    grep -qsF "/panel-ui/${_d}/" /data/conf/nginx_panel_ui.d/*.conf && continue
+    grep -qsF "/panel-ui/${_d}/" /data/conf/nginx_panel_ui.d/*.conf \
+      /var/backups/ltd/panelui/*.owed && continue
+    cat /var/backups/ltd/panelui/*.state 2> /dev/null | cut -d' ' -f5 \
+      | grep -qxF "${_d}" && continue
     rm -rf -- "./${_d}" "./.${_d}.sum"
   done
 }
@@ -2354,7 +2359,7 @@ _panel_ui_update_here() {
     elif ! mkdir "${_tmp}/x" \
       || ! tar --no-same-owner --no-same-permissions -xzf "${_tmp}/a.tgz" -C "${_tmp}/x" &> /dev/null \
       || [ ! -f "${_tmp}/x/${_n}/index.php" ] || [ ! -d "${_tmp}/x/${_n}/public" ] \
-      || [ -n "$(find "${_tmp}/x" \( ! -type f ! -type d \) -print -quit)" ]; then
+      || [ -n "$(find "${_tmp}/x" \( ! -type f ! -type d -o -type f -links +1 \) -print -quit)" ]; then
       _why="unpack failed"
     else
       chown -R root:root "${_tmp}/x/${_n}" &> /dev/null
