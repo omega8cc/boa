@@ -14139,6 +14139,8 @@ _xmass_cleanup_churn() {   # 1 = this box's store  2 = the target's store
 # the active's store from its archives (older archive mtimes), while both
 # boxes recorded the store clean; the first pass without -u sends every
 # such file, since its mtime differs.
+# The program of the new panel (panel-ui) never travels: each server's own
+# script brings it, whole and in the version that server is to run.
 # A real /data/disk/all that is not this box's store goes under its own
 # name as before, unless the target keeps its store there: then it is not
 # sent, with an alert when no platform here resolves through that name and
@@ -14197,7 +14199,7 @@ _xmass_sync_store() {
     # --return-accounts writes to a box that serves: only what it lacks of the
     # store, nothing it holds replaced or removed
     [ "${_XMASS_STORE_ADDITIVE:-}" = "YES" ] && _la="${_ieni} --ignore-existing"
-    _xmass_rsync -aEAXq ${_la} ${_XMASS_OUT_EXCL} -e ssh \
+    _xmass_rsync -aEAXq ${_la} ${_XMASS_OUT_EXCL} --exclude=/panel-ui -e ssh \
       "${_sp}/" "root@${_tgt}:${_tp}/"
     _xmass_materialise_out_links "${_sp}" "${_tp}"
   fi

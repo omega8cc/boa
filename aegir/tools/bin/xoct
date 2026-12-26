@@ -11457,7 +11457,9 @@ _xoct_store_kind_says() {   # 1 = R|L|N
 ### replaced, followed or re-pointed; into /data/all when the target keeps
 ### it there or has nothing there. The copy adds to the target's store and
 ### replaces nothing newer there (-u): the target's own serials and cores
-### stay as they are. Refused before anything travels, each a DENY: any
+### stay as they are. The program of the new panel (panel-ui) never travels:
+### each server's own script brings it, whole and in the version that
+### server is to run. Refused before anything travels, each a DENY: any
 ### other link, or anything but a directory, at /data/all on either box; a
 ### real /data/disk/all on either box that is not its store (beside a real
 ### /data/all, or with nothing at /data/all), a layout BOA does not build;
@@ -11508,7 +11510,7 @@ _xoct_sync_store() {   # 1 = target
   echo "INFO: the shared store goes from ${_sp} here into ${_tp} on ${_tgt}"
   [ "${_MODE}" = "LIVE" ] && _XOCT_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
   # shellcheck disable=SC2086
-  _xoct_rsync -aEAXqu ${_ieni} -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
+  _xoct_rsync -aEAXqu ${_ieni} --exclude=/panel-ui -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
   _rc="$(_xoct_leg_rc "$?")"
   [ "${_MODE}" = "LIVE" ] || return 0
   ### 24, or a 23 only vanished files caused: files gone while the copy ran
