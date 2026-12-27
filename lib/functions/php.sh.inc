@@ -3980,7 +3980,8 @@ _php_not_used_enable_again() {
 # nginx reloads once, its old workers waited for; the worker builds the pool
 # again where the switch points and writes the include back. The addresses of
 # a new panel (_PANEL_UI) whose pool is of that version go the same way, or the
-# control panel's front page would lead to a pool that is gone.
+# control panel's front page would lead to a pool that is gone; so does the text
+# the worker would put back when nginx refuses the next one (<account>.owed).
 _php_panel_include_off() {
   local _pf _usr _inc _did=NO _old _p _try _left _dom
   for _pf in /opt/php"${1}"/etc/pool.d/*.hm.conf; do
@@ -3995,6 +3996,10 @@ _php_panel_include_off() {
   for _pf in /opt/php"${1}"/etc/pool.d/*.u"${1}".conf; do
     _usr="${_pf##*/}"
     _usr="${_usr%.u"${1}".conf}"
+    _inc="/var/backups/ltd/panelui/${_usr}.owed"
+    if grep -qsF "/run/${_usr}.u${1}.fpm.socket" "${_inc}"; then
+      rm -f -- "${_inc}"
+    fi
     _inc="/data/conf/nginx_panel_ui.d/${_usr}.conf"
     [ -f "${_inc}" ] && [ ! -L "${_inc}" ] || continue
     IFS=' ' read -r _ _ _ _dom _ < "${_inc}"
