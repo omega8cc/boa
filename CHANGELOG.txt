@@ -509,6 +509,11 @@
       site's Verify tries once more when another process was first, and so
       does the upgrade before it says that a module could not be enabled.
 
+    * With AppArmor enforced, long cron calls of Drupal 9.5 and newer sites
+      run in the account's cron-only PHP pool, as they do elsewhere. Nginx's
+      profile did not let it read the maps that send them there, so they
+      took the pool of the site's visitors, without a word in any log of BOA.
+
     * The task guard writes down how long a task ran that it marks as failed,
       as the control panel does for a task it gives up. Until now nobody
       could tell when such a task had ended.

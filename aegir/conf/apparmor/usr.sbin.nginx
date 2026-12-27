@@ -98,6 +98,11 @@
   /data/conf/ r,
   /data/conf/* r,
 
+  # Which cron calls run in an account's cron-only PHP pool: a map for each account, which
+  # nginx_limit_req_zones.conf includes. Left out without a word where it may not be read
+  /data/conf/nginx_cron_pool.d/ r,
+  /data/conf/nginx_cron_pool.d/*.map r,
+
   # Other required directories and files
   /proc/sys/** r,
   /run/nginx.pid rw,
