@@ -1228,6 +1228,20 @@
 
 @=> Changes and Upgrades
 
+    * MySQL starts on jemalloc by default (_SQL_MALLOC=jemalloc), preloaded
+      for mysqld alone. On a busy server glibc can keep several GB of freed
+      memory that MySQL's own figures do not show, more of it each day until
+      the next restart; jemalloc keeps it level. A new install starts on it.
+      On an existing server the next barracuda upgrade changes, once, the
+      _SQL_MALLOC=glibc line earlier upgrades wrote, and installs
+      libjemalloc2 where it is missing. Nothing restarts MySQL for it: the
+      server moves to jemalloc at its next MySQL start, whether that is a
+      reboot, an SQL upgrade or a restart of your own. To go back, set
+      _SQL_MALLOC=glibc in /root/.barracuda.cnf after that upgrade: it is
+      never changed again. To keep glibc throughout, write the line as
+      _SQL_MALLOC=glibc # keep before it. A Percona 5.7 server started by
+      the package's own init script stays as it is.
+
     * A site backup that carries files holds the content of the site's own
       files and private folders, as before, and keeps every other symlink
       in the site as a symlink. The task log names each symlink whose

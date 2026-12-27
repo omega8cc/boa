@@ -4526,6 +4526,49 @@ _boa_sign_mode_seed() {
   rm -f "${_bsigMode}"
 }
 
+# The database server's allocator (_SQL_MALLOC). A cnf without the line gets
+# the default. That was glibc before it became jemalloc, and every pass wrote
+# it into a cnf without the line, so a line reading just _SQL_MALLOC=glibc is
+# the former default, not an operator's choice, and an upgrade changes it
+# once. The marker goes in only when a source of the cnf gives jemalloc; a
+# glibc written after it stays, as does any other value or form of the line.
+# At INIT the cnf holds only what an operator wrote: it stays, marked.
+# Nothing here restarts mysqld, _sql_initd_check says what is pending.
+_sql_malloc_seed() {
+  local _old="^_SQL_MALLOC=(glibc|\"glibc\"|'glibc')[[:space:]]*$"
+  local _was _now
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _sql_malloc_seed"
+  fi
+  [ -f "${_barCnf}" ] || return 0
+  # shellcheck disable=SC1090
+  _was=$(unset _SQL_MALLOC; . "${_barCnf}" > /dev/null 2>&1; echo "${_SQL_MALLOC}")
+  # The first line added must not join an unterminated last line.
+  [ -n "$(tail -c1 "${_barCnf}" 2> /dev/null)" ] && echo >> "${_barCnf}"
+  if ! grep -qE "^[[:space:]]*(export[[:space:]]+)?_SQL_MALLOC=" "${_barCnf}" 2> /dev/null; then
+    echo "_SQL_MALLOC=${_SQL_MALLOC}" >> "${_barCnf}"
+  fi
+  grep -q "^### _SQL_MALLOC_MIGRATED" "${_barCnf}" 2> /dev/null && return 0
+  if [ "${_STATUS}" = "INIT" ]; then
+    echo "### _SQL_MALLOC_MIGRATED" >> "${_barCnf}"
+    return 0
+  fi
+  if grep -qE "${_old}" "${_barCnf}" 2> /dev/null; then
+    sed -i -E "s/${_old}/_SQL_MALLOC=jemalloc/" "${_barCnf}" 2> /dev/null
+    if grep -qE "${_old}" "${_barCnf}" 2> /dev/null; then
+      _msg "NOTE: ${_barCnf} could not be changed, _SQL_MALLOC=glibc stays for now"
+      return 0
+    fi
+  fi
+  # shellcheck disable=SC1090
+  _now=$(unset _SQL_MALLOC; . "${_barCnf}" > /dev/null 2>&1; echo "${_SQL_MALLOC}")
+  [ "${_now}" = "jemalloc" ] || return 0
+  echo "### _SQL_MALLOC_MIGRATED" >> "${_barCnf}"
+  if [ "${_was}" != "jemalloc" ]; then
+    _msg "INFO: MySQL starts on jemalloc by default now: _SQL_MALLOC=jemalloc written to ${_barCnf} (glibc there keeps glibc)"
+  fi
+}
+
 _barracuda_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _barracuda_cnf"
@@ -4693,6 +4736,7 @@ _barracuda_cnf() {
     echo "_VALKEY_MAXMEM_FORCE=\"${_VALKEY_MAXMEM_FORCE}\""             >> ${_barCnf}
     echo "_SOLR_HEAP_FORCE=\"${_SOLR_HEAP_FORCE}\""                     >> ${_barCnf}
     echo "_SQL_MALLOC=${_SQL_MALLOC}"                         >> ${_barCnf}
+    echo "### _SQL_MALLOC_MIGRATED"                           >> ${_barCnf}
     echo "_USE_SQLPROBE=${_USE_SQLPROBE}"                     >> ${_barCnf}
     echo "_USE_BATCH_GUARD=${_USE_BATCH_GUARD}"               >> ${_barCnf}
     echo "_USE_TASK_GUARD=${_USE_TASK_GUARD}"                 >> ${_barCnf}
@@ -5395,10 +5439,7 @@ _barracuda_cnf() {
       echo "_SOLR_HEAP_FORCE=\"${_SOLR_HEAP_FORCE}\"" >> ${_barCnf}
     fi
 
-    _SQL_MALLOC_TEST=$(grep _SQL_MALLOC ${_barCnf} 2>&1)
-    if [[ ! "${_SQL_MALLOC_TEST}" =~ "_SQL_MALLOC" ]]; then
-      echo "_SQL_MALLOC=${_SQL_MALLOC}" >> ${_barCnf}
-    fi
+    _sql_malloc_seed
 
     _USE_SQLPROBE_TEST=$(grep _USE_SQLPROBE ${_barCnf} 2>&1)
     if [[ ! "${_USE_SQLPROBE_TEST}" =~ "_USE_SQLPROBE" ]]; then
