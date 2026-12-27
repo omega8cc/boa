@@ -509,6 +509,10 @@
       site's Verify tries once more when another process was first, and so
       does the upgrade before it says that a module could not be enabled.
 
+    * The task guard writes down how long a task ran that it marks as failed,
+      as the control panel does for a task it gives up. Until now nobody
+      could tell when such a task had ended.
+
     * An nginx include written for the control panel's own PHP pool that
       nginx refuses is taken back. It stayed on disk, and every later test
       of the server's nginx config failed with it.
