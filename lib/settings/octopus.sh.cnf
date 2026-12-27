@@ -297,10 +297,15 @@ _PANEL_API=NO
 ### panel's own PHP pool (_HM_FPM_POOL=YES,
 ### the default) on PHP 7.4 or later, and
 ### PHP 8.5 or 8.6 among the versions this
-### server installs. What is missing for it,
-### the upgrade says. While that pool runs
-### on an older PHP, /app/ only says that
-### the new panel is not available.
+### server installs. Where something is
+### missing, the upgrade says what, and a
+### control panel that never had the new one
+### stays as it is: put it right, then
+### upgrade again. Where the new panel was
+### on and that pool moves to an older PHP,
+### /app/ says that it is not available,
+### and it is back by itself within minutes
+### after the pool is on 7.4 or later.
 ### Whoever can sign in to the control panel
 ### can sign in to the new one: the role
 ### "authenticated user" gets the permission
