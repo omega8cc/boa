@@ -8906,7 +8906,8 @@ _ltd_ui_off() {
 
 #
 # The new panel's state between runs, in root's own folder: how many runs in a
-# row it did not answer (_uiFail), whether that was said (_uiSaid), the version
+# row it did not answer (_uiFail), whether that was said (_uiSaid; OLD: for
+# another reason than the one it has now), the version
 # that did not answer when it came, with the time (_uiBad, _uiBadAt; a "+"
 # behind it: not said yet), the last one that did (_uiGood), when nginx last
 # refused the addresses (_uiNoAt), when the pool of another PHP last did not
@@ -8936,7 +8937,7 @@ _ltd_ui_state_read() {
   [[ "${_uiPool}" =~ ^[0-9]{1,6}$ ]] || _uiPool=0
   [ -n "${_uiGood}" ] || _uiGood="-"
   [ -n "${_uiBad}" ] || _uiBad="-"
-  [ "${_uiSaid}" = "YES" ] || _uiSaid=NO
+  case "${_uiSaid}" in YES|OLD) ;; *) _uiSaid=NO ;; esac
 }
 _ltd_ui_state_put() {
   local _l="${_uiFail} ${_uiSaid} ${_uiBad:--} ${_uiBadAt} ${_uiGood:--} ${_uiNoAt} ${_uiPhAt} ${_uiPool} ${_uiPoolOf:--} ${_uiLow:--}"
@@ -8950,10 +8951,18 @@ _ltd_ui_state_put() {
 # so, once until it answers again.
 _ltd_ui_failed() {
   _uiFail=$(( _uiFail + 1 ))
-  if [ "${_uiFail}" -ge 5 ] && [ "${_uiSaid}" = "NO" ]; then
+  if [ "${_uiFail}" -ge 5 ] && [ "${_uiSaid}" != "YES" ]; then
     _uiSaid=YES
     _ltd_notice "" "The new panel of ${_USER} (/app/) does not answer" "${1}"
   fi
+}
+
+#
+# An answer, which is said where the opposite was, for whatever reason.
+_ltd_ui_answers() {
+  [ "${_uiSaid}" = "NO" ] || echo "INFO: the new panel of ${_USER} answers again"
+  _uiFail=0
+  _uiSaid=NO
 }
 
 #
@@ -9028,7 +9037,7 @@ _ltd_panel_ui() {
     # asked in this run, whatever it refused within the hour
     _uiLow="${_low}"
     _uiFail=0
-    _uiSaid=NO
+    [ "${_uiSaid}" = "NO" ] || _uiSaid=OLD
     _uiNoAt=0
     _uiPool=0
   fi
@@ -9125,9 +9134,7 @@ _ltd_panel_ui() {
     _held=YES
   fi
   if _ltd_ui_alive "${_dom}" "$([ "${_new}${_try}" = "NONO" ] || echo 8)"; then
-    [ "${_uiSaid}" = "YES" ] && echo "INFO: the new panel of ${_USER} answers again"
-    _uiFail=0
-    _uiSaid=NO
+    _ltd_ui_answers
     [ "${_ver}" = "-" ] || _uiGood="${_ver}"
     if [ "${_ver}" = "${_uiBad%+}" ]; then
       _uiBad="-"
@@ -9148,8 +9155,7 @@ _ltd_panel_ui() {
     _uiBadAt="${_now}"
     if _ltd_ui_alive "${_dom}" 8; then
       _uiBad="${_ver}"
-      _uiFail=0
-      _uiSaid=NO
+      _ltd_ui_answers
       [ "${_t}" = "${_ver}" ] || _ltd_notice "" \
         "Version ${_ver} of the new panel does not answer for ${_USER}" \
         "version ${_back} is back in its place, and the new one is tried again every hour"
