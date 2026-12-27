@@ -8286,21 +8286,24 @@ _LTD_UI_REC=/data/conf/nginx_panel_ui.d
 _LTD_UI_STATE=/var/backups/ltd/panelui
 
 #
+# PHP version $1 (its digits) is installed here, with its FPM.
+_ltd_ui_php_here() {
+  [ -x "/opt/php${1}/bin/php" ] && [ -e "/etc/init.d/php${1}-fpm" ]
+}
+
+#
 # The PHP version the new panel runs on (_LTD_UI_PHP): 8.5, and 8.6 on a server
 # that has that one alone; but for an hour after another did not come up
-# (_uiPhAt) or was refused (_uiNoAt) the one whose pool the addresses $1 name.
-# Status 1 where there is neither: the pool keeps its name.
+# (_uiPhAt) or was refused (_uiNoAt) the one whose pool the addresses name ($1).
+# Status 1: there is neither.
 _ltd_ui_php() {
-  local _v="" _first=""
-  [[ "${1}" =~ \.u(8[56])\.fpm\.socket ]] && _v="${BASH_REMATCH[1]}"
+  local _first=""
   if [ "$(( _now - _uiPhAt ))" -lt 3600 ] || [ "$(( _now - _uiNoAt ))" -lt 3600 ]; then
-    _first="${_v}"
+    _first="${1}"
   fi
   for _LTD_UI_PHP in ${_first} 85 86; do
-    [ -x "/opt/php${_LTD_UI_PHP}/bin/php" ] \
-      && [ -e "/etc/init.d/php${_LTD_UI_PHP}-fpm" ] && return 0
+    _ltd_ui_php_here "${_LTD_UI_PHP}" && return 0
   done
-  _LTD_UI_PHP="${_v:-${_LTD_UI_PHP}}"
   return 1
 }
 
@@ -8463,12 +8466,16 @@ LTDUIAPP
 # nginx reloaded, and waited for until every worker of before is gone or has
 # stopped taking new connections (60 s at most: on a server with many vhosts
 # the master reads for seconds), so that what is asked next is answered by the
-# config just read.
+# config just read. Status 1: the init script, which tests the config itself,
+# did not reload the nginx that runs.
 _ltd_ui_ngx_reload() {
   local IFS=$' \t\n' _ngx _ngxW="" _w _live _wt=0
   _ngx=$( { tr -dc '0-9' < /run/nginx.pid; } 2> /dev/null )
   [ -n "${_ngx}" ] && _ngxW=$(pgrep -P "${_ngx}" 2> /dev/null | tr '\n' ' ')
-  service nginx reload &> /dev/null
+  if ! service nginx reload &> /dev/null \
+    && [ -n "${_ngx}" ] && kill -0 "${_ngx}" 2> /dev/null; then
+    return 1
+  fi
   while [ -n "${_ngxW}" ] && [ "${_wt}" -lt 120 ]; do
     _live=""
     for _w in ${_ngxW}; do
@@ -8575,8 +8582,7 @@ _ltd_ui_put() (
     # a config nginx refuses now is refused for something else, and it goes
     # on with the one it has until a reload goes through: the record stays
     # until then, so the next run asks again
-    nginx -t &> /dev/null || exit 1
-    _ltd_ui_ngx_reload 8>&-
+    nginx -t &> /dev/null && _ltd_ui_ngx_reload 8>&- || exit 1
     [ -z "${_was}" ] || _ltd_ui_stored "${_was}" || exit 1
     rm -f -- "${_rec}" "${_owed}"
     rmdir "${_LTD_UI_REC}" 2> /dev/null
@@ -8595,23 +8601,27 @@ _ltd_ui_put() (
   _ltd_swap_in "${_dir}" "${_dom}.conf.ui" "${_txt}" || _rc=1
   _ltd_ui_rm "${_dom}"
   if [ "${_rc}" = "0" ] && nginx -t &> /dev/null; then
-    _ltd_ui_ngx_reload 8>&-
-    if _ltd_ui_stored "${_dom}"; then
+    if ! _ltd_ui_ngx_reload 8>&-; then
+      _why="its own test passed, but the init script's, right before the reload, did not"
+    elif _ltd_ui_stored "${_dom}"; then
       rm -f -- "${_owed}"
       exit 0
+    else
+      _why="with the account store: see /var/log/boa/ngxstore.incident.log"
     fi
-    _why="with the account store: see /var/log/boa/ngxstore.incident.log"
   else
     _why=$(nginx -t 2>&1 | tail -3 | tr '\n' ' ')
   fi
+  # the record last: once it says the same as <account>.owed again, so does the
+  # account's file
+  [ -z "${_was}" ] || _ltd_swap_in "${_dir}" "${_was}.conf.ui" "${_old}"
+  _ltd_ui_rm "${_was}"
   if [ -n "${_was}" ]; then
     ( umask 077; printf '%s\n' "${_old}" > "${_rec}.new" ) && mv -f -T -- "${_rec}.new" "${_rec}"
-    _ltd_swap_in "${_dir}" "${_was}.conf.ui" "${_old}"
   else
     rm -f -- "${_rec}"
     rmdir "${_LTD_UI_REC}" 2> /dev/null
   fi
-  _ltd_ui_rm "${_was}"
   _ltd_notice "nginx-configtest-${_USER}" \
     "nginx -t FAILED after the addresses of the new panel of ${_USER} changed -- NOT reloaded, put back, tried again in an hour" \
     "${_why}"
@@ -8752,12 +8762,13 @@ _ltd_ui_pool_bad() {
 # The new panel's pool put in place and answering, for the user of the panel's
 # own pool ($1); status 2 for one whose queue is full. PHP is reloaded, for every
 # account on that version, only when the file changed, or for a pool nobody is
-# at: at the first run that finds it so and then once in twenty (_uiPool); never
-# for one that is only busy, which any visitor can bring about. A file with
-# which the version's config fails its test goes, or the one before comes back;
-# while it fails for something else, what PHP read before goes on. While a
-# reload is owed (_ltd_fpm_owe) the file can be one put there by a run that was
-# killed before its test: the master that answers never read it.
+# at: at the first run that finds it so and then once in twenty ($2: how many
+# did before this one); never for one that is only busy, which any visitor can
+# bring about. A file with which the version's config fails its test goes, or
+# the one before comes back; while it fails for something else, what PHP read
+# before goes on. While a reload is owed (_ltd_fpm_owe) the file can be one put
+# there by a run that was killed before its test: the master that answers never
+# read it.
 _ltd_ui_pool() {
   local _web="${1}" _d="/opt/php${_LTD_UI_PHP}/etc/pool.d" _p="${_USER}.u${_LTD_UI_PHP}" _wt=0 _had=NO
   local _ow="/var/backups/ltd/fpmcore/${_USER}.fpm-owed.${_LTD_UI_PHP}"
@@ -8770,7 +8781,7 @@ _ltd_ui_pool() {
     if [ "${_had}" = "NO" ]; then
       _ltd_ui_sock
       case "$?" in 0) return 0 ;; 2) return 2 ;; esac
-      [ "$(( _uiPool % 20 ))" = "0" ] || return 1
+      [ "$(( ${2} % 20 ))" = "0" ] || return 1
     fi
     _ltd_ui_pool_bad "${_d}/${_p}.conf"
     case "$?" in 0) return 1 ;; 2) _ltd_ui_sock; return ;; esac
@@ -8948,7 +8959,7 @@ _ltd_ui_give() {
 _ltd_panel_ui() {
   local IFS=$' \t\n'
   local _dom _web _t _ver="-" _in _old="" _oDom="" _oVer="" _oIn="" _why="" _new=NO _now
-  local _back _bIn=YES _try=NO _held=NO
+  local _back _bIn=YES _try=NO _held=NO _named=""
   local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool
   local _mark="/etc/boa/control/panel-ui.${_USER}.txt"
   # a standby serves nothing: what the account has stays as it is
@@ -8976,30 +8987,36 @@ _ltd_panel_ui() {
   _old=$(_ltd_ui_taken)
   read -r _ _ _ _oDom _oVer _oIn <<< "${_old%%$'\n'*}"
   _web=$(cat /opt/php*/etc/pool.d/"${_USER}".hm.conf 2> /dev/null | sed -n 's/^user = //p' | tail -n 1)
-  if ! _ltd_ui_php "${_old}"; then
+  [[ "${_old}" =~ \.u(8[56])\.fpm\.socket ]] && _named="${BASH_REMATCH[1]}"
+  if ! _ltd_ui_php "${_named}"; then
     _why="neither PHP 8.5 nor 8.6 is installed"
   elif ! [[ "${_web}" =~ ^"${_USER}"(\.[0-9][0-9])?\.web$ ]] \
     || ! getent passwd "${_web}" > /dev/null 2>&1; then
     _why="the panel has no PHP pool of its own"
-  elif _ltd_ui_pool "${_web}"; then
-    _uiPool=0
   else
-    case "$?" in 2) _uiPool=0 ;; *) _uiPool=$(( _uiPool + 1 )) ;; esac
-    _why="its PHP pool ${_USER}.u${_LTD_UI_PHP} does not answer"
-    # on the way to another PHP: the pool nginx has goes on, the new one goes
-    # again below, and it is tried once more in an hour
-    if [[ "${_old}" =~ \.u(8[56])\.fpm\.socket ]] && [ "${BASH_REMATCH[1]}" != "${_LTD_UI_PHP}" ]; then
-      _t="${_LTD_UI_PHP}"
-      _LTD_UI_PHP="${BASH_REMATCH[1]}"
-      if _ltd_ui_pool "${_web}"; then
-        _why=""
+    # another PHP than the one whose pool the addresses name is only tried, once
+    # an hour. Where its pool does not answer, the named one is looked at as on
+    # any other run, if it is still installed, and the new one goes again below
+    _t=1
+    if [ -n "${_named}" ] && [ "${_named}" != "${_LTD_UI_PHP}" ]; then
+      if [ "$(( _now - _uiPhAt ))" -ge 3600 ]; then
         _uiPhAt="${_now}"
-        _uiPool=0
-      else
-        _LTD_UI_PHP="${_t}"
+        _ltd_ui_pool "${_web}" 0 && _t=0
       fi
+      [ "${_t}" = "0" ] || _LTD_UI_PHP="${_named}"
     fi
+    if [ "${_t}" = "0" ]; then
+      _uiPool=0
+      _uiPhAt=0
+    elif _ltd_ui_php_here "${_LTD_UI_PHP}"; then
+      _ltd_ui_pool "${_web}" "${_uiPool}"
+      _t=$?
+      case "${_t}" in 0|2) _uiPool=0 ;; *) _uiPool=$(( _uiPool + 1 )) ;; esac
+    fi
+    [ "${_t}" = "0" ] || _why="its PHP pool ${_USER}.u${_LTD_UI_PHP} does not answer"
   fi
+  # the addresses go to another pool only when it answered in this run
+  [ -z "${_why}" ] || _LTD_UI_PHP="${_named:-${_LTD_UI_PHP}}"
   # the version in force, but the last that answered here stays while that one
   # is not whole, or cannot be judged, or did not answer within the last hour
   _back="${_uiGood}"
