@@ -1095,6 +1095,15 @@
       held back on purpose; any other is named, with what to do about it.
       xmass uses the same step.
 
+    * A move names the server's own root cron lines it leaves behind.
+      /var/xdrago/cron/custom.txt goes with no migration tool: xmass now
+      prints a NOTE with the lines the other server does not have, in
+      prep-target, sync, status and verify and again at the end of a
+      cutover, and an autosync pass logs their number once a day. A
+      transfer by xoct or xcopy names the lines that name the account's
+      directory. Nothing is copied: put the lines in the same file there
+      by hand.
+
     * create, pretransfer and transfer of xoct and xcopy ask the target
       for databases a purged account left there under the name of a site
       that moves, and refuse with the way to delete them. Only the import
