@@ -14092,6 +14092,31 @@ _satellite_child_b_two_factor() {
 }
 
 #
+# The PHP version of the panel's own pool, where that is below 7.4 and so too
+# old for the new panel; status 1: it is not. By where the pool's file lies, as
+# the limited-shell worker finds it; of two, while it moves, the older one; with
+# none yet, by the settings the worker makes it from.
+_satellite_panel_ui_low() {
+  local _f _e _v=""
+  for _f in /opt/php*/etc/pool.d/"${_USER}".hm.conf; do
+    [ -f "${_f}" ] || continue
+    _e="${_f#/opt/php}"
+    _e="${_e%%/*}"
+    [[ "${_e}" =~ ^[0-9]+$ ]] || continue
+    if [ -z "${_v}" ] || [ "${_e}" -lt "${_v}" ]; then
+      _v="${_e}"
+    fi
+  done
+  if [ -z "${_v}" ]; then
+    for _v in "${_HM_FPM_VERSION//[^0-9]/}" "${_PHP_FPM_VERSION//[^0-9]/}" ""; do
+      [ -n "${_v}" ] && [ -x "/opt/php${_v}/bin/php" ] && break
+    done
+  fi
+  [ -n "${_v}" ] && [ "${_v}" -lt 74 ] || return 1
+  printf '%s' "${_v%?}.${_v#?}"
+}
+
+#
 # _PANEL_UI=YES: the new panel at /app/, a program on this server that shows
 # the panel through its interface. Here the permission to sign in through that
 # interface goes to whoever can sign in to the panel at all, as the new panel
@@ -14099,9 +14124,12 @@ _satellite_child_b_two_factor() {
 # hosting_api_interface says where the new panel is, to which the classic one
 # links. Each is given only where it is not there, and noted in the panel's
 # variable boa_panel_ui, by which root's step after this script goes as well.
-# Anything but YES, or something missing, takes back what is noted there. It
-# runs after the settings feature, which does not name the permission, so the
-# nightly's revert of that feature leaves it where it is.
+# Anything but YES, or something missing, takes back what is noted there. A
+# panel whose own pool runs on a PHP that is too old gets neither, and keeps
+# both where it has them: the worker then says at /app/ that the new panel is
+# not available, and brings it back by itself. It runs after the settings
+# feature, which does not name the permission, so the nightly's revert of that
+# feature leaves it where it is.
 _satellite_child_b_panel_ui() {
   local _h _v _g="" _w="" _l="NOTE"
   local _m="${_HM_ROOT}/profiles/hostmaster/modules/aegir/hosting/api/hosting_api.module"
@@ -14123,6 +14151,8 @@ _satellite_child_b_panel_ui() {
     elif [ "$(_satellite_child_b_panel_count \
       "SELECT COUNT(*) FROM \`system\` WHERE name='hosting_api' AND status=1")" = "0" ]; then
       _w="the panel's interface is not on"
+    elif [ "$(( _h & 41 ))" != "41" ] && _v="$(_satellite_panel_ui_low)"; then
+      _w="the control panel's own PHP pool runs on PHP ${_v}, and 7.4 is the oldest the new panel works with: set _HM_FPM_VERSION in /root/.barracuda.cnf to a later one this server has, wait five minutes, then upgrade again"
     fi
     if [ -z "${_w}" ]; then
       [ "$(( _h & 41 ))" = "41" ] && return 0

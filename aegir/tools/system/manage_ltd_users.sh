@@ -8308,6 +8308,29 @@ _ltd_ui_php() {
 }
 
 #
+# The PHP version (its digits) the panel's own pool runs on, by where its file
+# lies. Of two, as while it moves to another version, the one whose master has
+# the socket, as nginx sends the panel there; with nobody at it, the oldest.
+_ltd_ui_hm_php() {
+  local _f _e _v="" _two=NO
+  for _f in /opt/php*/etc/pool.d/"${_USER}".hm.conf; do
+    [ -f "${_f}" ] || continue
+    _e="${_f#/opt/php}"
+    _e="${_e%%/*}"
+    [[ "${_e}" =~ ^[0-9]+$ ]] || continue
+    [ -z "${_v}" ] || _two=YES
+    if [ -z "${_v}" ] || [ "${_e}" -lt "${_v}" ]; then
+      _v="${_e}"
+    fi
+  done
+  if [ "${_two}" = "YES" ]; then
+    _e=$(_ltd_fpm_sock_ver "/run/${_USER}.hm.fpm.socket")
+    _v="${_e:-${_v}}"
+  fi
+  printf '%s' "${_v}"
+}
+
+#
 # Version $1 of the program is on this server, whole enough to be named: its
 # folder gets its name only once everything is in it.
 _ltd_ui_ver_ok() {
@@ -8885,8 +8908,9 @@ _ltd_ui_off() {
 # that did not answer when it came, with the time (_uiBad, _uiBadAt; a "+"
 # behind it: not said yet), the last one that did (_uiGood), when nginx last
 # refused the addresses (_uiNoAt), when the pool of another PHP last did not
-# come up (_uiPhAt), and how many runs in a row nobody was at the pool's socket
-# (_uiPool), with the PHP version of that pool (_uiPoolOf). Each is a word, "-"
+# come up (_uiPhAt), how many runs in a row nobody was at the pool's socket
+# (_uiPool), with the PHP version of that pool (_uiPoolOf), and the PHP version
+# of the panel's own pool while that is too old (_uiLow). Each is a word, "-"
 # for no version, as they are told apart by their places.
 _ltd_ui_state_read() {
   local IFS=$' \t\n'
@@ -8899,8 +8923,9 @@ _ltd_ui_state_read() {
   _uiPhAt=0
   _uiPool=0
   _uiPoolOf="-"
+  _uiLow="-"
   [ -f "${_LTD_UI_STATE}/${_USER}.state" ] \
-    && read -r _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf \
+    && read -r _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf _uiLow \
       < "${_LTD_UI_STATE}/${_USER}.state"
   [[ "${_uiFail}" =~ ^[0-9]{1,6}$ ]] || _uiFail=0
   [[ "${_uiBadAt}" =~ ^[0-9]{1,12}$ ]] || _uiBadAt=0
@@ -8912,7 +8937,7 @@ _ltd_ui_state_read() {
   [ "${_uiSaid}" = "YES" ] || _uiSaid=NO
 }
 _ltd_ui_state_put() {
-  local _l="${_uiFail} ${_uiSaid} ${_uiBad:--} ${_uiBadAt} ${_uiGood:--} ${_uiNoAt} ${_uiPhAt} ${_uiPool} ${_uiPoolOf:--}"
+  local _l="${_uiFail} ${_uiSaid} ${_uiBad:--} ${_uiBadAt} ${_uiGood:--} ${_uiNoAt} ${_uiPhAt} ${_uiPool} ${_uiPoolOf:--} ${_uiLow:--}"
   [ "$(cat "${_LTD_UI_STATE}/${_USER}.state" 2> /dev/null)" = "${_l}" ] && return 0
   mkdir -p "${_LTD_UI_STATE}" && chmod 700 "${_LTD_UI_STATE}"
   printf '%s\n' "${_l}" > "${_LTD_UI_STATE}/${_USER}.state"
@@ -8956,12 +8981,14 @@ _ltd_ui_give() {
 # itself: one that does not gives way for an hour to the last that did. While
 # the new panel does not answer, whoever opens it is told that it is not
 # available, and from the third run in a row on the panel's front page leads
-# nobody there.
+# nobody there. The same page stands, with no way in, for as long as the
+# panel's own pool runs on a PHP below 7.4: on 5.6 a write through the panel's
+# interface can end PHP itself.
 _ltd_panel_ui() {
   local IFS=$' \t\n'
   local _dom _web _t _ver="-" _in _old="" _oDom="" _oVer="" _oIn="" _why="" _new=NO _now
   local _back _bIn=YES _try=NO _held=NO _named="" _also=""
-  local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf
+  local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf _uiLow _low
   local _mark="/etc/boa/control/panel-ui.${_USER}.txt"
   # a standby serves nothing: what the account has stays as it is
   [ -e "/root/.standby.cnf" ] && return 0
@@ -8989,7 +9016,22 @@ _ltd_panel_ui() {
   read -r _ _ _ _oDom _oVer _oIn <<< "${_old%%$'\n'*}"
   _web=$(cat /opt/php*/etc/pool.d/"${_USER}".hm.conf 2> /dev/null | sed -n 's/^user = //p' | tail -n 1)
   [[ "${_old}" =~ \.u(8[56])\.fpm\.socket ]] && _named="${BASH_REMATCH[1]}"
-  if ! _ltd_ui_php "${_named}"; then
+  # "not available" names no pool: it goes on with the one it had before
+  [ "${_oVer}" = "-" ] && [[ "${_uiPoolOf}" =~ ^8[56]$ ]] && _named="${_uiPoolOf}"
+  _low=$(_ltd_ui_hm_php)
+  [ -n "${_low}" ] && [ "${_low}" -lt 74 ] || _low="-"
+  if [ "${_low}" != "${_uiLow:--}" ]; then
+    # another reason than until now, or none: it is said anew, and nginx is
+    # asked in this run, whatever it refused within the hour
+    _uiLow="${_low}"
+    _uiFail=0
+    _uiSaid=NO
+    _uiNoAt=0
+    _uiPool=0
+  fi
+  if [ "${_low}" != "-" ]; then
+    _why="the control panel's own PHP pool runs on PHP ${_low%?}.${_low#?}, and 7.4 is the oldest the new panel works with (_HM_FPM_VERSION in /root/.barracuda.cnf)"
+  elif ! _ltd_ui_php "${_named}"; then
     _why="neither PHP 8.5 nor 8.6 is installed"
   elif ! [[ "${_web}" =~ ^"${_USER}"(\.[0-9][0-9])?\.web$ ]] \
     || ! getent passwd "${_web}" > /dev/null 2>&1; then
@@ -9044,6 +9086,7 @@ _ltd_panel_ui() {
       [ "${_oVer}" = "${_back}" ] && _bIn="${_oIn}"
     fi
   fi
+  [ "${_low}" = "-" ] || _ver="-"
   if [ "${_ver}" = "-" ]; then
     _ltd_ui_failed "${_why:-its program is not on this server yet}. Whoever opens it is told that it is not available"
     _t=$(_ltd_ui_text "${_dom}" "-" NO)
