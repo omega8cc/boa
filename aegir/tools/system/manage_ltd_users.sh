@@ -8840,7 +8840,7 @@ _ltd_ui_pool() {
 }
 
 #
-# The new panel's pools of the account but the one of version $1 (empty: all
+# The new panel's pools of the account but those of the versions $1 (empty: all
 # of them) taken away, each version reloaded once; only when nginx names none
 # of them any more.
 _ltd_ui_pool_drop() {
@@ -8849,7 +8849,7 @@ _ltd_ui_pool_drop() {
     [ -e "${_f}" ] || [ -L "${_f}" ] || continue
     _v="${_f#/opt/php}"
     _v="${_v%%/*}"
-    [ -n "${1:-}" ] && [ "${_v}" = "${1}" ] && [ "${_f##*/}" = "${_USER}.u${1}.conf" ] && continue
+    [[ " ${1:-} " = *" ${_v} "* ]] && [ "${_f##*/}" = "${_USER}.u${_v}.conf" ] && continue
     _ltd_fpm_owe "${_v}"
     rm -f -- "${_f}" "${_f%/*}/.${_f##*/}".{new,old,off}
     _ltd_fpm_reload "${_v}"
@@ -8886,8 +8886,8 @@ _ltd_ui_off() {
 # behind it: not said yet), the last one that did (_uiGood), when nginx last
 # refused the addresses (_uiNoAt), when the pool of another PHP last did not
 # come up (_uiPhAt), and how many runs in a row nobody was at the pool's socket
-# (_uiPool). Each is a word, "-" for no version, as they are told apart by their
-# places.
+# (_uiPool), with the PHP version of that pool (_uiPoolOf). Each is a word, "-"
+# for no version, as they are told apart by their places.
 _ltd_ui_state_read() {
   local IFS=$' \t\n'
   _uiFail=0
@@ -8898,8 +8898,9 @@ _ltd_ui_state_read() {
   _uiNoAt=0
   _uiPhAt=0
   _uiPool=0
+  _uiPoolOf="-"
   [ -f "${_LTD_UI_STATE}/${_USER}.state" ] \
-    && read -r _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool \
+    && read -r _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf \
       < "${_LTD_UI_STATE}/${_USER}.state"
   [[ "${_uiFail}" =~ ^[0-9]{1,6}$ ]] || _uiFail=0
   [[ "${_uiBadAt}" =~ ^[0-9]{1,12}$ ]] || _uiBadAt=0
@@ -8911,7 +8912,7 @@ _ltd_ui_state_read() {
   [ "${_uiSaid}" = "YES" ] || _uiSaid=NO
 }
 _ltd_ui_state_put() {
-  local _l="${_uiFail} ${_uiSaid} ${_uiBad:--} ${_uiBadAt} ${_uiGood:--} ${_uiNoAt} ${_uiPhAt} ${_uiPool}"
+  local _l="${_uiFail} ${_uiSaid} ${_uiBad:--} ${_uiBadAt} ${_uiGood:--} ${_uiNoAt} ${_uiPhAt} ${_uiPool} ${_uiPoolOf:--}"
   [ "$(cat "${_LTD_UI_STATE}/${_USER}.state" 2> /dev/null)" = "${_l}" ] && return 0
   mkdir -p "${_LTD_UI_STATE}" && chmod 700 "${_LTD_UI_STATE}"
   printf '%s\n' "${_l}" > "${_LTD_UI_STATE}/${_USER}.state"
@@ -8959,8 +8960,8 @@ _ltd_ui_give() {
 _ltd_panel_ui() {
   local IFS=$' \t\n'
   local _dom _web _t _ver="-" _in _old="" _oDom="" _oVer="" _oIn="" _why="" _new=NO _now
-  local _back _bIn=YES _try=NO _held=NO _named=""
-  local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool
+  local _back _bIn=YES _try=NO _held=NO _named="" _also=""
+  local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf
   local _mark="/etc/boa/control/panel-ui.${_USER}.txt"
   # a standby serves nothing: what the account has stays as it is
   [ -e "/root/.standby.cnf" ] && return 0
@@ -8995,20 +8996,30 @@ _ltd_panel_ui() {
     _why="the panel has no PHP pool of its own"
   else
     # another PHP than the one whose pool the addresses name is only tried, once
-    # an hour. Where its pool does not answer, the named one is looked at as on
-    # any other run, if it is still installed, and the new one goes again below
+    # an hour, while that one is installed. Where its pool does not answer, the
+    # named one is looked at as on any other run, and the new one goes again
+    # below. Where the named one is not installed any more, the other one's is
+    # the pool to look at on every run, and it stays though the named one's
+    # master, which nobody stopped, still answers
     _t=1
     if [ -n "${_named}" ] && [ "${_named}" != "${_LTD_UI_PHP}" ]; then
-      if [ "$(( _now - _uiPhAt ))" -ge 3600 ]; then
-        _uiPhAt="${_now}"
-        _ltd_ui_pool "${_web}" 0 && _t=0
+      if ! _ltd_ui_php_here "${_named}"; then
+        _also="${_LTD_UI_PHP}"
+      else
+        if [ "$(( _now - _uiPhAt ))" -ge 3600 ]; then
+          _uiPhAt="${_now}"
+          _ltd_ui_pool "${_web}" 0 && _t=0
+        fi
+        [ "${_t}" = "0" ] || _LTD_UI_PHP="${_named}"
       fi
-      [ "${_t}" = "0" ] || _LTD_UI_PHP="${_named}"
     fi
     if [ "${_t}" = "0" ]; then
       _uiPool=0
       _uiPhAt=0
-    elif _ltd_ui_php_here "${_LTD_UI_PHP}"; then
+    else
+      # the count of another PHP's pool says nothing of this one
+      [ "${_uiPoolOf}" = "${_LTD_UI_PHP}" ] || _uiPool=0
+      _uiPoolOf="${_LTD_UI_PHP}"
       _ltd_ui_pool "${_web}" "${_uiPool}"
       _t=$?
       case "${_t}" in 0|2) _uiPool=0 ;; *) _uiPool=$(( _uiPool + 1 )) ;; esac
@@ -9069,7 +9080,7 @@ _ltd_panel_ui() {
       || _ltd_ui_give "$(_ltd_ui_text "${_dom}" "${_ver}" YES)" "${_dom}"
     # a pool on another PHP: nginx names it no more, unless it did not get the
     # addresses with the new one
-    [ "${_held}" = "YES" ] || _ltd_ui_pool_drop "${_LTD_UI_PHP}"
+    [ "${_held}" = "YES" ] || _ltd_ui_pool_drop "${_LTD_UI_PHP} ${_also}"
     _ltd_ui_state_put
     return 0
   fi
