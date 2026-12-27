@@ -1267,6 +1267,11 @@
       edit form, in a new browser tab, so the panel's own tab stays open, as
       the site's Go to link already did.
 
+    * The control panel's icon in a browser tab is BOA's logo, drawn for the
+      sizes a tab shows and visible on light and dark tabs. An account's
+      panel has it from its next Octopus upgrade, the Aegir master's from
+      the next Barracuda upgrade. Hosted sites keep their own icons.
+
     * AI search crawlers (the search class, such as OAI-SearchBot,
       PerplexityBot and ShapBot) are paced at 10 requests a minute per
       vendor across the server, with a burst of 5, where they had one
