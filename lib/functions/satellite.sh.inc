@@ -1412,6 +1412,34 @@ _satellite_hm_switches() {
   export _HM_CLI_FLOOR _HM_FPM_POOL _HM_FPM_VERSION
 }
 
+# The PHP version (its digits) of the control panel's own pool, found by root
+# for child B, which can neither list /opt nor read the box cnf: by where the
+# pool's file lies, of two, while it moves, the older one. With none yet it is
+# the one the limited-shell worker makes it on (_ltd_hm_pool): _HM_FPM_VERSION,
+# else the box's _PHP_FPM_VERSION, a name that is the account's own version in
+# an Octopus pass, each where it is installed; else the worker takes the newest
+# there is, and this is empty.
+_satellite_hm_pool_php() {
+  local _f _e _v=""
+  for _f in /opt/php*/etc/pool.d/"${_USER}".hm.conf; do
+    [ -f "${_f}" ] || continue
+    _e="${_f#/opt/php}"
+    _e="${_e%%/*}"
+    [[ "${_e}" =~ ^[0-9]+$ ]] || continue
+    if [ -z "${_v}" ] || [ "${_e}" -lt "${_v}" ]; then
+      _v="${_e}"
+    fi
+  done
+  if [ -z "${_v}" ]; then
+    _e=$(grep -iE "^[[:space:]]*(export[[:space:]]+)?_PHP_FPM_VERSION=" /root/.barracuda.cnf 2>/dev/null \
+      | tail -n 1 | sed -E 's/^[^=]*=//; s/[[:space:]]+#.*$//' | tr -cd '0-9')
+    for _v in "${_HM_FPM_VERSION//[^0-9]/}" "${_e}" ""; do
+      [ -n "${_v}" ] && [ -x "/opt/php${_v}/bin/php" ] && break
+    done
+  fi
+  _HM_POOL_PHP="${_v}"
+}
+
 # True when $1 names one of the account's own hostmaster roots
 # (<root>/aegir/distro/<name>) or, with $2 = site, a site in one
 # (.../<name>/sites/<site>). The alias is the account's file: a path read
@@ -10166,6 +10194,8 @@ _satellite_make() {
   _satellite_inc_put _HM_CLI_FLOOR
   _satellite_inc_put _HM_FPM_POOL
   _satellite_inc_put _HM_FPM_VERSION
+  _satellite_hm_pool_php
+  _satellite_inc_put _HM_POOL_PHP
   echo "export _PLATFORMS_LIST=\"${_PLATFORMS_LIST}\""       >> ${_writeTo}
   echo "export _PLATFORMS_ONLY=\"${_PLATFORMS_ONLY}\""       >> ${_writeTo}
   echo "export _PURGE_MODE=\"${_PURGE_MODE}\""               >> ${_writeTo}
@@ -14092,28 +14122,12 @@ _satellite_child_b_two_factor() {
 }
 
 #
-# The PHP version of the panel's own pool, where that is below 7.4 and so too
-# old for the new panel; status 1: it is not. By where the pool's file lies, as
-# the limited-shell worker finds it; of two, while it moves, the older one; with
-# none yet, by the settings the worker makes it from.
+# The PHP version of the panel's own pool, as root found it
+# (_satellite_hm_pool_php), where that is below 7.4 and so too old for the new
+# panel; status 1: it is not.
 _satellite_panel_ui_low() {
-  local _f _e _v=""
-  for _f in /opt/php*/etc/pool.d/"${_USER}".hm.conf; do
-    [ -f "${_f}" ] || continue
-    _e="${_f#/opt/php}"
-    _e="${_e%%/*}"
-    [[ "${_e}" =~ ^[0-9]+$ ]] || continue
-    if [ -z "${_v}" ] || [ "${_e}" -lt "${_v}" ]; then
-      _v="${_e}"
-    fi
-  done
-  if [ -z "${_v}" ]; then
-    for _v in "${_HM_FPM_VERSION//[^0-9]/}" "${_PHP_FPM_VERSION//[^0-9]/}" ""; do
-      [ -n "${_v}" ] && [ -x "/opt/php${_v}/bin/php" ] && break
-    done
-  fi
-  [ -n "${_v}" ] && [ "${_v}" -lt 74 ] || return 1
-  printf '%s' "${_v%?}.${_v#?}"
+  [[ "${_HM_POOL_PHP}" =~ ^[0-9]{2}$ ]] && [ "${_HM_POOL_PHP}" -lt 74 ] || return 1
+  printf '%s' "${_HM_POOL_PHP%?}.${_HM_POOL_PHP#?}"
 }
 
 #
