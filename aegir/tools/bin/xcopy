@@ -886,14 +886,20 @@ _wg_migration_notes() {
 
 # The root cron lines written by hand for this server that name the account
 # $1: /var/xdrago/cron/custom.txt goes with no move. A NOTE; $2 the account on
-# the target $3. The lines are data, never evaluated. Verbatim in xoct and
-# xcopy.
+# the target $3. A file that cannot be read as a plain one of at most 64 KiB
+# is said to be so: a barracuda pass follows a link there, so its lines do run
+# here. The lines are data, never evaluated. Verbatim in xoct and xcopy.
 _custom_cron_account_notes() {
-  local _a="${1}" _d="${2}" _h="${3}" _f="/var/xdrago/cron/custom.txt" _o
-  [ -f "${_f}" ] && [ ! -L "${_f}" ] || return 0
-  _o=$(timeout 10 dd if="${_f}" iflag=nofollow,nonblock,fullblock bs=65536 count=1 status=none 2> /dev/null \
-    | LC_ALL=C tr -d '\000-\010\013-\037\177' \
-    | LC_ALL=C grep -aE "^[[:space:]]*[^#[:space:]].*/data/disk/${_a}([^A-Za-z0-9_-]|\$)")
+  local _a="${1}" _d="${2}" _h="${3}" _f="/var/xdrago/cron/custom.txt" _z _o
+  [ -e "${_f}" ] || [ -L "${_f}" ] || return 0
+  _z=$(stat -c %s -- "${_f}" 2> /dev/null)
+  if [ ! -f "${_f}" ] || [ -L "${_f}" ] || [ "${_z:-65537}" -gt 65536 ] \
+    || ! _o=$(set -o pipefail; timeout 10 dd if="${_f}" iflag=nofollow,nonblock,fullblock \
+      bs=65536 count=1 status=none 2> /dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'); then
+    echo "NOTE: ${_f} here could not be read as a plain file of at most 64 KiB: the move does not carry it, look in it by hand for root cron lines that name ${_a}"
+    return 0
+  fi
+  _o=$(LC_ALL=C grep -aE "^[[:space:]]*[^#[:space:]].*/data/disk/${_a}([^A-Za-z0-9_-]|\$)" <<< "${_o}")
   [ -n "${_o}" ] || return 0
   echo "NOTE: ${_f} here has root cron line(s) that name ${_a}. The move does not carry this file: put what ${_d} needs at the same path on ${_h} by hand, unless it is there already; the next barracuda pass there adds it to root's crontab:"
   printf '%s\n' "${_o}" | sed 's/^/  /'
