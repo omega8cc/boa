@@ -7984,6 +7984,7 @@ _satellite_panel_ui_drop() {
     _msg "${_STATUS} A: ALRT: the new panel of ${_USER} could not be switched off: delete ${_mk}, then upgrade again"
     return 0
   fi
+  _SAT_PANEL_UI_OFF=YES
   _msg "${_STATUS} A: INFO: the new panel at /app/ is off for ${_USER}: its address is gone within a few minutes"
 }
 
@@ -7991,6 +7992,7 @@ _satellite_panel_ui_drop() {
 # As the key above, the mark goes first, also when the panel is left alone. It
 # means nothing without the interface the new panel asks for everything.
 _satellite_panel_ui_off() {
+  _SAT_PANEL_UI_OFF=""
   [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] || _satellite_panel_ui_drop
 }
 
@@ -8009,13 +8011,19 @@ _satellite_panel_ui_drush() {
 }
 
 #
-# An upgrade that leaves the panel alone (_PLATFORMS_ONLY=YES) runs no child B:
-# with the switch off its link and permission go here, as the mark did.
-_satellite_panel_ui_alone() {
+# With the switch off the link and the permission go as the mark did: asked by
+# root in an upgrade that leaves the panel alone (_PLATFORMS_ONLY=YES), which
+# runs no child B, and after child B in the pass that took the mark, as child B
+# says nothing of a panel that did not answer it.
+_satellite_panel_ui_gone() {
   [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] && return 0
   _satellite_panel_ui_ask _satellite_panel_ui_back
-  [ "$?" != "1" ] \
-    || _msg "${_STATUS} A: ALRT: what the new panel was given in the panel of ${_USER} could not be taken back. Upgrade again"
+  case "$?" in
+    1) _msg "${_STATUS} A: ALRT: what the new panel was given in the panel of ${_USER} could not be taken back. Upgrade again" ;;
+    2) [ "${_SAT_PANEL_UI_OFF}" != "YES" ] \
+      || _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether it still links to the new panel, which is off. Upgrade again" ;;
+  esac
+  return 0
 }
 
 #
@@ -8027,7 +8035,10 @@ _satellite_panel_ui_alone() {
 # the panel to an address that is not there.
 _satellite_panel_ui_mark() {
   local _mk="/etc/boa/control/panel-ui.${_USER}.txt" _h _w="" _l="NOTE"
-  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] || return 0
+  if [ "${_PANEL_UI}" != "YES" ] || [ "${_PANEL_API}" != "YES" ]; then
+    [ "${_SAT_PANEL_UI_OFF}" != "YES" ] || _satellite_panel_ui_gone
+    return 0
+  fi
   _h="$(_satellite_panel_ui_ask _satellite_panel_ui_has)"
   if [ -z "${_h}" ]; then
     _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether the new panel is on: nothing is changed about it. Upgrade again"
@@ -8036,7 +8047,10 @@ _satellite_panel_ui_mark() {
     _satellite_panel_ui_drop
     return 0
   fi
-  if [ ! -f "/opt/etc/fpm/panel-api/${_USER}.conf" ]; then
+  if [ "$(( _h & 41 ))" != "41" ]; then
+    _l="ALRT"
+    _w="its link or its permission could not be given in the panel. Upgrade again"
+  elif [ ! -f "/opt/etc/fpm/panel-api/${_USER}.conf" ]; then
     _w="the panel's interface has no key"
   elif ! grep -q "_ltd_panel_ui" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
     _w="this server's own tools are older than its Octopus: run barracuda up, then upgrade again"
@@ -8168,7 +8182,7 @@ _satellite_run_child_b() {
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
-      _satellite_panel_ui_alone
+      _satellite_panel_ui_gone
       _satellite_panel_pass_store late
     else
       ### .drush is the instance user's: root removes names there only
@@ -14120,7 +14134,13 @@ _satellite_child_b_panel_ui() {
       fi
       # noted first: nothing is given that no later pass would take back
       ${_DRUSHCMD} @hostmaster ${_vSet} boa_panel_ui "on ${_g}" &> /dev/null
-      if [ "$(( $(_satellite_panel_ui_has) & 1 ))" = "1" ]; then
+      _v="$(_satellite_panel_ui_has)"
+      # what is noted and not given root's step takes back
+      if [ -z "${_v}" ]; then
+        _msg "ALRT: the panel of ${_USER} stopped answering while the new panel was switched on in it. Upgrade again"
+        return 0
+      fi
+      if [ "$(( _v & 1 ))" = "1" ]; then
         [ "$(( _h & 8 ))" != "0" ] \
           || ${_DRUSHCMD} @hostmaster ${_vSet} hosting_api_interface "/app/" &> /dev/null
         [ "$(( _h & 32 ))" != "0" ] \
