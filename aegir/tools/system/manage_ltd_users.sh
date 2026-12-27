@@ -8578,7 +8578,8 @@ _ltd_ui_taken() {
 # <account>.owed in the state folder holds the text nginx was last seen to
 # take, an empty line for none: this worker can be killed at any line, so what
 # is on disk then is not what nginx has, nor what to go back to. The next run
-# puts it again, and no pool goes while it is there.
+# puts it again, and no pool goes while it is there, but for an old PHP
+# (_ltd_panel_ui).
 _ltd_ui_put() (
   IFS=$' \t\n'
   _txt="${1}"
@@ -8865,7 +8866,8 @@ _ltd_ui_pool() {
 #
 # The new panel's pools of the account but those of the versions $1 (empty: all
 # of them) taken away, each version reloaded once; only when nginx names none
-# of them any more.
+# of them any more, or where the program must not run at all: at the addresses
+# of a pool that is gone nginx says that the new panel is not available.
 _ltd_ui_pool_drop() {
   local _f _v
   for _f in /opt/php*/etc/pool.d/"${_USER}".u[0-9]*.conf; do
@@ -8983,11 +8985,12 @@ _ltd_ui_give() {
 # available, and from the third run in a row on the panel's front page leads
 # nobody there. The same page stands, with no way in, for as long as the
 # panel's own pool runs on a PHP below 7.4: on 5.6 a write through the panel's
-# interface can end PHP itself.
+# interface can end PHP itself. Where nginx does not take that page, the new
+# panel's own pool goes instead, and what nginx has says the same.
 _ltd_panel_ui() {
   local IFS=$' \t\n'
   local _dom _web _t _ver="-" _in _old="" _oDom="" _oVer="" _oIn="" _why="" _new=NO _now
-  local _back _bIn=YES _try=NO _held=NO _named="" _also=""
+  local _back _bIn=YES _try=NO _held=NO _named="" _also="" _told
   local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf _uiLow _low
   local _mark="/etc/boa/control/panel-ui.${_USER}.txt"
   # a standby serves nothing: what the account has stays as it is
@@ -9088,9 +9091,20 @@ _ltd_panel_ui() {
   fi
   [ "${_low}" = "-" ] || _ver="-"
   if [ "${_ver}" = "-" ]; then
-    _ltd_ui_failed "${_why:-its program is not on this server yet}. Whoever opens it is told that it is not available"
+    _told="Whoever opens it is told that it is not available"
     _t=$(_ltd_ui_text "${_dom}" "-" NO)
-    _ltd_ui_same "${_t}" "${_dom}" "${_old}" || _ltd_ui_give "${_t}" "${_dom}"
+    if ! _ltd_ui_same "${_t}" "${_dom}" "${_old}" && ! _ltd_ui_give "${_t}" "${_dom}"; then
+      # nginx goes on with what it had: that page, the program, or nothing. The
+      # program is kept off an old PHP all the same: its pool goes, and no PHP
+      # is reloaded but the one it had
+      if [ "${_low}" != "-" ] && [ "${_oVer:--}" != "-" ]; then
+        _ltd_ui_pool_drop ""
+        _oVer="-"
+      fi
+      [ "${_oVer}" = "-" ] && [ "${_oDom}" = "${_dom}" ] \
+        || _told="The page that says so is not in nginx yet, see /var/log/boa/manage_ltd.incident.log"
+    fi
+    _ltd_ui_failed "${_why:-its program is not on this server yet}. ${_told}"
     _ltd_ui_state_put
     return 0
   fi
