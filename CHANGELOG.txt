@@ -488,6 +488,32 @@
 
 @=> Important Fixes
 
+    * The database watchdog heals a MySQL that hangs in the middle of a
+      watchdog pass. Its own calls had no time limit, so a server that took
+      the connection and never answered held the pass for good, and no later
+      pass could run. Every call now ends within seconds, a call left
+      unanswered never reads as an empty answer, and for a minute after one
+      only the health check's ping is asked.
+
+    * The database watchdog leaves a clean MySQL stop alone while the server
+      works on it. A large server stops answering at once on service mysql
+      stop or restart and then flushes for a minute or more, and the watchdog
+      used to kill it in the middle of that. A stopping server that does no
+      work is still healed at once.
+
+    * move_sql.sh restart no longer keeps Nginx and PHP-FPM down behind a
+      MySQL that does not answer: it ends such a server the way the database
+      watchdog does. A server still starting, in crash recovery for example,
+      is left alone and the sites stay up. move_sql.sh stop never kills, and
+      ends with a non-zero status when MySQL does not stop.
+
+    * The database watchdog's restart signals only the MySQL server it found
+      hung, never a new one that is just starting in its place.
+
+    * The standby checks of second.sh and of the Nginx watchdog end within
+      seconds when MySQL does not answer. They used to hold the load control
+      and the web checks of a standby server until it did.
+
     * An Octopus upgrade says when a module of the control panel could not be
       switched on or off. It asks the panel once for all of them, tries again
       what is not as wanted, and names in its log what is left. Until now
