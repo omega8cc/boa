@@ -4565,7 +4565,7 @@ _sql_malloc_seed() {
   [ "${_now}" = "jemalloc" ] || return 0
   echo "### _SQL_MALLOC_MIGRATED" >> "${_barCnf}"
   if [ "${_was}" != "jemalloc" ]; then
-    _msg "INFO: MySQL starts on jemalloc by default now: _SQL_MALLOC=jemalloc written to ${_barCnf} (glibc there keeps glibc)"
+    _msg "INFO: MySQL starts on jemalloc by default now: _SQL_MALLOC=jemalloc written to ${_barCnf} (set it back to glibc there to stay on glibc)"
   fi
 }
 
