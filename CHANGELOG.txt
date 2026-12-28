@@ -486,6 +486,15 @@
       the control panel goes on as it is. Its program is not published yet:
       until then YES shows nobody more than a page that says so.
 
+    * boasign panel-ui brings a version of the new panel's program to the
+      mirror, signed. getboa publishes a tree that names a version only when
+      the mirror serves it with the checksum named beside it and the signed
+      list names it too, so no server is told to fetch what is not there.
+
+    * When a server cannot fetch the new panel's program, the line in
+      /var/log/boa/mirror.incident.log says why: the download failed, the
+      file is not the one named, or it is not the signed copy.
+
 @=> Important Fixes
 
     * The database watchdog heals a MySQL that hangs in the middle of a
