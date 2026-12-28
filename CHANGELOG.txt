@@ -733,6 +733,13 @@
       and while the code stands on no branch: a new branch needs no reset,
       which only throws changes away.
 
+    * Git pull puts a commit that was made on the server and not pushed on
+      top of the new code. It stopped half way as soon as somebody else had
+      pushed, and every later pull of the site failed, as Git had no name
+      for who commits there. Several such commits come out one after the
+      other, also where the server had a merge, and a tag on one of them
+      stays on the old commit.
+
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
       newer version" is offered there for platforms built in the shell,
