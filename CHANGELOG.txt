@@ -763,6 +763,18 @@
       other, also where the server had a merge, and a tag on one of them
       stays on the old commit.
 
+    * Git pull puts the code back when it stops because a commit of the
+      server and the pushed code changed the same place. Git's conflict
+      marks stayed in the site's files, and every later pull failed. The
+      task says which files and which commit met, and how the two are
+      brought together, and the next pull does not begin while nothing new
+      has come. A rebase that somebody has open in a shell is left alone,
+      with "Force" as well.
+
+    * Git pull with "Force", which every queued and automatic one is, works
+      on a codebase that is in Git whole and whose own Drush is locked. Git
+      stopped at the first folder the lock has closed, and the pull failed.
+
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
       newer version" is offered there for platforms built in the shell,
