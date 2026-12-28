@@ -609,9 +609,15 @@
       cannot be moved or cloned. They can, to another platform.
 
     * A deleted client no longer stays on the lists of platforms in the
-      control panel. A platform kept for it alone was offered to nobody
-      afterwards; it is open to every client now, as one without a list. The
-      account's next Octopus upgrade takes off clients deleted before.
+      control panel. A client that is the only one on a platform's list is
+      not deleted: the panel names the platform, and the client is taken off
+      its list first, or another one put there. The account's next Octopus
+      upgrade takes clients deleted before off the lists other clients are
+      on. Where a list has no other, its platform stays offered to no client
+      and its Clients tab shows the deleted one, to be taken off there.
+
+    * The control panel's content list deletes a record only where the
+      record's own page would.
 
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
