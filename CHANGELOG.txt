@@ -601,6 +601,15 @@
       nginx files of its subdirectory sites, tests the nginx config and
       reloads nginx once. Where nothing is missing it changes nothing.
 
+    * "Migrate Sites" in the control panel offers the only other platform
+      there is when the one the sites stand on is locked. The panel's own
+      platform is no longer offered there.
+
+    * A deleted client no longer stays on the lists of platforms in the
+      control panel. A platform kept for it alone was offered to nobody
+      afterwards; it is open to every client now, as one without a list. The
+      account's next Octopus upgrade takes off clients deleted before.
+
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
       started is never repeated, by name or by address, so a queue item is
