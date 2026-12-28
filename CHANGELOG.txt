@@ -501,6 +501,17 @@
       /var/log/boa/mirror.incident.log says why: the download failed, the
       file is not the one named, or it is not the signed copy.
 
+    * BOA mails _MY_EMAIL when a disk of the server has become slow while it
+      is not under heavy load, a fault most often in the storage under a
+      virtual server that shows in no log: once about two hours after it
+      starts, once a week while it lasts and once when it is over, with the
+      figures by day for a ticket to the hosting provider. The new monitor,
+      disk_wait.sh, reads sysstat's history every ten minutes, on a standby
+      and a proxy too, and reports a disk that has been slow for weeks when
+      it arrives, which is with the script update. _DISK_WAIT_ALERT=NO in
+      /root/.barracuda.cnf switches it off; _DISK_WAIT_MS (10) is the limit
+      in milliseconds.
+
 @=> Important Fixes
 
     * The database watchdog heals a MySQL that hangs in the middle of a
