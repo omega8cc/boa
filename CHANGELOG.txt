@@ -766,7 +766,8 @@
       finds an address without the password ends in a warning naming it.
 
     * The cron addresses of a site in a subdirectory take the server's own
-      scheduled call only, as those of other sites do.
+      scheduled call only, as those of other sites do, from the site's next
+      Verify on.
 
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
