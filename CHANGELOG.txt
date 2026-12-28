@@ -646,8 +646,8 @@
 
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
-      newer version" is offered there for platforms built in the shell, as
-      elsewhere.
+      newer version" is offered there for platforms built in the shell,
+      as elsewhere.
 
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
