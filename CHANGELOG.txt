@@ -652,6 +652,17 @@
       keeps what was added to it; an empty list stays empty. The addresses
       Bitbucket names for its build machines are not on the list.
 
+    * The control panel shows whether the code of a site or a platform
+      stands on a branch, on a tag or on a commit without a tag, from the
+      end of the Git task or the Install that put it there. After Git tag
+      with "Checkout Tag" it went on showing the branch, and a Verify
+      could name another tag of the same commit.
+
+    * Automatic Git pull, by the webhook or by time, leaves a site or a
+      platform alone while its code stands on no branch, and "Last
+      request" and the page say so. It queued a pull each time, which
+      could only fail.
+
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
       newer version" is offered there for platforms built in the shell,
