@@ -623,12 +623,19 @@
       one than the page showed. It shows the list as it is and says so.
 
     * The control panel's content list deletes a record only where the
-      record's own page would. A person is cancelled together with the
-      content only where each of that person's records could be deleted at
-      its own page; the page names those that have to stay.
+      record's own page would, and neither deletes a package that a platform
+      or a site uses: a site whose install profile it was could be neither
+      moved nor cloned any more. The list unpublishes no such package, and no
+      platform, site or client: the panel would not offer it any more, and
+      never publish it again by itself.
 
-    * A hosted control panel leaves the first records of its install, and
-      the packages it is made of, to its host on the content list as well.
+    * A person is cancelled with the content deleted or unpublished only
+      where that may be done with each of that person's records, and with it
+      deleted not while a task that person started is waiting or running. The
+      page says how many records have to stay as they are, and why.
+
+    * A hosted control panel keeps the first records of its install, and the
+      packages it is made of, to its host.
 
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
