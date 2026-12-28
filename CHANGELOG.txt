@@ -663,6 +663,35 @@
       request" and the page say so. It queued a pull each time, which
       could only fail.
 
+    * Git commit in the control panel stops before it stages anything
+      while the code stands on no branch, as on a tag or in an open
+      rebase, and says what to do. The commit was made, could not be
+      pushed, and was gone from the site after the next Git checkout.
+      Whoever commits on a tag to tag that commit starts a branch first
+      now. "Update features" with its commit asks this before it writes
+      a feature.
+
+    * Git checkout stops when it would leave commits behind that are on no
+      branch, on no tag and not in the repository, and says how many. A
+      new branch takes them along.
+
+    * A branch started with Git checkout and not pushed is made in the
+      repository by the next Git commit with "Push to Remote", also when
+      there is nothing to commit. The control panel could never push it. A
+      branch of that name that is in the repository already, on another
+      commit, is not moved, neither by this push nor by the one of Git checkout.
+
+    * Git pull finds out that it cannot work before "Force" resets the
+      files: on a tag, on a branch the repository does not have or has no
+      more, and when the repository does not answer. Uncommitted changes
+      were lost for a pull that then failed.
+
+    * Git checkout ends on a branch of the repository also when a tag has
+      the same name. Its form opens with "Run git reset --hard before
+      checkout?" unchecked where a new branch is what it is opened for,
+      and while the code stands on no branch: a new branch needs no reset,
+      which only throws changes away.
+
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
       newer version" is offered there for platforms built in the shell,
