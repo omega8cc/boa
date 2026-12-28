@@ -704,6 +704,11 @@
       and the last run there as well. A site whose jobs waited runs them once
       on the day of the upgrade, as after an unlock, then at its interval.
 
+    * The CiviCRM sites whose scheduled jobs are due take their turn over all
+      platforms, the one that has waited longest first. Before, a platform
+      with more than five sites at a short interval could keep the jobs of
+      other platforms waiting.
+
     * The copies that stand on a locked platform have CiviCRM's scheduled jobs
       set to Disabled by this upgrade, as their jobs would start again with
       it. A copy is known by its own cron, which is off. A living site there
