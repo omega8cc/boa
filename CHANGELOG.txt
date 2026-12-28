@@ -701,6 +701,18 @@
       newer version" is offered there for platforms built in the shell,
       as elsewhere.
 
+    * A site's password (HTTP Basic Authentication in the control panel) is
+      asked for at every address of the site, its .nodns. aliases and its
+      address in a subdirectory of a domain included. A site in a
+      subdirectory that has a password of its own asks for that one only,
+      also where the domain has one, whose password then stops working
+      there; without one it asks for the domain's. The account's next
+      Octopus upgrade verifies the sites this concerns, and a Verify that
+      finds an address without the password ends in a warning naming it.
+
+    * The cron addresses of a site in a subdirectory take the server's own
+      scheduled call only, as those of other sites do.
+
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
       started is never repeated, by name or by address, so a queue item is
