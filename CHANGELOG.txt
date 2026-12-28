@@ -625,14 +625,21 @@
     * The control panel's content list deletes a record only where the
       record's own page would, and neither deletes a package that a platform
       or a site uses: a site whose install profile it was could be neither
-      moved nor cloned any more. The list unpublishes no such package, and no
-      platform, site or client: the panel would not offer it any more, and
-      never publish it again by itself.
+      moved nor cloned any more. The list unpublishes no such package, no
+      client, and no platform or site that is not deleted.
+
+    * A task that is waiting or running is not deleted in the control panel,
+      nor is the record of a site or a platform that has such a task: the
+      task would go along without a word.
 
     * A person is cancelled with the content deleted or unpublished only
-      where that may be done with each of that person's records, and with it
-      deleted not while a task that person started is waiting or running. The
-      page says how many records have to stay as they are, and why.
+      where that may be done with each of that person's records, and not with
+      tasks that are waiting or running or belong to a site, a platform or a
+      server that stays: their logs, and the way back after an Upgrade, are
+      that site's. The page says how many have to stay as they are, and why.
+
+    * A package that was unpublished while nothing used it is published again
+      by the Verify that finds it in use.
 
     * A hosted control panel keeps the first records of its install, and the
       packages it is made of, to its host.
