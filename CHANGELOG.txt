@@ -505,8 +505,8 @@
       MySQL that does not answer: it ends such a server the way the database
       watchdog does. A server without its pid file, in crash recovery for
       example, is left alone and the sites stay up. restart ends with a
-      non-zero status when the running server was not ended, as stop does;
-      stop never kills.
+      non-zero status when the running server was not ended, as stop does,
+      or when the new one did not come up; stop never kills.
 
     * The database watchdog's restart signals only the MySQL server it found
       hung, never a new one that is just starting in its place.

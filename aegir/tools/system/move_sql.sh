@@ -153,6 +153,7 @@ _start_sql() {
   _remove_locks
   echo "MySQLD start procedure completed"
   [ "$1" != "chain" ] && exit 0
+  return 0
 }
 
 # An nginx kept for a configuration nginx -t rejects takes no new one and
@@ -487,10 +488,11 @@ _stop_sql() {
 }
 
 _re_start_sql() {
-  # Status 1 when the server that ran was not ended: nothing was restarted.
+  # Status 1 when the server that ran was not ended, so nothing was restarted,
+  # and when the new one did not come up in the time a start is given.
   local _rc=0
   _stop_sql "chain" || _rc=1
-  _start_sql "chain"
+  _start_sql "chain" || _rc=1
   _remove_locks
   exit "${_rc}"
 }
