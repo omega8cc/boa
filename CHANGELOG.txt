@@ -616,6 +616,10 @@
       platform since. It could where an older revision of the site's record
       still named the deleted one.
 
+    * The control panel keeps the record of a deleted platform while a site
+      that stands on it is still on the server. It names the site and says
+      whether its Delete task can still run there.
+
     * The list of Drupal core lines that still get security fixes, which
       the catalogue build publishes for the servers, leaves out a line once
       its announced end of life has come, even while drupal.org still names
