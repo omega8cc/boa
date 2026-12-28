@@ -667,9 +667,7 @@
       while the code stands on no branch, as on a tag or in an open
       rebase, and says what to do. The commit was made, could not be
       pushed, and was gone from the site after the next Git checkout.
-      Whoever commits on a tag to tag that commit starts a branch first
-      now. "Update features" with its commit asks this before it writes
-      a feature.
+      Whoever commits on a tag to tag that commit starts a branch first now.
 
     * Git checkout stops when it would leave commits behind that are on no
       branch, on no tag and not in the repository, and says how many. A
