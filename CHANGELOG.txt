@@ -681,7 +681,10 @@
       and passwords CiviCRM stores encrypted could not be read. Go back from
       a copy an earlier Upgrade made puts the keys of the site right as
       well; where it cannot, the result says so and where the old keys are.
-      A Clone goes on getting keys of its own.
+      A site that went back with an earlier version has had other keys since
+      then: those it had before are in civicrm.settings.php of the site that
+      was set aside, so look there before you delete that site. A Clone goes
+      on getting keys of its own.
 
     * The control panel starts none of a site's CiviCRM jobs while a task on
       that site is running. Those that ran during a Migrate, a rename or an
