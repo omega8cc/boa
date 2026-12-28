@@ -1565,6 +1565,16 @@ _SWAP_AUTOSIZE=YES
 ### to switch it off again, also set ENABLED="false" in /etc/default/sysstat
 ### and run dpkg-reconfigure sysstat.
 _SYSSTAT_HISTORY=YES
+###
+### Mails _MY_EMAIL when a disk of this server has become slow while it is
+### not under heavy load (disk_wait monitor, read from sysstat's history):
+### once when it starts, once a week while it lasts, once when it is over.
+### Set to NO to switch it off.
+_DISK_WAIT_ALERT=YES
+###
+### The time a request to a disk may take, in ms, before that monitor counts
+### it as slow. Digits only, anything else means 10.
+_DISK_WAIT_MS=10
 
 ###
 ### Set max 1 min load per CPU core before killing

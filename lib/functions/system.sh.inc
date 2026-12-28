@@ -4894,6 +4894,8 @@ _barracuda_cnf() {
     echo "_NO_CRON_AUTOSTART=${_NO_CRON_AUTOSTART:-NO}"   >> ${_barCnf}
     echo "_SWAP_AUTOSIZE=${_SWAP_AUTOSIZE:-YES}"         >> ${_barCnf}
     echo "_SYSSTAT_HISTORY=${_SYSSTAT_HISTORY:-YES}"     >> ${_barCnf}
+    echo "_DISK_WAIT_ALERT=${_DISK_WAIT_ALERT:-YES}"     >> ${_barCnf}
+    echo "_DISK_WAIT_MS=${_DISK_WAIT_MS:-10}"            >> ${_barCnf}
 
     echo "###"                                                >> ${_barCnf}
     echo "### Barracuda"                                      >> ${_barCnf}
@@ -5312,6 +5314,14 @@ _barracuda_cnf() {
     _SYSSTAT_HISTORY_TEST=$(grep "^_SYSSTAT_HISTORY=" ${_barCnf} 2>&1)
     if [[ ! "${_SYSSTAT_HISTORY_TEST}" =~ "_SYSSTAT_HISTORY=" ]]; then
       echo "_SYSSTAT_HISTORY=${_SYSSTAT_HISTORY:-YES}" >> ${_barCnf}
+    fi
+    _DISK_WAIT_ALERT_TEST=$(grep "^_DISK_WAIT_ALERT=" ${_barCnf} 2>&1)
+    if [[ ! "${_DISK_WAIT_ALERT_TEST}" =~ "_DISK_WAIT_ALERT=" ]]; then
+      echo "_DISK_WAIT_ALERT=${_DISK_WAIT_ALERT:-YES}" >> ${_barCnf}
+    fi
+    _DISK_WAIT_MS_TEST=$(grep "^_DISK_WAIT_MS=" ${_barCnf} 2>&1)
+    if [[ ! "${_DISK_WAIT_MS_TEST}" =~ "_DISK_WAIT_MS=" ]]; then
+      echo "_DISK_WAIT_MS=${_DISK_WAIT_MS:-10}" >> ${_barCnf}
     fi
     _convert_etcboa_markers_to_cnf
 
