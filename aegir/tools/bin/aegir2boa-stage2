@@ -467,6 +467,20 @@ _site_status_now() {
     | grep -E '^-?[0-9]+$' | tail -1
 }
 
+# how often this panel runs a site's CiviCRM jobs, for its manifest: seconds,
+# 0 for the panel's default, -1 for off. A panel without that setting has no
+# interval to carry: the default. "unread" when the panel gave no answer.
+_civicrm_cron_now() {
+  local _u _has _iv
+  _u="$(_sane_domain "$1")" || { echo "unread"; return 0; }
+  _has="$(_sql "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'hosting_site' AND column_name = 'civicrm_cron_interval'" \
+    | grep -E '^[0-9]+$' | tail -1)"
+  [[ "${_has}" = "0" ]] && { echo "0"; return 0; }
+  _iv="$(_sql "SELECT s.civicrm_cron_interval FROM node n JOIN hosting_site s ON s.vid = n.vid WHERE n.type = 'site' AND n.title = '${_u}'" \
+    | grep -E '^-?[0-9]+$' | tail -1)"
+  echo "${_iv:-unread}"
+}
+
 _site_status_label() {
   case "$1" in
     1) echo enabled ;;
@@ -871,7 +885,7 @@ _emit_stub_503() {   # 1 domain (listens/names/ssl read from the vhost file)
 
 _manifest_of() { echo "${_STATE_DIR}/manifest/$1.info"; }
 
-_manifest_write() {   # 1 dom 2 ctx 3 platform 4 plat_root 5 site_path 6 dbn 7 dbp 8 dmajor 9 ssl 10 baseline 11 profile
+_manifest_write() {   # 1 dom 2 ctx 3 platform 4 plat_root 5 site_path 6 dbn 7 dbp 8 dmajor 9 ssl 10 baseline 11 profile 12 civicrm_cron
   local _f
   _f="$(_manifest_of "$1")"
   {
@@ -886,6 +900,7 @@ _manifest_write() {   # 1 dom 2 ctx 3 platform 4 plat_root 5 site_path 6 dbn 7 d
     echo "A2BM_SSL='$9'"
     echo "A2BM_BASELINE='${10}'"
     echo "A2BM_PROFILE='${11}'"
+    echo "A2BM_CIVICRM_CRON='${12}'"
     echo "A2BM_SRC_FQDN='$(hostname -f 2>/dev/null)'"
   } > "${_f}"
   chmod 600 "${_f}"
@@ -1781,7 +1796,7 @@ _export_one() {   # 1 ctx 2 uri  (returns non-zero on per-site failure)
   _prof="$(_alias_val "${_ctx}" "profile'")"
   case "${_prof}" in *[!A-Za-z0-9_-]*) _prof="" ;; esac
   _manifest_write "${_uri}" "${_ctx}" "${_platname}" "${_xfer_root}" "${_dir}" \
-    "${_dbn}" "${_dbp}" "${_dmaj}" "${_ssl}" "${_base}" "${_prof}"
+    "${_dbn}" "${_dbp}" "${_dmaj}" "${_ssl}" "${_base}" "${_prof}" "$(_civicrm_cron_now "${_uri}")"
   _marker_set "${_uri}.exported.pid"
   _info "site ${_uri}: exported (db ${_dbn})"
   return 0
@@ -2227,6 +2242,30 @@ REMOTE
 ###-------------TARGET HELPERS---------###
 
 _tsql() { _as_octo "drush8 @hostmaster sqlq \"$1\" 2>/dev/null"; }
+
+# a site's CiviCRM jobs as the source panel ran them. The record
+# hosting-import makes starts with them off, as with the site's own cron, so
+# that no job runs here while the source still serves the site. A manifest of
+# an older export names no interval: the panel's default.
+_t_civicrm_cron_set() {   # 1 uri 2 the manifest's interval
+  local _iv="${2:-0}" _nid _now
+  if [[ ! "${_iv}" =~ ^(-1|0|[1-9][0-9]*)$ ]]; then
+    _alrt "site $1: the source panel did not say how often CiviCRM's scheduled jobs run - they stay OFF here; switch them on in the site's form if the site has CiviCRM"
+    return 1
+  fi
+  _nid="$(_int_only "$(_tsql "SELECT nid FROM hosting_context WHERE name = '$1'")")"
+  if [[ -n "${_nid}" ]]; then
+    _tsql "UPDATE hosting_site SET civicrm_cron_interval = ${_iv} WHERE nid = ${_nid}" >/dev/null
+    _now="$(_tsql "SELECT s.civicrm_cron_interval FROM hosting_site s JOIN node n ON n.vid = s.vid WHERE n.nid = ${_nid}" \
+      | grep -E '^-?[0-9]+$' | tail -1)"
+  fi
+  if [[ -z "${_nid}" || "${_now}" != "${_iv}" ]]; then
+    _alrt "site $1: the interval of CiviCRM's scheduled jobs (${_iv}) could not be written - they may be OFF here; look at the site's form if the site has CiviCRM"
+    return 1
+  fi
+  _info "site $1: CiviCRM's scheduled jobs as on the source (interval ${_iv}; 0 is the panel's default, -1 off)"
+  return 0
+}
 
 _t_task_nid_for() {
   local _nid
@@ -4027,6 +4066,7 @@ PHPEOF
 
     # 7. cron on (ships dark by design; source dispatch is paused for good)
     _tsql "UPDATE hosting_cron SET cron_interval = 3600 WHERE nid = (SELECT nid FROM hosting_context WHERE name = '${_uri}')" 2>/dev/null
+    _t_civicrm_cron_set "${_uri}" "$(_manifest_val "${_mff}" CIVICRM_CRON)"
     _marker_set "${_uri}.imported.pid"
     _msg "site ${_uri}: adopted"
   done
