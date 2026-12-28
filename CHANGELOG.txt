@@ -647,6 +647,30 @@
     * A package that was unpublished while nothing used it is published again
       by the Verify that finds it in use.
 
+    * A copy of a site starts with CiviCRM's scheduled jobs off, as it starts
+      with its own cron off: a Clone, the copy an upgrade makes, a site the
+      Verify of a platform finds, an imported one. The control panel ran the
+      original's jobs on such a copy within a minute or two, the mailings and
+      reminders scheduled in it included. Whoever clones a site to relaunch
+      it, or has one found by a platform's Verify, switches the jobs on in
+      the site's form (CiviCRM cron interval). A copy of a site without
+      CiviCRM starts the same way, unseen, and shows "Disabled" once it
+      stands on a platform with CiviCRM. A new site keeps the default.
+
+    * Go back after an Upgrade leaves CiviCRM's scheduled jobs off on the
+      site it puts back, and ends in Warning with the reason: that site has
+      the database of the time of the upgrade, so a mailing sent since then
+      may still be scheduled in it and would be sent again. The line names
+      the interval the jobs had. The owner looks at the scheduled mailings
+      first, then switches the jobs on in the site's form.
+
+    * The log of a Backdrop cutover says when CiviCRM's scheduled jobs are off
+      on the site that took the live name, and where to switch them on.
+
+    * A site moved from a classic Aegir site by site (aegir2boa) keeps the
+      interval of its CiviCRM scheduled jobs. An interval that could not be
+      read or written is reported.
+
     * A hosted control panel keeps the first records of its install, and the
       packages it is made of, to its host.
 
