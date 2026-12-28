@@ -2336,9 +2336,11 @@ _panel_ui_prune_here() {
 # rename once it is whole, and only then current.txt, which the limited-shell
 # worker reads, names it: that worker then points nginx at it, and no PHP is
 # reloaded. A copy that is no longer what was unpacked is fetched again. What
-# fails leaves everything as it was. Status 1: the new version is not there.
+# fails leaves everything as it was. Status: 0 it is in force, 2 the download
+# failed, 3 it is not the archive named here, 4 it is not the signed copy, 1
+# anything else.
 _panel_ui_update_here() {
-  local _ver="${1}" _sum="${2}" _n="panel-ui-${1}" _u _cur _tmp _why=""
+  local _ver="${1}" _sum="${2}" _n="panel-ui-${1}" _u _cur _tmp _why="" _rc=1
   _cur="$(_acct_read_here current.txt | tr -cd '0-9.')"
   if [ ! -d "./${_ver}" ] || [ -L "./${_ver}" ] \
     || [ "$(_acct_read_here ".${_ver}.sum")" != "${_sum} $(_panel_ui_sum_here "${_ver}")" ]; then
@@ -2352,10 +2354,13 @@ _panel_ui_update_here() {
     # shellcheck disable=SC2086
     if ! curl ${_crlGet} --max-time 300 "${_u}" -o "${_tmp}/a.tgz"; then
       _why="download failed"
+      _rc=2
     elif [ "$(sha256sum < "${_tmp}/a.tgz" | cut -d' ' -f1)" != "${_sum}" ]; then
       _why="not the archive this script names"
+      _rc=3
     elif ! _boa_sign_url "${_u}" "${_tmp}/a.tgz"; then
       _why="not the signed copy"
+      _rc=4
     elif ! mkdir "${_tmp}/x" \
       || ! tar --no-same-owner --no-same-permissions -xzf "${_tmp}/a.tgz" -C "${_tmp}/x" &> /dev/null \
       || [ ! -f "${_tmp}/x/${_n}/index.php" ] || [ ! -d "${_tmp}/x/${_n}/public" ] \
@@ -2377,7 +2382,7 @@ _panel_ui_update_here() {
     rm -rf -- "${_tmp}"
     if [ -n "${_why}" ]; then
       echo "OOPS: ${_n} was not updated (${_why}); what is in place is kept"
-      return 1
+      return "${_rc}"
     fi
   fi
   if [ "${_cur}" != "${_ver}" ]; then
@@ -2419,11 +2424,19 @@ _panel_ui_update() {
     return 0
   fi
   _acct_in_real_dir "${_st}" mkdir -p -m 0755 -- ./panel-ui &> /dev/null
-  # noted here: the real directory is entered in a shell of its own
+  # noted here, with the reason as a status: the real directory is entered in
+  # a shell of its own
+  local _why="not updated"
   _acct_in_real_dir "${_st}" _acct_in_real_dir ./panel-ui \
-    _panel_ui_update_here "${_PANEL_UI_VERSION}" "${_PANEL_UI_SHA256}" \
-    || _fetch_failed_note "panel-ui-${_PANEL_UI_VERSION}" \
-      "${_urlDev}/${_tRee}/contrib/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "not updated"
+    _panel_ui_update_here "${_PANEL_UI_VERSION}" "${_PANEL_UI_SHA256}"
+  case $? in
+    0) return 0 ;;
+    2) _why="not updated: download failed" ;;
+    3) _why="not updated: not the archive this script names" ;;
+    4) _why="not updated: not the signed copy" ;;
+  esac
+  _fetch_failed_note "panel-ui-${_PANEL_UI_VERSION}" \
+    "${_urlDev}/${_tRee}/contrib/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "${_why}"
   return 0
 }
 
