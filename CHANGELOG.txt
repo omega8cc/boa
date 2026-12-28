@@ -644,6 +644,14 @@
     * A hosted control panel keeps the first records of its install, and the
       packages it is made of, to its host.
 
+    * A push to GitHub or Bitbucket starts the automatic Git pull of a
+      site or a platform from every address the two services publish for
+      their webhooks, IPv6 included. The control panel's list of allowed
+      addresses was old and refused many of them. The account's next
+      Octopus upgrade also completes a list that was changed by hand and
+      keeps what was added to it; an empty list stays empty. The addresses
+      Bitbucket names for its build machines are not on the list.
+
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
       newer version" is offered there for platforms built in the shell,
