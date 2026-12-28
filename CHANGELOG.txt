@@ -608,16 +608,32 @@
     * "Upgrade all sites" no longer says that sites on the locked platform
       cannot be moved or cloned. They can, to another platform.
 
-    * A deleted client no longer stays on the lists of platforms in the
-      control panel. A client that is the only one on a platform's list is
-      not deleted: the panel names the platform, and the client is taken off
-      its list first, or another one put there. The account's next Octopus
-      upgrade takes clients deleted before off the lists other clients are
-      on. Where a list has no other, its platform stays offered to no client
-      and its Clients tab shows the deleted one, to be taken off there.
+    * A deleted client no longer stays on the lists of platforms other
+      clients are on, in the control panel. The account's next Octopus
+      upgrade takes off those deleted before.
+
+    * The control panel's pages do not delete a client that is the only one
+      on a platform's list. They name the platform: the client is taken off
+      its list first, which opens the platform to every client, or another
+      client is put there. Where the record of such a client goes another
+      way, its line stays, and the platform is offered to no client until
+      the line is taken off on its Clients tab, which opens it as well.
+
+    * The Clients tab of a platform changes nothing when the list is another
+      one than the page showed. It shows the list as it is and says so.
 
     * The control panel's content list deletes a record only where the
-      record's own page would.
+      record's own page would. A person is cancelled together with the
+      content only where each of that person's records could be deleted at
+      its own page; the page names those that have to stay.
+
+    * A hosted control panel leaves the first records of its install, and
+      the packages it is made of, to its host on the content list as well.
+
+    * The control panel's own site and platform are kept from destructive
+      tasks also where the setting that names the site is empty. "Build
+      newer version" is offered there for platforms built in the shell, as
+      elsewhere.
 
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
