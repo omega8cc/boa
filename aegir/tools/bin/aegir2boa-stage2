@@ -2250,7 +2250,7 @@ _tsql() { _as_octo "drush8 @hostmaster sqlq \"$1\" 2>/dev/null"; }
 _t_civicrm_cron_set() {   # 1 uri 2 the manifest's interval
   local _iv="$2" _nid _now
   if [[ ! "${_iv}" =~ ^(-1|0|[1-9][0-9]*)$ ]]; then
-    _alrt "site $1: the export does not say how often the source panel ran CiviCRM's scheduled jobs - they stay OFF here; switch them on in the site's form if the site has CiviCRM"
+    _alrt "site $1: the export does not say how often the source panel ran CiviCRM's scheduled jobs - they stay OFF here; if the site has CiviCRM, switch them on in its form once its platform is open (Enabled, not Locked)"
     return 1
   fi
   _nid="$(_int_only "$(_tsql "SELECT nid FROM hosting_context WHERE name = '$1'")")"
@@ -3911,6 +3911,8 @@ PHPEOF
 
 _import_per_site() {
   local _src="${_STATE_DIR}/src" _mff _uri _plat _dmaj _dbn _dbp _ctxp _fails=0
+  # the sites whose CiviCRM jobs were left off: how many, which, the last words
+  local _joff=0 _jnames="" _jsaid=""
 
   if [[ "${_LIVE}" != "YES" ]]; then
     for _mff in "${_src}/manifest/"*.info; do
@@ -4066,16 +4068,19 @@ PHPEOF
 
     # 7. cron on (ships dark by design; source dispatch is paused for good)
     _tsql "UPDATE hosting_cron SET cron_interval = 3600 WHERE nid = (SELECT nid FROM hosting_context WHERE name = '${_uri}')" 2>/dev/null
-    _t_civicrm_cron_set "${_uri}" "$(_manifest_val "${_mff}" CIVICRM_CRON)"
+    _t_civicrm_cron_set "${_uri}" "$(_manifest_val "${_mff}" CIVICRM_CRON)" \
+      || { _joff=$(( _joff + 1 )); _jnames="${_jnames:+${_jnames}, }${_uri}"; }
     _marker_set "${_uri}.imported.pid"
     _msg "site ${_uri}: adopted"
   done
 
   # restore the auto-import default
   _as_octo "drush8 @hostmaster vdel -y hosting_platform_automatic_site_import" >>"${_LOG}" 2>&1
+  [[ "${_joff}" -gt 0 ]] \
+    && _jsaid="; CiviCRM's scheduled jobs were left OFF on ${_joff} site(s), see the alerts above: ${_jnames}"
   [[ "${_fails}" -gt 0 ]] \
-    && _alrt "per-site import finished with ${_fails} failure(s) - failed sites left un-adopted" \
-    || _msg "per-site import complete"
+    && _alrt "per-site import finished with ${_fails} failure(s) - failed sites left un-adopted${_jsaid}" \
+    || _msg "per-site import complete${_jsaid}"
   # the operator (and any harness) must see the failures in the exit code,
   # not only in the log - a partially adopted estate is not a clean run
   [[ "${_fails}" -gt 0 ]] && return 1
