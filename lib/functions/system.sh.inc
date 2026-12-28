@@ -16082,7 +16082,7 @@ _ssh_armour_rewrite() {
 ### while this OpenSSH lists the IANA name. No client can have been offered
 ### it since the upgrade. The old pair is kept in /var/backups/sshd. Done
 ### with the armoured profile on or off: a new install gets a key it can
-### read from ssh-keygen -A, which the default sshd list offers last.
+### read from ssh-keygen -A, and sshd offers it by default.
 ###
 _sshd_mldsa_key_heal() {
   local _KEYGEN="$1"
