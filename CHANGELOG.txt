@@ -59,6 +59,12 @@
       the barracuda system pass that installs them, also with
       _SKYNET_MODE=OFF, under the floor's usual rules.
 
+    * OpenSSH 10.7p1, upstream's security release of 28 December 2026,
+      replaces 10.6p2. A server takes it with its next barracuda upgrade,
+      which keeps its host keys and adds one of the new type ML-DSA-87.
+      Upstream's 10.7p1 archive calls itself 10.7p2; BOA builds it so that
+      ssh -V says 10.7p1.
+
     * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
       SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
 
