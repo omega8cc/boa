@@ -2246,11 +2246,11 @@ _tsql() { _as_octo "drush8 @hostmaster sqlq \"$1\" 2>/dev/null"; }
 # a site's CiviCRM jobs as the source panel ran them. The record
 # hosting-import makes starts with them off, as with the site's own cron, so
 # that no job runs here while the source still serves the site. A manifest of
-# an older export names no interval: the panel's default.
+# an older export names no interval: they stay off then, and it is said.
 _t_civicrm_cron_set() {   # 1 uri 2 the manifest's interval
-  local _iv="${2:-0}" _nid _now
+  local _iv="$2" _nid _now
   if [[ ! "${_iv}" =~ ^(-1|0|[1-9][0-9]*)$ ]]; then
-    _alrt "site $1: the source panel did not say how often CiviCRM's scheduled jobs run - they stay OFF here; switch them on in the site's form if the site has CiviCRM"
+    _alrt "site $1: the export does not say how often the source panel ran CiviCRM's scheduled jobs - they stay OFF here; switch them on in the site's form if the site has CiviCRM"
     return 1
   fi
   _nid="$(_int_only "$(_tsql "SELECT nid FROM hosting_context WHERE name = '$1'")")"
