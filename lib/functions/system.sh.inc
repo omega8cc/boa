@@ -7473,6 +7473,13 @@ _sshd_install_src() {
     rm -rf openssh*
     _get_dev_src "openssh-${_OPENSSH_VRN}.tar.gz"
     cd /var/opt/openssh-${_OPENSSH_VRN}
+    # Upstream's 10.7p1 archive names itself 10.7p2. The check above compares
+    # what ssh -V reports with the pinned release, so such a build would be
+    # made again, and sshd restarted, on every pass, and a later 10.7p2 would
+    # count as installed. The build reports the release it is pinned as.
+    if [ -e "version.h" ]; then
+      sed -i "s/^\(#define[[:space:]]*SSH_PORTABLE[[:space:]]*\)\"p[0-9]*\"/\1\"p${_OPENSSH_VRN##*p}\"/" version.h
+    fi
     _mrun "LIBS=\"-ldl -lpthread\" PKG_CONFIG_PATH=\"${_PKG_CONFIG_PATH}\" ./configure \
       --with-ssl-dir=${_SSL_PATH} \
       --with-privsep-path=/var/lib/sshd/ \
