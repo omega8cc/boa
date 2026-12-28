@@ -725,7 +725,14 @@
 
     * Git checkout stops when it would leave commits behind that are on no
       branch, on no tag and not in the repository, and says how many. A
-      new branch takes them along.
+      new branch takes them along. It does so in an open rebase or merge
+      as well, and starts no new branch from there: that brought Git's
+      conflict marks into the repository.
+
+    * Git checkout looks for the name before "Run git reset --hard before
+      checkout?" throws anything away: a name typed wrong, or one a new
+      branch cannot have, changes nothing any more. A repository that does
+      not answer no longer stops a checkout of what is on the server.
 
     * A branch started with Git checkout and not pushed is made in the
       repository by the next Git commit with "Push to Remote", also when
@@ -740,9 +747,11 @@
 
     * Git checkout ends on a branch of the repository also when a tag has
       the same name. Its form opens with "Run git reset --hard before
-      checkout?" unchecked where a new branch is what it is opened for,
-      and while the code stands on no branch: a new branch needs no reset,
-      which only throws changes away.
+      checkout?" unchecked, as it opens for a new branch, which needs no
+      reset. The box is checked when "Create a new branch." is not.
+
+    * Queued and automatic Git pulls say where they are chosen that each
+      pull reverts uncommitted changes.
 
     * Git pull puts a commit that was made on the server and not pushed on
       top of the new code. It stopped half way as soon as somebody else had
