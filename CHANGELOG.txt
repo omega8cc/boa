@@ -794,6 +794,11 @@
       on a codebase that is in Git whole and whose own Drush is locked. Git
       stopped at the first folder the lock has closed, and the pull failed.
 
+    * An automatic Git pull that has failed, with no conflict, tries the
+      same commits again after an hour, and sooner when something new is
+      pushed. It tried each time it was due, and reset the site's files each
+      time. A Git pull you run yourself always tries.
+
     * The control panel's own site and platform are kept from destructive
       tasks also where the setting that names the site is empty. "Build
       newer version" is offered there for platforms built in the shell,
