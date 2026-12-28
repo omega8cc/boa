@@ -605,6 +605,9 @@
       there is when the one the sites stand on is locked. The panel's own
       platform is no longer offered there.
 
+    * "Upgrade all sites" no longer says that sites on the locked platform
+      cannot be moved or cloned. They can, to another platform.
+
     * A deleted client no longer stays on the lists of platforms in the
       control panel. A platform kept for it alone was offered to nobody
       afterwards; it is open to every client now, as one without a list. The
