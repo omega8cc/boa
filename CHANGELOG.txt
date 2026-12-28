@@ -503,9 +503,10 @@
 
     * move_sql.sh restart no longer keeps Nginx and PHP-FPM down behind a
       MySQL that does not answer: it ends such a server the way the database
-      watchdog does. A server still starting, in crash recovery for example,
-      is left alone and the sites stay up. move_sql.sh stop never kills, and
-      ends with a non-zero status when MySQL does not stop.
+      watchdog does. A server without its pid file, in crash recovery for
+      example, is left alone and the sites stay up. restart ends with a
+      non-zero status when the running server was not ended, as stop does;
+      stop never kills.
 
     * The database watchdog's restart signals only the MySQL server it found
       hung, never a new one that is just starting in its place.

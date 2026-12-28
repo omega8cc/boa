@@ -480,13 +480,16 @@ _sql_stop_running() {
   # than 660 seconds: it waits ten minutes for the server at most. Not the
   # helper a start leaves behind (see stamp_later there), which carries the
   # same command line for up to a day: a script's subshell is never the head
-  # of its process group, and that one has outlived its script.
-  local _p _now _hz
+  # of its process group, and that one has outlived its script. Nor a subshell
+  # of either: its parent is in the list and is judged by itself.
+  local _p _now _hz _all
   _now=$(_proc_stat self && echo "${_STAT[19]}")
   [ -n "${_now}" ] || return 1
   _hz=$(_clk_tck)
-  for _p in $(pgrep -u root -U root -f '^([^ ]*/)?(ba|da)?sh (-[^ ]+ )*/etc/init\.d/mysql (stop|restart)$' 2>/dev/null); do
+  _all=$(pgrep -u root -U root -f '^([^ ]*/)?(ba|da)?sh (-[^ ]+ )*/etc/init\.d/mysql (stop|restart)$' 2>/dev/null)
+  for _p in ${_all}; do
     _proc_stat "${_p}" || continue
+    grep -qx "${_STAT[1]}" <<< "${_all}" && continue
     [ $(( (_now - _STAT[19]) / _hz )) -le 660 ] || continue
     [ "${_STAT[1]}" -eq 1 ] && [ "${_STAT[2]}" -ne "${_p}" ] && continue
     return 0

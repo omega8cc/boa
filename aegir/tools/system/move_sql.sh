@@ -193,13 +193,21 @@ _mysqld_answering() {
   esac
 }
 
-_mysqld_starting() {
-  # A server without its pid file that does not answer is still starting: crash
-  # recovery, or the conversion of an older datadir, minutes to hours. The init
-  # script has nothing to signal then, so a stop never reaches it.
-  pgrep -x mysqld > /dev/null 2>&1 || return 1
-  [ -e "/run/mysqld/mysqld.pid" ] && return 1
-  ! _mysqld_answering
+_mysqld_no_pid_file() {
+  # A server without its pid file is still starting, as a rule: crash recovery,
+  # or the conversion of an older datadir, minutes to hours. The init script,
+  # BOA's or the package's, signals only what that file names, so no stop
+  # reaches such a server.
+  pgrep -x mysqld > /dev/null 2>&1 && [ ! -e "/run/mysqld/mysqld.pid" ]
+}
+
+_mysqld_left() {
+  # Those of the given pids that are still a mysqld.
+  local _p _left=""
+  for _p in $1; do
+    pgrep -x mysqld | grep -qx "${_p}" && _left="${_left} ${_p}"
+  done
+  echo "${_left}"
 }
 
 _mysqld_work() {
@@ -278,8 +286,10 @@ _end_mysqld() {
   # redesign exists to prevent. So re-probe between each step and leave a live,
   # answering server alone; only clear the socket/pid when mysqld is genuinely gone.
   # A new server does not answer while it recovers, so the probe alone does not
-  # spare it: the signals go only to the mysqld found here, at the beginning.
-  local _found _left _p _sig
+  # spare it: the signals go only to the mysqld found here, at the beginning,
+  # and not to one that is already the new one, at work on its start.
+  # Returns 1 when the server answered before anything was done to it.
+  local _found _left _sig
   _found=$(pgrep -x mysqld)
   if [ -z "${_found}" ]; then
     echo "MySQLD already stopped"
@@ -292,6 +302,10 @@ _end_mysqld() {
   # prevent a restart, never cause one.
   if _mysqld_answering; then
     echo "MySQLD answering before stop (recovered while we waited) -- leaving it"
+    return 1
+  fi
+  if _mysqld_no_pid_file && _mysqld_works; then
+    echo "MySQLD is still starting (no pid file yet) -- leaving it"
     return 0
   fi
   echo "Stopping MySQLD (db-only) ..."
@@ -301,10 +315,7 @@ _end_mysqld() {
     return 0
   fi
   for _sig in TERM KILL; do
-    _left=""
-    for _p in ${_found}; do
-      pgrep -x mysqld | grep -qx "${_p}" && _left="${_left} ${_p}"
-    done
+    _left=$(_mysqld_left "${_found}")
     [ -n "${_left}" ] || break
     # shellcheck disable=SC2086
     kill "-${_sig}" ${_left}
@@ -331,10 +342,10 @@ _end_mysqld() {
 _stop_sql() {
   _check_running
 
-  # Said before the web tier is stopped: a server still starting is not ended
-  # by a stop, so there is nothing to stop the sites for.
-  if _mysqld_starting; then
-    echo "MySQLD is still starting (no pid file yet): left alone"
+  # Said before the web tier is stopped: no stop reaches this server, so there
+  # is nothing to stop the sites for.
+  if _mysqld_no_pid_file; then
+    echo "MySQLD has no pid file (still starting?), no stop reaches it: left alone"
     [ "$1" != "chain" ] && exit 1
     return 1
   fi
@@ -400,13 +411,14 @@ _stop_sql() {
   # datadir of a clean shutdown.
   if [ "$1" = "chain" ] && _mysqld_hung; then
     echo "MySQLD does not answer: restarting it as the database watchdog does"
-    _end_mysqld
-    return 0
+    # One that answers after all, relieved of its clients, is stopped the
+    # ordinary way: a restart was asked for.
+    _end_mysqld && return 0
   fi
 
   # How long the stop is waited for: ten minutes, and ten more only for a server
   # that was told to stop and is still at work on it.
-  local _told="" _stop_t0 _waited
+  local _told="" _found="" _stop_t0 _waited
   _IS_MYSQLD_RUNNING=$(pgrep -x mysqld)
   if [ ! -z "${_IS_MYSQLD_RUNNING}" ]; then
     _DB_V=$(mysql -V 2>&1 \
@@ -432,6 +444,7 @@ _stop_sql() {
     _sql_set "innodb_fast_shutdown = 1"
     echo "Stopping MySQLD now..."
     [ -e "/run/mysqld/mysqld.pid" ] && _told=YES
+    _found=$(pgrep -x mysqld)
     _stop_t0=${SECONDS}
     # The init script waits ten minutes by itself; the limit is for one that
     # asks a server which does not answer.
@@ -448,6 +461,9 @@ _stop_sql() {
   # minutes, but one that never finishes must not hold the restart lock and the
   # web tier forever.
   while pgrep -x mysqld > /dev/null 2>&1; do
+    # A restart is through with the old server once another one runs in its
+    # place, launched by a restart beside this one. A stop wants none at all.
+    [ "$1" = "chain" ] && [ -z "$(_mysqld_left "${_found}")" ] && break
     _waited=$(( SECONDS - _stop_t0 ))
     if [ -z "${_told}" ] || [ "${_waited}" -ge 1200 ] \
       || { [ "${_waited}" -ge 600 ] && ! _mysqld_works; }; then
@@ -459,21 +475,24 @@ _stop_sql() {
     echo "Waiting for MySQLD graceful shutdown..."
     sleep 3
   done
-  # Only now, with no mysqld left: without its pid file a live one reads as
+  # Only with no mysqld left: without its pid file a live one reads as
   # starting, and the watchdog would never heal it.
-  rm -f /run/mysqld/mysql*
+  [ -n "$(pgrep -x mysqld)" ] || rm -f /run/mysqld/mysql*
   echo "MySQLD stopped"
 
   [ "$1" != "chain" ] && _remove_locks
   echo "MySQLD stop procedure completed"
   [ "$1" != "chain" ] && exit 0
+  return 0
 }
 
 _re_start_sql() {
-  _stop_sql "chain"
+  # Status 1 when the server that ran was not ended: nothing was restarted.
+  local _rc=0
+  _stop_sql "chain" || _rc=1
   _start_sql "chain"
   _remove_locks
-  exit 0
+  exit "${_rc}"
 }
 
 _stop_mysqld_only() {
