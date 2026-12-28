@@ -698,6 +698,25 @@
       interval of its CiviCRM scheduled jobs. An interval that could not be
       read or written is reported.
 
+    * CiviCRM's scheduled jobs run for the sites of a locked platform too. The
+      control panel left those sites out without a word, and Upgrade all sites
+      locks a platform by itself. The site's form and page show the interval
+      and the last run there as well. A site whose jobs waited runs them once
+      on the day of the upgrade, as after an unlock, then at its interval.
+
+    * The copies that stand on a locked platform have CiviCRM's scheduled jobs
+      set to Disabled by this upgrade, as their jobs would start again with
+      it. A copy is known by its own cron, which is off. A living site there
+      whose cron is run from outside the control panel looks the same: switch
+      its CiviCRM jobs on again in the site's form.
+
+    * A copy of a CiviCRM site made before this version, on a platform that is
+      not locked, goes on running the scheduled jobs of its original. Look at
+      such copies, and set the CiviCRM cron interval to Disabled where a copy
+      is not meant to act. The upgrade changes none of them. It names the
+      sites that may be copies in its log, and drush8 @hostmaster vget
+      hosting_civicrm_cron_copies shows them later.
+
     * A hosted control panel keeps the first records of its install, and the
       packages it is made of, to its host.
 
