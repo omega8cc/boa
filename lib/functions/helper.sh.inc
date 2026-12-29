@@ -1337,9 +1337,17 @@ _boa_sign_hand() {
   [ -n "${1}" ] || return 0
   rm -f "/opt/tmp/state/${1}/boasign.report"
   _boa_sign_unhand
-  [ -s "/root/.boa-sign/boasig.inc" ] && [ -n "${_USE_MIR}" ] || return 0
-  [ -L "/var/lib/boasign" ] && return 0
-  [ -d "/var/lib/boasign" ] || mkdir -m 0755 /var/lib/boasign 2> /dev/null || return 0
+  [ -s "/root/.boa-sign/boasig.inc" ] || return 0
+  # no mirror named, or no folder of root's own to hand it over in: the phase
+  # then checks nothing, and root's log says so (_bsig_hand_none)
+  if [ -z "${_USE_MIR}" ] || [ -L "/var/lib/boasign" ] \
+    || { [ ! -d "/var/lib/boasign" ] && ! mkdir -m 0755 /var/lib/boasign 2> /dev/null; }; then
+    # shellcheck disable=SC1091
+    ( source /root/.boa-sign/boasig.inc || exit 0
+      declare -F _bsig_hand_none > /dev/null || exit 0
+      _bsig_hand_none /var/lib/boasign/account ) > /dev/null 2>&1
+    return 0
+  fi
   # shellcheck disable=SC1091
   ( source /root/.boa-sign/boasig.inc || exit 0
     declare -F _bsig_hand > /dev/null || exit 0
