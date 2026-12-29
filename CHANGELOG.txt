@@ -726,8 +726,8 @@
       could show another one. Each Verify of a site reads the key in the
       site's own civicrm.settings.php. After this upgrade the site's page
       says that the key was not read yet: the site still uses the key it had,
-      and its next Verify shows it. A Restore and a Go back bring the settings
-      file of an earlier day, so the page says it after them as well.
+      and its next Verify shows it. The page says it after a Restore, which
+      brings the key of the backup, and after a Go back as well.
 
     * The form of a site takes no other CiviCRM site key, and no empty one for
       a new key. For years such a change reached the panel's record alone and
