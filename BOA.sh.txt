@@ -1172,54 +1172,7 @@ _extract_archive() {
   fi
 }
 
-#
-# Signed downloads. The tree's signed manifest lists every file of the boa
-# tree, the artifact manifest every file under dev/, core/ and distro/; the
-# check is /root/.boa-sign/boasig.inc, one lib for every caller, and its mode
-# is _BOA_SIGN_CHECK in /root/.barracuda.cnf (REPORT by default: check and
-# log only). Nothing is checked before the tree carries a key list.
-#
-# One small file of the tree ($1, its path in the tree) into a cache file
-# ($2): the local tree's copy when this box reads it ($3, the webroot), else a
-# conditional request, so an unchanged file costs a 304. The condition goes
-# only with a cached time not later than the fetch and within a day of the
-# last whole read (.asked, not later than the fetch either), and a copy the
-# mirror dates later than the fetch
-# began is kept with an old time: curl reports a 304 whenever the mirror's
-# time is not later than the one sent, so a time in the future would keep
-# the cached copy on every later run (_bsig_fetch says why not the fetch's
-# own time). 0 when the cache holds a copy.
-_boa_sign_get() {
-  local _p="$1" _c="$2" _lr="$3" _t0
-  rm -f "${_c}.new"
-  if [[ -n "${_lr}" ]] && [[ -s "${_lr}/versions/${_BSIG_TR}/boa/${_p}" ]]; then
-    cp -pf "${_lr}/versions/${_BSIG_TR}/boa/${_p}" "${_c}.new" 2> /dev/null
-  else
-    _t0="${_c}.t0.$$"
-    touch "${_t0}" 2> /dev/null
-    if [[ -s "${_c}" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
-      && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
-      && [[ -n "$(find "${_c}.asked" -mmin -1440 2> /dev/null)" ]]; then
-      curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R -z "${_c}" \
-        -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
-    else
-      curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R \
-        -o "${_c}.new" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_c}.new"
-    fi
-    if [[ -s "${_c}.new" ]]; then
-      touch "${_c}.asked" 2> /dev/null
-      [[ "${_c}.new" -nt "${_t0}" ]] && touch -t 200001010000 "${_c}.new" 2> /dev/null
-    fi
-    rm -f "${_t0}"
-  fi
-  [[ -s "${_c}.new" ]] && mv -f "${_c}.new" "${_c}"
-  rm -f "${_c}.new"
-  [[ -s "${_c}" ]]
-}
-
-# A body that is not what was asked for (a mirror's placeholder page) is not
-# kept: its date would go with every later request, and a copy older than it
-# would never come.
+# Is $1 what was asked for: the check (lib), or a key list (keys)?
 _boa_sign_shape() {
   local _f="$1"
   case "$2" in
@@ -1231,8 +1184,91 @@ _boa_sign_shape() {
       [[ "$(head -n 1 "${_f}")" == "BOA-SIGN-KEYS 1" ]] && return 0
       ;;
   esac
-  rm -f "${_f}"
   return 1
+}
+
+#
+# Signed downloads. The tree's signed manifest lists every file of the boa
+# tree, the artifact manifest every file under dev/, core/ and distro/; the
+# check is /root/.boa-sign/boasig.inc, one lib for every caller, and its mode
+# is _BOA_SIGN_CHECK in /root/.barracuda.cnf (REPORT by default: check and
+# log only). Nothing is checked before the tree carries a key list.
+#
+# One small file of the tree ($1, its path in the tree) by way of a cache file
+# ($2): the local tree's copy when this box reads it ($3, the webroot), else a
+# conditional request, so an unchanged file costs a 304. The condition goes
+# only with a cached time not later than the fetch and within a day of the
+# last whole read (.asked, not later than the fetch either), and a copy the
+# mirror dates later than the fetch
+# began is kept with an old time: curl reports a 304 whenever the mirror's
+# time is not later than the one sent, so a time in the future would keep
+# the cached copy on every later run (_bsig_fetch says why not the fetch's
+# own time). Another run can do the same at the same moment: each fetches into
+# a folder of its own, puts a file in the cache by one rename, and goes on
+# with its own copy, $_BSIG_GOT, so what is checked is what is installed. $4
+# says what the file has to be (_boa_sign_shape); a body that is not, a
+# mirror's placeholder page, ends the step and is not kept: its date would go
+# with every later request, and a copy older than it would never come. 0 when
+# there is a copy; _boa_sign_done takes the folder away.
+_boa_sign_get() {
+  local _p="$1" _c="$2" _lr="$3" _s="$4" _o _n _t0
+  _BSIG_GOT=""
+  rm -f "${_c}.new"
+  _o="$(mktemp -d "${_c%/*}/.own.XXXXXX" 2> /dev/null)"
+  if [[ -z "${_o}" ]]; then
+    # a full disk: the cached copy where it is, as after a failed fetch
+    [[ -s "${_c}" ]] && _boa_sign_shape "${_c}" "${_s}" || return 1
+    _BSIG_GOT="${_c}"
+    return 0
+  fi
+  _n="${_o}/${_c##*/}"
+  if [[ -n "${_lr}" ]] && [[ -s "${_lr}/versions/${_BSIG_TR}/boa/${_p}" ]]; then
+    cp -pf "${_lr}/versions/${_BSIG_TR}/boa/${_p}" "${_n}" 2> /dev/null
+  else
+    _t0="${_o}/t0"
+    touch "${_t0}" 2> /dev/null
+    if [[ -s "${_c}" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+      && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
+      && [[ -n "$(find "${_c}.asked" -mmin -1440 2> /dev/null)" ]]; then
+      curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R -z "${_c}" \
+        -o "${_n}" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_n}"
+    else
+      curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab -R \
+        -o "${_n}" "${_BSIG_BASE}/versions/${_BSIG_TR}/boa/${_p}" 2> /dev/null || rm -f "${_n}"
+    fi
+    if [[ -s "${_n}" ]]; then
+      touch "${_c}.asked" 2> /dev/null
+      [[ "${_n}" -nt "${_t0}" ]] && touch -t 200001010000 "${_n}" 2> /dev/null
+    fi
+  fi
+  if [[ -s "${_n}" ]]; then
+    if _boa_sign_shape "${_n}" "${_s}"; then
+      cp -pf "${_n}" "${_o}/put" 2> /dev/null && mv -f "${_o}/put" "${_c}" 2> /dev/null
+      _BSIG_GOT="${_n}"
+      return 0
+    fi
+  elif [[ -s "${_c}" ]]; then
+    cp -pf "${_c}" "${_n}" 2> /dev/null || _n="${_c}"
+    if _boa_sign_shape "${_n}" "${_s}"; then
+      _BSIG_GOT="${_n}"
+      [[ "${_n}" != "${_c}" ]] || rm -rf "${_o}"
+      return 0
+    fi
+    cmp -s "${_n}" "${_c}" && rm -f "${_c}"
+  fi
+  rm -rf "${_o}"
+  return 1
+}
+
+# Done with the copy _boa_sign_get left: its folder goes. $2 REFUSED: the
+# cached file ($1) goes too, if it still is that copy, since a conditional
+# request would pin it.
+_boa_sign_done() {
+  [[ -n "${_BSIG_GOT:-}" ]] || return 0
+  [[ "${2:-}" == "REFUSED" ]] && cmp -s "${_BSIG_GOT}" "$1" && rm -f "$1"
+  [[ "${_BSIG_GOT}" == */.own.*/* ]] && rm -rf "${_BSIG_GOT%/*}"
+  _BSIG_GOT=""
+  return 0
 }
 
 #
@@ -1259,42 +1295,45 @@ _boa_sign_prep() {
   # shellcheck disable=SC1090
   [[ -s "${_lib}" ]] && source "${_lib}"
   _c="/root/.boa-sign/cache/boasig.inc-${_BSIG_TR}"
-  if _boa_sign_get aegir/tools/system/boasig.inc "${_c}" "${_lr}" \
-    && _boa_sign_shape "${_c}" lib; then
-    if cmp -s "${_c}" "${_lib}"; then
+  if _boa_sign_get aegir/tools/system/boasig.inc "${_c}" "${_lr}" lib; then
+    if cmp -s "${_BSIG_GOT}" "${_lib}"; then
       # the floor a later copy is held to (_bsig_floor)
       declare -F _bsig_floor > /dev/null \
         && _bsig_check tree "${_BSIG_TR}" aegir/tools/system/boasig.inc "${_lib}" "${_BSIG_BASE}" "${_lr}" \
         && _bsig_floor lib raise
+      _boa_sign_done "${_c}"
     elif ! declare -F _bsig_gate > /dev/null \
-      || _bsig_gate tree "${_BSIG_TR}" aegir/tools/system/boasig.inc "${_c}" "${_BSIG_BASE}" "${_lr}"; then
+      || _bsig_gate tree "${_BSIG_TR}" aegir/tools/system/boasig.inc "${_BSIG_GOT}" "${_BSIG_BASE}" "${_lr}"; then
       # held to the floor only when a signed list was accepted: a gate that
       # could check nothing (no key list, no usable OpenSSL) takes the copy
       if declare -F _bsig_floor > /dev/null && _bsig_enforced tree "${_BSIG_TR}" \
         && [[ "${_BSIG_ST:-}" == "ok" ]] && ! _bsig_floor lib check; then
         _bsig_say "signature check change refused: the tree's signed list is older than the one the installed check came with"
         echo "OOPS: the new signature check comes with an older signed list; the installed one stays"
-        # not kept: a conditional request would pin the refused copy
-        rm -f "${_c}"
+        _boa_sign_done "${_c}" REFUSED
       else
-        cp -f "${_c}" "${_lib}.new.$$" && chmod 600 "${_lib}.new.$$" \
+        cp -f "${_BSIG_GOT}" "${_lib}.new.$$" && chmod 600 "${_lib}.new.$$" \
           && mv -f "${_lib}.new.$$" "${_lib}"
         rm -f "${_lib}.new.$$"
+        _boa_sign_done "${_c}"
         # shellcheck disable=SC1090
         source "${_lib}"
         declare -F _bsig_floor > /dev/null && _bsig_floor lib raise
       fi
     else
       echo "OOPS: the new signature check is not the signed copy; the installed one stays"
-      rm -f "${_c}"
+      _boa_sign_done "${_c}" REFUSED
     fi
   fi
   declare -F _bsig_keys_take > /dev/null || return 0
   [[ "${_BOA_SIGN_CHECK}" == "NO" ]] && return 0
   _c="/root/.boa-sign/cache/keys-${_BSIG_TR}"
-  if _boa_sign_get aegir/conf/var/boa-sign.keys "${_c}" "${_lr}" \
-    && _boa_sign_shape "${_c}" keys; then
-    _bsig_keys_take "${_c}" "${_BSIG_TR}" "${_BSIG_BASE}" "${_lr}" || rm -f "${_c}"
+  if _boa_sign_get aegir/conf/var/boa-sign.keys "${_c}" "${_lr}" keys; then
+    if _bsig_keys_take "${_BSIG_GOT}" "${_BSIG_TR}" "${_BSIG_BASE}" "${_lr}"; then
+      _boa_sign_done "${_c}"
+    else
+      _boa_sign_done "${_c}" REFUSED
+    fi
   fi
   return 0
 }
