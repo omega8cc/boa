@@ -266,6 +266,21 @@
   /usr/local/bin/ssh Px -> boa_remote_client,
   signal (send) peer=boa_remote_client,
 
+  # Git's submodule command, the last step of a recursive clone, is a shell script: it
+  # reads gettext's shell part, and its messages go through these two programs
+  /usr/bin/gettext.sh r,
+  /usr/bin/gettext mrix,
+  /usr/bin/envsubst mrix,
+
+  # A repository on this server, given by its path: BOA's shell finds Git's two helpers here
+  # before it looks in Git's own folder, where they are allowed as well
+  /usr/local/bin/git-receive-pack mrix,
+  /usr/local/bin/git-upload-pack mrix,
+
+  # The key that tells the panel's own cron calls from others: made in the account's home,
+  # and read there by the curl that sends it
+  owner /data/disk/*/.cron-guard.hdr rw,
+
   # The certificate client's DNS hooks are root's clones: the nightly moves away a tree with
   # anything else in it, and what the task's own user wrote there does not run
   /data/disk/*/tools/le/hooks/ r,

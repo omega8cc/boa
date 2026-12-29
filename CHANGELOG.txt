@@ -567,6 +567,25 @@
       profile did not let it read the maps that send them there, so they
       took the pool of the site's visitors, without a word in any log of BOA.
 
+    * With AppArmor enforced, the control panel makes sites and platforms
+      from Git. Until now every clone ended as failed, most of them at Git's
+      own submodule command, also for a repository without submodules. A
+      server takes this with its next full or system barracuda upgrade; an
+      aegir one does not bring it.
+
+    * With AppArmor enforced, the panel's Git tasks work with a
+      repository in the account's own folder on the server, given by its
+      path. A pull and a push failed there, and a checkout went by what
+      the server had already. A server takes this with its next full or
+      system barracuda upgrade.
+
+    * With AppArmor enforced, the control panel sends the account's key with
+      its scheduled cron calls, by which the cron watchdog knows them. The
+      file for the key could be neither made nor read there, and where a
+      key was there from before, the watchdog judged none of the account's
+      scheduled cron. A server takes this with its next full or system
+      barracuda upgrade.
+
     * The task guard writes down how long a task ran that it marks as failed,
       as the control panel does for a task it gives up. Until now nobody
       could tell when such a task had ended.
