@@ -722,6 +722,22 @@
       sites that may be copies in its log, and drush8 @hostmaster vget
       hosting_civicrm_cron_copies shows them later.
 
+    * The control panel shows the site key a CiviCRM site uses. Until now it
+      could show another one. Each Verify of a site reads the key in the
+      site's own civicrm.settings.php. After this upgrade the site's page
+      says that the key was not read yet: the site still uses the key it had,
+      and its next Verify shows it. A Restore and a Go back bring the settings
+      file of an earlier day, so the page says it after them as well.
+
+    * The form of a site takes no other CiviCRM site key, and no empty one for
+      a new key. For years such a change reached the panel's record alone and
+      never the site. The key is changed where the site has it, as
+      CIVICRM_SITE_KEY in its civicrm.settings.php. A Verify that cannot read
+      the key there ends in a warning that says why.
+
+    * The CiviCRM site key is no longer written to task logs, nor to the
+      site's alias and drushrc.php.
+
     * A hosted control panel keeps the first records of its install, and the
       packages it is made of, to its host.
 
