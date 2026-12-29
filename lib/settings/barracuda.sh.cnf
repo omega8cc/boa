@@ -1346,8 +1346,9 @@ _USE_CONTAINER_GUARD=YES
 ### chosen, every five minutes the monitor reads what enforce mode refused
 ### and what complain mode let through, keeps one line for each kind in
 ### /var/log/boa/apparmor/summary.txt (the command armorreport prints it)
-### and mails a kind once, when this server shows it for the first time.
-### Read-only. It does nothing where AppArmor is off. Set to NO to disable.
+### and mails a kind when this server shows it for the first time, and again
+### when it asks for another sort of access. Read-only. It does nothing where
+### AppArmor is off. Set to NO to disable.
 ###
 _USE_APPARMOR_GUARD=YES
 
