@@ -37,8 +37,8 @@ fpm.info:
   old.com 7.4
 
 A platform's sites can follow the platform instead: one line per
-platform folder in fpm-per-platform.info (relative to ~/static, or the
-Publish path shown in the control panel), the web server's PHP only:
+platform folder in fpm-per-platform.info, the web server's PHP only.
+Write the folder as the part after static/:
 
   echo "d11-prod 8.4" >> ~/static/control/fpm-per-platform.info
 
@@ -84,8 +84,8 @@ marker) in the shell. fpm.info, multi-fpm.info and
 fpm-per-platform.info never change the command line.
 
 Old and new Drupal cores on one account? Give a platform its own
-command-line PHP, one line per platform folder (relative to ~/static,
-or the Publish path shown in the control panel):
+command-line PHP, one line per platform folder, written as the part
+after static/:
 
   echo "d7-legacy 7.4" >> ~/static/control/cli-per-platform.info
 
