@@ -276,9 +276,10 @@ _bsig_keys_whole() {
 
 # Unpack the key list $1 into the new folder $2: 0 whole, 1 the file is no key
 # list with a complete set, 2 it could not be done. A set counts when both its
-# keys reach their last line; a flaw elsewhere in the list (another key cut
-# short, a line of a kind this lib does not know) costs that set alone, never
-# the check of the others.
+# keys reach their last line, as _bsig_keys_split writes them: a line of a kind
+# this lib does not know costs nothing, a key named again counts as it is there
+# the last time, and one cut short takes with it whatever follows, up to the
+# next key's last line. The sets that are left are checked with.
 _bsig_keys_unpack() {
   local _l="" _want
   # read answers with a failure for a last line without its line end too, so
@@ -287,7 +288,7 @@ _bsig_keys_unpack() {
   IFS= read -r _l 2>/dev/null < "$1"
   [[ "${_l}" == "BOA-SIGN-KEYS 1" ]] || return 1
   _want="$(awk '
-    w { if ($0 == "-----END PUBLIC KEY-----") { a[w] = 1; w = "" }; next }
+    w { if ($0 == "-----END PUBLIC KEY-----") { a[w] = 1; w = "" } else delete a[w]; next }
     /^key: [a-z0-9-]+ (ed25519|mldsa65)$/ { w = $2 " " $3; if (!($2 in s)) { s[$2] = 1; o[n++] = $2 } }
     END { for (i = 0; i < n; i++) if (((o[i] " ed25519") in a) && ((o[i] " mldsa65") in a)) print o[i] }' "$1")" || return 2
   [[ -n "${_want}" ]] || return 1
