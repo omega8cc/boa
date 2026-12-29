@@ -3982,8 +3982,8 @@ _update_agents() {
     # The reader of AppArmor's refusals, its list of the expected ones, and the
     # command an operator calls it by.
     mkdir -p /var/xdrago/conf
-    _fetch_versioned /var/xdrago/conf/apparmor_expected.conf "${_urlHmr}/tools/system/conf/apparmor_expected.conf" f99 --mode 644
-    _fetch_versioned /var/xdrago/monitor/check/apparmor_guard.sh "${_urlHmr}/tools/system/monitor/check/apparmor_guard.sh" f97 --symlink ${_usrBin}/armorreport
+    _fetch_versioned /var/xdrago/conf/apparmor_expected.conf "${_urlHmr}/tools/system/conf/apparmor_expected.conf" f98 --mode 644
+    _fetch_versioned /var/xdrago/monitor/check/apparmor_guard.sh "${_urlHmr}/tools/system/monitor/check/apparmor_guard.sh" f96 --symlink ${_usrBin}/armorreport
     _fetch_versioned /var/xdrago/monitor/check/valkey.sh "${_urlHmr}/tools/system/monitor/check/valkey.sh" f71
     _fetch_versioned /var/xdrago/monitor/check/system.sh "${_urlHmr}/tools/system/monitor/check/system.sh" f56
     _fetch_versioned /var/xdrago/monitor/check/unbound.sh "${_urlHmr}/tools/system/monitor/check/unbound.sh" f77
