@@ -18,6 +18,30 @@ if [ -e "/run/boa_php_idle_quiesce.pid" ]; then
   rm -f /run/boa_php_idle_quiesce.pid
 fi
 
+# The calls of the role watchdog below. It runs before this script takes its
+# lock and reaches the load control, so a server that does not answer must
+# cost seconds here. -k, because mysqladmin catches the TERM and waits on.
+_role_ping() {
+  timeout -k 2 5 mysqladmin --connect-timeout=2 ping &> /dev/null
+}
+
+_role_replica() {
+  # The replica status in _rplState and the client's own status in _rplRc, in
+  # the dialect the server knows. An answer that ran out of time is a failed
+  # probe, never an empty one, and the other dialect is not asked then.
+  _rplState=$(timeout -k 2 10 mysql --connect-timeout=3 -e "SHOW REPLICA STATUS\G" 2>/dev/null)
+  _rplRc=$?
+  if [ "${_rplRc}" -ne "0" ] && [ "${_rplRc}" -ne "124" ] && [ "${_rplRc}" -ne "137" ]; then
+    _rplState=$(timeout -k 2 10 mysql --connect-timeout=3 -e "SHOW SLAVE STATUS\G" 2>/dev/null)
+    _rplRc=$?
+  fi
+}
+
+_role_sro() {
+  # Prints super_read_only as 0 or 1; nothing when it could not be read.
+  timeout -k 2 10 mysql --connect-timeout=3 -N -e 'SELECT @@super_read_only' 2>/dev/null | tr -dc '0-9'
+}
+
 # Standby role watchdog: a passive replication target stays a WORKING BOA
 # box -- cron armed, duplicity, IDS and every watchdog live -- and its
 # passivity comes from per-job gates on /root/.standby.cnf in every local
@@ -56,13 +80,8 @@ if [ -e "/root/.standby.cnf" ]; then
   if [ -n "$(find /run/boa_xmass_init.pid -mmin -2880 2>/dev/null)" ]; then
     touch -r /run/boa_xmass_init.pid /root/.standby.init.pid
   fi
-  if mysqladmin ping &> /dev/null; then
-    _rplState=$(mysql -e "SHOW REPLICA STATUS\G" 2>/dev/null)
-    _rplRc=$?
-    if [ "${_rplRc}" -ne "0" ]; then
-      _rplState=$(mysql -e "SHOW SLAVE STATUS\G" 2>/dev/null)
-      _rplRc=$?
-    fi
+  if _role_ping; then
+    _role_replica
     if [ "${_rplRc}" -eq "0" ] && [ -n "${_rplState}" ]; then
       # Confirmed replica: marker and role agree; the per-job gates carry
       # the passivity, so there is nothing to enforce here. The init
@@ -100,12 +119,12 @@ if [ -e "/root/.standby.cnf" ]; then
           -mmin -90 2>/dev/null)" ]; then
           rm -f /run/boa_standby_stall_logged.pid
         elif [ ! -e "/run/boa_standby_stall_logged.pid" ] \
-          && [ "$(mysql -N -e 'SELECT @@super_read_only' 2>/dev/null | tr -dc '0-9')" = "1" ]; then
+          && [ "$(_role_sro)" = "1" ]; then
           touch /run/boa_standby_stall_logged.pid
           echo "Standby marker present, NO replica config, the DB still read-only and the xmass in-flight signal untouched for over 90 minutes: no live xmass run owns this box (a dead init, or a cutover parked before its step 11.5 -- resume it) -- marker KEPT, web tier held, VERIFY THIS BOX ('xmass status' on the active names the recovery) on $(date)" \
             >> /var/log/boa/standby.quiesce.log
         fi
-      elif [ "$(mysql -N -e 'SELECT @@super_read_only' 2>/dev/null | tr -dc '0-9')" = "0" ]; then
+      elif _rplSro=$(_role_sro); [ "${_rplSro}" = "0" ]; then
         # No replica config AND the DB unlocked: only a cutover does that
         # (its step 11.5 clears super_read_only on the promoted box before
         # step 15 removes the marker), so a marker still here is the
@@ -114,6 +133,10 @@ if [ -e "/root/.standby.cnf" ]; then
         rm -f /root/.standby.cnf /root/.standby.prep.cnf /root/.standby.init.pid /run/boa_standby_lost_logged.pid \
           /run/boa_standby_stall_logged.pid
         echo "Removed STALE /root/.standby.cnf: probe ran clean, box has NO replica config and its DB is unlocked (promoted) on $(date)" \
+          >> /var/log/boa/standby.quiesce.log
+      elif [ "${_rplSro}" != "1" ]; then
+        # Not read, so neither promoted nor lost: nothing is decided on it.
+        echo "Standby marker present, NO replica config, but super_read_only could not be read (credentials, or no answer in time?) -- no action taken, VERIFY THIS BOX on $(date)" \
           >> /var/log/boa/standby.quiesce.log
       else
         # No replica config but the DB still read-only: a LOST replica
@@ -164,15 +187,10 @@ fi
 # same: it is kept.
 if [ -e "/root/.standby.prep.cnf" ] && [ ! -e "/root/.standby.cnf" ] \
   && grep -q '^committed' /root/.standby.prep.cnf 2>/dev/null \
-  && mysqladmin ping &> /dev/null; then
-  _rplState=$(mysql -e "SHOW REPLICA STATUS\G" 2>/dev/null)
-  _rplRc=$?
-  if [ "${_rplRc}" -ne "0" ]; then
-    _rplState=$(mysql -e "SHOW SLAVE STATUS\G" 2>/dev/null)
-    _rplRc=$?
-  fi
+  && _role_ping; then
+  _role_replica
   if [ "${_rplRc}" -eq "0" ] && [ -z "${_rplState}" ] \
-    && [ "$(mysql -N -e 'SELECT @@super_read_only' 2>/dev/null | tr -dc '0-9')" = "0" ]; then
+    && [ "$(_role_sro)" = "0" ]; then
     rm -f /root/.standby.prep.cnf
     echo "Removed the committed /root/.standby.prep.cnf: no standby marker, NO replica config and the DB unlocked (promoted or retired) on $(date)" \
       >> /var/log/boa/standby.quiesce.log
@@ -182,7 +200,7 @@ fi
 # holds (mysqld back, or the marker itself gone) -- a leaked stamp would
 # silently swallow the log line for the NEXT genuine outage.
 if [ -e "/run/boa_standby_defer_logged.pid" ]; then
-  if [ ! -e "/root/.standby.cnf" ] || mysqladmin ping &> /dev/null; then
+  if [ ! -e "/root/.standby.cnf" ] || _role_ping; then
     rm -f /run/boa_standby_defer_logged.pid
   fi
 fi

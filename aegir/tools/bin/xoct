@@ -884,6 +884,28 @@ _wg_migration_notes() {
   return 0
 }
 
+# The root cron lines written by hand for this server that name the account
+# $1: /var/xdrago/cron/custom.txt goes with no move. A NOTE; $2 the account on
+# the target $3. A file that cannot be read as a plain one of at most 64 KiB
+# is said to be so: a barracuda pass follows a link there, so its lines do run
+# here. The lines are data, never evaluated. Verbatim in xoct and xcopy.
+_custom_cron_account_notes() {
+  local _a="${1}" _d="${2}" _h="${3}" _f="/var/xdrago/cron/custom.txt" _z _o
+  [ -e "${_f}" ] || [ -L "${_f}" ] || return 0
+  _z=$(stat -c %s -- "${_f}" 2> /dev/null)
+  if [ ! -f "${_f}" ] || [ -L "${_f}" ] || [ "${_z:-65537}" -gt 65536 ] \
+    || ! _o=$(set -o pipefail; timeout 10 dd if="${_f}" iflag=nofollow,nonblock,fullblock \
+      bs=65536 count=1 status=none 2> /dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'); then
+    echo "NOTE: ${_f} here could not be read as a plain file of at most 64 KiB: the move does not carry it, look in it by hand for root cron lines that name ${_a}"
+    return 0
+  fi
+  _o=$(LC_ALL=C grep -aE "^[[:space:]]*[^#[:space:]].*/data/disk/${_a}([^A-Za-z0-9_-]|\$)" <<< "${_o}")
+  [ -n "${_o}" ] || return 0
+  echo "NOTE: ${_f} here has root cron line(s) that name ${_a}. The move does not carry this file: put what ${_d} needs at the same path on ${_h} by hand, unless it is there already; the next barracuda pass there adds it to root's crontab:"
+  printf '%s\n' "${_o}" | sed 's/^/  /'
+  return 0
+}
+
 # A free of account $1's web group name that a kill cut short (instgrp's
 # E1 route) is unfinished: its journal,
 # /etc/boa/control/instgrp-web.<account>.free.txt, is there and does not
@@ -8225,7 +8247,7 @@ _xoct_push_target_octopus_cnf() {
     _GHOST_PLATFORMS_CLEANUP _GHOST_VHOSTS_CLEANUP _GHOST_SITES_CLEANUP \
     _GHOST_SITE_FILES_CLEANUP _GHOST_ALIASES_CLEANUP _SEND_UPGRADE_EMAIL \
     _DEL_OLD_BACKUPS _DEL_OLD_TMP _DEL_OLD_EMPTY_PLATFORMS \
-    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_TWO_FACTOR _HOT_SAUCE \
+    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_UI _PANEL_TWO_FACTOR _HOT_SAUCE \
     _USE_CURRENT _PLATFORMS_LIST \
     _AUTOPILOT _DNS_SETUP_TEST _DB_COUNT_MAX"
   echo "_USER=\"${_dst}\"" > "${_lTmp}"
@@ -11457,7 +11479,9 @@ _xoct_store_kind_says() {   # 1 = R|L|N
 ### replaced, followed or re-pointed; into /data/all when the target keeps
 ### it there or has nothing there. The copy adds to the target's store and
 ### replaces nothing newer there (-u): the target's own serials and cores
-### stay as they are. Refused before anything travels, each a DENY: any
+### stay as they are. The program of the new panel (panel-ui) never travels:
+### each server's own script brings it, whole and in the version that
+### server is to run. Refused before anything travels, each a DENY: any
 ### other link, or anything but a directory, at /data/all on either box; a
 ### real /data/disk/all on either box that is not its store (beside a real
 ### /data/all, or with nothing at /data/all), a layout BOA does not build;
@@ -11508,7 +11532,7 @@ _xoct_sync_store() {   # 1 = target
   echo "INFO: the shared store goes from ${_sp} here into ${_tp} on ${_tgt}"
   [ "${_MODE}" = "LIVE" ] && _XOCT_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
   # shellcheck disable=SC2086
-  _xoct_rsync -aEAXqu ${_ieni} -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
+  _xoct_rsync -aEAXqu ${_ieni} --exclude=/panel-ui -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
   _rc="$(_xoct_leg_rc "$?")"
   [ "${_MODE}" = "LIVE" ] || return 0
   ### 24, or a 23 only vanished files caused: files gone while the copy ran
@@ -12873,6 +12897,38 @@ _xoct_abandon_dumps() {
   else
     echo "ALRT: ${_oct}'s src/*.sql could not be cleared: a fresh export would reuse the panel dump"
   fi
+}
+### The new panel (_PANEL_UI) of an account that has moved away ends on this
+### box: the limited-shell worker takes it off everywhere else, but leaves a
+### proxied account alone. Its addresses go first, by a config that passes
+### its test, then its PHP pool; the mark goes too, so nothing makes them
+### again before an Octopus pass of the account on the box that serves it. $1
+### the account.
+_xoct_panel_ui_off() {
+  local IFS=$' \t\n' _rec="/data/conf/nginx_panel_ui.d/${1}.conf" _dom="" _p _v _vs=" "
+  rm -f -- "/etc/boa/control/panel-ui.${1}.txt" "/var/backups/ltd/panelui/${1}.state" \
+    "/var/backups/ltd/panelui/${1}.owed" \
+    "/var/log/php/panel-ui-${1}.log" "/var/log/php/panel-ui-${1}.log.1"
+  if [ -f "${_rec}" ]; then
+    read -r _ _ _ _dom _ < "${_rec}"
+    [[ "${_dom}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] \
+      && _xoct_in_real_dir "/data/disk/${1}/config/includes/ai_policy" rm -f -- "./${_dom}.conf.ui"
+    rm -f -- "${_rec}"
+    rmdir "${_rec%/*}" 2> /dev/null
+    nginx -t &> /dev/null && service nginx reload &> /dev/null
+    echo "INFO: the new panel of ${1} at /app/ is off on this box"
+  fi
+  for _p in /opt/php*/etc/pool.d/"${1}".u[0-9]*.conf; do
+    [ -e "${_p}" ] || continue
+    _v="${_p#/opt/php}"
+    _v="${_v%%/*}"
+    rm -f -- "${_p}"
+    [[ "${_vs}" == *" ${_v} "* ]] || _vs="${_vs}${_v} "
+  done
+  for _v in ${_vs}; do
+    [ -x "/etc/init.d/php${_v}-fpm" ] && service "php${_v}-fpm" reload &> /dev/null
+  done
+  return 0
 }
 ### Export puts the account's control panel into Drupal's maintenance mode
 ### (proxy keeps it there, the canary of a moved account): a move given up
@@ -14714,6 +14770,7 @@ _migrate_init() {
           # that arrived after the target converted): named once the copy is
           # there, never a refusal.
           [ "${_cmd}" = "transfer" ] && _wg_migration_notes "${_oct}" "${_DST##*/}" "${_tgt}" state
+          [ "${_cmd}" = "transfer" ] && _custom_cron_account_notes "${_oct}" "${_DST##*/}" "${_tgt}"
 
           if [ "${_MODE}" = "LIVE" ]; then
             if [ ! -z "${_dst}" ] && [ "${_dst}" != "${_oct}" ]; then
@@ -14910,6 +14967,8 @@ _migrate_init() {
           if [ -d "/var/lib/nginx/speed" ]; then
             find /var/lib/nginx/speed -type f -delete &> /dev/null
           fi
+          ### Its new panel, beside it at /app/, ends here.
+          _xoct_panel_ui_off "${_oct}"
           ### The panel stays online here as the box's monitoring canary, in
           ### Drupal's own maintenance mode: clients can no longer log in or
           ### queue tasks against a database that now lives on the target,

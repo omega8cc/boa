@@ -19,9 +19,9 @@ Go to https://aegir.url.name and sign in with:
 username: dragon.ftp
 password: FN8rXcQn
 
-Please note: your control panel account and your SSH/FTP/SFTP account are two fully separate accounts. They only start out with the same username and password for convenience; they are not linked. Change the password on each of them separately after your first login: the control panel password from within the panel (Clients, then your account, then Edit), and the SSH/FTP/SFTP password over SSH with the "passwd" command.
+Please note: your control panel account and your SSH/FTP/SFTP account are two fully separate accounts. They only start out with the same username and password for convenience; they are not linked. Change the password on each of them separately after your first login: the control panel password from within the panel (My Account, then Edit), and the SSH/FTP/SFTP password over SSH with the "passwd" command.
 
-The SSH/FTP/SFTP password also expires every 90 days, with a warning first, and a fresh one is emailed to you when that happens. Your control panel password never expires.
+The SSH/FTP/SFTP password also expires every 90 days, with a warning first, and no new one is emailed to you: set your own with the "passwd" command. Your control panel password never expires.
 
 Forgot your control panel password? Ask your host's support to reset it for you; the self-service password reset is switched off in the control panel.
 

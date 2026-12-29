@@ -373,7 +373,44 @@ _sql_snapshot_start() {
   done
 }
 
+###
+### Every call to MySQL ends. A server that takes the connection and then
+### stops answering would hold the call, with it this pass and, through the
+### pass's lock, every later one, so that nothing would ever heal it.
+### --connect-timeout ends a call the server never greets; `timeout` ends one
+### left waiting in the login or in a query, and needs its -k: mysqladmin
+### catches the TERM and waits on.
+###
+### A call that ran out of time leaves its connection behind in the server.
+### One a pass would use them all up, and the refusal for too many of them
+### reads as an answer, so nobody would heal the server: for a minute after
+### such a call nothing but the health check's ping is asked.
+###
+_pthCto="/run/boa_sql_call_timeout.last"
+
+_sql_calls_held() {
+  [ -n "$(find "${_pthCto}" -mmin -1 2>/dev/null)" ]
+}
+
+_sql_call() {
+  # Usage: _sql_call <seconds> <mysql or mysqladmin command line>
+  # Returns the client's own status, or 124 when it ran out of time: no answer,
+  # never an empty one.
+  local _secs="$1" _rc
+  shift
+  timeout -k 2 "${_secs}" "$@"
+  _rc=$?
+  if [ "${_rc}" -eq 124 ] || [ "${_rc}" -eq 137 ]; then
+    _sql_calls_held \
+      || echo "$(date) INFO: MySQL left a call of this watchdog unanswered for ${_secs}s; only its ping is asked for the next minute" >> ${_pthOml}
+    touch "${_pthCto}"
+    return 124
+  fi
+  return "${_rc}"
+}
+
 _mysql_flush_hosts() {
+  _sql_calls_held && return 0
   if pgrep -x mysqld >/dev/null 2>&1 \
     && [ -e "/run/mysqld/mysqld.sock" ] \
     && [ -e "/run/mysqld/mysqld.pid" ]; then
@@ -383,23 +420,123 @@ _mysql_flush_hosts() {
     # ~1440/day of its own UUID, which a later failback can no longer fetch
     # once binlogs rotate (1236). 8.4 removed FLUSH HOSTS; this form errors
     # silently there exactly like the old call did.
-    mysql -u root -e "FLUSH NO_WRITE_TO_BINLOG HOSTS" &> /dev/null
+    _sql_call 10 mysql -u root --connect-timeout=3 -e "FLUSH NO_WRITE_TO_BINLOG HOSTS" &> /dev/null
   fi
 }
 
 _mysql_is_answering() {
   # Authoritative liveness probe. A reply of ANY kind -- including an auth error
-  # -- proves the server is up and accepting connections. `timeout` bounds a hung
-  # server; --connect-timeout bounds a dead socket. Uses /root/.my.cnf implicitly.
+  # -- proves the server is up and accepting connections. `timeout -k` bounds a
+  # server that hangs after its greeting; --connect-timeout bounds one that never
+  # sends it. Uses /root/.my.cnf implicitly.
   # Root at its max_user_connections cap is refused the same way (ERROR 1203):
   # the server answered, and calling it down would restart it under whatever
   # holds those connections.
   local _out
-  _out=$(timeout 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)
+  _out=$(timeout -k 2 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)
   case "${_out}" in
     *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+_sql_call_failed() {
+  # <status of a call>: true when the server left it unanswered, or when it
+  # failed and the server no longer answers its ping either. An ordinary error
+  # from a server that answers is not that.
+  [ "$1" -eq 0 ] && return 1
+  [ "$1" -eq 124 ] && return 0
+  ! _mysql_is_answering
+}
+
+###
+### A clean stop is left alone while it works. `service mysql stop` and
+### `restart` ask the server to end and wait for it: a big one stops answering
+### at once and then flushes for a minute or more, and a heal in the middle of
+### it would kill it. The stop is known by its own process, so nothing has to
+### be written or cleared for it, and it is found whichever init script the
+### box runs.
+###
+_proc_stat() {
+  # The fields of /proc/<pid>/stat after the name, which may hold blanks, in
+  # _STAT: 1 the parent, 2 the process group, 11 and 12 the CPU ticks, 19 the
+  # start tick.
+  local _l=""
+  _STAT=()
+  { read -r _l < "/proc/$1/stat"; } 2>/dev/null || return 1
+  read -r -a _STAT <<< "${_l##*) }"
+  [ "${#_STAT[@]}" -gt 19 ]
+}
+
+_clk_tck() {
+  local _hz
+  _hz=$(getconf CLK_TCK 2>/dev/null)
+  [[ "${_hz}" =~ ^[1-9][0-9]*$ ]] || _hz=100
+  echo "${_hz}"
+}
+
+_sql_stop_running() {
+  # Root's own init script for MySQL, run with stop or restart. Not one older
+  # than 660 seconds: it waits ten minutes for the server at most. Not the
+  # helper a start leaves behind (see stamp_later there), which carries the
+  # same command line for up to a day: a script's subshell is never the head
+  # of its process group, and that one has outlived its script. Nor a subshell
+  # of either: its parent is in the list and is judged by itself.
+  local _p _now _hz _all
+  _now=$(_proc_stat self && echo "${_STAT[19]}")
+  [ -n "${_now}" ] || return 1
+  _hz=$(_clk_tck)
+  _all=$(pgrep -u root -U root -f '^([^ ]*/)?(ba|da)?sh (-[^ ]+ )*/etc/init\.d/mysql (stop|restart)$' 2>/dev/null)
+  for _p in ${_all}; do
+    _proc_stat "${_p}" || continue
+    grep -qx "${_STAT[1]}" <<< "${_all}" && continue
+    [ $(( (_now - _STAT[19]) / _hz )) -le 660 ] || continue
+    [ "${_STAT[1]}" -eq 1 ] && [ "${_STAT[2]}" -ne "${_p}" ] && continue
+    return 0
+  done
+  return 1
+}
+
+_mysqld_work() {
+  # The one mysqld (the oldest), as "<pid>/<start tick> <CPU ticks used>
+  # <bytes written>"; nothing when there is none.
+  local _p _w
+  _p=$(pgrep -o -x mysqld 2>/dev/null) || return 1
+  _proc_stat "${_p}" || return 1
+  _w=$(awk '/^write_bytes:/ {print $2}' "/proc/${_p}/io" 2>/dev/null)
+  echo "${_p}/${_STAT[19]} $(( _STAT[11] + _STAT[12] )) ${_w:-0}"
+}
+
+_sql_stop_works() {
+  # True, with one line in the log, when the stop that runs is doing its work:
+  # the server used at least 0.2 seconds of CPU or wrote at least 1 MB within
+  # ten seconds. A server with nothing to do ticks a few times in that while,
+  # so "it moved at all" would hold for a hung one too. No server left, or
+  # another one than ten seconds before, means the stop is over and the start
+  # of a restart runs: a heal now would start a second server beside it, or
+  # kill it in its first seconds.
+  local _a _b _ms _kb _why
+  local -a _x _y
+  _a=$(_mysqld_work)
+  _b=""
+  if [ -n "${_a}" ]; then
+    sleep 10
+    _b=$(_mysqld_work)
+  fi
+  read -r -a _x <<< "${_a}"
+  read -r -a _y <<< "${_b}"
+  if [ -z "${_b}" ]; then
+    _why="the server has ended"
+  elif [ "${_x[0]}" != "${_y[0]}" ]; then
+    _why="the server has ended and a new one runs"
+  else
+    _ms=$(( (_y[1] - _x[1]) * 1000 / $(_clk_tck) ))
+    _kb=$(( (_y[2] - _x[2]) / 1024 ))
+    [ "${_ms}" -ge 200 ] || [ "${_kb}" -ge 1024 ] || return 1
+    _why="the server works on it (${_ms} ms of CPU and ${_kb} KB written in 10 s)"
+  fi
+  echo "$(date) INFO: MySQL is being stopped or restarted by its init script: ${_why}, not answering by design; standing down" >> ${_pthOml}
+  return 0
 }
 
 _sql_restart() {
@@ -433,6 +570,13 @@ _sql_restart() {
       echo "$(date) INFO: mysqld is starting (no pid file yet: recovery or upgrade), not answering by design; standing down" >> ${_pthOml}
     fi
     return 0
+  fi
+  # Not answering because its init script is stopping it, and it works on that:
+  # end the pass, its later calls would only ask a server on its way down. A
+  # stop that does no work is a hung server, healed like any other.
+  if _sql_stop_running; then
+    _sql_stop_works && exit 0
+    _sql_maint_held && exit 0
   fi
   # Flap control. A database that was just auto-restarted and is down AGAIN is
   # not one another restart will fix; repeating the heal is what turned a 1s blip
@@ -521,12 +665,16 @@ _sql_restart() {
 }
 
 _mysql_proc_kill() {
+  # Returns 1 when the server no longer answers: the caller ends its loop.
+  local _rc=0
   _xtime=${_xtime//[^0-9]/}
   echo "Monitoring process ${_each} by ${_xuser} running for ${_xtime} seconds"
 
   if [[ -n "${_xtime}" && ${_xtime} -gt ${_limit} ]]; then
     echo "Killing process ${_each} by ${_xuser} after ${_xtime} seconds"
-    _xkill=$(mysqladmin -u root kill ${_each} 2>&1)
+    _xkill=$(_sql_call 5 mysqladmin -u root --connect-timeout=3 kill ${_each} 2>&1)
+    _rc=$?
+    [ "${_rc}" -eq 124 ] && _xkill="no answer within 5 s"
     _times=$(date)
     _load=$(cat /proc/loadavg)
 
@@ -534,10 +682,17 @@ _mysql_proc_kill() {
     echo "${_load}" >> /var/log/boa/sql_watch.log
     echo "${_times} ${_each} ${_xuser} ${_xtime} ${_xkill}" >> /var/log/boa/sql_watch.log
   fi
+  _sql_call_failed "${_rc}" && return 1
+  return 0
 }
 
 _mysql_proc_control() {
+  # Returns 1 when the server left a call unanswered, now or within the last
+  # minute: the caller ends its rounds, and the next pass checks the server's
+  # health at once.
+  local _rc
   _sql_maint_held && exit 0
+  _sql_calls_held && return 1
   # Control file to enable _SQLMONITOR
   if [ "${_MYSQLADMIN_MONITOR}" = "YES" ] \
     || [ -e "/etc/boa/.mysqladmin.monitor.cnf" ]; then
@@ -552,20 +707,26 @@ _mysql_proc_control() {
     [ -e "/var/xdrago/log/mysqladmin.monitor.log" ] && mv -f /var/xdrago/log/mysqladmin.monitor.log /var/log/boa/
     [ -e "/var/log/boa/.nodebug_slow_query.pid" ] && rm -f /var/log/boa/.nodebug_slow_query.pid
     if [ ! -e "/var/log/boa/.debug_slow_query.pid" ]; then
-      touch /var/log/boa/.debug_slow_query.pid
-      mysql -u root -e "SET GLOBAL slow_query_log = 'ON';" &> /dev/null
-      mysql -u root -e "SET GLOBAL long_query_time = 5;" &> /dev/null
-      mysql -u root -e "SET GLOBAL slow_query_log_file = '/var/log/mysql/sql-slow-query.log';" &> /dev/null
+      # Marked as done only once all three are: a server that did not answer
+      # is asked again, not left without its slow log.
+      _sql_call 5 mysql -u root --connect-timeout=3 -e "SET GLOBAL slow_query_log = 'ON';" &> /dev/null \
+        && _sql_call 5 mysql -u root --connect-timeout=3 -e "SET GLOBAL long_query_time = 5;" &> /dev/null \
+        && _sql_call 5 mysql -u root --connect-timeout=3 -e "SET GLOBAL slow_query_log_file = '/var/log/mysql/sql-slow-query.log';" &> /dev/null \
+        && touch /var/log/boa/.debug_slow_query.pid
+      _sql_calls_held && return 1
     fi
     echo "$(date 2>&1)" >> /var/log/boa/mysqladmin.monitor.log
-    echo "$(mysqladmin -u root proc -v 2>&1)" >> /var/log/boa/mysqladmin.monitor.log
+    echo "$(_sql_call 10 mysqladmin -u root --connect-timeout=3 proc -v 2>&1)" >> /var/log/boa/mysqladmin.monitor.log
+    _sql_calls_held && return 1
   else
     [ -e "/var/log/boa/.debug_slow_query.pid" ] && rm -f /var/log/boa/.debug_slow_query.pid
     if [ ! -e "/var/log/boa/.nodebug_slow_query.pid" ]; then
-      mysql -u root -e "SET GLOBAL slow_query_log = 'OFF';" &> /dev/null
-      touch /var/log/boa/.nodebug_slow_query.pid
-      [ -e "/var/log/boa/mysqladmin.monitor.log" ] && rm -f /var/log/boa/mysqladmin.monitor.log
-      [ -e "/var/log/mysql/sql-slow-query.log" ] && rm -f /var/log/mysql/sql-slow-query.log
+      if _sql_call 5 mysql -u root --connect-timeout=3 -e "SET GLOBAL slow_query_log = 'OFF';" &> /dev/null; then
+        touch /var/log/boa/.nodebug_slow_query.pid
+        [ -e "/var/log/boa/mysqladmin.monitor.log" ] && rm -f /var/log/boa/mysqladmin.monitor.log
+        [ -e "/var/log/mysql/sql-slow-query.log" ] && rm -f /var/log/mysql/sql-slow-query.log
+      fi
+      _sql_calls_held && return 1
     fi
   fi
 
@@ -580,9 +741,13 @@ _mysql_proc_control() {
   # the view takes InnoDB's dictionary mutex on every read, so in a
   # dictionary stall it would wait with the sites. Columns by position
   # (Id, User, Host, db, Command, Time), split on tabs so a blank field keeps
-  # its place; this run's own connection is root's and skipped below.
-  _mysql_proc_list=$(mysql -BNe "SHOW FULL PROCESSLIST" 2>/dev/null \
-    | awk -F '\t' '$1 ~ /^[0-9]+$/ && $5 != "Daemon" && $5 !~ /^Binlog Dump/ && $2 != "system user" { gsub(/ /, "_", $2); print $1, $2, $6 }')
+  # its place; this run's own connection is root's and skipped below. The
+  # status is the client's own, not awk's: no answer is not an empty list.
+  _mysql_proc_list=$(_sql_call 10 mysql --connect-timeout=3 -BNe "SHOW FULL PROCESSLIST" 2>/dev/null \
+    | awk -F '\t' '$1 ~ /^[0-9]+$/ && $5 != "Daemon" && $5 !~ /^Binlog Dump/ && $2 != "system user" { gsub(/ /, "_", $2); print $1, $2, $6 }'
+    exit "${PIPESTATUS[0]}")
+  _rc=$?
+  _sql_call_failed "${_rc}" && return 1
 
   # Iterate over _each process
   echo "${_mysql_proc_list}" | while read -r _each _xuser _xtime; do
@@ -612,9 +777,10 @@ _mysql_proc_control() {
         done
       fi
 
-      _mysql_proc_kill
+      _mysql_proc_kill || exit 1
     fi
-  done
+  done || return 1
+  return 0
 }
 
 _sql_busy_detection() {
@@ -637,8 +803,9 @@ _sql_busy_detection() {
     # into a shell variable just to test its non-emptiness. The mysql call
     # below uses /root/.my.cnf credentials implicitly via `mysql -u root`.
     _IS_MYSQLD_RUNNING=$(pgrep -x mysqld)
-    if [ ! -z "${_IS_MYSQLD_RUNNING}" ] && [ -s /root/.my.pass.txt ]; then
-      _MYSQL_CONN_TEST=$(mysql -u root -e "status" 2>&1)
+    if [ ! -z "${_IS_MYSQLD_RUNNING}" ] && [ -s /root/.my.pass.txt ] \
+      && ! _sql_calls_held; then
+      _MYSQL_CONN_TEST=$(_sql_call 5 mysql -u root --connect-timeout=3 -e "status" 2>&1)
       if [[ "${_MYSQL_CONN_TEST}" =~ "Too many connections" ]]; then
         # This used to call _sql_restart, which could never act: the trigger
         # above proves the server is ANSWERING, and _mysql_is_answering counts
@@ -675,18 +842,19 @@ _sql_stall_snapshot() {
   [ -e "${_stamp}" ] && [ -z "$(find "${_stamp}" -mmin "+${_mins}" 2>/dev/null)" ] && _alert=NO
   # Nothing to ask while the snapshot and the alert are both inside their cooldowns.
   _sql_snapshot_skip sql && [ "${_alert}" = "NO" ] && return 0
+  _sql_calls_held && return 0
   # SHOW PROCESSLIST, not the information_schema view: the view takes InnoDB's
   # dictionary mutex on every read, so in the very stall this looks for it
   # would wait with the sites, and each run would leave one more root
   # connection stuck behind it. Counted by column position (Id, User, Host, db,
   # Command, Time); a warning line has no numeric Id and is never counted.
-  _out=$(timeout -k 2 10 mysql --connect-timeout=3 -BNe "SHOW PROCESSLIST" 2>&1)
+  _out=$(_sql_call 10 mysql --connect-timeout=3 -BNe "SHOW PROCESSLIST" 2>&1)
   _rc=$?
   _n=""
   if [ "${_rc}" -eq 0 ]; then
     _n=$(awk -F '\t' -v s="${_SQL_STALL_SECS}" '$1 ~ /^[0-9]+$/ && $5 !~ /^(Sleep|Daemon|Binlog Dump|Binlog Dump GTID|Killed)$/ && $6 ~ /^[0-9]+$/ && $6 + 0 >= s && $2 !~ /^(root|system user|event_scheduler)$/ { c++ } END { print c + 0 }' <<< "${_out}")
   fi
-  if [ "${_rc}" -eq 124 ] || [ "${_rc}" -eq 137 ] \
+  if [ "${_rc}" -eq 124 ] \
     || { [ "${_rc}" -ne 0 ] && [[ "${_out}" =~ ERROR\ (2002|2003|2006|2013|1040|1135) ]]; }; then
     # No answer in time, no connection taken or kept (a full backlog, a
     # drop before the greeting, no connection or thread left even for root)
@@ -843,13 +1011,17 @@ _standby_role_probe() {
   # as "no replica config" on a running replica. Sets _STANDBY_ROLE_WHY so
   # the caller's single line says which of the two answers it got.
   local _rpl _rc
-  _rpl=$(mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
+  _rpl=$(_sql_call 10 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
     -e "SHOW REPLICA STATUS\G" 2>/dev/null)
   _rc=$?
-  if [ "${_rc}" -ne "0" ]; then
-    _rpl=$(mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
+  if [ "${_rc}" -ne "0" ] && [ "${_rc}" -ne "124" ]; then
+    _rpl=$(_sql_call 10 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
       -e "SHOW SLAVE STATUS\G" 2>/dev/null)
     _rc=$?
+  fi
+  if [ "${_rc}" -eq "124" ]; then
+    _STANDBY_ROLE_WHY="the role probe got no answer in time"
+    return 1
   fi
   if [ "${_rc}" -ne "0" ]; then
     _STANDBY_ROLE_WHY="the role probe did not run clean (credentials?)"
@@ -861,6 +1033,15 @@ _standby_role_probe() {
   fi
   _STANDBY_ROLE_WHY=""
   return 0
+}
+
+_standby_sro() {
+  # Prints super_read_only, ON or OFF; nothing when it could not be read, and
+  # returns 124 when the server did not answer in time.
+  local _o
+  _o=$(_sql_call 10 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
+    -sNe "SHOW VARIABLES LIKE 'super_read_only'" 2>/dev/null) || return $?
+  awk '{print $2}' <<< "${_o}"
 }
 
 _standby_sql_role_cache() {
@@ -927,8 +1108,12 @@ _standby_sql_promoted() {
   # is what lets this healer strip its own cnf block afterwards.
   if [ -e "/run/boa_standby_lost_logged.pid" ]; then
     local _lost_sro
-    _lost_sro=$(mysql --defaults-file=/root/.my.cnf \
-      -sNe "SHOW VARIABLES LIKE 'super_read_only'" 2>/dev/null | awk '{print $2}')
+    _lost_sro=$(_standby_sro)
+    if [ "$?" -eq 124 ]; then
+      _STANDBY_ROLE_WHY="super_read_only was not answered in time"
+      _standby_sql_role_cache "${_stm}" "${_ans}" KEEP
+      return 1
+    fi
     if [ "${_lost_sro}" != "OFF" ]; then
       _STANDBY_ROLE_WHY="there is no replica config but the DB is still locked -- a LOST replica, never promoted (second.sh); reset the replica, then remove /run/boa_standby_lost_logged.pid, or clear super_read_only by hand"
       _standby_sql_role_cache "${_stm}" "${_ans}" KEEP
@@ -966,7 +1151,7 @@ _standby_sql_hold() {
   # retrofit below won the race and locked a promoted production database
   # whose cutover had parked with the marker still present.
   [ -n "$(find /run/boa_xmass_init.pid /root/.standby.init.pid -mmin -2890 2>/dev/null)" ] && return 0
-  local _cnf="" _d _sro _inc_dir
+  local _cnf="" _d _sro _rc _inc_dir
   # The dir my.cnf ACTUALLY reads first (same parse as the xmass writer) --
   # a box whose include layout changed across a Percona upgrade can carry a
   # stale twin in an unread candidate dir.
@@ -989,6 +1174,7 @@ _standby_sql_hold() {
     && ! grep -q "xmass-standby-hold" "${_cnf}" 2>/dev/null; then
     return 0
   fi
+  _sql_calls_held && return 0
   _mysql_is_answering || return 0
   if [ -e "/root/.standby.cnf" ]; then
     # The marker is back (the sync restores it, or an init rewrote it): the
@@ -1031,9 +1217,11 @@ _standby_sql_hold() {
       # line. second.sh reaps it when the marker goes.
       rm -f /run/boa_standby_noretrofit_logged.pid
     fi
-    _sro=$(mysql --defaults-file=/root/.my.cnf \
-      -sNe "SHOW VARIABLES LIKE 'super_read_only'" 2>/dev/null | awk '{print $2}')
-    if [ -z "${_sro}" ]; then
+    _sro=$(_standby_sro)
+    _rc=$?
+    if [ "${_rc}" -eq 124 ]; then
+      echo "$(date) SQL replication standby: super_read_only not answered in time -- hold NOT asserted, retrying in a minute" >> ${_pthOml}
+    elif [ -z "${_sro}" ]; then
       # The liveness probe counts an auth error as alive (it is), so an
       # unreadable variable here means broken credentials -- a mechanical
       # guard must never fail SILENTLY.
@@ -1041,13 +1229,16 @@ _standby_sql_hold() {
     elif [ "${_sro}" != "ON" ]; then
       # lock_wait_timeout bounds the wait SET GLOBAL read_only takes on
       # in-flight transactions -- an unbounded wait from a per-minute cron
-      # would pile up wedged watchdog runs behind one long transaction.
-      mysql --defaults-file=/root/.my.cnf \
+      # would pile up wedged watchdog runs behind one long transaction. Each
+      # of the two takes two locks in a row, so the call's own limit is above
+      # four such waits: it is for a server that stopped answering.
+      _sql_call 45 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
         -e "SET SESSION lock_wait_timeout=10; SET GLOBAL read_only=ON; SET GLOBAL super_read_only=ON;" 2>/dev/null
       # Verify the flip landed -- a timed-out SET errors silently above and
-      # the next pass retries; log truthfully either way.
-      _sro=$(mysql --defaults-file=/root/.my.cnf \
-        -sNe "SHOW VARIABLES LIKE 'super_read_only'" 2>/dev/null | awk '{print $2}')
+      # the next pass retries; log truthfully either way. A call left
+      # unanswered is not followed by another one.
+      _sro=""
+      _sql_calls_held || _sro=$(_standby_sro)
       if [ "${_sro}" = "ON" ]; then
         echo "$(date) SQL replication standby: locked DB read-only (super_read_only=ON)" >> ${_pthOml}
       else
@@ -1080,10 +1271,10 @@ _standby_sql_hold() {
       return 0
     fi
     rm -f /run/boa_standby_sqlkept_logged.pid
-    mysql --defaults-file=/root/.my.cnf \
+    _sql_call 10 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
       -e "SET GLOBAL super_read_only=OFF; SET GLOBAL read_only=OFF;" 2>/dev/null
-    _sro=$(mysql --defaults-file=/root/.my.cnf \
-      -sNe "SHOW VARIABLES LIKE 'super_read_only'" 2>/dev/null | awk '{print $2}')
+    _sro=""
+    _sql_calls_held || _sro=$(_standby_sro)
     if [ "${_sro}" = "OFF" ]; then
       sed -i '/xmass-standby-hold/,+2d' "${_cnf}" 2>/dev/null
       echo "$(date) SQL standby hold released: super_read_only cleared (marker gone and this box reads as promoted)" >> ${_pthOml}
@@ -1121,11 +1312,15 @@ _trust_creators_retrofit() {
   done
   [ -z "${_cnf}" ] && return 0
   grep -qE "${_re}" "${_cnf}" 2>/dev/null && return 0
+  _sql_calls_held && return 0
   if [ ! -e "/root/.standby.cnf" ]; then
     grep -qE '^_XMASS_PHASE="?(init|syncing|cutover|rename-failed)"?[[:space:]]*$' \
       /data/conf/xmass_state.cnf 2>/dev/null && return 0
     _mysql_is_answering || return 0
-    _pl=$(mysql --defaults-file=/root/.my.cnf -BNe "SHOW PROCESSLIST" 2>/dev/null) || return 0
+    # An answer cut short is no answer: "no replica reads this" needs a whole
+    # list, and the status says whether it is one.
+    _pl=$(_sql_call 10 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
+      -BNe "SHOW PROCESSLIST" 2>/dev/null) || return 0
     [ -n "${_pl}" ] || return 0
     grep -q 'Binlog Dump' <<< "${_pl}" && return 0
   else
@@ -1133,9 +1328,10 @@ _trust_creators_retrofit() {
   fi
   # The runtime first: the conf line is this healer's only retry key, so it
   # goes on only once the server reads 1.
-  mysql --defaults-file=/root/.my.cnf \
+  _sql_call 10 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
     -e "SET GLOBAL log_bin_trust_function_creators=1" 2>/dev/null
-  _v=$(mysql --defaults-file=/root/.my.cnf \
+  _sql_calls_held && return 0
+  _v=$(_sql_call 10 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
     -BNe "SELECT @@GLOBAL.log_bin_trust_function_creators" 2>/dev/null)
   if [ "${_v}" = "1" ] \
     && awk -v l='log_bin_trust_function_creators = 1' \
@@ -1162,7 +1358,7 @@ _event_scheduler_state() {
   # super_read_only on, MySQL stops the scheduler thread by design and starts
   # it again when the lock lifts, so the state reads LOCKED, never ON.
   local _out
-  _out=$(timeout 15 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
+  _out=$(_sql_call 15 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
     -BNe "SELECT @@GLOBAL.event_scheduler; SELECT @@GLOBAL.super_read_only; SHOW PROCESSLIST" \
     2>/dev/null) || return 1
   [ -n "${_out}" ] || return 1
@@ -1193,6 +1389,7 @@ _event_scheduler_rearm() {
   local _flg="/run/boa_event_scheduler_failed_logged.pid"
   local _st
   [ -n "$(find "${_stm}" -mmin -1 2>/dev/null)" ] && return 0
+  _sql_calls_held && return 0
   touch "${_stm}" 2>/dev/null
   _st=$(_event_scheduler_state) || return 0
   if [ "${_st}" != "ON 0" ]; then
@@ -1204,14 +1401,16 @@ _event_scheduler_rearm() {
   sleep 3
   _st=$(_event_scheduler_state) || return 0
   [ "${_st}" = "ON 0" ] || return 0
-  timeout 30 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
+  # From here on the state is asked again whatever the calls say: an OFF that
+  # landed without its ON would otherwise read as the way the box is run.
+  _sql_call 30 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
     -e "SET GLOBAL event_scheduler=OFF; SET GLOBAL event_scheduler=ON" &> /dev/null
   sleep 1
   _st=$(_event_scheduler_state)
   if [ "${_st%% *}" = "OFF" ]; then
     # The OFF landed and the ON did not: ask once more rather than leave
     # the scheduler off.
-    timeout 30 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
+    _sql_call 30 mysql --defaults-file=/root/.my.cnf --connect-timeout=5 \
       -e "SET GLOBAL event_scheduler=ON" &> /dev/null
     sleep 1
     _st=$(_event_scheduler_state)
@@ -1252,7 +1451,9 @@ if [ -x "/etc/init.d/mysql" ] \
     sleep 5
     _if_mydumper_is_locked
   fi
-  nohup /var/xdrago/monitor/check/sqlcheck.sh > /dev/null 2>&1 &
+  if ! _sql_calls_held; then
+    nohup /var/xdrago/monitor/check/sqlcheck.sh > /dev/null 2>&1 &
+  fi
 fi
 
 if [ -e "/run/boa_sql_backup.pid" ] \
@@ -1268,7 +1469,7 @@ if [ "${_SQL_CTRL}" = "YES" ] \
   && [ ! -e "/run/max_load.pid" ] \
   && [ ! -e "/run/critical_load.pid" ]; then
   for _iteration in {1..3}; do
-    _mysql_proc_control "${_SQL_MAX_TTL}"
+    _mysql_proc_control "${_SQL_MAX_TTL}" || break
     sleep 15
   done
 fi
