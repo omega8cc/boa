@@ -586,6 +586,15 @@
       scheduled cron. A server takes this with its next full or system
       barracuda upgrade.
 
+    * The container check (container_guard.sh) reads the containers of Drupal
+      8 and newer sites also where AppArmor is enforced. Until now it read
+      none there, so this check did not find a site whose saved container had
+      no modules.
+
+    * The container check says once a day in its incident log when it could
+      not read new containers, and how many where it can tell. It used to
+      pass over them without a word.
+
     * The task guard writes down how long a task ran that it marks as failed,
       as the control panel does for a task it gives up. Until now nobody
       could tell when such a task had ended.
