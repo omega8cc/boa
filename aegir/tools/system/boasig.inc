@@ -29,7 +29,10 @@
 # While /root/.barracuda.cnf sets no mode, the one the checked install line
 # recorded in /root/.boa-sign/mode (_bsig_seed); the install writes it into
 # that file and removes the record.
-# Nothing is checked until a key list is pinned at /root/.boa-sign/keys.
+# Nothing is checked until a key list is pinned at /root/.boa-sign/keys, nor
+# where no OpenSSL can check a signature or the pinned file is no key list. A
+# file is used then in every mode, since BOA.sh.txt, which mends each of the
+# three, is one of them; YES writes a line for every file (_bsig_unchecked).
 # Log: /var/log/boa/boasign.log. A mismatch that lasts, and a refused upgrade
 # tree, are also mailed to _MY_EMAIL, at most once a day for each kind
 # (_bsig_notice).
@@ -353,14 +356,25 @@ _bsig_keys_load() {
 
 # Accept a manifest (with its two signature files beside it).
 #   0 accepted  1 bad signature or form  2 older than the newest accepted
-#   3 nothing to check with (no key list, no usable OpenSSL)
+#   3 nothing to check with (no key list, no usable OpenSSL; _BSIG_WHY)
+#   4 the pinned key list could not be read or unpacked, twice
 # An accepted manifest that is newer than the one on record becomes the
 # record (when the state can be written), and marks the ratchet. Its published
 # time stays in _BSIG_PUB.
 _bsig_accept() {
-  local _m="$1" _kind="$2" _tree="$3" _set _pub _sum _old _oldPub _oldSum _st _t
-  _bsig_keys_load || return 3
-  _bsig_openssl || return 3
+  local _m="$1" _kind="$2" _tree="$3" _set _pub _sum _old _oldPub _oldSum _st _t _rc
+  _bsig_keys_load
+  _rc=$?
+  # a failure that can pass by itself is no "nothing to check with": tried
+  # once more, then there is no accepted list
+  [[ "${_rc}" == "2" ]] && { _bsig_keys_load; _rc=$?; }
+  case "${_rc}" in
+    0) ;;
+    1) _BSIG_WHY="the file pinned as the key list is none"; return 3 ;;
+    *) return 4 ;;
+  esac
+  _bsig_openssl || _bsig_openssl \
+    || { _BSIG_WHY="no OpenSSL here can check a signature"; return 3; }
   [[ -s "${_m}" ]] && [[ -s "${_m}.ed25519" ]] || return 1
   [[ "${_BSIG_MLDSA}" == "NO" ]] || [[ -s "${_m}.mldsa65" ]] || return 1
   _bsig_form_ok "${_m}" "${_kind}" "${_tree}" || return 1
@@ -497,7 +511,7 @@ _bsig_accept_copy() {
 }
 
 # Load (fetch and accept) a manifest once per process and source.
-# Sets _BSIG_ST (ok bad older none nocheck), _BSIG_MF (the file) and
+# Sets _BSIG_ST (ok bad older none failed nocheck), _BSIG_MF (the file) and
 # _BSIG_PUB (its published time). One caller at a time works on a list, and
 # each in a folder of its own: a list goes into the cache only once it is
 # accepted, by the caller that holds the lock. One that waited in vain, or
@@ -510,12 +524,15 @@ _bsig_load() {
   _c="${_BSIG_DIR}/cache/${_kind}-${_tree}.manifest"
   _BSIG_MF="${_c}"
   _BSIG_PUB=""
+  _BSIG_WHY=""
   if [[ "${!_v:-}" == "${_base}|${_lr}|"* ]]; then
     _BSIG_ST="${!_v##*|}"
     _x="${_v}_MF"
     _BSIG_MF="${!_x:-${_c}}"
     _x="${_v}_PUB"
     _BSIG_PUB="${!_x:-}"
+    _x="${_v}_WHY"
+    _BSIG_WHY="${!_x:-}"
     return 0
   fi
   mkdir -p "${_BSIG_DIR}/cache" 2>/dev/null
@@ -587,12 +604,16 @@ _bsig_load() {
     0) _BSIG_ST=ok ;;
     2) _BSIG_ST=older ;;
     3) _BSIG_ST=nocheck ;;
+    4) _BSIG_ST=failed ;;
     *) _BSIG_ST=bad ;;
   esac
   printf -v "${_v}" '%s' "${_base}|${_lr}|${_BSIG_ST}"
   printf -v "${_v}_MF" '%s' "${_BSIG_MF}"
   printf -v "${_v}_PUB" '%s' "${_BSIG_PUB}"
-  if [[ "${_BSIG_ST}" != "ok" ]]; then
+  printf -v "${_v}_WHY" '%s' "${_BSIG_WHY}"
+  if [[ "${_BSIG_ST}" == "failed" ]]; then
+    _bsig_say "${_kind} ${_tree}: signed list failed, the pinned key list could not be read or unpacked (from ${_lr:-${_base}})"
+  elif [[ "${_BSIG_ST}" != "ok" ]]; then
     _bsig_say "${_kind} ${_tree}: signed list ${_BSIG_ST} (from ${_lr:-${_base}})"
   elif [[ "${_BSIG_MLDSA}" == "NO" ]]; then
     _bsig_say "${_kind} ${_tree}: Ed25519 alone checked, ${_BSIG_OSSL} has no ML-DSA"
@@ -620,11 +641,12 @@ _bsig_lookup() {
 # Check one file against the manifest of its kind and tree, whatever the mode.
 #   _bsig_check <tree|artifacts> <tree|all> <path in manifest> <file> <https://mirror> [local webroot]
 #   0 listed and matching  1 differs  2 not listed  3 no accepted manifest
-#   4 nothing to check (no key list pinned, or no usable OpenSSL)
+#   4 nothing to check with (_BSIG_WHY: no key list pinned, no usable OpenSSL,
+#     a pinned file that is no key list)
 _bsig_check() {
   local _kind="$1" _tree="$2" _rel="$3" _f="$4" _base="$5" _lr="${6:-}" _exp _got
   # no key list: nothing checked, and no state an earlier list left behind
-  [[ -s "${_BSIG_DIR}/keys" ]] || { _BSIG_ST=nokeys; return 4; }
+  [[ -s "${_BSIG_DIR}/keys" ]] || { _BSIG_ST=nokeys; _BSIG_WHY="no key list is pinned here"; return 4; }
   _bsig_load "${_kind}" "${_tree}" "${_base}" "${_lr}"
   [[ "${_BSIG_ST}" == "nocheck" ]] && return 4
   [[ "${_BSIG_ST}" == "ok" ]] || return 3
@@ -654,7 +676,7 @@ _bsig_cnf() {
 # mails go (_INCIDENT_REPORT: OFF or NO sends nothing, CRIT a refusal only):
 # at most once a day for each kind, tree and failure ($1, a name), a refusal
 # apart from a report, never once a tick. $2 YES when the file or tree was
-# refused, $3 what was found.
+# refused, UNCHECKED when it was used without a check, $3 what was found.
 _bsig_notice() {
   local _k="$1" _ref="$2" _m="$3" _to _ir _st="${_BSIG_DIR}/state/notice" _h _s _do
   _to="${_MY_EMAIL:-$(_bsig_cnf _MY_EMAIL)}"
@@ -662,7 +684,7 @@ _bsig_notice() {
   _ir="${_INCIDENT_REPORT:-$(_bsig_cnf _INCIDENT_REPORT)}"
   case "$(printf '%s' "${_ir}" | tr '[:lower:]' '[:upper:]')" in
     OFF|NO) return 0 ;;
-    CRIT) [[ "${_ref}" == "YES" ]] || return 0 ;;
+    CRIT) [[ "${_ref}" != "NO" ]] || return 0 ;;
   esac
   command -v s-nail > /dev/null 2>&1 || return 0
   _k="$(printf '%s' "${_k}" | tr -c 'A-Za-z0-9._-' '_')"
@@ -675,6 +697,9 @@ _bsig_notice() {
   if [[ "${_ref}" == "YES" ]]; then
     _s="BOA download refused on [${_h}]: not the signed one"
     _do="Refused: this server keeps the copy it has and tries again on its next run."
+  elif [[ "${_ref}" == "UNCHECKED" ]]; then
+    _s="BOA downloads used without a check on [${_h}]"
+    _do="Used as they came: _BOA_SIGN_CHECK=YES refuses nothing while this server has nothing to check with."
   else
     _s="BOA download not the signed one on [${_h}]"
     _do="Reported only (_BOA_SIGN_CHECK=${_BOA_SIGN_CHECK:-REPORT}): the download was used as it came."
@@ -706,13 +731,56 @@ _bsig_miss_key() {
   printf '%s' "$1-$2-$3" | tr -c 'A-Za-z0-9._-' '_'
 }
 
+# Mark a failure ($1, the mark's file) and, once it has lasted past
+# _BSIG_LAG_MIN, tell the incident log and the operator ($2 what was found, $3
+# the notice's name, $4 as _bsig_notice's second, $5 where it was checked).
+# Each failure is noted apart from the mark (.seen): one that finds the last
+# failure over a day old, or none noted, starts a new mark, so a file a later
+# build fetches again during a short lag, days after it last failed, is not
+# read as failing all that time.
+_bsig_lasts() {
+  local _mk="$1" _m="$2 for over ${_BSIG_LAG_MIN} minutes${5:-}"
+  mkdir -p "${_mk%/*}" 2>/dev/null
+  [[ -n "$(find "${_mk}.seen" -mmin -1440 2>/dev/null)" ]] || rm -f "${_mk}" "${_mk}.told" 2>/dev/null
+  [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
+  touch "${_mk}.seen" 2>/dev/null
+  [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]] || return 0
+  if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
+    echo "$(date) OOPS: ${_m}" >> "${_BSIG_INCIDENT}"
+    touch "${_mk}.told" 2>/dev/null
+  fi
+  _bsig_notice "$3" "$4" "${_m}"
+}
+
+# A file or an unpacked tree ($3) used without a check, because this server
+# has nothing to check with (_BSIG_WHY). In the refusing mode it never passes
+# in silence: each gets its line, and where a list of that kind is insisted on
+# (_bsig_enforced) and it lasts, the incident log and the operator hear of it
+# as of a mismatch that lasts, for the list, not for each file. What a
+# platform build's account phase used so ($5 the account) has its line alone:
+# root's own checks meet the same state.
+#   _bsig_unchecked <tree|artifacts> <tree|all> <what> [where] [account]
+_bsig_unchecked() {
+  local _at=""
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] || return 0
+  [[ -n "${4:-}" ]] && _at=" ($4)"
+  _bsig_say "unchecked $1 $2 $3: used without a check, ${_BSIG_WHY:-nothing to check with}${_at}"
+  [[ -z "${5:-}" ]] && _bsig_enforced "$1" "$2" || return 0
+  _bsig_lasts "$(_bsig_miss_dir)/$(_bsig_miss_key "$1" "$2" .unchecked)" \
+    "downloads of $1 $2 are used without a check, ${_BSIG_WHY:-nothing to check with}," \
+    "$1-$2-unchecked" UNCHECKED
+}
+
+# Something of this kind and tree was checked again: the mark goes.
+_bsig_checked() {
+  local _mk
+  _mk="$(_bsig_miss_dir)/$(_bsig_miss_key "$1" "$2" .unchecked)"
+  [[ ! -e "${_mk}" ]] || rm -f "${_mk}" "${_mk}.told" "${_mk}.seen" 2>/dev/null
+}
+
 # What a check of one file found ($4, a _bsig_check status), told: a match
 # clears the file's mark; a failure is logged and marked, and one that lasts
-# past _BSIG_LAG_MIN goes to the incident log and the operator. Each failure
-# is noted apart from the mark (.seen): one that finds the last failure over
-# a day old, or none noted, starts a new mark, so a file a later build
-# fetches again during a short lag, days after it last failed, is not read
-# as failing all that time. $5 YES when
+# goes to the incident log and the operator (_bsig_lasts). $5 YES when
 # the file is refused; $6, if given, says where it was checked; $7, if given,
 # is the account whose platform build checked it, whose marks and notices
 # are its own, never root's. 0 use the file, 1 refuse it.
@@ -724,9 +792,10 @@ _bsig_tell() {
   _md="$(_bsig_miss_dir "${7:-}")"
   [[ -n "${7:-}" ]] && _nk="account-${_md##*/}-${_nk}"
   _mk="${_md}/$(_bsig_miss_key "${_kind}" "${_tree}" "${_rel}")"
+  [[ "${_rc}" == "4" ]] || [[ -n "${7:-}" ]] || _bsig_checked "${_kind}" "${_tree}"
   case "${_rc}" in
     0) rm -f "${_mk}" "${_mk}.told" "${_mk}.seen" 2>/dev/null; return 0 ;;
-    4) return 0 ;;
+    4) _bsig_unchecked "${_kind}" "${_tree}" "${_rel}" "${6:-}" "${7:-}"; return 0 ;;
     1) _what="differs from the signed list"; _cls=differs ;;
     2) _what="is not in the signed list"; _cls=unlisted ;;
     *) _what="has no accepted signed list (${_BSIG_ST:-none})"; _cls=nolist ;;
@@ -734,19 +803,7 @@ _bsig_tell() {
   # a missing list counts once it is refused: before the ratchet every server
   # has none, and says so in its log only
   if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]] || [[ "${_ref}" == "YES" ]]; then
-    mkdir -p "${_md}" 2>/dev/null
-    [[ -n "$(find "${_mk}.seen" -mmin -1440 2>/dev/null)" ]] || rm -f "${_mk}" "${_mk}.told" 2>/dev/null
-    [[ -e "${_mk}" ]] || touch "${_mk}" 2>/dev/null
-    touch "${_mk}.seen" 2>/dev/null
-    if [[ -n "$(find "${_mk}" -mmin "+${_BSIG_LAG_MIN}" 2>/dev/null)" ]]; then
-      if [[ ! -e "${_mk}.told" ]] && [[ -d "${_BSIG_INCIDENT%/*}" ]]; then
-        echo "$(date) OOPS: ${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes${_at}" \
-          >> "${_BSIG_INCIDENT}"
-        touch "${_mk}.told" 2>/dev/null
-      fi
-      _bsig_notice "${_nk}-${_cls}" "${_ref}" \
-        "${_rel} (${_kind} ${_tree}) ${_what} for over ${_BSIG_LAG_MIN} minutes${_at}"
-    fi
+    _bsig_lasts "${_mk}" "${_rel} (${_kind} ${_tree}) ${_what}" "${_nk}-${_cls}" "${_ref}" "${_at}"
   fi
   if [[ "${_ref}" == "YES" ]]; then
     _bsig_say "REFUSED ${_kind} ${_tree} ${_rel}: ${_what}${_at}"
@@ -787,6 +844,20 @@ _bsig_url() {
   fi
 }
 
+# The accepted list, copied into an account phase's folder $1.
+_bsig_hand_list() {
+  cp -f "${_BSIG_MF}" "$1/artifacts.manifest.$$" 2>/dev/null \
+    && chmod 644 "$1/artifacts.manifest.$$" \
+    && mv -f "$1/artifacts.manifest.$$" "$1/artifacts.manifest"
+}
+
+# Nothing could be handed over to an account phase ($1, its folder): said, in
+# the refusing mode, since that phase then uses what it downloads.
+_bsig_hand_none() {
+  [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] || return 0
+  _bsig_say "unchecked artifacts all: nothing could be handed over to a platform build's account phase ($1), its downloads are used without a check"
+}
+
 # The account phase of a platform build runs as the account's own user, who
 # cannot read this server's check under /root. Before it, root hands over
 # what that phase checks with: the artifact list root accepts, a copy of this
@@ -795,8 +866,10 @@ _bsig_url() {
 #   _bsig_hand <dir> <https://mirror> [local webroot]
 _bsig_hand() {
   local _h="$1" _base="$2" _lr="${3:-}" _st _enf=NO _lib="${BASH_SOURCE[0]}"
-  [[ -L "${_h}" ]] && return 1
-  mkdir -p "${_h}" 2>/dev/null && chmod 755 "${_h}" 2>/dev/null || return 1
+  if [[ -L "${_h}" ]] || ! mkdir -p "${_h}" 2>/dev/null || ! chmod 755 "${_h}" 2>/dev/null; then
+    _bsig_hand_none "${_h}"
+    return 1
+  fi
   if [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]]; then
     _st=off
   elif [[ ! -s "${_BSIG_DIR}/keys" ]]; then
@@ -806,15 +879,13 @@ _bsig_hand() {
     _st="${_BSIG_ST}"
     _bsig_enforced artifacts all && _enf=YES
   fi
-  if [[ "${_st}" == "ok" ]] \
-    && cp -f "${_BSIG_MF}" "${_h}/artifacts.manifest.$$" 2>/dev/null \
-    && chmod 644 "${_h}/artifacts.manifest.$$" \
-    && mv -f "${_h}/artifacts.manifest.$$" "${_h}/artifacts.manifest"; then
+  if [[ "${_st}" == "ok" ]] && { _bsig_hand_list "${_h}" || _bsig_hand_list "${_h}"; }; then
     :
   else
     rm -f "${_h}/artifacts.manifest.$$" "${_h}/artifacts.manifest"
-    # a copy root could not write is no mirror's doing: nothing to check with
-    [[ "${_st}" == "ok" ]] && _st=nocheck
+    # a copy root could not write, tried twice, is no accepted list there: a
+    # full disk is not one of the states in which nothing can be checked
+    [[ "${_st}" == "ok" ]] && _st=failed
   fi
   if [[ -s "${_lib}" ]] && cp -f "${_lib}" "${_h}/boasig.inc.$$" 2>/dev/null; then
     chmod 644 "${_h}/boasig.inc.$$" && mv -f "${_h}/boasig.inc.$$" "${_h}/boasig.inc"
@@ -823,6 +894,7 @@ _bsig_hand() {
   printf '%s %s %s\n' "${_BOA_SIGN_CHECK:-REPORT}" "${_enf}" "${_st}" > "${_h}/state.$$" \
     && chmod 644 "${_h}/state.$$" && mv -f "${_h}/state.$$" "${_h}/state"
   rm -f "${_h}/state.$$"
+  [[ -s "${_h}/state" ]] || _bsig_hand_none "${_h}"
   return 0
 }
 
@@ -830,27 +902,43 @@ _bsig_hand() {
 # root, against what root handed over (_bsig_hand). A file that fails is said
 # on stdout and written, one line "<report|REFUSED> <differs|unlisted|nolist>
 # <path>", to <report> for root to log after the build (_bsig_hand_back); one
-# that matches is written "ok match <path>", so root can clear its mark.
+# that matches is written "ok match <path>", so root can clear its mark; one
+# used without a check in the refusing mode "unchecked <nokeys|nocheck>
+# <path>", or "unchecked nostate <path>" when nothing was handed over, which
+# leaves this phase not knowing the mode.
 #   _bsig_held <dir> <path in the artifact list> <file> [report]
 #   0 use the file, 1 refuse it
 _bsig_held() {
   local _h="$1" _rel="$2" _f="$3" _rep="${4:-}" _mode _enf _st _exp _got _cls="" _w=report
-  read -r _mode _enf _st 2>/dev/null < "${_h}/state" || return 0
+  if [[ ! -r "${_h}/state" ]] || ! read -r _mode _enf _st 2>/dev/null < "${_h}/state"; then
+    [[ -n "${_rep}" ]] && printf 'unchecked nostate %s\n' "${_rel}" >> "${_rep}" 2>/dev/null
+    return 0
+  fi
   [[ "${_mode}" == "NO" ]] && return 0
   case "${_st}" in
     ok)
-      [[ -r "${_h}/artifacts.manifest" ]] || return 0
-      _exp="$(_bsig_lookup "${_h}/artifacts.manifest" "${_rel}")"
-      if [[ -z "${_exp}" ]]; then
+      # root said it handed the list over: one that cannot be read is no
+      # accepted list
+      [[ ! -r "${_h}/artifacts.manifest" ]] || _exp="$(_bsig_lookup "${_h}/artifacts.manifest" "${_rel}")"
+      if [[ ! -r "${_h}/artifacts.manifest" ]]; then
+        _cls=nolist
+      elif [[ -z "${_exp}" ]]; then
         _cls=unlisted
       else
         _got="$(_bsig_entry_hash "${_f}")"
         [[ "${_got}" == "${_exp}" ]] || _cls=differs
       fi
       ;;
-    bad|older|none) _cls=nolist ;;
-    *) return 0 ;;
+    bad|older|none|failed) _cls=nolist ;;
+    *) _cls=unchecked ;;
   esac
+  if [[ "${_cls}" == "unchecked" ]]; then
+    if [[ "${_mode}" == "YES" ]]; then
+      echo "BOASIG: unchecked ${_st} ${_rel}"
+      [[ -n "${_rep}" ]] && printf 'unchecked %s %s\n' "${_st}" "${_rel}" >> "${_rep}" 2>/dev/null
+    fi
+    return 0
+  fi
   if [[ -z "${_cls}" ]]; then
     [[ -n "${_rep}" ]] && printf 'ok match %s\n' "${_rel}" >> "${_rep}" 2>/dev/null
     return 0
@@ -869,24 +957,42 @@ _bsig_held() {
 # and notices are its own. A match clears the account's mark of that file
 # unless the same phase also found it failing: a short mirror lag one build
 # saw never reads as a lasting one on a later build, and one phase never
-# clears what another phase of the same account found. With nothing handed
-# over, or NO, no line is taken. The report goes. With no account named,
-# nothing is done.
+# clears what another phase of the same account found. With NO no line is
+# taken, and with nothing handed over only those that say so. A line of a file
+# used without a check is taken where root's own hand-over left the phase
+# nothing to check with. The report goes. With no account named, nothing is
+# done.
 #   _bsig_hand_back <dir> <report> <account>
 _bsig_hand_back() {
   local _h="$1" _rep="$2" _who="$3" _m="" _e="" _st="" _l _w _cls _rel _rc _ref _src
-  local _fail="|" _ok=()
+  local _fail="|" _ok=() _p='((dev|core|distro)/[A-Za-z0-9._+/-]+)'
   [[ -n "${_who}" ]] || return 0
   read -r _m _e _st 2>/dev/null < "${_h}/state"
   _BSIG_ST="${_st:-none}"
   [[ -e "${_rep}" ]] || [[ -L "${_rep}" ]] || _rep=""
   _src="${_rep}"
-  [[ -n "${_m}" ]] && [[ "${_m}" != "NO" ]] || _src=""
+  [[ "${_m}" != "NO" ]] || _src=""
+  case "${_st}" in
+    nokeys) _BSIG_WHY="no key list is pinned here" ;;
+    "") _BSIG_WHY="nothing was handed over to that phase" ;;
+    *) _BSIG_WHY="nothing here can check a signature" ;;
+  esac
   while IFS= read -r _l; do
     if [[ "${_l}" =~ ^ok\ match\ ((dev|core|distro)/[A-Za-z0-9._+/-]+)$ ]]; then
-      [[ "${BASH_REMATCH[1]}" == *..* ]] || _ok+=("${BASH_REMATCH[1]}")
+      [[ -z "${_m}" ]] || [[ "${BASH_REMATCH[1]}" == *..* ]] || _ok+=("${BASH_REMATCH[1]}")
       continue
     fi
+    if [[ "${_l}" =~ ^unchecked\ (nokeys|nocheck|nostate)\ ${_p}$ ]]; then
+      _cls="${BASH_REMATCH[1]}"
+      _rel="${BASH_REMATCH[2]}"
+      [[ "${_rel}" == *..* ]] && continue
+      case "${_cls}:${_st}" in
+        nostate:|nokeys:nokeys|nocheck:nocheck)
+          _bsig_tell artifacts all "${_rel}" 4 NO "account phase of ${_who}" "${_who}" ;;
+      esac
+      continue
+    fi
+    [[ -n "${_m}" ]] || continue
     [[ "${_l}" =~ ^(report|REFUSED)\ (differs|unlisted|nolist)\ ((dev|core|distro)/[A-Za-z0-9._+/-]+)$ ]] || continue
     _w="${BASH_REMATCH[1]}"
     _cls="${BASH_REMATCH[2]}"
@@ -981,9 +1087,18 @@ _bsig_floor() {
 _bsig_tree_check() {
   local _d="$1" _tree="$2" _base="$3" _lr="${4:-}" _diff _n _stc _cmt _what="" _m
   [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]] && return 0
-  [[ -s "${_BSIG_DIR}/keys" ]] || return 0
+  if [[ ! -s "${_BSIG_DIR}/keys" ]]; then
+    _BSIG_ST=nokeys
+    _BSIG_WHY="no key list is pinned here"
+    _bsig_unchecked tree "${_tree}" "${_d}"
+    return 0
+  fi
   _bsig_load tree "${_tree}" "${_base}" "${_lr}"
-  [[ "${_BSIG_ST}" == "nocheck" ]] && return 0
+  if [[ "${_BSIG_ST}" == "nocheck" ]]; then
+    _bsig_unchecked tree "${_tree}" "${_d}"
+    return 0
+  fi
+  _bsig_checked tree "${_tree}"
   if [[ "${_BSIG_ST}" != "ok" ]]; then
     _what="has no accepted signed list (${_BSIG_ST})"
   else
