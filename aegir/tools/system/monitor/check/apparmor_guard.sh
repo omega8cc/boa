@@ -314,6 +314,11 @@ sub fold_path {
   elsif ($p =~ m{\A(/mnt(?:/[^/]+)*?)/mysql/([^/]+)/(.+)\z}s && $2 !~ /\A(?:mysql|sys|performance_schema)\z/) {
     @r = (split(m{/}, $1), 'mysql', 'DB', '**' . ending($3));
   }
+  # a tree BOA builds or copies from
+  elsif ($p =~ m{\A/opt/tmp/([^/]+)/(.+)\z}s) {
+    my ($tree, @c) = ($1, split(m{/}, $2));
+    @r = ('', 'opt', 'tmp', $tree, $op eq 'exec' || $op eq 'child' ? fold_tail($op, @c) : '**');
+  }
   elsif ($p =~ m{\A/var/spool/postfix/(maildrop|incoming|active|deferred|defer|bounce|hold|corrupt|trace|flush|saved)/}) {
     @r = ('', 'var', 'spool', 'postfix', $1, '**');
   }
@@ -612,7 +617,7 @@ sub load_windows {
   if ($o) {
     my $on = opt('octopus_on', 0) && $now <= $o + $LONGEST;
     my $end = $now > $o + $LONGEST ? $o + $LONGEST : $now;
-    push @WIN, ["octopus-$o", $o, $on ? 0 : $end, 'octopus', $on ? 'open' : 'marker'];
+    push @WIN, ["octopus-$o", $o, $on ? 0 : $end, 'octopus', $on ? 'open' : 'marker'] unless $have{"octopus-$o"};
   }
 }
 
@@ -692,7 +697,9 @@ sub count_line {
   $r->{$f} = $t if !$r->{$f} || $t < $r->{$f};
   $r->{$e} = $t if $t > $r->{$e};
   $r->{example} = $raw;
-  if ($mask =~ /\A[rwaxmklcduo]{1,8}\z/) {
+  $r->{access} = '' if !length $by && $r->{count} == 1;
+  if (length $by && $r->{count}) { }
+  elsif ($mask =~ /\A[rwaxmklcduo]{1,8}\z/) {
     my %h = map { $_ => 1 } split(//, $r->{access} . $mask);
     $r->{access} = join('', sort keys %h);
   }
@@ -731,8 +738,13 @@ sub open_logs {
 # Where the period that is read has a hole: from, to, and why.
 sub gap {
   my ($from, $to, $why) = @_;
-  if (@GAP && $GAP[-1][2] eq $why && $GAP[-1][1] >= $from) { $GAP[-1][1] = $to if $to > $GAP[-1][1] }
-  else { push @GAP, [$from, $to, $why] }
+  for my $g (@GAP) {
+    next if $g->[2] ne $why || $from > $g->[1] || $to < $g->[0];
+    $g->[0] = $from if $from < $g->[0];
+    $g->[1] = $to if $to > $g->[1];
+    return;
+  }
+  push @GAP, [$from, $to, $why];
 }
 
 # auditd was stopped, or died, and came back: whatever happened meanwhile is at
@@ -753,7 +765,8 @@ sub daemon_back {
   my ($l) = @_;
   my ($n) = $l =~ /\bmsg=audit\(\d+\.\d+:(\d+)\)/ or return;
   my ($m) = defined $before && $before =~ /\bmsg=audit\(\d+\.\d+:(\d+)\)/ ? $1 : 0;
-  gap($down, $up, 'away') if $n >= $m && $up - $down > 5;
+  my $boot = opt('boot', 0);
+  gap($down, $up, 'away') if $n >= $m && $up - $down > 5 && !($down < $boot && $boot <= $up);
   ($down, $up) = (undef, undef);
 }
 
@@ -906,21 +919,20 @@ sub prune_kinds {
   shift @GAP while @GAP > 200;
 }
 
-# Returns whether any day went.
-sub prune_days {
+# The days that go, and from when the hours are kept without them: the store
+# has to say so before the first is taken away.
+sub old_days {
   my $old = day_of($now - $KEEP_DAYS * 86400);
   my @d = day_files();
-  my ($sum, $went) = (0, 0);
+  my ($sum, @go) = (0);
   $sum += -s "$dir/days/$_" || 0 for @d;
   while (@d > 1 && ($d[0] lt "$old.tsv" || $sum > $MAX_DAYS)) {
-    my $f = shift @d;
-    $sum -= -s "$dir/days/$f" || 0;
-    unlink "$dir/days/$f";
+    push @go, shift @d;
+    $sum -= -s "$dir/days/$go[-1]" || 0;
     my ($y, $m, $dd) = $d[0] =~ /(\d+)-(\d+)-(\d+)/;
     $AT{hours_from} = POSIX::mktime(0, 0, 0, $dd, $m - 1, $y - 1900, 0, 0, -1);
-    $went = 1;
   }
-  return $went;
+  return @go;
 }
 
 # ---- what is printed -------------------------------------------------------
@@ -1052,7 +1064,7 @@ load_expected();
 sub read_new {
   my $src = opt('source', 'auditd');
   if ($src eq 'none') { gap($AT{read} || $AT{since}, $now, 'off'); return }
-  ($down, $before) = @AT{qw(down before)};
+  ($down, $up, $before) = @AT{qw(down up before)};
   my @f = open_logs(opt('log', ''));
   if (@f) {
     my ($at, $i) = (0, $#f);
@@ -1063,7 +1075,7 @@ sub read_new {
       if (defined $j) { ($i, $at) = ($j, $AT{pos}) }
       else {
         $AFTER = $AT{lastid} if defined $AT{lastid};
-        ($down, $before) = (undef, undef);
+        ($down, $up, $before) = (undef, undef, undef);
         my $last = $AT{read} || $AT{since};
         my ($next) = sort { $a <=> $b } grep { defined $_ && $_ > $last } map { any_time($_->{head}) } @f;
         gap($last, defined $next ? $next : $now, 'rotated');
@@ -1078,8 +1090,9 @@ sub read_new {
     $AFTER = '';
     gap($f[0]{wrote}, $now, 'stalled') if $src eq 'auditd' && stalled(@f);
   }
-  delete @AT{qw(down before)};
+  delete @AT{qw(down up before)};
   $AT{down} = $down if defined $down;
+  $AT{up} = $up if defined $up;
   $AT{before} = $1 if defined $before && $before =~ /\b(msg=audit\(\d+\.\d+:\d+\))/;
   gap($AT{read} || $AT{since}, $now, 'away') if $src eq 'ring';
   # A boot empties the kernel's log and starts its numbers again.
@@ -1121,12 +1134,16 @@ sub cmd_update {
   classify($now - 86400, 0);
   save_store();
   apply_hours();
-  save_store() if prune_days();
+  if (my @go = old_days()) {
+    save_store();
+    unlink "$dir/days/$_" for @go;
+  }
   my @u = grep { $_->{told} eq '-' && $_->{count} && $_->{class} ne 'expected' } @ORDER;
   my @st = stat("$dir/summary.txt");
   write_file("$dir/summary.txt", summary()) if $lines || !@st || $now - $st[9] >= 3600;
   # blind for a quarter of an hour now: somebody has to be told
-  my $blind = @GAP && $GAP[-1][1] == $now && $now - $GAP[-1][0] > 900 && $GAP[-1][2] =~ /\A(?:away|stalled)\z/ ? $GAP[-1][2] : '-';
+  my ($blind) = map { $_->[2] } grep { $_->[1] == $now && $now - $_->[0] > 900 && $_->[2] =~ /\A(?:away|stalled)\z/ } @GAP;
+  $blind = '-' unless defined $blind;
   printf "%d %d %d %d %s\n", scalar(grep { $_->{verdict} eq 'DENIED' } @u),
     scalar(grep { $_->{verdict} eq 'ALLOWED' } @u), $lines, $AT{next} - 1, $blind;
   return 0;
@@ -1227,7 +1244,8 @@ sub cmd_since {
     || (!@f && $src eq 'ring')) {
     forget_kinds();
     $AT{next} = 1;
-    @GAP = grep { $_->[2] eq 'off' } @GAP;
+    # what a run saw for itself stays: after a restart the log does not show it
+    @GAP = grep { $_->[2] ne 'rotated' } @GAP;
     read_from($_, 0, $since, 0) for reverse @f;
     gap($f[0]{wrote}, $now, 'stalled') if $src eq 'auditd' && stalled(@f);
     gap($since, $now, 'away') if $src eq 'ring';
@@ -1503,6 +1521,9 @@ _normalize_incident_report
 # ratelimit holds it back) or "send". ${1} = the seconds between two mails,
 # ${2} = which mails those are.
 _mail_way() {
+  # the grace check sets the level to OFF: for this question only, or the next
+  # one in the same run would take it for the operator's
+  local _INCIDENT_REPORT="${_INCIDENT_REPORT}"
   _MAIL_WAY=send
   if [ -z "${_MY_EMAIL}" ]; then
     _MAIL_WAY=off
@@ -1544,14 +1565,20 @@ if [ -n "$(find "${_pthOml}" -size +1024k 2> /dev/null)" ]; then
 fi
 
 # A reader that sees nothing would look like a box where nothing is refused:
-# that is said once a day, by a mail of its own. ${1} = the file that marks
-# the day, ${2} = what happened, ${3} = the mail's subject.
+# that is said once a day, by a mail of its own, and in the log at once even
+# where the mail has to wait. ${1} = the file that marks the day, ${2} = what
+# happened, ${3} = the mail's subject.
 _blind_notice() {
-  [ "$(cat "${1}" 2> /dev/null)" = "$(date +%F)" ] && return 0
-  _mail_way 3600 apparmor-blind
+  local _day
+  _day="$(date +%F)"
+  grep -qx "${_day} mailed" "${1}" 2> /dev/null && return 0
+  if ! grep -qx "${_day} logged" "${1}" 2> /dev/null; then
+    echo "$(date) APPARMOR: ${2}" >> "${_pthOml}"
+    echo "${_day} logged" > "${1}"
+  fi
+  _mail_way 3600 "apparmor-${1##*.}"
   [ "${_MAIL_WAY}" = "held" ] && return 0
-  date +%F > "${1}"
-  echo "$(date) APPARMOR: ${2}" >> "${_pthOml}"
+  echo "${_day} mailed" > "${1}"
   [ "${_MAIL_WAY}" = "send" ] && echo "${2}" | _mail_send "${3}"
   return 0
 }
