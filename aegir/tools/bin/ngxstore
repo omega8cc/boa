@@ -109,6 +109,7 @@ my %O = (
   prefix   => '',
   sslpriv  => '/etc/ssl/private',
   dataconf => '/data/conf',
+  uidir    => '/data/conf/nginx_panel_ui.d',
   maxsz    => 4194304,
   psl      => '/usr/share/publicsuffix/public_suffix_list.dat',
   test_owner => '',
@@ -648,6 +649,9 @@ sub judge_srv_node {
         || $a[0] =~ m{^unix:(/var)?/run/\Q$A\E(\.[a-z0-9]+)?\.fpm\.socket$});
     why($n, "the socket of a cron-only pool")
       if @a == 1 && $a[0] =~ m{^unix:(/var)?/run/\Q$A\E\.c[0-9]+\.fpm\.socket$};
+    # it holds the key to the control panel's interface (worker_ui above)
+    why($n, "the socket of the new panel's pool")
+      if @a == 1 && $a[0] =~ m{^unix:(/var)?/run/\Q$A\E\.u[0-9]+\.fpm\.socket$};
   } elsif ($d eq 'fastcgi_param') {
     # a hand-written file may set its own pool's PHP values, never one that
     # widens open_basedir, the line between this account's PHP and the others
@@ -660,6 +664,7 @@ sub judge_srv_node {
       why($n, "a PHP-FPM pool not this account's own")
         unless @a == 2 && $a[1] =~ /^\Q$A\E(\.[a-z0-9]+)?$/;
       why($n, 'a cron-only pool') if @a == 2 && $a[1] =~ /^\Q$A\E\.c[0-9]+$/;
+      why($n, "the new panel's pool") if @a == 2 && $a[1] =~ /^\Q$A\E\.u[0-9]+$/;
     } elsif (@a >= 1 && $a[0] eq '$main_site_name') {
       # $server_name holds no slash: server_name below takes none
       why($n, '$main_site_name other than a host name')
@@ -715,6 +720,21 @@ sub judge_maps {
   }
 }
 
+# The addresses of the account's new panel (_PANEL_UI), written by root's
+# limited-shell worker into the account's folder and kept by it as root's own
+# record: a file that says exactly what that record says is the worker's, and
+# is copied as it stands. It names the socket of the new panel's pool, which
+# no other file of the account may, and directives BOA writes nowhere else.
+# Any other text at that name is judged like the files beside it.
+sub worker_ui {
+  my ($rel, $text) = @_;
+  return 0 unless $rel =~ m{^config/includes/ai_policy/[a-z0-9][a-z0-9.-]*\.conf\.ui$};
+  my $f = "$O{uidir}/$A.conf";
+  return 0 unless root_chain_ok($f);
+  my $own = slurp($f);
+  return defined $own && length $own && $own eq $text ? 1 : 0;
+}
+
 sub site_of { my ($rel, $suf) = @_; (my $s = $rel) =~ s{^.*/}{}; $s =~ s/\Q$suf\E.*$//; return $s; }
 
 sub judge_cert {
@@ -748,6 +768,7 @@ sub judge_text {
   if ($text =~ /\x00/) { push @WHY, 'a NUL byte'; return undef; }
   my $tree = ngx_parse_soft($text);
   if (!$tree) { (my $e = $@) =~ s/\n$//; push @WHY, "nginx would not read it: $e"; return undef; }
+  return $tree if $kind eq 'srv' && worker_ui($REL // '', $text);
   if ($kind eq 'vhost') {
     # a vhost's top is nginx's http level: a line there other than a server
     # sets or defines something for every account's vhosts

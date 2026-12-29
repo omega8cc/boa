@@ -317,6 +317,67 @@ _count_cpu() {
 }
 
 #
+# The /etc/hosts line numbers (as sed deletes, "Nd;Md;") naming this box at
+# a private address none of its interfaces holds; empty on a box with no
+# public IPv4 of its own. A Windows line end does not hide the name.
+_own_name_hosts_lines() {
+  local _hn="${1}" _held _ip _pub=NO
+  _held=$(ip -4 addr show 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2}')
+  for _ip in ${_held}; do
+    case "${_ip}" in
+      10.*|127.*|169.254.*|192.168.*) ;;
+      172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
+      100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) ;;
+      *) _pub=YES ;;
+    esac
+  done
+  [ "${_pub}" = "YES" ] || return 0
+  awk -v hn="${_hn}" -v held=" $(tr '\n' ' ' <<< "${_held}")" '
+    { sub(/\r$/, "") }
+    $1 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { next }
+    $1 !~ /^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\./ { next }
+    index(held, " " $1 " ") { next }
+    {
+      for (i = 2; i <= NF; i++) {
+        if ($i ~ /^#/) break
+        if (tolower($i) == tolower(hn)) { printf "%sd;", NR; next }
+      }
+    }' /etc/hosts 2>/dev/null
+}
+
+#
+# Drop an /etc/hosts line naming this box at a private address none of its
+# interfaces holds (an installer line kept after a re-addressing): it wins
+# over DNS for every libc lookup of the box's own name (hostname -i, getent,
+# PHP, a database client by name), which then reaches another machine.
+# Skipped on a box with no public address of its own and in local network
+# mode, where such a line can be the only way the name resolves; and in the
+# first ten minutes after a boot, with a second read 5 s later, so an
+# address the box takes late (a DHCP lease, an interface restart) is never
+# read as foreign. The file before goes to /etc/.was.hosts, and the own
+# address strip in the same call keeps that copy (_ownHostsSaved).
+_fix_own_name_hosts() {
+  local _hn _lines _up
+  _ownHostsSaved=NO
+  [ -e "/etc/hosts" ] || return 0
+  _hn=$(uname -n 2>/dev/null)
+  [[ "${_hn}" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || return 0
+  if [ -e "/root/.barracuda.cnf" ] \
+    && grep -qE '^_LOCAL_NETWORK_(IP|HN)="?[^"[:space:]]' /root/.barracuda.cnf; then
+    return 0
+  fi
+  _up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+  [[ "${_up}" =~ ^[0-9]+$ ]] && [ "${_up}" -ge 600 ] || return 0
+  _lines=$(_own_name_hosts_lines "${_hn}")
+  [ -n "${_lines}" ] || return 0
+  sleep 5
+  [ "$(_own_name_hosts_lines "${_hn}")" = "${_lines}" ] || return 0
+  cp -af /etc/hosts /etc/.was.hosts
+  _ownHostsSaved=YES
+  sed -i "${_lines%;}" /etc/hosts
+}
+
+#
 # Find correct IP.
 _find_correct_ip() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -330,6 +391,7 @@ _find_correct_ip() {
     && [[ ! "$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')" =~ ${_ipv4Re} ]]; then
     rm -f /root/.found_correct_ipv4.cnf
   fi
+  _fix_own_name_hosts
   if [ -e "/root/.found_correct_ipv4.cnf" ]; then
     _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')
     ### Self-heal a cache orphaned by a server migration: when the cached
@@ -387,14 +449,21 @@ _find_correct_ip() {
       ### Stock images map the FQDN to 127.0.1.1 in /etc/hosts; a loopback
       ### is never the box's public address, so leave empty instead.
       case "${_LOC_IP}" in 127.*) _LOC_IP="" ;; esac
+      ### A private address no interface holds belongs to another machine
+      ### (an installer /etc/hosts line kept after a re-addressing).
+      if [[ "${_LOC_IP}" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]] \
+        && ! ip -4 addr show 2>/dev/null | grep -q "inet ${_LOC_IP//./\\.}/"; then
+        _LOC_IP=""
+      fi
     fi
     if [ ! -z "${_LOC_IP}" ]; then
       echo ${_LOC_IP} > /root/.found_correct_ipv4.cnf
     fi
   fi
-  if [ -n "${_LOC_IP}" ] && grep -qE "${_LOC_IP}\s" /etc/hosts; then
-    cp -af /etc/hosts /etc/.was.hosts
-    sed -i "s/^${_LOC_IP}.*//g" /etc/hosts
+  if [[ "${_LOC_IP}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+    && grep -qE "^${_LOC_IP//./\\.}[[:space:]]" /etc/hosts; then
+    [ "${_ownHostsSaved}" = "YES" ] || cp -af /etc/hosts /etc/.was.hosts
+    sed -i -E "/^${_LOC_IP//./\\.}[[:space:]]/d" /etc/hosts
     [ -x "/etc/init.d/unbound" ] && [ ! -e "/usr/etc/unbound/unbound.conf.d" ] && mkdir -p /usr/etc/unbound/unbound.conf.d
     [ -x "/etc/init.d/unbound" ] && service unbound restart &> /dev/null
   fi
@@ -1343,6 +1412,34 @@ _satellite_hm_switches() {
   export _HM_CLI_FLOOR _HM_FPM_POOL _HM_FPM_VERSION
 }
 
+# The PHP version (its digits) of the control panel's own pool, found by root
+# for child B, which can neither list /opt nor read the box cnf: by where the
+# pool's file lies, of two, while it moves, the older one. With none yet it is
+# the one the limited-shell worker makes it on (_ltd_hm_pool): _HM_FPM_VERSION,
+# else the box's _PHP_FPM_VERSION, a name that is the account's own version in
+# an Octopus pass, each where it is installed; else the worker takes the newest
+# there is, and this is empty.
+_satellite_hm_pool_php() {
+  local _f _e _v=""
+  for _f in /opt/php*/etc/pool.d/"${_USER}".hm.conf; do
+    [ -f "${_f}" ] || continue
+    _e="${_f#/opt/php}"
+    _e="${_e%%/*}"
+    [[ "${_e}" =~ ^[0-9]+$ ]] || continue
+    if [ -z "${_v}" ] || [ "${_e}" -lt "${_v}" ]; then
+      _v="${_e}"
+    fi
+  done
+  if [ -z "${_v}" ]; then
+    _e=$(grep -iE "^[[:space:]]*(export[[:space:]]+)?_PHP_FPM_VERSION=" /root/.barracuda.cnf 2>/dev/null \
+      | tail -n 1 | sed -E 's/^[^=]*=//; s/[[:space:]]+#.*$//' | tr -cd '0-9')
+    for _v in "${_HM_FPM_VERSION//[^0-9]/}" "${_e}" ""; do
+      [ -n "${_v}" ] && [ -x "/opt/php${_v}/bin/php" ] && break
+    done
+  fi
+  _HM_POOL_PHP="${_v}"
+}
+
 # True when $1 names one of the account's own hostmaster roots
 # (<root>/aegir/distro/<name>) or, with $2 = site, a site in one
 # (.../<name>/sites/<site>). The alias is the account's file: a path read
@@ -1944,7 +2041,7 @@ _satellite_fpm_socks_held() {
     _p="${_p##*/}"
     _p="${_p%.conf}"
     # a pool named after its version has a socket no other version uses
-    case "${_p}" in *".${1}"|"www${1}") continue ;; esac
+    case "${_p}" in *".${1}"|*.[cu]"${1}"|"www${1}") continue ;; esac
     [ -S "/run/${_p}.fpm.socket" ] || continue
     _w=$(_satellite_fpm_sock_ver "/run/${_p}.fpm.socket")
     [ -n "${_w}" ] && [ "${_w}" != "${1}" ] \
@@ -2574,6 +2671,7 @@ _satellite_cnf() {
     echo "_TXP_SUPPORT=${_TXP_SUPPORT}"                         >> ${_octCnf}
     echo "_STATIC_COPIES=${_STATIC_COPIES}"                     >> ${_octCnf}
     echo "_PANEL_API=${_PANEL_API:-NO}"                         >> ${_octCnf}
+    echo "_PANEL_UI=${_PANEL_UI:-NO}"                           >> ${_octCnf}
     # No _PANEL_TWO_FACTOR line here, not even NO: on the target of a move it
     # would switch off what the arriving panel has on
     _if_hosted_sys
@@ -2633,7 +2731,7 @@ _satellite_cnf() {
         # the INIT built it on this box and its first upgrade then synced the
         # account to the seeded server
         case "${_seedKey}" in
-          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_PANEL_TWO_FACTOR|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
+          _INSTANCE_GROUP|_STATIC_COPIES|_PANEL_API|_PANEL_UI|_PANEL_TWO_FACTOR|_THIS_DB_HOST|_THIS_DB_PORT|_THIS_DB_TLS)
             printf -v "${_seedKey}" '%s' "$(printf '%s' "${_seedLine#*=}" | sed 's/[[:space:]]#.*//' | tr -d '"'"'"' ')"
             ;;
         esac
@@ -7857,6 +7955,156 @@ _satellite_panel_api_off() {
 }
 
 #
+# What the panel has of the new one, as one number asked in one go; nothing from
+# a panel that does not answer. 1: this step's record is there (the variable
+# boa_panel_ui); 2 and 4: by it the step gave the link and the permission; 8:
+# there is a link (the variable hosting_api_interface), 16: to /app/; 32:
+# whoever can sign in has the permission (role 2, "authenticated user").
+_satellite_panel_ui_has() {
+  local _r="SELECT COUNT(*) FROM variable WHERE name='boa_panel_ui'"
+  local _l="SELECT COUNT(*) FROM variable WHERE name='hosting_api_interface'"
+  ${_DRUSHCMD} @hostmaster sqlq "SELECT (${_r}) + 2 * (${_r} AND value LIKE '%link%') \
+    + 4 * (${_r} AND value LIKE '%permission%') \
+    + 8 * (${_l}) + 16 * (${_l} AND value='s:5:\"/app/\";') \
+    + 32 * (SELECT COUNT(*) FROM role_permission WHERE rid=2 AND permission='use the panel interface')" \
+    2> /dev/null | grep -E '^[0-9]+$' | tail -n 1
+}
+
+#
+# Taken back what the step gave by its record, and nothing else: a link or a
+# permission an administrator made by hand is in no record, and a link they
+# led somewhere else since is theirs. The permission goes through the panel's
+# own function, as Drush's command refuses one of a module that is off. The
+# record goes last. Status 1: something would not go, and the next pass tries
+# again; 2: the panel does not answer. Asked by its account (child B) and by
+# root.
+_satellite_panel_ui_back() {
+  local _h
+  _h="$(_satellite_panel_ui_has)"
+  [ -n "${_h}" ] || return 2
+  [ "$(( _h & 1 ))" = "1" ] || return 0
+  if [ "$(( _h & 36 ))" = "36" ]; then
+    ${_DRUSHCMD} @hostmaster php-eval \
+      "user_role_revoke_permissions(DRUPAL_AUTHENTICATED_RID, array('use the panel interface'));" &> /dev/null
+  fi
+  if [ "$(( _h & 18 ))" = "18" ]; then
+    ${_DRUSHCMD} @hostmaster vdel hosting_api_interface -y --exact &> /dev/null
+  fi
+  _h="$(_satellite_panel_ui_has)"
+  if [ -n "${_h}" ] && [ "$(( _h & 36 ))" != "36" ] && [ "$(( _h & 18 ))" != "18" ]; then
+    ${_DRUSHCMD} @hostmaster vdel boa_panel_ui -y --exact &> /dev/null
+    _h="$(_satellite_panel_ui_has)"
+  fi
+  [ -n "${_h}" ] && [ "$(( _h & 1 ))" = "0" ]
+}
+
+#
+# The mark by which root's own tools know that the new panel at /app/
+# (_PANEL_UI) is on for the account: the limited-shell worker makes its PHP
+# pool and its addresses while it is there and takes both away when it is
+# not, and BOA.sh.txt keeps the program on the server while any account has
+# one. It never travels: a server the account moves to makes its own.
+_satellite_panel_ui_drop() {
+  local _mk="/etc/boa/control/panel-ui.${_USER}.txt"
+  [ -e "${_mk}" ] || [ -L "${_mk}" ] || return 0
+  rm -f -- "${_mk}"
+  if [ -e "${_mk}" ] || [ -L "${_mk}" ]; then
+    _msg "${_STATUS} A: ALRT: the new panel of ${_USER} could not be switched off: delete ${_mk}, then upgrade again"
+    return 0
+  fi
+  _SAT_PANEL_UI_OFF=YES
+  _msg "${_STATUS} A: INFO: the new panel at /app/ is off for ${_USER}: its address is gone within a few minutes"
+}
+
+#
+# As the key above, the mark goes first, also when the panel is left alone. It
+# means nothing without the interface the new panel asks for everything.
+_satellite_panel_ui_off() {
+  _SAT_PANEL_UI_OFF=""
+  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] || _satellite_panel_ui_drop
+}
+
+#
+# The command $@, one of the two above, run by root: its Drush runs as the
+# account.
+_satellite_panel_ui_ask() {
+  local _tCliPth="" _hmDrush="${_DRUSHCMD:-drush8}" _DRUSHCMD="_satellite_panel_ui_drush"
+  if [ -n "${_T_CLI}" ] && [ -x "${_T_CLI}/php" ]; then
+    _tCliPth="PATH=${_T_CLI}:\${PATH} "
+  fi
+  "$@"
+}
+_satellite_panel_ui_drush() {
+  su -s /bin/bash - ${_USER} -c "${_tCliPth}${_hmDrush}$(printf ' %q' "$@")"
+}
+
+#
+# With the switch off the link and the permission go as the mark did: asked by
+# root in an upgrade that leaves the panel alone (_PLATFORMS_ONLY=YES), which
+# runs no child B, and after child B in the pass that took the mark, as child B
+# says nothing of a panel that did not answer it.
+_satellite_panel_ui_gone() {
+  [ "${_PANEL_UI}" = "YES" ] && [ "${_PANEL_API}" = "YES" ] && return 0
+  _satellite_panel_ui_ask _satellite_panel_ui_back
+  case "$?" in
+    1) _msg "${_STATUS} A: ALRT: what the new panel was given in the panel of ${_USER} could not be taken back. Upgrade again" ;;
+    2) [ "${_SAT_PANEL_UI_OFF}" != "YES" ] \
+      || _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether it still links to the new panel, which is off. Upgrade again" ;;
+  esac
+  return 0
+}
+
+#
+# The mark made, once child B has given what the new panel needs in the control
+# panel and noted it there (_satellite_child_b_panel_ui), and the key is there.
+# A panel that does not answer changes nothing. What is missing on the server
+# is said here, what is missing in the panel child B has said. Without the mark
+# what child B gave goes in the same pass, or everybody would find a link in
+# the panel to an address that is not there.
+_satellite_panel_ui_mark() {
+  local _mk="/etc/boa/control/panel-ui.${_USER}.txt" _h _w="" _l="NOTE"
+  if [ "${_PANEL_UI}" != "YES" ] || [ "${_PANEL_API}" != "YES" ]; then
+    [ "${_SAT_PANEL_UI_OFF}" != "YES" ] || _satellite_panel_ui_gone
+    return 0
+  fi
+  _h="$(_satellite_panel_ui_ask _satellite_panel_ui_has)"
+  if [ -z "${_h}" ]; then
+    _msg "${_STATUS} A: ALRT: the panel of ${_USER} did not say whether the new panel is on: nothing is changed about it. Upgrade again"
+    return 0
+  elif [ "$(( _h & 1 ))" = "0" ]; then
+    _satellite_panel_ui_drop
+    return 0
+  fi
+  if [ "$(( _h & 41 ))" != "41" ]; then
+    _l="ALRT"
+    _w="its link or its permission could not be given in the panel. Upgrade again"
+  elif [ ! -f "/opt/etc/fpm/panel-api/${_USER}.conf" ]; then
+    _w="the panel's interface has no key"
+  elif ! grep -q "_ltd_panel_ui" /var/xdrago/manage_ltd_users.sh 2> /dev/null; then
+    _w="this server's own tools are older than its Octopus: run barracuda up, then upgrade again"
+  elif [ -f "${_mk}" ] && [ ! -L "${_mk}" ]; then
+    return 0
+  elif ! { mkdir -p /etc/boa/control && rm -f -- "${_mk}" \
+    && echo "The new panel at /app/ is on for ${_USER} since ${_TODAY:-$(date +%y%m%d)} (_PANEL_UI)" > "${_mk}"; } 2> /dev/null \
+    || [ ! -s "${_mk}" ]; then
+    _l="ALRT"
+    _w="${_mk} could not be written"
+  fi
+  if [ -z "${_w}" ]; then
+    _msg "${_STATUS} A: INFO: the new panel is on for ${_USER}: it answers at /app/ on the panel's address within about ten minutes"
+    return 0
+  fi
+  _satellite_panel_ui_drop
+  if _satellite_panel_ui_ask _satellite_panel_ui_back; then
+    _w="${_w}. What it was given in the control panel is taken back"
+  else
+    _l="ALRT"
+    _w="${_w}. What it was given in the control panel could not be taken back"
+  fi
+  _msg "${_STATUS} A: ${_l}: the new panel stays off for ${_USER}: ${_w}"
+}
+
+#
 # The key of the panel's interface (_PANEL_API): 256 random bits, another for
 # every account on every server, in a file of root's that the limited-shell
 # worker includes in the panel's own PHP pool alone (_ltd_panel_api_inc). It
@@ -7921,6 +8169,7 @@ _satellite_run_child_b() {
     _msg "PROC: _satellite_run_child_b"
     _debug_proc
   fi
+  _satellite_panel_ui_off
   _satellite_panel_api_off
   _find_correct_ip
   _USE_RESOLVEIP="${_LOC_IP}"
@@ -7957,9 +8206,11 @@ _satellite_run_child_b() {
     chown root:root /data/u &> /dev/null
     _msg "${_STATUS} A: Ægir Satellite Instance installed"
     _satellite_panel_api_key
+    _satellite_panel_ui_mark
   else
     if [ "${_PLATFORMS_ONLY}" = "YES" ]; then
       _msg "${_STATUS} A: Satellite Instance Hostmaster upgrade skipped"
+      _satellite_panel_ui_gone
       _satellite_panel_pass_store late
     else
       ### .drush is the instance user's: root removes names there only
@@ -8131,6 +8382,7 @@ _satellite_run_child_b() {
       chown root:root /data/u &> /dev/null
       _msg "${_STATUS} A: Ægir Satellite Instance upgrade completed"
       _satellite_panel_api_key
+      _satellite_panel_ui_mark
     fi
   fi
 }
@@ -9908,6 +10160,8 @@ _satellite_make() {
   echo "export _STATIC_COPIES=\"${_STATIC_COPIES}\""         >> ${_writeTo}
   # And for the panel's interface; the key it needs is root's and never here.
   echo "export _PANEL_API=\"${_PANEL_API:-NO}\""             >> ${_writeTo}
+  # The new panel beside it, whose permission and link child B gives and takes.
+  echo "export _PANEL_UI=\"${_PANEL_UI:-NO}\""               >> ${_writeTo}
   # The second step of the panel's sign-in. A file that lost the line must not
   # take it away from the accounts, so no line is passed on as no word, never
   # as the NO of the settings file.
@@ -9940,6 +10194,8 @@ _satellite_make() {
   _satellite_inc_put _HM_CLI_FLOOR
   _satellite_inc_put _HM_FPM_POOL
   _satellite_inc_put _HM_FPM_VERSION
+  _satellite_hm_pool_php
+  _satellite_inc_put _HM_POOL_PHP
   echo "export _PLATFORMS_LIST=\"${_PLATFORMS_LIST}\""       >> ${_writeTo}
   echo "export _PLATFORMS_ONLY=\"${_PLATFORMS_ONLY}\""       >> ${_writeTo}
   echo "export _PURGE_MODE=\"${_PURGE_MODE}\""               >> ${_writeTo}
@@ -12552,6 +12808,95 @@ _satellite_child_b_drush_test() {
   fi
 }
 
+# One Drush call of the function below, with its output in debug mode.
+_satellite_child_b_panel_mod() {
+  # unquoted on purpose: "tfa_basic tfa" is two modules
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    ${_DRUSHCMD} @hostmaster "${1}" ${2} -y
+  else
+    ${_DRUSHCMD} @hostmaster "${1}" ${2} -y &> /dev/null
+  fi
+}
+
+#
+# Which of the modules $1 are on in the panel, "<name>=1" or "<name>=0" a line,
+# nothing for one the panel does not carry. Its own system module is always on:
+# without that line there was no answer, and it is asked once more.
+_satellite_child_b_panel_said() {
+  local _said _try
+  for _try in 1 2; do
+    # quoted: the table's name is a reserved word in MySQL 8
+    _said="$(${_DRUSHCMD} @hostmaster sqlq "SELECT CONCAT(name, '=', status) FROM \`system\` \
+      WHERE type='module' AND (name='system' OR name IN ('$(echo "${1}" | sed "s/  */','/g")'))" 2> /dev/null)"
+    grep -qx "system=1" <<< "${_said}" && break
+  done
+  printf '%s\n' "${_said}"
+}
+
+#
+# Switches modules of the panel on or off, "on" or "off" and then the modules,
+# each word a Drush call of its own in the order given ("tfa_basic tfa" is one
+# call). The panel is asked once for all of them. What is not as wanted is
+# tried once more: the queue can run the panel's own Verify at the same moment,
+# both write what is new in the code into the panel's list of modules, and the
+# one that comes second with a row fails. What is still not as wanted then is
+# one line in the pass's log. An ALRT makes the upgrade end WITH ERRORS, so a
+# module this panel does not carry and a panel that gives no answer are a NOTE.
+# First word "note": always a NOTE, for the panel an upgrade is about to
+# replace. First word "quiet": no line, for a caller that says it itself.
+_satellite_child_b_panel_mods() {
+  local _tell=ALRT _want _do _m _w _said _wrong _lacks _try
+  case "${1}" in
+    quiet|note) _tell="${1}"; shift ;;
+  esac
+  _want="${1}"; shift
+  _do=en; [ "${_want}" = "on" ] || _do=dis
+  for _m in "$@"; do
+    _satellite_child_b_panel_mod "${_do}" "${_m}"
+  done
+  for _try in 1 2; do
+    _said="$(_satellite_child_b_panel_said "$*")"
+    if ! grep -qx "system=1" <<< "${_said}"; then
+      [ "${_tell}" = "quiet" ] \
+        || _msg "NOTE: the panel of ${_USER} does not say whether these modules are ${_want}: $*"
+      return 1
+    fi
+    _wrong=""
+    _lacks=""
+    for _w in $*; do
+      if [ "${_want}" = "on" ]; then
+        if grep -qx "${_w}=0" <<< "${_said}"; then
+          _wrong="${_wrong} ${_w}"
+        elif ! grep -qx "${_w}=1" <<< "${_said}"; then
+          _lacks="${_lacks} ${_w}"
+        fi
+      elif grep -qx "${_w}=1" <<< "${_said}"; then
+        _wrong="${_wrong} ${_w}"
+      fi
+    done
+    [ -n "${_wrong}${_lacks}" ] && [ "${_try}" = "1" ] || break
+    for _m in "$@"; do
+      for _w in ${_m}; do
+        [[ " ${_wrong}${_lacks} " == *" ${_w} "* ]] || continue
+        _satellite_child_b_panel_mod "${_do}" "${_m}"
+        break
+      done
+    done
+  done
+  [ -n "${_wrong}${_lacks}" ] || return 0
+  if [ "${_tell}" = "quiet" ]; then
+    return 1
+  fi
+  [ -z "${_lacks}" ] \
+    || _msg "NOTE: the panel of ${_USER} does not list these modules, so they are not on:${_lacks}"
+  if [ -n "${_wrong}" ] && [ "${_tell}" = "note" ]; then
+    _msg "NOTE: modules of the panel of ${_USER} could not be switched ${_want} before its upgrade:${_wrong}"
+  elif [ -n "${_wrong}" ]; then
+    _msg "ALRT: modules of the panel of ${_USER} could not be switched ${_want}:${_wrong}. Upgrade again"
+  fi
+  return 1
+}
+
 _satellite_child_b_aegir_build() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_aegir_build"
@@ -12773,7 +13118,7 @@ _satellite_child_b_aegir_build() {
       rm -rf ${_PREV_HM_ROOT}/${_pthA}
       cd ${_PREV_HM_ROOT}/profiles/hostmaster/modules/contrib
       _get_dev_stc "entity-7.x-1.12.tar.gz"
-      ${_DRUSHCMD} @hostmaster en entity -y
+      _satellite_child_b_panel_mods note on entity
       ${_DRUSHCMD} @hostmaster sqlq "DELETE FROM hosting_service WHERE service LIKE 'http'" &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "INSERT INTO hosting_service (nid, vid, service, type, restart_cmd, port, available) VALUES ('2', '2', 'http', 'nginx_ssl', 'sudo /etc/init.d/nginx reload', '80', '1')" &> /dev/null
       ${_DRUSHCMD} @hostmaster hosting-task @server_master verify --force
@@ -12795,25 +13140,25 @@ _satellite_child_b_aegir_build() {
 
     if [ -e "${_PREV_HM_ROOT}/modules/path_alias_cache" ]; then
       if [ "${_DEBUG_MODE}" = "YES" ]; then
-        ${_DRUSHCMD} @hostmaster dis aegir_custom_settings -y
+        _satellite_child_b_panel_mods note off aegir_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall aegir_custom_settings -y
-        ${_DRUSHCMD} @hostmaster dis hosting_advanced_cron -y
-        ${_DRUSHCMD} @hostmaster en ctools -y
+        _satellite_child_b_panel_mods note off hosting_advanced_cron
+        _satellite_child_b_panel_mods note on ctools
         ${_DRUSHCMD} @hostmaster registry-rebuild
       else
-        ${_DRUSHCMD} @hostmaster dis aegir_custom_settings -y &> /dev/null
+        _satellite_child_b_panel_mods note off aegir_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall aegir_custom_settings -y &> /dev/null
-        ${_DRUSHCMD} @hostmaster dis hosting_advanced_cron -y &> /dev/null
-        ${_DRUSHCMD} @hostmaster en ctools -y &> /dev/null
+        _satellite_child_b_panel_mods note off hosting_advanced_cron
+        _satellite_child_b_panel_mods note on ctools
         ${_DRUSHCMD} @hostmaster registry-rebuild &> /dev/null
       fi
     else
       if [ "${_DEBUG_MODE}" = "YES" ]; then
-        ${_DRUSHCMD} @hostmaster dis hosting_custom_settings -y
+        _satellite_child_b_panel_mods note off hosting_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall hosting_custom_settings -y
         ${_DRUSHCMD} @hostmaster registry-rebuild
       else
-        ${_DRUSHCMD} @hostmaster dis hosting_custom_settings -y &> /dev/null
+        _satellite_child_b_panel_mods note off hosting_custom_settings
         ${_DRUSHCMD} @hostmaster pm-uninstall hosting_custom_settings -y &> /dev/null
         ${_DRUSHCMD} @hostmaster registry-rebuild &> /dev/null
       fi
@@ -13245,7 +13590,7 @@ _satellite_child_b_static_copies() {
       return 0
     fi
   fi
-  ${_DRUSHCMD} @hostmaster en hosting_static -y &> /dev/null
+  _satellite_child_b_panel_mods quiet on hosting_static
   # quoted: the table's name is a reserved word in MySQL 8
   _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_static' AND status=1"
   if [ "$(_satellite_child_b_panel_count "${_q}")" != "1" ]; then
@@ -13288,7 +13633,7 @@ _satellite_child_b_panel_api() {
   _c="$(_satellite_child_b_panel_count "${_q}")"
   if [ "${_PANEL_API}" != "YES" ]; then
     [ "${_c}" = "1" ] || return 0
-    ${_DRUSHCMD} @hostmaster dis hosting_api -y &> /dev/null
+    _satellite_child_b_panel_mods quiet off hosting_api
     if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
       _msg "INFO: the panel interface is off for ${_USER}: everybody is signed out of it"
     else
@@ -13301,7 +13646,7 @@ _satellite_child_b_panel_api() {
   elif [ ! -f "${_m}" ]; then
     _w="this version of the control panel does not have it yet"
   elif [ "${_c}" != "1" ]; then
-    ${_DRUSHCMD} @hostmaster en hosting_api -y &> /dev/null
+    _satellite_child_b_panel_mods quiet on hosting_api
     # of a panel that does not answer root's step speaks
     if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
       _l="ALRT"
@@ -13312,6 +13657,7 @@ _satellite_child_b_panel_api() {
   return 0
 }
 _satellite_child_b_aegir_ui_enhance() {
+  local _mods
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_child_b_aegir_ui_enhance"
     _debug_proc
@@ -13330,47 +13676,37 @@ _satellite_child_b_aegir_ui_enhance() {
     cd ${_HM_ROOT}/sites/${_DOMAIN}
     ${_DRUSHCMD} cc drush &> /dev/null
     rm -rf ${_ROOT}/.tmp/cache
-    ${_DRUSHCMD} @hostmaster en aegir_objects -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en fix_ownership -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en fix_permissions -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_civicrm -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_civicrm_cron -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_client -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_cron -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_deploy -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_platform_composer -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_platform_composer_git -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_platform_git -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_tasks_extra -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_site_backup_manager -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en hosting_http_basic_auth -y &> /dev/null
+    ### One list in this order, so the panel is asked about them once.
+    _mods=(aegir_objects fix_ownership fix_permissions hosting_civicrm
+      hosting_civicrm_cron hosting_client hosting_cron hosting_deploy
+      hosting_platform_composer hosting_platform_composer_git
+      hosting_platform_git hosting_tasks_extra hosting_site_backup_manager
+      hosting_http_basic_auth)
     ### Backdrop platform awareness in the hostmaster frontend; gated dark
     ### behind _BACKDROP_SUPPORT. Enabling the module also enables
     ### its 'backdropcms' hosting feature via hosting_modules_enabled().
     if [ "${_BACKDROP_SUPPORT}" = "YES" ]; then
-      ${_DRUSHCMD} @hostmaster en hosting_backdrop -y &> /dev/null
+      _mods+=(hosting_backdrop)
     fi
     ### Grav platform awareness in the hostmaster frontend; gated dark
     ### behind _GRAV_SUPPORT. Enabling the module also
     ### enables its 'gravcms' hosting feature via hosting_modules_enabled().
     if [ "${_GRAV_SUPPORT}" = "YES" ]; then
-      ${_DRUSHCMD} @hostmaster en hosting_grav -y &> /dev/null
+      _mods+=(hosting_grav)
     fi
     ### Textpattern platform awareness in the hostmaster frontend; gated dark
     ### behind _TXP_SUPPORT. Enabling the module also enables
     ### its 'txpcms' hosting feature via hosting_modules_enabled().
     if [ "${_TXP_SUPPORT}" = "YES" ]; then
-      ${_DRUSHCMD} @hostmaster en hosting_txp -y &> /dev/null
+      _mods+=(hosting_txp)
     fi
+    _satellite_child_b_panel_mods on "${_mods[@]}"
     ### Static copies of retired sites, behind _STATIC_COPIES; after Grav,
     ### whose module the static copies' own module needs.
     _satellite_child_b_static_copies
     _satellite_child_b_panel_api
-    ${_DRUSHCMD} @hostmaster en libraries -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en revision_deletion -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en timeago -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en userprotect -y &> /dev/null
-    ${_DRUSHCMD} @hostmaster en environment_indicator -y &> /dev/null
+    _satellite_child_b_panel_mods on libraries revision_deletion timeago userprotect \
+      environment_indicator
     ${_DRUSHCMD} @hostmaster ${_vSet} client 1 &> /dev/null
     ${_DRUSHCMD} @hostmaster ${_vSet} clone 1 &> /dev/null
     ${_DRUSHCMD} @hostmaster ${_vSet} hosting_admin_client 1 &> /dev/null
@@ -13572,10 +13908,8 @@ MKCLIENTEOF
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_format"  &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_formats" &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter"         &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_le -y
-      ${_DRUSHCMD} @hostmaster en hosting_le_vhost -y
-      ${_DRUSHCMD} @hostmaster en hosting_migrate_source -y
-      ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y
+      _satellite_child_b_panel_mods on hosting_le hosting_le_vhost \
+        hosting_migrate_source hosting_custom_settings
       ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
       ${_DRUSHCMD} @hostmaster cache-clear all
       ${_DRUSHCMD} @hostmaster updb -y
@@ -13583,10 +13917,8 @@ MKCLIENTEOF
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_format"  &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter_formats" &> /dev/null
       ${_DRUSHCMD} @hostmaster sqlq "TRUNCATE filter"         &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_le -y               &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_le_vhost -y         &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_migrate_source -y   &> /dev/null
-      ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y  &> /dev/null
+      _satellite_child_b_panel_mods on hosting_le hosting_le_vhost \
+        hosting_migrate_source hosting_custom_settings
       ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y  &> /dev/null
       ${_DRUSHCMD} @hostmaster cache-clear all                &> /dev/null
       ${_DRUSHCMD} @hostmaster updb -y                        &> /dev/null
@@ -13741,7 +14073,7 @@ _satellite_child_b_two_factor() {
   case "${_want}" in
     NO)
       [[ "${_c}" =~ ^[12]$ ]] || return 0
-      ${_DRUSHCMD} @hostmaster dis tfa_basic tfa -y &> /dev/null
+      _satellite_child_b_panel_mods quiet off "tfa_basic tfa"
       if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
         _msg "INFO: two-factor sign-in is off in the panel of ${_USER}: everybody signs in with the password. What the accounts set up is kept"
       else
@@ -13769,7 +14101,7 @@ _satellite_child_b_two_factor() {
     _msg "NOTE: two-factor sign-in is not there yet for ${_USER}: this version of the control panel does not have it"
     return 0
   fi
-  [ "${_c}" = "2" ] || ${_DRUSHCMD} @hostmaster en tfa_basic -y &> /dev/null
+  [ "${_c}" = "2" ] || _satellite_child_b_panel_mods quiet on tfa_basic
   _said="$(${_DRUSHCMD} @hostmaster two-factor-mode "${_mode}" 2> /dev/null \
     | grep -E "^two-factor-mode: ${_mode} (new|as before)$" | tail -n 1)"
   if [ -z "${_said}" ] || [ "$(_satellite_child_b_panel_count "${_q}")" != "2" ]; then
@@ -13786,6 +14118,94 @@ _satellite_child_b_two_factor() {
   else
     _msg "INFO: two-factor sign-in is on in the panel of ${_USER}: each account may set it up on its own page"
   fi
+  return 0
+}
+
+#
+# The PHP version of the panel's own pool, as root found it
+# (_satellite_hm_pool_php), where that is below 7.4 and so too old for the new
+# panel; status 1: it is not.
+_satellite_panel_ui_low() {
+  [[ "${_HM_POOL_PHP}" =~ ^[0-9]{2}$ ]] && [ "${_HM_POOL_PHP}" -lt 74 ] || return 1
+  printf '%s' "${_HM_POOL_PHP%?}.${_HM_POOL_PHP#?}"
+}
+
+#
+# _PANEL_UI=YES: the new panel at /app/, a program on this server that shows
+# the panel through its interface. Here the permission to sign in through that
+# interface goes to whoever can sign in to the panel at all, as the new panel
+# shows each login what the classic one does; and the panel's variable
+# hosting_api_interface says where the new panel is, to which the classic one
+# links. Each is given only where it is not there, and noted in the panel's
+# variable boa_panel_ui, by which root's step after this script goes as well.
+# Anything but YES, or something missing, takes back what is noted there. A
+# panel whose own pool runs on a PHP that is too old gets neither, and keeps
+# both where it has them: the worker then says at /app/ that the new panel is
+# not available, and brings it back by itself. It runs after the settings
+# feature, which does not name the permission, so the nightly's revert of that
+# feature leaves it where it is.
+_satellite_child_b_panel_ui() {
+  local _h _v _g="" _w="" _l="NOTE"
+  local _m="${_HM_ROOT}/profiles/hostmaster/modules/aegir/hosting/api/hosting_api.module"
+  _h="$(_satellite_panel_ui_has)"
+  # of a panel that does not answer root's step speaks
+  [ -n "${_h}" ] || return 0
+  if [ "${_PANEL_UI}" = "YES" ]; then
+    _v="$(sed -n "s/^define('HOSTING_API_VERSION', '\([0-9][0-9.]*\)');.*/\1/p" "${_m}" 2> /dev/null | head -n 1)"
+    if [ "${_PANEL_API}" != "YES" ]; then
+      _w="it needs the panel's interface: set _PANEL_API=YES beside _PANEL_UI=YES in /root/.${_USER}.octopus.cnf, then upgrade again"
+    elif [[ "${_HM_FPM_POOL}" =~ ^[Nn][Oo]$ ]]; then
+      _w="it needs the panel's own PHP pool: set _HM_FPM_POOL=YES in /root/.barracuda.cnf, then upgrade again"
+    elif ! { [ -x "/opt/php85/bin/php" ] && [ -e "/etc/init.d/php85-fpm" ]; } \
+      && ! { [ -x "/opt/php86/bin/php" ] && [ -e "/etc/init.d/php86-fpm" ]; }; then
+      _w="it needs PHP 8.5 or 8.6, which this server does not have: add 8.5 to _PHP_MULTI_INSTALL in /root/.barracuda.cnf, run barracuda up, then upgrade again"
+    elif [[ ! "${_v}" =~ ^([0-9]+)\.([0-9]+) ]] \
+      || [ "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} ))" -lt 1001 ]; then
+      _w="this version of the control panel does not have what it needs yet"
+    elif [ "$(_satellite_child_b_panel_count \
+      "SELECT COUNT(*) FROM \`system\` WHERE name='hosting_api' AND status=1")" = "0" ]; then
+      _w="the panel's interface is not on"
+    elif [ "$(( _h & 41 ))" != "41" ] && _v="$(_satellite_panel_ui_low)"; then
+      _w="the control panel's own PHP pool runs on PHP ${_v}, and 7.4 is the oldest the new panel works with: set _HM_FPM_VERSION in /root/.barracuda.cnf to a later one this server has, wait five minutes, then upgrade again"
+    fi
+    if [ -z "${_w}" ]; then
+      [ "$(( _h & 41 ))" = "41" ] && return 0
+      if [ "$(( _h & 2 ))" != "0" ] || [ "$(( _h & 8 ))" = "0" ]; then
+        _g="link"
+      fi
+      if [ "$(( _h & 4 ))" != "0" ] || [ "$(( _h & 32 ))" = "0" ]; then
+        _g="${_g} permission"
+      fi
+      # noted first: nothing is given that no later pass would take back
+      ${_DRUSHCMD} @hostmaster ${_vSet} boa_panel_ui "on ${_g}" &> /dev/null
+      _v="$(_satellite_panel_ui_has)"
+      # what is noted and not given root's step takes back
+      if [ -z "${_v}" ]; then
+        _msg "ALRT: the panel of ${_USER} stopped answering while the new panel was switched on in it. Upgrade again"
+        return 0
+      fi
+      if [ "$(( _v & 1 ))" = "1" ]; then
+        [ "$(( _h & 8 ))" != "0" ] \
+          || ${_DRUSHCMD} @hostmaster ${_vSet} hosting_api_interface "/app/" &> /dev/null
+        [ "$(( _h & 32 ))" != "0" ] \
+          || ${_DRUSHCMD} @hostmaster role-add-perm "authenticated user" "use the panel interface" -y &> /dev/null
+      fi
+      _h="$(_satellite_panel_ui_has)"
+      if [ -z "${_h}" ] || [ "$(( _h & 41 ))" = "41" ]; then
+        return 0
+      fi
+      _l="ALRT"
+      _w="the permission \"use the panel interface\" could not be given in the panel. Upgrade again"
+    fi
+  fi
+  if [ "$(( _h & 1 ))" = "1" ]; then
+    if ! _satellite_panel_ui_back; then
+      _msg "ALRT: what the new panel was given in the panel of ${_USER} could not be taken back. Upgrade again"
+    elif [ -z "${_w}" ]; then
+      _msg "INFO: the new panel is off for ${_USER}: what it was given in the control panel is taken back"
+    fi
+  fi
+  [ -z "${_w}" ] || _msg "${_l}: the new panel stays off for ${_USER}: ${_w}"
   return 0
 }
 
@@ -13806,16 +14226,18 @@ _satellite_child_b_redis_enable_finalize() {
     fi
   fi
   if [ "${_DEBUG_MODE}" = "YES" ]; then
-    ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y
+    _satellite_child_b_panel_mods on hosting_custom_settings
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y
     _satellite_child_b_overlay_off
     _satellite_child_b_two_factor
+    _satellite_child_b_panel_ui
     ${_DRUSHCMD} @hostmaster cache-clear all
   else
-    ${_DRUSHCMD} @hostmaster en hosting_custom_settings -y &> /dev/null
+    _satellite_child_b_panel_mods on hosting_custom_settings
     ${_DRUSHCMD} @hostmaster fr hosting_custom_settings -y &> /dev/null
     _satellite_child_b_overlay_off
     _satellite_child_b_two_factor
+    _satellite_child_b_panel_ui
     ${_DRUSHCMD} @hostmaster cache-clear all &> /dev/null
   fi
 }

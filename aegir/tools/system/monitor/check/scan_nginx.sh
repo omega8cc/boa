@@ -1311,7 +1311,8 @@ _if_increment_counters() {
     (( _COUNTERS["${_IP}"] += _NGINX_PHP_PROBE_WEIGHT ))
     _verbose_log "Counter+=${_NGINX_PHP_PROBE_WEIGHT} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "php-probe flood protection"
   fi
-  if [[ "${_line}" =~ (POST|GET)\ /user/login ]]; then
+  # the control panel's new sign-in page (/app/sign-in) as the old one
+  if [[ "${_line}" =~ (POST|GET)\ /(user/login|app/sign-in) ]]; then
     (( _COUNTERS["${_IP}"] += _INC_S_NR ))
     _verbose_log "Counter++ ${_INC_S_NR} for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "/user/login flood protection"
   fi
@@ -1516,7 +1517,7 @@ _process_ip() {
   if [[ "${_IGNORE_OTHER}" -eq 0 && "${_IGNORE_ADMIN}" -eq 0 ]]; then
     _if_increment_counters
     if [[ "${_NGINX_DOS_MODE}" -eq 1 ]]; then
-      if [[ "${_line}" =~ POST\ /([a-z]{2}/)?(user|user/(register|pass|login)|node/add) ]]; then
+      if [[ "${_line}" =~ POST\ /([a-z]{2}/)?(user|user/(register|pass|login)|node/add|app/sign-in) ]]; then
         (( _COUNTERS["${_IP}"] += 5 ))
         _verbose_log "Counter++ 5 for IP ${_IP}: ${_COUNTERS["${_IP}"]}" "/user/ and /node/add POST flood protection"
       fi
@@ -3122,7 +3123,9 @@ _check_fpm_saturation() {
   local _wl=' child [0-9]+ said into std(err|out): '
   # A cron-only pool (<account>.c<ver>) has two workers by design and serves
   # BOA's own scheduled cron calls alone: its lines are no visitor pool's.
-  local _cl='\[pool [a-z0-9][a-z0-9_-]*\.c[0-9]+\] '
+  # Nor are those of the new panel's pool (<account>.u<ver>), two to four
+  # workers by design.
+  local _cl='\[pool [a-z0-9][a-z0-9_-]*\.[cu][0-9]+\] '
   [[ -d "${_I18N_DIR}" ]] || mkdir -p "${_I18N_DIR}" 2>/dev/null
   declare -A _POS
   if [[ -f "${_posfile}" ]]; then

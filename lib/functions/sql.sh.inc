@@ -2210,7 +2210,7 @@ _sql_initd_check() {
   local _tpl="${_locCnf}/var/mysql"
   local _ini="/etc/init.d/mysql"
   local _lib="/usr/lib/x86_64-linux-gnu/libjemalloc.so.2"
-  local _want _srv _own=NO _pid _run
+  local _want _srv _own=NO _pid _run _said
   [ -e "${_tpl}" ] && [ -x "/usr/sbin/mysqld" ] && [ -e "${_ini}" ] || return 0
   case "${_SQL_MALLOC}" in
     jemalloc) _want=jemalloc ;;
@@ -2255,6 +2255,7 @@ _sql_initd_check() {
       _want=glibc
     fi
   fi
+  _said="/var/log/boa/.sql_malloc_${_want}_not_applied.log"
   _pid=$(pgrep -x mysqld | head -n 1)
   [ -n "${_pid}" ] || return 0
   if grep -q libjemalloc "/proc/${_pid}/maps" 2> /dev/null; then
@@ -2264,9 +2265,11 @@ _sql_initd_check() {
   fi
   # Percona 5.7's mysqld_safe preloads libjemalloc.so.2 by itself whenever
   # the library is there, so such a server can run on jemalloc either way.
+  # Nothing here can make the setting apply, so it is said once a value.
   if [ "${_own}" = "NO" ]; then
-    if [ "${_run}" != "${_want}" ]; then
+    if [ "${_run}" != "${_want}" ] && [ ! -e "${_said}" ]; then
       _msg "NOTE: mysqld runs on ${_run}: the package's own init script starts this 5.7 server through mysqld_safe, and _SQL_MALLOC=${_want} does not apply"
+      touch "${_said}" 2> /dev/null
     fi
   elif [ "${_own}" = "YES" ] && [ "${_run}" != "${_want}" ]; then
     _msg "NOTE: mysqld runs on ${_run}; ${_want} (_SQL_MALLOC) applies at its next restart"
