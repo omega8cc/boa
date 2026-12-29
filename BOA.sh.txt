@@ -2346,7 +2346,9 @@ _panel_ui_update_here() {
     || [ "$(_acct_read_here ".${_ver}.sum")" != "${_sum} $(_panel_ui_sum_here "${_ver}")" ]; then
     # a directory a killed run left behind; a live run's is never this old
     find . -maxdepth 1 -type d -name '.new.*' -mmin +60 -exec rm -rf -- {} + &> /dev/null
-    _u="${_urlDev}/${_tRee}/contrib/${_n}.tar.gz"
+    # with the panel's other components; contrib/ is for what hosted platforms
+    # are built from
+    _u="${_urlDev}/${_tRee}/static/${_n}.tar.gz"
     if ! _tmp="$(mktemp -d ./.new.XXXXXX)"; then
       echo "OOPS: ${_n} was not updated (no unpack directory)"
       return 1
@@ -2436,7 +2438,7 @@ _panel_ui_update() {
     4) _why="not updated: not the signed copy" ;;
   esac
   _fetch_failed_note "panel-ui-${_PANEL_UI_VERSION}" \
-    "${_urlDev}/${_tRee}/contrib/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "${_why}"
+    "${_urlDev}/${_tRee}/static/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "${_why}"
   return 0
 }
 
@@ -3899,7 +3901,7 @@ _update_agents() {
   # pkgbuild beside it: the panel and backend package builder, run on the
   # master by the publisher's signing tool.
   if [ -e "/root/.cf-purge.cnf" ]; then
-    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f97 --guard /local/bin/getboa
+    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f99 --guard /local/bin/getboa
     _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f01 --guard /local/bin/pkgbuild
   fi
 
