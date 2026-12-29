@@ -40,6 +40,8 @@ _BSIG_LOG="${_BSIG_LOG:-/var/log/boa/boasign.log}"
 # lasts this long is also written to the incident log.
 _BSIG_LAG_MIN="${_BSIG_LAG_MIN:-60}"
 _BSIG_INCIDENT="${_BSIG_INCIDENT:-/var/log/boa/mirror.incident.log}"
+# How long a caller waits, in seconds, while another works on the same list.
+_BSIG_WAIT="${_BSIG_WAIT:-60}"
 # The mode: the caller's, else the last line of /root/.barracuda.cnf that
 # sets it, else the one the checked install line recorded (_bsig_seed), which
 # the install moves into that file; anything but NO, REPORT or YES reads as
@@ -135,6 +137,7 @@ _bsig_keys_split() {
     _s="${_s%.ed25519.pem}"
     [[ -s "${_o}/${_s}.mldsa65.pem" ]] && echo "${_s}"
   done
+  return 0
 }
 
 # Prints the set whose keys verify both signatures of a manifest (Ed25519
@@ -175,24 +178,176 @@ _bsig_form_ok() {
   [[ "${_bad}" == "0" ]]
 }
 
+# Two callers never work on one list, or unpack the keys, at the same moment.
+# The lock is a symbolic link: making one is a single step that fails when it
+# is there, with BSD's tools as with GNU's (flock is not on the signing Mac,
+# and children keep it). Its target names the owner, "<process>:<mark>", text
+# that is no path: a link to a folder would take a second link inside it.
+
+# The number of the process that runs this, for $( ) alone. In a subshell,
+# where nearly every caller runs this lib, $$ is the parent's, and bash 3.2
+# has no BASHPID.
+_bsig_pid() {
+  exec sh -c 'echo "${PPID}"'
+}
+
+# Is the lock $1, read with the owner $2, a dead one? Its process is gone, or
+# it is older than five minutes, longer than any fetch lasts (its number can
+# be another process's by then).
+_bsig_lock_dead() {
+  local _p="${2%%:*}"
+  [[ -n "$2" ]] || return 1
+  [[ "${_p}" =~ ^[0-9]+$ ]] && ! kill -0 "${_p}" 2>/dev/null && return 0
+  [[ -n "$(find "$1" -maxdepth 0 -mmin +5 2>/dev/null)" ]]
+}
+
+# The short claim under which alone a lock is taken away: a folder, which one
+# caller at a time can make. One older than two minutes is a killed caller's.
+_bsig_lock_claim() {
+  mkdir "$1.claim" 2>/dev/null && return 0
+  [[ -n "$(find "$1.claim" -maxdepth 0 -mmin +2 2>/dev/null)" ]] && rmdir "$1.claim" 2>/dev/null
+  return 1
+}
+
+# Take the lock $1 as the owner $2, waiting at most $3 seconds for another
+# that holds it. 1: another still holds it, or it cannot be made here (the
+# folder cannot be written), which is not waited for.
+_bsig_lock() {
+  local _l="$1" _w="${3:-${_BSIG_WAIT}}" _own _end _i=0 _none=0
+  _end=$(( $(date +%s) + _w ))
+  while :; do
+    ln -sn "$2" "${_l}" 2>/dev/null && return 0
+    _own="$(readlink "${_l}" 2>/dev/null)"
+    if [[ -z "${_own}" ]]; then
+      # given back in this very moment, or not to be made at all
+      _none=$(( _none + 1 ))
+      [[ "${_none}" -lt 5 ]] || return 1
+      continue
+    fi
+    _none=0
+    if _bsig_lock_dead "${_l}" "${_own}" && _bsig_lock_claim "${_l}"; then
+      # read again in the claim: what was judged outside it can be another
+      # caller's living lock by now
+      [[ "$(readlink "${_l}" 2>/dev/null)" == "${_own}" ]] && rm -f "${_l}"
+      rmdir "${_l}.claim" 2>/dev/null
+    else
+      sleep 0.2
+    fi
+    _i=$(( _i + 1 ))
+    [[ "${_i}" -lt $(( _w * 5 )) ]] && [[ "$(date +%s)" -lt "${_end}" ]] || return 1
+  done
+}
+
+# Give the lock $1 back, if it is still the owner's, $2.
+_bsig_unlock() {
+  local _i=0 _claim=NO
+  while [[ "${_i}" -lt 20 ]]; do
+    _bsig_lock_claim "$1" && { _claim=YES; break; }
+    sleep 0.1
+    _i=$(( _i + 1 ))
+  done
+  [[ "$(readlink "$1" 2>/dev/null)" == "$2" ]] && rm -f "$1"
+  [[ "${_claim}" == "YES" ]] && rmdir "$1.claim" 2>/dev/null
+  return 0
+}
+
+# Is $1 a whole folder of keys: a list of sets, and both key files of each to
+# their last line? Sets _BSIG_SETS.
+_bsig_keys_whole() {
+  local _s _a _sets=""
+  [[ -s "$1/.sets" ]] || return 1
+  while IFS= read -r _s; do
+    [[ -n "${_s}" ]] || continue
+    for _a in ed25519 mldsa65; do
+      [[ "$(cat "$1/${_s}.${_a}.pem" 2>/dev/null)" == *"-----END PUBLIC KEY-----" ]] || return 1
+    done
+    _sets="${_sets}${_s} "
+  done < "$1/.sets"
+  [[ -n "${_sets}" ]] || return 1
+  _BSIG_SETS="${_sets}"
+}
+
+# Unpack the key list $1 into the new folder $2: 0 whole, 1 the file is no key
+# list with a complete set, 2 it could not be done.
+_bsig_keys_unpack() {
+  local _l="" _want _have _s
+  [[ -s "$1" ]] && IFS= read -r _l 2>/dev/null < "$1" || return 2
+  [[ "${_l}" == "BOA-SIGN-KEYS 1" ]] || return 1
+  # the complete sets the list itself names, each key to its last line
+  _want="$(awk '
+    /^key: / { k++ }
+    /^key: [a-z0-9-]+ (ed25519|mldsa65)$/ { a[$2 " " $3] = 1; if (!($2 in s)) { s[$2] = 1; o[n++] = $2 } }
+    $0 == "-----END PUBLIC KEY-----" { e++ }
+    END { if (!k || k != e) exit 9
+      for (i = 0; i < n; i++) if (((o[i] " ed25519") in a) && ((o[i] " mldsa65") in a)) print o[i] }' "$1")"
+  case "$?" in
+    0) [[ -n "${_want}" ]] || return 1 ;;
+    9) return 1 ;;
+    *) return 2 ;;
+  esac
+  _have="$(_bsig_keys_split "$1" "$2")" || return 2
+  for _s in ${_want}; do
+    [[ $'\n'"${_have}"$'\n' == *$'\n'"${_s}"$'\n'* ]] || return 2
+  done
+  printf '%s\n' "${_have}" 2>/dev/null > "$2/.sets" && _bsig_keys_whole "$2" || return 2
+}
+
 # The key list this process checks with, split once into a folder named by
-# its hash (kept across runs; another list's folder goes).
+# its hash (kept across runs). It is hashed and unpacked from a copy of its
+# own, so a list replaced meanwhile never comes under another's name, and gets
+# its name whole, under a lock: a folder of that name that is not whole (an
+# unpacking that was killed, a full disk) is moved away first, or the new one
+# would be moved into it. A caller that gets no lock checks with its own.
+# 0 ready, 1 no key list, 2 it could not be read or unpacked.
 _bsig_keys_load() {
-  local _h _d
-  [[ -s "${_BSIG_DIR}/keys" ]] || return 1
-  _h="$(_bsig_sha256 "${_BSIG_DIR}/keys")" || return 1
+  local _k="${_BSIG_DIR}/keys" _h _d _o _own="" _me _rc
+  [[ -s "${_k}" ]] || return 1
+  _h="$(_bsig_sha256 "${_k}")" || return 2
+  [[ -n "${_BSIG_SETS:-}" ]] && [[ "${_BSIG_KH:-}" == "${_h}" ]] \
+    && [[ -s "${_BSIG_KD:-}/.sets" ]] && return 0
+  _BSIG_SETS=""
+  _BSIG_KD=""
   _d="${_BSIG_DIR}/.keys-${_h:0:16}"
-  [[ -n "${_BSIG_SETS:-}" ]] && [[ "${_BSIG_KD:-}" == "${_d}" ]] && return 0
-  if [[ ! -s "${_d}/.sets" ]]; then
-    _bsig_keys_split "${_BSIG_DIR}/keys" "${_d}" > "${_d}.sets.$$" 2>/dev/null \
-      && [[ -s "${_d}.sets.$$" ]] && mv -f "${_d}.sets.$$" "${_d}/.sets"
-    rm -f "${_d}.sets.$$"
+  if ! _bsig_keys_whole "${_d}"; then
+    _own="$(mktemp -d "${_BSIG_DIR}/.unpack.XXXXXX" 2>/dev/null)" || return 2
+    _rc=2
+    if cp -f "${_k}" "${_own}/keys" 2>/dev/null && _h="$(_bsig_sha256 "${_own}/keys")"; then
+      _bsig_keys_unpack "${_own}/keys" "${_own}/k"
+      _rc=$?
+    fi
+    [[ "${_rc}" == "0" ]] || { rm -rf "${_own}"; _BSIG_SETS=""; return "${_rc}"; }
+    _d="${_BSIG_DIR}/.keys-${_h:0:16}"
+    _me="$(_bsig_pid):${_own##*.}"
+    if _bsig_lock "${_BSIG_DIR}/.keys.lock" "${_me}" 15; then
+      if ! _bsig_keys_whole "${_d}" && [[ "$(readlink "${_BSIG_DIR}/.keys.lock")" == "${_me}" ]]; then
+        [[ -e "${_d}" ]] && mv -f "${_d}" "${_own}/was" 2>/dev/null
+        [[ -e "${_d}" ]] || mv -f "${_own}/k" "${_d}" 2>/dev/null
+      fi
+      _bsig_unlock "${_BSIG_DIR}/.keys.lock" "${_me}"
+    fi
+    # read back at its place, before it counts as unpacked
+    if ! _bsig_keys_whole "${_d}"; then
+      _bsig_keys_whole "${_own}/k" || { rm -rf "${_own}"; _BSIG_SETS=""; return 2; }
+      _BSIG_KD="${_own}/k"
+    fi
   fi
-  _BSIG_SETS="$(tr '\n' ' ' 2>/dev/null < "${_d}/.sets")"
-  [[ -n "${_BSIG_SETS// /}" ]] || { _BSIG_SETS=""; return 1; }
-  _BSIG_KD="${_d}"
-  find "${_BSIG_DIR}" -maxdepth 1 -type d -name '.keys-*' ! -path "${_d}" \
-    -exec rm -rf {} + 2>/dev/null
+  _BSIG_KH="${_h}"
+  if [[ -z "${_BSIG_KD}" ]]; then
+    _BSIG_KD="${_d}"
+    [[ -z "${_own}" ]] || rm -rf "${_own}"
+  fi
+  # the folder of another key list is marked when it is first seen beside
+  # this one and goes an hour later: a caller may still be checking with it
+  [[ ! -e "${_d}/.old" ]] || rm -f "${_d}/.old"
+  for _o in "${_BSIG_DIR}"/.keys-*; do
+    [[ -d "${_o}" ]] && [[ "${_o}" != "${_d}" ]] || continue
+    if [[ ! -e "${_o}/.old" ]]; then
+      touch "${_o}/.old" 2>/dev/null
+    elif [[ -n "$(find "${_o}/.old" -mmin +60 2>/dev/null)" ]]; then
+      rm -rf "${_o}"
+    fi
+  done
+  find "${_BSIG_DIR}" -maxdepth 1 -type d -name '.unpack.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null
   return 0
 }
 
@@ -200,9 +355,10 @@ _bsig_keys_load() {
 #   0 accepted  1 bad signature or form  2 older than the newest accepted
 #   3 nothing to check with (no key list, no usable OpenSSL)
 # An accepted manifest that is newer than the one on record becomes the
-# record (when the state can be written), and marks the ratchet.
+# record (when the state can be written), and marks the ratchet. Its published
+# time stays in _BSIG_PUB.
 _bsig_accept() {
-  local _m="$1" _kind="$2" _tree="$3" _set _pub _sum _old _oldPub _oldSum _st
+  local _m="$1" _kind="$2" _tree="$3" _set _pub _sum _old _oldPub _oldSum _st _t
   _bsig_keys_load || return 3
   _bsig_openssl || return 3
   [[ -s "${_m}" ]] && [[ -s "${_m}.ed25519" ]] || return 1
@@ -211,6 +367,7 @@ _bsig_accept() {
   _set="$(_bsig_sigs_ok "${_m}" "${_BSIG_KD}" "${_BSIG_SETS}")" || return 1
   _BSIG_SET="${_set}"
   _pub="$(_bsig_head "${_m}" published)"
+  _BSIG_PUB="${_pub}"
   _sum="$(_bsig_sha256 "${_m}")" || return 1
   _st="${_BSIG_DIR}/state/${_kind}-${_tree}"
   _old="$(head -n 1 "${_st}.accepted" 2>/dev/null)"
@@ -222,127 +379,219 @@ _bsig_accept() {
   fi
   if mkdir -p "${_BSIG_DIR}/state" 2>/dev/null; then
     if [[ "${_pub}" != "${_oldPub}" ]]; then
-      printf '%s %s\n' "${_pub}" "${_sum}" > "${_st}.accepted.$$" 2>/dev/null \
-        && mv -f "${_st}.accepted.$$" "${_st}.accepted" 2>/dev/null
+      _t="${_st}.accepted.$$.${RANDOM}"
+      printf '%s %s\n' "${_pub}" "${_sum}" 2>/dev/null > "${_t}"
+      # read again: a caller that did not wait for the lock can have recorded
+      # a newer one since
+      _old="$(head -n 1 "${_st}.accepted" 2>/dev/null)"
+      _old="${_old%% *}"
+      if [[ -s "${_t}" ]] && ! { [[ "${_old}" =~ ^[0-9]+$ ]] && [[ "${_pub}" -lt "${_old}" ]]; }; then
+        mv -f "${_t}" "${_st}.accepted" 2>/dev/null
+      fi
+      rm -f "${_t}"
     fi
     [[ -e "${_st}.seen" ]] || touch "${_st}.seen" 2>/dev/null
   fi
   return 0
 }
 
-# Fetch a manifest and its signatures into the cache, from a local webroot
-# when given and present, else from a mirror (https://<name>). An unchanged
-# manifest costs a 304; a cache-busting query keeps an edge from answering
-# with an old copy. The 304 is asked for only by a cached time not later than
-# the fetch and within a day of the last whole read (.asked, itself not later
-# than the fetch, or a clock set back would hold the daily read off until it
-# came round again): curl reports a
-# 304 whenever the mirror's time is not later than the one sent, so a copy
-# kept with a time in the future would be kept on every later run, however
-# new the list the mirror serves by then. A copy the mirror dates later than
-# the fetch began is kept with an old time, so the next request asks for the
-# list whole: given the time of the fetch, it could answer 304 to a newer
-# list published before it that a lagging mirror had not sent.
+# Fetch a manifest and its signatures into the caller's own folder $5 (as
+# "list"), from a local webroot when given and present, else from a mirror
+# (https://<name>). 0 a new copy is there, 3 the held one is current, 1
+# nothing came. An unchanged manifest costs a 304; a cache-busting query keeps
+# an edge from answering with an old copy. The 304 is asked for only by a held
+# time not later than the fetch and within a day of the last whole read
+# (.asked, itself not later than the fetch, or a clock set back would hold the
+# daily read off until it came round again): curl reports a 304 whenever the
+# mirror's time is not later than the one sent, so a copy kept with a time in
+# the future would be kept on every later run, however new the list the mirror
+# serves by then. A copy the mirror dates later than the fetch began is kept
+# with an old time, so the next request asks for the list whole: given the
+# time of the fetch, it could answer 304 to a newer list published before it
+# that a lagging mirror had not sent. $6 YES when the caller holds the list's
+# lock: only then is the whole read noted. $7 WHOLE asks for no 304.
 _bsig_fetch() {
-  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _rel _c _x _code _q _t0
-  _BSIG_NEWCOPY=NO
+  local _kind="$1" _tree="$2" _base="$3" _lr="$4" _n="$5/list" _rel _c _x _code _q _t0="$5/t0"
   case "${_kind}" in
     tree) _rel="versions/${_tree}/boa.manifest" ;;
     artifacts) _rel="dev/artifacts.manifest" ;;
     *) return 1 ;;
   esac
   _c="${_BSIG_DIR}/cache/${_kind}-${_tree}.manifest"
-  mkdir -p "${_BSIG_DIR}/cache" 2>/dev/null || return 1
-  rm -f "${_c}.new" "${_c}.new.ed25519" "${_c}.new.mldsa65"
+  rm -f "${_n}" "${_n}.ed25519" "${_n}.mldsa65"
   if [[ -n "${_lr}" ]] && [[ -s "${_lr}/${_rel}" ]]; then
     for _x in "" .ed25519 .mldsa65; do
       # with its own time, which a later conditional request sends
-      cp -pf "${_lr}/${_rel}${_x}" "${_c}.new${_x}" 2>/dev/null
+      cp -pf "${_lr}/${_rel}${_x}" "${_n}${_x}" 2>/dev/null
     done
   elif [[ -n "${_base}" ]]; then
     _q="?r=$(date +%s)"
-    _t0="${_c}.t0.$$"
     touch "${_t0}" 2>/dev/null
-    if [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
+    if [[ "${7:-}" != "WHOLE" ]] && [[ -s "${_c}" ]] && [[ -s "${_c}.ed25519" ]] && [[ ! "${_c}" -nt "${_t0}" ]] \
       && [[ ! "${_c}.asked" -nt "${_t0}" ]] \
       && [[ -n "$(find "${_c}.asked" -mmin -1440 2>/dev/null)" ]]; then
       # a transfer cut midway leaves no part copy to be taken for a whole read
       _code="$(curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
-        -R -z "${_c}" -w '%{http_code}' -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null)" \
-        || rm -f "${_c}.new"
+        -R -z "${_c}" -w '%{http_code}' -o "${_n}" "${_base}/${_rel}${_q}" 2>/dev/null)" \
+        || rm -f "${_n}"
       if [[ "${_code}" == "304" ]]; then
-        rm -f "${_c}.new" "${_t0}"
-        return 0
+        rm -f "${_n}"
+        return 3
       fi
     else
       curl -L --max-redirs 3 -s --fail --max-time 60 -A iCab --compressed \
-        -R -o "${_c}.new" "${_base}/${_rel}${_q}" 2>/dev/null || rm -f "${_c}.new"
+        -R -o "${_n}" "${_base}/${_rel}${_q}" 2>/dev/null || rm -f "${_n}"
     fi
-    if [[ -s "${_c}.new" ]]; then
-      touch "${_c}.asked" 2>/dev/null
-      [[ "${_c}.new" -nt "${_t0}" ]] && touch -t 200001010000 "${_c}.new" 2>/dev/null
+    if [[ -s "${_n}" ]]; then
+      [[ "$6" == "YES" ]] && touch "${_c}.asked" 2>/dev/null
+      [[ "${_n}" -nt "${_t0}" ]] && touch -t 200001010000 "${_n}" 2>/dev/null
     fi
-    rm -f "${_t0}"
-    [[ -s "${_c}.new" ]] || { rm -f "${_c}.new"; return 1; }
+    [[ -s "${_n}" ]] || { rm -f "${_n}"; return 1; }
     for _x in .ed25519 .mldsa65; do
       curl -L --max-redirs 3 -s --fail --max-time 30 -A iCab \
-        -o "${_c}.new${_x}" "${_base}/${_rel}${_x}${_q}" 2>/dev/null || rm -f "${_c}.new${_x}"
+        -o "${_n}${_x}" "${_base}/${_rel}${_x}${_q}" 2>/dev/null || rm -f "${_n}${_x}"
     done
   else
     return 1
   fi
-  [[ -s "${_c}.new" ]] || { rm -f "${_c}.new" "${_c}.new.ed25519" "${_c}.new.mldsa65"; return 1; }
-  # the copy it replaces waits as .prev until _bsig_settle
-  for _x in "" .ed25519 .mldsa65; do
-    rm -f "${_c}.prev${_x}"
-    [[ -e "${_c}${_x}" ]] && mv -f "${_c}${_x}" "${_c}.prev${_x}"
-    [[ -e "${_c}.new${_x}" ]] && mv -f "${_c}.new${_x}" "${_c}${_x}"
-  done
-  _BSIG_NEWCOPY=YES
-  return 0
+  [[ -s "${_n}" ]]
 }
 
-# A copy just fetched that is not accepted ($2: 1 bad, 2 older) gives the
-# cache back to the copy it replaced, or to none, so the next run asks the
-# mirror again: kept, its time would answer every later request with a 304
-# and hold the server on it after the mirror is put right.
-_bsig_settle() {
-  local _c="$1" _rc="$2" _x
-  for _x in "" .ed25519 .mldsa65; do
-    if [[ "${_rc}" == "1" ]] || [[ "${_rc}" == "2" ]]; then
-      rm -f "${_c}${_x}"
-      [[ -e "${_c}.prev${_x}" ]] && mv -f "${_c}.prev${_x}" "${_c}${_x}"
+# Move the list $1 with its signatures over the held one $2, each file by one
+# rename, so the list itself is never away. Only the caller whose lock it
+# still is ($3, as the owner $4) does: one that slept past its lock's time
+# must not write beside the next. The list goes last: cut off before it, the
+# held one's older time brings the new one whole on the next request. A held
+# signature the new list has none for goes, it is another list's.
+_bsig_place() {
+  local _x
+  [[ -s "$1" ]] && [[ "$(readlink "$3" 2>/dev/null)" == "$4" ]] || return 1
+  for _x in .ed25519 .mldsa65 ""; do
+    if [[ -e "$1${_x}" ]]; then
+      mv -f "$1${_x}" "$2${_x}" 2>/dev/null || return 1
     else
-      rm -f "${_c}.prev${_x}"
+      rm -f "$2${_x}"
     fi
   done
   return 0
 }
 
+# Check a copy of the held list $1, taken into the folder $2 (as "list"): for
+# a caller without the lock, who can meet another's renames, so a copy that
+# fails is taken once more. Status as _bsig_accept.
+_bsig_accept_copy() {
+  local _try _x _rc=1 _from="$2/list"
+  for _try in 1 2; do
+    [[ "${_try}" == "1" ]] || sleep 0.3
+    for _x in "" .ed25519 .mldsa65; do
+      rm -f "$2/list${_x}"
+      [[ -e "$1${_x}" ]] && { cp -pf "$1${_x}" "$2/list${_x}" 2>/dev/null || _from="$1"; }
+    done
+    # no copy could be written (a full disk): the held one where it is
+    [[ "${_from}" == "$2/list" ]] || rm -f "$2/list"
+    _bsig_accept "${_from}" "$3" "$4"
+    _rc=$?
+    [[ "${_rc}" == "1" ]] || break
+  done
+  return "${_rc}"
+}
+
 # Load (fetch and accept) a manifest once per process and source.
-# Sets _BSIG_ST (ok bad older none nocheck) and _BSIG_MF (the file).
+# Sets _BSIG_ST (ok bad older none nocheck), _BSIG_MF (the file) and
+# _BSIG_PUB (its published time). One caller at a time works on a list, and
+# each in a folder of its own: a list goes into the cache only once it is
+# accepted, by the caller that holds the lock. One that waited in vain, or
+# whose lock was taken over, checks with its own copy and never writes the
+# cache; the copy stays as long as its process, which looks files up in it,
+# and the next holder of the lock removes it a day later.
 _bsig_load() {
-  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _v _rc
+  local _kind="$1" _tree="$2" _base="$3" _lr="${4:-}" _v _x _rc="" _c _own _me="" _lock=NO _got _new=NO
   _v="_BSIG_LD_${_kind}_${_tree}"
-  _BSIG_MF="${_BSIG_DIR}/cache/${_kind}-${_tree}.manifest"
+  _c="${_BSIG_DIR}/cache/${_kind}-${_tree}.manifest"
+  _BSIG_MF="${_c}"
+  _BSIG_PUB=""
   if [[ "${!_v:-}" == "${_base}|${_lr}|"* ]]; then
     _BSIG_ST="${!_v##*|}"
+    _x="${_v}_MF"
+    _BSIG_MF="${!_x:-${_c}}"
+    _x="${_v}_PUB"
+    _BSIG_PUB="${!_x:-}"
     return 0
   fi
-  if _bsig_fetch "${_kind}" "${_tree}" "${_base}" "${_lr}" || [[ -s "${_BSIG_MF}" ]]; then
-    _bsig_accept "${_BSIG_MF}" "${_kind}" "${_tree}"
-    _rc=$?
-    [[ "${_BSIG_NEWCOPY:-NO}" == "YES" ]] && _bsig_settle "${_BSIG_MF}" "${_rc}"
-    case "${_rc}" in
-      0) _BSIG_ST=ok ;;
-      2) _BSIG_ST=older ;;
-      3) _BSIG_ST=nocheck ;;
-      *) _BSIG_ST=bad ;;
-    esac
+  mkdir -p "${_BSIG_DIR}/cache" 2>/dev/null
+  _own="$(mktemp -d "${_BSIG_DIR}/cache/.own.XXXXXX" 2>/dev/null)"
+  if [[ -z "${_own}" ]]; then
+    # no folder of its own (a full disk): the held list where it is, as after
+    # a fetch that brought nothing
+    if [[ -s "${_c}" ]]; then
+      _bsig_accept "${_c}" "${_kind}" "${_tree}"
+      _rc=$?
+      [[ "${_rc}" == "1" ]] && { sleep 0.3; _bsig_accept "${_c}" "${_kind}" "${_tree}"; _rc=$?; }
+    fi
   else
-    _BSIG_ST=none
+    _me="$(_bsig_pid):${_own##*.}"
+    if _bsig_lock "${_c}.lock" "${_me}"; then
+      _lock=YES
+      find "${_BSIG_DIR}/cache" -maxdepth 1 -type d -name '.own.*' ! -path "${_own}" -mmin +1440 \
+        -exec rm -rf {} + 2>/dev/null
+      # what older code left
+      for _x in "" .ed25519 .mldsa65; do rm -f "${_c}.new${_x}" "${_c}.prev${_x}"; done
+    fi
+    _bsig_fetch "${_kind}" "${_tree}" "${_base}" "${_lr}" "${_own}" "${_lock}"
+    _got=$?
+    if [[ "${_got}" == "0" ]]; then
+      _new=YES
+      _bsig_accept "${_own}/list" "${_kind}" "${_tree}"
+      _rc=$?
+    elif [[ -s "${_c}" ]]; then
+      if [[ "${_lock}" == "YES" ]]; then
+        _bsig_accept "${_c}" "${_kind}" "${_tree}"
+      else
+        _bsig_accept_copy "${_c}" "${_own}" "${_kind}" "${_tree}"
+      fi
+      _rc=$?
+      # a held list that fails its own signatures would answer every request
+      # with a 304 until the daily whole read: it is asked for whole at once,
+      # and after one that did not help, not again within the hour
+      if [[ "${_rc}" == "1" ]] && [[ "${_got}" == "3" ]] \
+        && [[ -z "$(find "${_c}.reread" -mmin -60 2>/dev/null)" ]]; then
+        _bsig_say "${_kind} ${_tree}: the signed list held here fails its check, asked for whole (from ${_base})"
+        if _bsig_fetch "${_kind}" "${_tree}" "${_base}" "${_lr}" "${_own}" "${_lock}" WHOLE; then
+          _new=YES
+          _bsig_accept "${_own}/list" "${_kind}" "${_tree}"
+          _rc=$?
+        fi
+        if [[ "${_rc}" == "0" ]]; then rm -f "${_c}.reread"; else touch "${_c}.reread" 2>/dev/null; fi
+      fi
+    fi
+    if [[ "${_new}" == "YES" ]]; then
+      # one that could not be checked goes in only where no list of its kind
+      # was ever accepted: others look files up in the held one
+      if [[ "${_rc}" == "0" ]] \
+        || { [[ "${_rc}" == "3" ]] && [[ ! -e "${_BSIG_DIR}/state/${_kind}-${_tree}.seen" ]] \
+          && [[ ! -e "${_BSIG_DIR}/state/seeded" ]]; }; then
+        if [[ "${_lock}" == "YES" ]]; then
+          _bsig_place "${_own}/list" "${_c}" "${_c}.lock" "${_me}" || _lock=LOST
+        fi
+      fi
+    fi
+    if [[ "${_rc}" == "0" ]] && [[ "${_lock}" != "YES" ]] && [[ -s "${_own}/list" ]]; then
+      _BSIG_MF="${_own}/list"
+    else
+      rm -rf "${_own}"
+    fi
+    [[ "${_lock}" == "NO" ]] || _bsig_unlock "${_c}.lock" "${_me}"
   fi
+  case "${_rc}" in
+    "") _BSIG_ST=none ;;
+    0) _BSIG_ST=ok ;;
+    2) _BSIG_ST=older ;;
+    3) _BSIG_ST=nocheck ;;
+    *) _BSIG_ST=bad ;;
+  esac
   printf -v "${_v}" '%s' "${_base}|${_lr}|${_BSIG_ST}"
+  printf -v "${_v}_MF" '%s' "${_BSIG_MF}"
+  printf -v "${_v}_PUB" '%s' "${_BSIG_PUB}"
   if [[ "${_BSIG_ST}" != "ok" ]]; then
     _bsig_say "${_kind} ${_tree}: signed list ${_BSIG_ST} (from ${_lr:-${_base}})"
   elif [[ "${_BSIG_MLDSA}" == "NO" ]]; then
@@ -360,6 +609,7 @@ _bsig_reset() {
   done
   _BSIG_SETS=""
   _BSIG_KD=""
+  _BSIG_KH=""
 }
 
 # The listed "<hash> <type>" of one path.
@@ -699,13 +949,14 @@ _bsig_tree_diff() {
 # A file every tree shares (the key list, this lib) is taken from a tree's
 # signed list only when that list is not older than the one the copy held came
 # with: the rollback records are per tree, so a tree this server never used
-# could otherwise bring an older signed copy back. Reads the published time of
-# the list _bsig_check last loaded (_BSIG_MF).
+# could otherwise bring an older signed copy back. Goes by the published time
+# of the list _bsig_check last accepted (_BSIG_PUB), never of one that lies in
+# the cache by now; a list a lib before this one loaded has no such note.
 #   _bsig_floor <keys|lib> <check|raise>
 _bsig_floor() {
   local _f="${_BSIG_DIR}/state/$1.floor" _pub _old
   [[ "${_BSIG_ST:-}" == "ok" ]] || return 1
-  _pub="$(_bsig_head "${_BSIG_MF}" published 2>/dev/null)"
+  _pub="${_BSIG_PUB:-$(_bsig_head "${_BSIG_MF}" published 2>/dev/null)}"
   [[ "${_pub}" =~ ^[0-9]+$ ]] || return 1
   _old="$(head -n 1 "${_f}" 2>/dev/null)"
   case "$2" in
@@ -728,7 +979,7 @@ _bsig_floor() {
 #   _bsig_tree_check <dir> <tree> <https://mirror> [local webroot]
 # Same return values and mode as _bsig_gate.
 _bsig_tree_check() {
-  local _d="$1" _tree="$2" _base="$3" _lr="${4:-}" _diff _n _stc _cmt _what=""
+  local _d="$1" _tree="$2" _base="$3" _lr="${4:-}" _diff _n _stc _cmt _what="" _m
   [[ "${_BOA_SIGN_CHECK:-REPORT}" == "NO" ]] && return 0
   [[ -s "${_BSIG_DIR}/keys" ]] || return 0
   _bsig_load tree "${_tree}" "${_base}" "${_lr}"
@@ -736,13 +987,17 @@ _bsig_tree_check() {
   if [[ "${_BSIG_ST}" != "ok" ]]; then
     _what="has no accepted signed list (${_BSIG_ST})"
   else
-    _diff="$(_bsig_tree_diff "${_d}" "${_BSIG_MF}")"
+    # read twice, the files and the commit, so from one copy
+    _m="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX" 2>/dev/null)" && cp -f "${_BSIG_MF}" "${_m}" 2>/dev/null \
+      || { [[ -n "${_m}" ]] && rm -f "${_m}"; _m=""; }
+    _diff="$(_bsig_tree_diff "${_d}" "${_m:-${_BSIG_MF}}")"
     if [[ -n "${_diff}" ]]; then
       _n="$(printf '%s\n' "${_diff}" | wc -l | tr -d ' ')"
       _what="differs from the signed list in ${_n} file(s): $(printf '%s\n' "${_diff}" | head -n 5 | tr '\n' ' ')"
     fi
     _stc="$(tail -n 1 "${_d}/.update.txt" 2>/dev/null)"
-    _cmt="$(_bsig_head "${_BSIG_MF}" commit)"
+    _cmt="$(_bsig_head "${_m:-${_BSIG_MF}}" commit)"
+    [[ -z "${_m}" ]] || rm -f "${_m}"
     if [[ "${_stc}" =~ ^5\.x-[a-z]+\ ([0-9a-f]{7,40})$ ]] \
       && [[ "${_cmt}" != "${BASH_REMATCH[1]}"* ]]; then
       _what="${_what:+${_what}; }is commit ${BASH_REMATCH[1]}, the signed list names ${_cmt:0:12}"
