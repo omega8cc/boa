@@ -2346,7 +2346,9 @@ _panel_ui_update_here() {
     || [ "$(_acct_read_here ".${_ver}.sum")" != "${_sum} $(_panel_ui_sum_here "${_ver}")" ]; then
     # a directory a killed run left behind; a live run's is never this old
     find . -maxdepth 1 -type d -name '.new.*' -mmin +60 -exec rm -rf -- {} + &> /dev/null
-    _u="${_urlDev}/${_tRee}/contrib/${_n}.tar.gz"
+    # with the panel's other components; contrib/ is for what hosted platforms
+    # are built from
+    _u="${_urlDev}/${_tRee}/static/${_n}.tar.gz"
     if ! _tmp="$(mktemp -d ./.new.XXXXXX)"; then
       echo "OOPS: ${_n} was not updated (no unpack directory)"
       return 1
@@ -2399,8 +2401,8 @@ _panel_ui_update_here() {
 # entered as there.
 _panel_ui_update() {
   # empty until the first version is published
-  local _PANEL_UI_VERSION=""
-  local _PANEL_UI_SHA256=""
+  local _PANEL_UI_VERSION="0.9.75"
+  local _PANEL_UI_SHA256="d8163996fac303b4e4154e44d8910e53cafa69a7637c0508a0e6b4dac34bb41a"
   local _f _on="" _st
   [ -e "/root/.standby.cnf" ] && return 0
   for _f in /etc/boa/control/panel-ui.*.txt; do
@@ -2436,7 +2438,7 @@ _panel_ui_update() {
     4) _why="not updated: not the signed copy" ;;
   esac
   _fetch_failed_note "panel-ui-${_PANEL_UI_VERSION}" \
-    "${_urlDev}/${_tRee}/contrib/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "${_why}"
+    "${_urlDev}/${_tRee}/static/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "${_why}"
   return 0
 }
 
@@ -3899,7 +3901,7 @@ _update_agents() {
   # pkgbuild beside it: the panel and backend package builder, run on the
   # master by the publisher's signing tool.
   if [ -e "/root/.cf-purge.cnf" ]; then
-    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f97 --guard /local/bin/getboa
+    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f99 --guard /local/bin/getboa
     _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f01 --guard /local/bin/pkgbuild
   fi
 
@@ -4417,7 +4419,7 @@ _update_agents() {
     # is named like this file's fetch marker: the fetcher takes it for
     # another serial's marker and would hold the unchanged readme an hour.
     rm -f "${_pthLog}/control-readme.txt.ctrl.${_tRee}."*".pid"
-    _fetch_versioned /var/xdrago/conf/control-readme.txt "${_urlHmr}/tools/system/conf/control-readme.txt" f75 --mode 644
+    _fetch_versioned /var/xdrago/conf/control-readme.txt "${_urlHmr}/tools/system/conf/control-readme.txt" f74 --mode 644
   fi
 
   # The queue template is fetched through _fetch_versioned, which holds a
@@ -7650,7 +7652,7 @@ CSFSTANDBY
     # tail-anchored sentinel refuses a wrong OR truncated payload before it
     # can reach client shells -- websh invokes its dash forwarder near EOF,
     # so the token must keep living in websh's last 4 KiB.
-    _fetch_versioned ${_optBin}/websh "${_urlHmr}/${_tBn}/websh" f51 --mode 755 --require-token _forward_to_dash --guard /local/bin/websh
+    _fetch_versioned ${_optBin}/websh "${_urlHmr}/${_tBn}/websh" f50 --mode 755 --require-token _forward_to_dash --guard /local/bin/websh
     _fetch_versioned ${_optBin}/xdr9000 "${_urlHmr}/${_tBn}/xdr9000" f98 --symlink ${_usrBin}/xdr9000 --guard /local/bin/xdr9000
   fi
 
