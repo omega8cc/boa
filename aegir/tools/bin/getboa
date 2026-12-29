@@ -97,6 +97,17 @@
 ### other waits for the next signing, and the run names it. A file already
 ### listed stays served while its successor waits.
 ###
+### The new panel's program. A tree's BOA.sh.txt can name a version of it and
+### the SHA-256 of its archive (_PANEL_UI_VERSION and _PANEL_UI_SHA256), and
+### every server on that tree with the panel switched on then asks this mirror
+### for dev/<tree>/contrib/panel-ui-<version>.tar.gz every few minutes until
+### it has it. So a tree that names one goes out only when that archive is
+### served here with that sum and the signed artifact list names it; else the
+### tree is refused and what is served stays as it is. An archive that still
+### waits signed in the staging folder is put in place first, before the tree.
+### boasign panel-ui brings the archive. Nothing removes an older one, and a
+### served one that a published tree names is never replaced by other bytes.
+###
 ### Usage: getboa {dev|lts|pro|all|artifacts}
 ###        getboa purge <file> [<file> ...]
 ###
@@ -328,6 +339,57 @@ _sign_versions_tree() {
   return 0
 }
 
+# The SHA-256 the signed artifact list $1 names the webroot path $2 with.
+_sign_listed() {
+  awk -v p="$2" 'f && substr($0, 68) == p { print substr($0, 1, 64); exit } $0 == "--" { f = 1 }' "$1" 2> /dev/null
+}
+
+# The new panel's program the BOA.sh.txt $1 names, "<version> <sha256>": 0.
+# 2 when it names none: no line sets the two values, or both are empty.
+# 1 when the two lines are not whole, with what is wrong with them. Read as
+# text, never run, and held to the patterns the script itself holds them to:
+# a server passes a value that does not fit over without a word.
+_panel_ui_named() {
+  local _k _l _re _val=() _set=0
+  [[ -f "$1" ]] || return 2
+  for _k in _PANEL_UI_VERSION _PANEL_UI_SHA256; do
+    # every line that sets it, whatever its form, but for a comment
+    _l="$(grep -E "^([^#]*[^#A-Za-z0-9_])?${_k}=" "$1")"
+    if [[ -z "${_l}" ]]; then
+      _val+=("")
+      continue
+    fi
+    _set=$(( _set + 1 ))
+    _re="^  local ${_k}=\"([^\"]*)\"\$"
+    if [[ ! "${_l}" =~ ${_re} ]]; then
+      echo "sets ${_k} otherwise than by one line of the form   local ${_k}=\"...\""
+      return 1
+    fi
+    _val+=("${BASH_REMATCH[1]}")
+  done
+  [[ -z "${_val[0]}${_val[1]}" ]] && [[ "${_set}" -ne 1 ]] && return 2
+  if [[ ! "${_val[0]}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]]; then
+    echo "names no whole version of the new panel's program: _PANEL_UI_VERSION=\"${_val[0]}\""
+    return 1
+  fi
+  if [[ ! "${_val[1]}" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "names version ${_val[0]} of the new panel's program without a whole SHA-256: _PANEL_UI_SHA256=\"${_val[1]}\""
+    return 1
+  fi
+  echo "${_val[0]} ${_val[1]}"
+}
+
+# Would the staged file $1 (a webroot path) replace the archive of the new
+# panel's program that the tree published here names with the bytes served?
+_panel_ui_held() {
+  local _t _named _h
+  [[ "$1" =~ ^dev/(dev|lts|pro)/contrib/panel-ui-[0-9.]+\.tar\.gz$ ]] && [[ -f "${_WEB_ROOT}/$1" ]] || return 1
+  _t="${BASH_REMATCH[1]}"
+  _named="$(_panel_ui_named "${_VER_DIR}/${_t}/boa/BOA.sh.txt")" || return 1
+  _h="$(sha256sum 2> /dev/null < "${_WEB_ROOT}/$1")"
+  [[ "$1" == "dev/${_t}/contrib/panel-ui-${_named% *}.tar.gz" ]] && [[ "${_h%% *}" == "${_named#* }" ]]
+}
+
 # Put the staged file $1 (a webroot path) in place: copied with its time
 # under a temporary name beside its place, renamed over it, then dropped
 # from the staging folder. 1 leaves the staged copy where it was.
@@ -361,11 +423,16 @@ _sign_staged_in() {
       echo "INFO: Staged copy dropped, ${_WEB_ROOT} holds the same bytes: ${_p}"
       continue
     fi
-    _exp="$(awk -v p="${_p}" 'f && substr($0, 68) == p { print substr($0, 1, 64); exit } $0 == "--" { f = 1 }' "${_l}")"
+    _exp="$(_sign_listed "${_l}" "${_p}")"
     if [[ ! "${_h}" =~ ^[0-9a-f]{64}$ ]] || [[ "${_exp}" != "${_h}" ]]; then
       _waitp["${_p}"]=1
       _waitd["${_p%/*}"]=1
       echo "INFO: Waits for its signature (boasign artifacts): ${_STAGE_ROOT}/${_p}"
+      continue
+    fi
+    if _panel_ui_held "${_p}"; then
+      echo "OOPS: ${_p} is not replaced: the published tree names the bytes served; remove ${_STAGE_ROOT}/${_p}, sign again, and give other bytes a version of their own"
+      _rc=1
       continue
     fi
     case "${_p}" in
@@ -430,6 +497,73 @@ _sign_artifacts() {
   return 0
 }
 
+# The artifact step, once a run: before a tree that needs it (see
+# _panel_ui_gate), else after the trees.
+_ART_RC=""
+_artifacts_once() {
+  if [[ -z "${_ART_RC}" ]]; then
+    _sign_artifacts
+    _ART_RC=$?
+  fi
+  return "${_ART_RC}"
+}
+
+# Is the archive $1 (a webroot path) of the new panel's program served with
+# the SHA-256 $2, and does the signed artifact list published here, if there
+# is one, name it so? Without the list's line a server that refuses what is
+# not signed would refuse it. 1 with what is wrong, 2 when it is served with
+# other bytes.
+_panel_ui_served() {
+  local _h _l="${_DEV_DIR}/artifacts.manifest"
+  if [[ ! -f "${_WEB_ROOT}/$1" ]]; then
+    if [[ -f "${_STAGE_ROOT}/$1" ]]; then
+      echo "$1 still waits in ${_STAGE_ROOT} for a signed list that names its bytes"
+    else
+      echo "$1 is not on this mirror"
+    fi
+    return 1
+  fi
+  _h="$(sha256sum 2> /dev/null < "${_WEB_ROOT}/$1")"
+  if [[ "${_h%% *}" != "$2" ]]; then
+    echo "$1 is served with other bytes (SHA-256 ${_h%% *})"
+    return 2
+  fi
+  if [[ -s "${_l}" ]] && [[ "$(_sign_listed "${_l}" "$1")" != "$2" ]]; then
+    echo "$1 is served, but the signed artifact list does not name it with that SHA-256"
+    return 1
+  fi
+  return 0
+}
+
+# May the tree $1 go out, as far as the new panel's program its BOA.sh.txt
+# ($2) names goes? A tree that names none may, with nothing more read. For one
+# that names a version not served yet, the artifact step runs first: it puts a
+# signed archive that waits in place, so no moment has the tree served and
+# the archive not.
+_panel_ui_gate() {
+  local _named _rc _p _why
+  _named="$(_panel_ui_named "$2")"
+  _rc=$?
+  [[ "${_rc}" -eq 2 ]] && return 0
+  if [[ "${_rc}" -ne 0 ]]; then
+    echo "OOPS: $1 is not published, what is served stays: its BOA.sh.txt ${_named}"
+    return 1
+  fi
+  _p="dev/$1/contrib/panel-ui-${_named% *}.tar.gz"
+  _panel_ui_served "${_p}" "${_named#* }" > /dev/null && return 0
+  _artifacts_once
+  _why="$(_panel_ui_served "${_p}" "${_named#* }")"
+  _rc=$?
+  [[ "${_rc}" -eq 0 ]] && return 0
+  echo "OOPS: $1 is not published, what is served stays: its BOA.sh.txt names version ${_named% *} of the new panel's program with SHA-256 ${_named#* }, and ${_why}"
+  if [[ "${_rc}" -eq 2 ]]; then
+    echo "OOPS: a version keeps its bytes: put the two lines boasign panel-ui prints for it into BOA.sh.txt, then publish $1 again"
+  else
+    echo "OOPS: bring that archive first (boasign panel-ui, on the signing workstation), then publish $1 again"
+  fi
+  return 1
+}
+
 _fetch_tree() {
   local _tree="$1"
   local _branch="5.x-${_tree}"
@@ -486,6 +620,7 @@ _fetch_tree() {
       return 1
     fi
   fi
+  _panel_ui_gate "${_tree}" "${_work_dir}/boa/BOA.sh.txt" || return 1
   printf '%s\n%s %s\n' "$(date)" "${_branch}" "${_head}" \
     > "${_work_dir}/boa/.update.txt"
 
@@ -864,7 +999,7 @@ for _TREE in "${_TREES[@]}"; do
     *) _FAILED="${_FAILED} ${_TREE}" ;;
   esac
 done
-_sign_artifacts || _FAILED="${_FAILED} artifacts"
+_artifacts_once || _FAILED="${_FAILED} artifacts"
 
 # Purge whatever DID publish, even when another tree failed -- a published
 # tarball hiding behind a stale edge is its own failure mode. Only a

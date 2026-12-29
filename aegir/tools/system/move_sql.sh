@@ -153,6 +153,7 @@ _start_sql() {
   _remove_locks
   echo "MySQLD start procedure completed"
   [ "$1" != "chain" ] && exit 0
+  return 0
 }
 
 # An nginx kept for a configuration nginx -t rejects takes no new one and
@@ -183,8 +184,172 @@ _ngx_kept_mail() {
   s-nail -s "Incident Report: NGX move_sql.sh: nginx -t fails, Nginx kept running${_sfx} on ${_hName} at $(date)" "${_MY_EMAIL}" < <(tail -n 200 /var/log/boa/nginx.incident.log)
 }
 
+_mysqld_answering() {
+  # Local liveness probe (mirrors mysql.sh _mysql_is_answering): any reply --
+  # including an auth error or a refusal for too many connections -- proves the
+  # server is up. -k, because mysqladmin catches the TERM and waits on.
+  case "$(timeout -k 2 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
+    *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+_mysqld_no_pid_file() {
+  # A server without its pid file is still starting, as a rule: crash recovery,
+  # or the conversion of an older datadir, minutes to hours. The init script,
+  # BOA's or the package's, signals only what that file names, so no stop
+  # reaches such a server.
+  pgrep -x mysqld > /dev/null 2>&1 && [ ! -e "/run/mysqld/mysqld.pid" ]
+}
+
+_mysqld_left() {
+  # Those of the given pids that are still a mysqld.
+  local _p _left=""
+  for _p in $1; do
+    pgrep -x mysqld | grep -qx "${_p}" && _left="${_left} ${_p}"
+  done
+  echo "${_left}"
+}
+
+_mysqld_work() {
+  # The oldest mysqld as "<pid> <CPU ticks used> <bytes written>" (mirrors
+  # mysql.sh); nothing when there is none.
+  local _p _l="" _w
+  local -a _f
+  _p=$(pgrep -o -x mysqld 2> /dev/null) || return 1
+  { read -r _l < "/proc/${_p}/stat"; } 2> /dev/null || return 1
+  read -r -a _f <<< "${_l##*) }"
+  _w=$(awk '/^write_bytes:/ {print $2}' "/proc/${_p}/io" 2> /dev/null)
+  echo "${_p} $(( _f[11] + _f[12] )) ${_w:-0}"
+}
+
+_mysqld_works() {
+  # True when mysqld did at least 0.2 seconds of CPU or wrote at least 1 MB
+  # within ten seconds, the database watchdog's own floor: an idle or hung one
+  # ticks less. True as well when it ended meanwhile.
+  local _hz
+  local -a _x _y
+  read -r -a _x <<< "$(_mysqld_work)"
+  sleep 10
+  read -r -a _y <<< "$(_mysqld_work)"
+  [ -n "${_x[0]}" ] && [ "${_x[0]}" = "${_y[0]}" ] || return 0
+  _hz=$(getconf CLK_TCK 2> /dev/null)
+  [[ "${_hz}" =~ ^[1-9][0-9]*$ ]] || _hz=100
+  [ $(( (_y[1] - _x[1]) * 1000 / _hz )) -ge 200 ] \
+    || [ $(( _y[2] - _x[2] )) -ge 1048576 ]
+}
+
+_mysqld_hung() {
+  # The database watchdog's own bar: a server that wrote its pid file and
+  # leaves five pings over some twelve seconds unanswered. One that an init
+  # script is stopping does not answer either: it is hung only when it does no
+  # work.
+  local _try
+  [ -e "/run/mysqld/mysqld.pid" ] || return 1
+  _mysqld_answering && return 1
+  for _try in 1 2 3 4; do
+    sleep 3
+    _mysqld_answering && return 1
+  done
+  [ -e "/run/mysqld/mysqld.pid" ] || return 1
+  if pgrep -u root -U root -f '^([^ ]*/)?(ba|da)?sh (-[^ ]+ )*/etc/init\.d/mysql (stop|restart)$' > /dev/null 2>&1; then
+    _mysqld_works && return 1
+  fi
+  return 0
+}
+
+_sql_set() {
+  # One setting for a quicker shutdown. After the first one the server leaves
+  # unanswered the rest are left out: they only save time, and each would wait
+  # its limit with the web tier down.
+  local _rc
+  [ -z "${_SQL_SET_OFF}" ] || return 0
+  timeout -k 2 10 mysql -u root --connect-timeout=3 -e "SET GLOBAL $1;" &> /dev/null
+  _rc=$?
+  if [ "${_rc}" -eq 124 ] || [ "${_rc}" -eq 137 ] \
+    || { [ "${_rc}" -ne 0 ] && ! _mysqld_answering; }; then
+    echo "MySQLD does not answer, the other settings are left out"
+    _SQL_SET_OFF=YES
+  fi
+  return 0
+}
+
+_end_mysqld() {
+  # Stop ONLY mysqld -- never nginx/php-fpm, never the cache. Used by the DB
+  # watchdog to recover a wedged-but-present mysqld (hung/deadlocked) with minimal
+  # blast radius, and by a full restart that finds one. A hung server will not
+  # honour a graceful mysqladmin shutdown, so cap the graceful attempt (timeout)
+  # and then force the survivor down (TERM, then KILL).
+  #
+  # CRITICAL: stop escalating the instant the server answers again. On a mysqld_safe
+  # box the supervisor respawns a fresh mysqld within ~1-2s; hard-killing or
+  # de-socketing that healthy respawn would recreate the restart flap this
+  # redesign exists to prevent. So re-probe between each step and leave a live,
+  # answering server alone; only clear the socket/pid when mysqld is genuinely gone.
+  # A new server does not answer while it recovers, so the probe alone does not
+  # spare it: the signals go only to the mysqld found here, at the beginning,
+  # and not to one that is already the new one, at work on its start.
+  # Returns 1 when the server answered before anything was done to it.
+  local _found _left _sig
+  _found=$(pgrep -x mysqld)
+  if [ -z "${_found}" ]; then
+    echo "MySQLD already stopped"
+    return 0
+  fi
+  # Probe once BEFORE the stop, as this function already does after every
+  # escalation step. The caller decided to restart some time ago and then spent
+  # its flap-control work getting here, so the server may have recovered in
+  # between -- stopping it then is a self-inflicted outage. This can only ever
+  # prevent a restart, never cause one.
+  if _mysqld_answering; then
+    echo "MySQLD answering before stop (recovered while we waited) -- leaving it"
+    return 1
+  fi
+  if _mysqld_no_pid_file && _mysqld_works; then
+    echo "MySQLD is still starting (no pid file yet) -- leaving it"
+    return 0
+  fi
+  echo "Stopping MySQLD (db-only) ..."
+  timeout -k 5 60 service mysql stop &> /dev/null
+  if _mysqld_answering; then
+    echo "MySQLD answering after stop (healthy respawn) -- leaving it"
+    return 0
+  fi
+  for _sig in TERM KILL; do
+    _left=$(_mysqld_left "${_found}")
+    [ -n "${_left}" ] || break
+    # shellcheck disable=SC2086
+    kill "-${_sig}" ${_left}
+    if [ "${_sig}" = "KILL" ]; then
+      sleep 2
+      break
+    fi
+    sleep 5
+    if _mysqld_answering; then
+      echo "MySQLD answering after TERM (healthy respawn) -- leaving it"
+      return 0
+    fi
+  done
+  # Never de-socket a live server: only clear stale files once mysqld is truly gone.
+  if [ -n "$(pgrep -x mysqld)" ]; then
+    echo "MySQLD runs, a new one or one that cannot be ended -- leaving it"
+    return 0
+  fi
+  rm -f /run/mysqld/mysql*
+  echo "MySQLD stopped (db-only)"
+  return 0
+}
+
 _stop_sql() {
   _check_running
+
+  # Said before the web tier is stopped: no stop reaches this server, so there
+  # is nothing to stop the sites for.
+  if _mysqld_no_pid_file; then
+    echo "MySQLD has no pid file (still starting?), no stop reaches it: left alone"
+    [ "$1" != "chain" ] && exit 1
+    return 1
+  fi
 
   # Nginx is stopped with the database's clients, and comes back at the next
   # `webserver up` or watchdog pass. With a configuration nginx -t rejects it
@@ -242,131 +407,102 @@ _stop_sql() {
   pkill -9 -f '^php-fpm: '
   echo "PHP-FPM stopped"
 
+  # A hung server is not waited for with the sites down: a restart ends it the
+  # way the watchdog does. A plain stop never does that, its caller may need the
+  # datadir of a clean shutdown.
+  if [ "$1" = "chain" ] && _mysqld_hung; then
+    echo "MySQLD does not answer: restarting it as the database watchdog does"
+    # One that answers after all, relieved of its clients, is stopped the
+    # ordinary way: a restart was asked for.
+    _end_mysqld && return 0
+  fi
+
+  # How long the stop is waited for: ten minutes, and ten more only for a server
+  # that was told to stop and is still at work on it.
+  local _told="" _found="" _stop_t0 _waited
   _IS_MYSQLD_RUNNING=$(pgrep -x mysqld)
   if [ ! -z "${_IS_MYSQLD_RUNNING}" ]; then
     _DB_V=$(mysql -V 2>&1 \
       | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
       | head -1 \
       | cut -d"." -f1,2)
+    _SQL_SET_OFF=""
     if [ ! -z "${_DB_V}" ]; then
       echo "Preparing MySQLD for quick shutdown..."
       # (Removed dead `_SQL_PSWD=$(cat /root/.my.pass.txt)` read — never
       #  referenced; the mysql -u root calls below use /root/.my.cnf
       #  implicitly.)
-      mysql -u root -e "SET GLOBAL innodb_max_dirty_pages_pct = 0;" &> /dev/null
-      mysql -u root -e "SET GLOBAL innodb_change_buffering = 'none';" &> /dev/null
-      mysql -u root -e "SET GLOBAL innodb_buffer_pool_dump_at_shutdown = 1;" &> /dev/null
-      mysql -u root -e "SET GLOBAL innodb_io_capacity=3000;" &> /dev/null
-      mysql -u root -e "SET GLOBAL innodb_io_capacity_max=6000;" &> /dev/null
+      _sql_set "innodb_max_dirty_pages_pct = 0"
+      _sql_set "innodb_change_buffering = 'none'"
+      _sql_set "innodb_buffer_pool_dump_at_shutdown = 1"
+      _sql_set "innodb_io_capacity=3000"
+      _sql_set "innodb_io_capacity_max=6000"
       if [ "${_DB_V}" = "5.7" ]; then
-        mysql -u root -e "SET GLOBAL innodb_buffer_pool_dump_pct = 100;" &> /dev/null
-        mysql -u root -e "SET GLOBAL innodb_buffer_pool_dump_now = ON;" &> /dev/null
+        _sql_set "innodb_buffer_pool_dump_pct = 100"
+        _sql_set "innodb_buffer_pool_dump_now = ON"
       fi
     fi
-    mysql -u root -e "SET GLOBAL innodb_fast_shutdown = 1;" &> /dev/null
+    _sql_set "innodb_fast_shutdown = 1"
     echo "Stopping MySQLD now..."
-    service mysql stop &> /dev/null
-    rm -f /run/mysqld/mysql*
+    [ -e "/run/mysqld/mysqld.pid" ] && _told=YES
+    _found=$(pgrep -x mysqld)
+    _stop_t0=${SECONDS}
+    # The init script waits ten minutes by itself; the limit is for one that
+    # asks a server which does not answer.
+    timeout -k 5 660 service mysql stop &> /dev/null
   else
     echo "MySQLD already stopped?"
     echo "Nothing to do. Bye!"
     [ "$1" != "chain" ] && _remove_locks
     [ "$1" != "chain" ] && exit 1
+    _stop_t0=${SECONDS}
   fi
 
   # Bounded: a shutdown that flushes a large buffer pool legitimately takes
-  # minutes, but one that never finishes must not hold the restart lock
-  # forever -- ten minutes is generous for the former and a hard stop for
-  # the latter.
-  _mysqld_stop_wait=0
-  until [ -z "${_IS_MYSQLD_RUNNING}" ]; do
-    _IS_MYSQLD_RUNNING=$(pgrep -x mysqld)
-    echo "Waiting for MySQLD graceful shutdown..."
-    sleep 3
-    _mysqld_stop_wait=$(( _mysqld_stop_wait + 1 ))
-    if [ "${_mysqld_stop_wait}" -ge 200 ]; then
-      echo "$(date) MySQLD did not stop within ~10 minutes -- giving up this attempt" >> /var/log/boa/mysql.incident.log
+  # minutes, but one that never finishes must not hold the restart lock and the
+  # web tier forever.
+  while pgrep -x mysqld > /dev/null 2>&1; do
+    # A restart is through with the old server once another one runs in its
+    # place, launched by a restart beside this one. A stop wants none at all.
+    [ "$1" = "chain" ] && [ -z "$(_mysqld_left "${_found}")" ] && break
+    _waited=$(( SECONDS - _stop_t0 ))
+    if [ -z "${_told}" ] || [ "${_waited}" -ge 1200 ] \
+      || { [ "${_waited}" -ge 600 ] && ! _mysqld_works; }; then
+      echo "$(date) MySQLD did not stop within ${_waited} seconds -- giving up this attempt" >> /var/log/boa/mysql.incident.log
       [ "$1" != "chain" ] && _remove_locks
       [ "$1" != "chain" ] && exit 1
       return 1
     fi
+    echo "Waiting for MySQLD graceful shutdown..."
+    sleep 3
   done
+  # Only with no mysqld left: without its pid file a live one reads as
+  # starting, and the watchdog would never heal it.
+  [ -n "$(pgrep -x mysqld)" ] || rm -f /run/mysqld/mysql*
   echo "MySQLD stopped"
 
   [ "$1" != "chain" ] && _remove_locks
   echo "MySQLD stop procedure completed"
   [ "$1" != "chain" ] && exit 0
+  return 0
 }
 
 _re_start_sql() {
-  _stop_sql "chain"
-  _start_sql "chain"
+  # Status 1 when the server that ran was not ended, so nothing was restarted,
+  # and when the new one did not come up in the time a start is given.
+  local _rc=0
+  _stop_sql "chain" || _rc=1
+  _start_sql "chain" || _rc=1
   _remove_locks
-  exit 0
-}
-
-_mysqld_answering() {
-  # Local liveness probe (mirrors mysql.sh _mysql_is_answering): any reply --
-  # including an auth error or "Too many connections" -- proves the server is up.
-  case "$(timeout 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
-    *"is alive"*|*"denied"*|*"Too many connections"*) return 0 ;;
-    *) return 1 ;;
-  esac
+  exit "${_rc}"
 }
 
 _stop_mysqld_only() {
-  # Stop ONLY mysqld -- never nginx/php-fpm, never the cache. Used by the DB
-  # watchdog to recover a wedged-but-present mysqld (hung/deadlocked) with minimal
-  # blast radius. A hung server will not honour a graceful mysqladmin shutdown, so
-  # cap the graceful attempt (timeout) and then force the survivor down (TERM, then
-  # KILL).
-  #
-  # CRITICAL: stop escalating the instant the server answers again. On a mysqld_safe
-  # box the supervisor respawns a fresh mysqld within ~1-2s; hard-killing or
-  # de-socketing that healthy respawn would recreate the restart flap this
-  # redesign exists to prevent. So re-probe between each step and leave a live,
-  # answering server alone; only clear the socket/pid when mysqld is genuinely gone.
   _check_running
   _create_locks
-  if [ -z "$(pgrep -x mysqld)" ]; then
-    echo "MySQLD already stopped"
-    [ "$1" != "chain" ] && _remove_locks
-    return 0
-  fi
-  # Probe once BEFORE the stop, as this function already does after every
-  # escalation step. The caller decided to restart some time ago and then spent
-  # its flap-control work getting here, so the server may have recovered in
-  # between -- stopping it then is a self-inflicted outage. This can only ever
-  # prevent a restart, never cause one.
-  if _mysqld_answering; then
-    echo "MySQLD answering before stop (recovered while we waited) -- leaving it"
-    [ "$1" != "chain" ] && _remove_locks
-    return 0
-  fi
-  echo "Stopping MySQLD (db-only) ..."
-  timeout 60 service mysql stop &> /dev/null
-  if _mysqld_answering; then
-    echo "MySQLD answering after stop (healthy respawn) -- leaving it"
-    [ "$1" != "chain" ] && _remove_locks
-    return 0
-  fi
-  if pgrep -x mysqld > /dev/null 2>&1; then
-    pkill -TERM -x mysqld
-    sleep 5
-    if _mysqld_answering; then
-      echo "MySQLD answering after TERM (healthy respawn) -- leaving it"
-      [ "$1" != "chain" ] && _remove_locks
-      return 0
-    fi
-    pkill -KILL -x mysqld
-    sleep 2
-  fi
-  # Never de-socket a live server: only clear stale files once mysqld is truly gone.
-  if [ -z "$(pgrep -x mysqld)" ]; then
-    rm -f /run/mysqld/mysql*
-  fi
+  _end_mysqld
   [ "$1" != "chain" ] && _remove_locks
-  echo "MySQLD stopped (db-only)"
+  return 0
 }
 
 _re_start_mysqld_only() {

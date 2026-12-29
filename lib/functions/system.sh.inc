@@ -3920,6 +3920,13 @@ _php_if_versions_cleanup_cnf() {
         _hmFpmV="$(_php_vrn_dotted "${_hmFpmV}")"
         [ -n "${_hmFpmV}" ] && _local_PHP_MULTI_INSTALL="${_local_PHP_MULTI_INSTALL} ${_hmFpmV}"
       fi
+      ### So does the version of each new panel's pool (_PANEL_UI)
+      for _uiFpmV in /opt/php[0-9][0-9]/etc/pool.d/*.u[0-9][0-9].conf; do
+        [ -e "${_uiFpmV}" ] || continue
+        _uiFpmV="${_uiFpmV#/opt/php}"
+        _uiFpmV="$(_php_vrn_dotted "${_uiFpmV%%/*}")"
+        [ -n "${_uiFpmV}" ] && _local_PHP_MULTI_INSTALL="${_local_PHP_MULTI_INSTALL} ${_uiFpmV}"
+      done
 
       ### Include only used PHP versions on major automated OS upgrades
       _STRICT_LIMIT_PHP=NO
@@ -4519,6 +4526,49 @@ _boa_sign_mode_seed() {
   rm -f "${_bsigMode}"
 }
 
+# The database server's allocator (_SQL_MALLOC). A cnf without the line gets
+# the default. That was glibc before it became jemalloc, and every pass wrote
+# it into a cnf without the line, so a line reading just _SQL_MALLOC=glibc is
+# the former default, not an operator's choice, and an upgrade changes it
+# once. The marker goes in only when a source of the cnf gives jemalloc; a
+# glibc written after it stays, as does any other value or form of the line.
+# At INIT the cnf holds only what an operator wrote: it stays, marked.
+# Nothing here restarts mysqld, _sql_initd_check says what is pending.
+_sql_malloc_seed() {
+  local _old="^_SQL_MALLOC=(glibc|\"glibc\"|'glibc')[[:space:]]*$"
+  local _was _now
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _sql_malloc_seed"
+  fi
+  [ -f "${_barCnf}" ] || return 0
+  # shellcheck disable=SC1090
+  _was=$(unset _SQL_MALLOC; . "${_barCnf}" > /dev/null 2>&1; echo "${_SQL_MALLOC}")
+  # The first line added must not join an unterminated last line.
+  [ -n "$(tail -c1 "${_barCnf}" 2> /dev/null)" ] && echo >> "${_barCnf}"
+  if ! grep -qE "^[[:space:]]*(export[[:space:]]+)?_SQL_MALLOC=" "${_barCnf}" 2> /dev/null; then
+    echo "_SQL_MALLOC=${_SQL_MALLOC}" >> "${_barCnf}"
+  fi
+  grep -q "^### _SQL_MALLOC_MIGRATED" "${_barCnf}" 2> /dev/null && return 0
+  if [ "${_STATUS}" = "INIT" ]; then
+    echo "### _SQL_MALLOC_MIGRATED" >> "${_barCnf}"
+    return 0
+  fi
+  if grep -qE "${_old}" "${_barCnf}" 2> /dev/null; then
+    sed -i -E "s/${_old}/_SQL_MALLOC=jemalloc/" "${_barCnf}" 2> /dev/null
+    if grep -qE "${_old}" "${_barCnf}" 2> /dev/null; then
+      _msg "NOTE: ${_barCnf} could not be changed, _SQL_MALLOC=glibc stays for now"
+      return 0
+    fi
+  fi
+  # shellcheck disable=SC1090
+  _now=$(unset _SQL_MALLOC; . "${_barCnf}" > /dev/null 2>&1; echo "${_SQL_MALLOC}")
+  [ "${_now}" = "jemalloc" ] || return 0
+  echo "### _SQL_MALLOC_MIGRATED" >> "${_barCnf}"
+  if [ "${_was}" != "jemalloc" ]; then
+    _msg "INFO: MySQL starts on jemalloc by default now: _SQL_MALLOC=jemalloc written to ${_barCnf} (set it back to glibc there to stay on glibc)"
+  fi
+}
+
 _barracuda_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _barracuda_cnf"
@@ -4686,6 +4736,7 @@ _barracuda_cnf() {
     echo "_VALKEY_MAXMEM_FORCE=\"${_VALKEY_MAXMEM_FORCE}\""             >> ${_barCnf}
     echo "_SOLR_HEAP_FORCE=\"${_SOLR_HEAP_FORCE}\""                     >> ${_barCnf}
     echo "_SQL_MALLOC=${_SQL_MALLOC}"                         >> ${_barCnf}
+    echo "### _SQL_MALLOC_MIGRATED"                           >> ${_barCnf}
     echo "_USE_SQLPROBE=${_USE_SQLPROBE}"                     >> ${_barCnf}
     echo "_USE_BATCH_GUARD=${_USE_BATCH_GUARD}"               >> ${_barCnf}
     echo "_USE_TASK_GUARD=${_USE_TASK_GUARD}"                 >> ${_barCnf}
@@ -4843,6 +4894,8 @@ _barracuda_cnf() {
     echo "_NO_CRON_AUTOSTART=${_NO_CRON_AUTOSTART:-NO}"   >> ${_barCnf}
     echo "_SWAP_AUTOSIZE=${_SWAP_AUTOSIZE:-YES}"         >> ${_barCnf}
     echo "_SYSSTAT_HISTORY=${_SYSSTAT_HISTORY:-YES}"     >> ${_barCnf}
+    echo "_DISK_WAIT_ALERT=${_DISK_WAIT_ALERT:-YES}"     >> ${_barCnf}
+    echo "_DISK_WAIT_MS=${_DISK_WAIT_MS:-10}"            >> ${_barCnf}
 
     echo "###"                                                >> ${_barCnf}
     echo "### Barracuda"                                      >> ${_barCnf}
@@ -5262,6 +5315,14 @@ _barracuda_cnf() {
     if [[ ! "${_SYSSTAT_HISTORY_TEST}" =~ "_SYSSTAT_HISTORY=" ]]; then
       echo "_SYSSTAT_HISTORY=${_SYSSTAT_HISTORY:-YES}" >> ${_barCnf}
     fi
+    _DISK_WAIT_ALERT_TEST=$(grep "^_DISK_WAIT_ALERT=" ${_barCnf} 2>&1)
+    if [[ ! "${_DISK_WAIT_ALERT_TEST}" =~ "_DISK_WAIT_ALERT=" ]]; then
+      echo "_DISK_WAIT_ALERT=${_DISK_WAIT_ALERT:-YES}" >> ${_barCnf}
+    fi
+    _DISK_WAIT_MS_TEST=$(grep "^_DISK_WAIT_MS=" ${_barCnf} 2>&1)
+    if [[ ! "${_DISK_WAIT_MS_TEST}" =~ "_DISK_WAIT_MS=" ]]; then
+      echo "_DISK_WAIT_MS=${_DISK_WAIT_MS:-10}" >> ${_barCnf}
+    fi
     _convert_etcboa_markers_to_cnf
 
     _CUSTOM_CONFIG_CSF_TEST=$(grep _CUSTOM_CONFIG_CSF ${_barCnf} 2>&1)
@@ -5388,10 +5449,7 @@ _barracuda_cnf() {
       echo "_SOLR_HEAP_FORCE=\"${_SOLR_HEAP_FORCE}\"" >> ${_barCnf}
     fi
 
-    _SQL_MALLOC_TEST=$(grep _SQL_MALLOC ${_barCnf} 2>&1)
-    if [[ ! "${_SQL_MALLOC_TEST}" =~ "_SQL_MALLOC" ]]; then
-      echo "_SQL_MALLOC=${_SQL_MALLOC}" >> ${_barCnf}
-    fi
+    _sql_malloc_seed
 
     _USE_SQLPROBE_TEST=$(grep _USE_SQLPROBE ${_barCnf} 2>&1)
     if [[ ! "${_USE_SQLPROBE_TEST}" =~ "_USE_SQLPROBE" ]]; then
@@ -7425,6 +7483,13 @@ _sshd_install_src() {
     rm -rf openssh*
     _get_dev_src "openssh-${_OPENSSH_VRN}.tar.gz"
     cd /var/opt/openssh-${_OPENSSH_VRN}
+    # Upstream's 10.7p1 archive names itself 10.7p2. The check above compares
+    # what ssh -V reports with the pinned release, so such a build would be
+    # made again, and sshd restarted, on every pass, and a later 10.7p2 would
+    # count as installed. The build reports the release it is pinned as.
+    if [ -e "version.h" ]; then
+      sed -i "s/^\(#define[[:space:]]*SSH_PORTABLE[[:space:]]*\)\"p[0-9]*\"/\1\"p${_OPENSSH_VRN##*p}\"/" version.h
+    fi
     _mrun "LIBS=\"-ldl -lpthread\" PKG_CONFIG_PATH=\"${_PKG_CONFIG_PATH}\" ./configure \
       --with-ssl-dir=${_SSL_PATH} \
       --with-privsep-path=/var/lib/sshd/ \
@@ -16034,7 +16099,7 @@ _ssh_armour_rewrite() {
 ### while this OpenSSH lists the IANA name. No client can have been offered
 ### it since the upgrade. The old pair is kept in /var/backups/sshd. Done
 ### with the armoured profile on or off: a new install gets a key it can
-### read from ssh-keygen -A, which the default sshd list offers last.
+### read from ssh-keygen -A, and sshd offers it by default.
 ###
 _sshd_mldsa_key_heal() {
   local _KEYGEN="$1"
