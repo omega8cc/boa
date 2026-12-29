@@ -429,8 +429,10 @@ _reap_instance() {
     fi
     # Conditional on the row still being -1: any concurrent status writer
     # (a patched dispatcher's reaper, the manual button) wins and we no-op.
+    # How long it ran is written as that reaper does, never below 0: without it
+    # the panel says that nobody knows when the task ended.
     _upd=$(timeout 10 mysql -u root -Nse \
-      "UPDATE \`${_dbn}\`.hosting_task t INNER JOIN \`${_dbn}\`.node n ON t.vid = n.vid SET t.task_status = 2 WHERE t.vid = ${_vid} AND n.type = 'task' AND t.task_status = -1; SELECT ROW_COUNT();" 2>/dev/null)
+      "UPDATE \`${_dbn}\`.hosting_task t INNER JOIN \`${_dbn}\`.node n ON t.vid = n.vid SET t.task_status = 2, t.delta = IF(UNIX_TIMESTAMP() > t.executed, UNIX_TIMESTAMP() - t.executed, 0) WHERE t.vid = ${_vid} AND n.type = 'task' AND t.task_status = -1; SELECT ROW_COUNT();" 2>/dev/null)
     _upd=$(_tg_num "${_upd}" 0)
     if [ "${_upd}" -lt 1 ]; then
       _say "SKIPPED user=${_u} db=${_dbn} vid=${_vid} reason=changed-since-scan"

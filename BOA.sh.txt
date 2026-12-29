@@ -887,6 +887,67 @@ _find_server_city() {
 }
 
 #
+# The /etc/hosts line numbers (as sed deletes, "Nd;Md;") naming this box at
+# a private address none of its interfaces holds; empty on a box with no
+# public IPv4 of its own. A Windows line end does not hide the name.
+_own_name_hosts_lines() {
+  local _hn="${1}" _held _ip _pub=NO
+  _held=$(ip -4 addr show 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2}')
+  for _ip in ${_held}; do
+    case "${_ip}" in
+      10.*|127.*|169.254.*|192.168.*) ;;
+      172.1[6-9].*|172.2[0-9].*|172.3[01].*) ;;
+      100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) ;;
+      *) _pub=YES ;;
+    esac
+  done
+  [ "${_pub}" = "YES" ] || return 0
+  awk -v hn="${_hn}" -v held=" $(tr '\n' ' ' <<< "${_held}")" '
+    { sub(/\r$/, "") }
+    $1 !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { next }
+    $1 !~ /^(10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\./ { next }
+    index(held, " " $1 " ") { next }
+    {
+      for (i = 2; i <= NF; i++) {
+        if ($i ~ /^#/) break
+        if (tolower($i) == tolower(hn)) { printf "%sd;", NR; next }
+      }
+    }' /etc/hosts 2>/dev/null
+}
+
+#
+# Drop an /etc/hosts line naming this box at a private address none of its
+# interfaces holds (an installer line kept after a re-addressing): it wins
+# over DNS for every libc lookup of the box's own name (hostname -i, getent,
+# PHP, a database client by name), which then reaches another machine.
+# Skipped on a box with no public address of its own and in local network
+# mode, where such a line can be the only way the name resolves; and in the
+# first ten minutes after a boot, with a second read 5 s later, so an
+# address the box takes late (a DHCP lease, an interface restart) is never
+# read as foreign. The file before goes to /etc/.was.hosts, and the own
+# address strip in the same call keeps that copy (_ownHostsSaved).
+_fix_own_name_hosts() {
+  local _hn _lines _up
+  _ownHostsSaved=NO
+  [ -e "/etc/hosts" ] || return 0
+  _hn=$(uname -n 2>/dev/null)
+  [[ "${_hn}" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || return 0
+  if [ -e "/root/.barracuda.cnf" ] \
+    && grep -qE '^_LOCAL_NETWORK_(IP|HN)="?[^"[:space:]]' /root/.barracuda.cnf; then
+    return 0
+  fi
+  _up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+  [[ "${_up}" =~ ^[0-9]+$ ]] && [ "${_up}" -ge 600 ] || return 0
+  _lines=$(_own_name_hosts_lines "${_hn}")
+  [ -n "${_lines}" ] || return 0
+  sleep 5
+  [ "$(_own_name_hosts_lines "${_hn}")" = "${_lines}" ] || return 0
+  cp -af /etc/hosts /etc/.was.hosts
+  _ownHostsSaved=YES
+  sed -i "${_lines%;}" /etc/hosts
+}
+
+#
 # Find correct IP.
 _find_correct_ip() {
   local _ipv4Re='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
@@ -896,6 +957,7 @@ _find_correct_ip() {
     && [[ ! "$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')" =~ ${_ipv4Re} ]]; then
     rm -f /root/.found_correct_ipv4.cnf
   fi
+  _fix_own_name_hosts
   if [ -e "/root/.found_correct_ipv4.cnf" ]; then
     _LOC_IP=$(cat /root/.found_correct_ipv4.cnf 2>/dev/null | tr -d '[:space:]')
   else
@@ -908,9 +970,10 @@ _find_correct_ip() {
       echo ${_LOC_IP} > /root/.found_correct_ipv4.cnf
     fi
   fi
-  if [ -n "${_LOC_IP}" ] && grep -qE "${_LOC_IP}\s" /etc/hosts; then
-    cp -af /etc/hosts /etc/.was.hosts
-    sed -i "s/^${_LOC_IP}.*//g" /etc/hosts
+  if [[ "${_LOC_IP}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
+    && grep -qE "^${_LOC_IP//./\\.}[[:space:]]" /etc/hosts; then
+    [ "${_ownHostsSaved}" = "YES" ] || cp -af /etc/hosts /etc/.was.hosts
+    sed -i -E "/^${_LOC_IP//./\\.}[[:space:]]/d" /etc/hosts
     [ -x "/etc/init.d/unbound" ] && [ ! -e "/usr/etc/unbound/unbound.conf.d" ] && mkdir -p /usr/etc/unbound/unbound.conf.d
     [ -x "/etc/init.d/unbound" ] && service unbound restart &> /dev/null
   fi
@@ -2232,6 +2295,151 @@ _shared_module_update() {
       ;;
   esac
 }
+#
+# The program of the new panel (_PANEL_UI), root's and one for the whole
+# server, a folder for each version in /data/all/panel-ui. Only this script
+# brings and removes it, in the part that also runs with _SKYNET_MODE=OFF:
+# people type their passwords into it, so a fix of it has to reach every
+# server that has it. The archive's version and its SHA-256 stand here, so
+# they come over the same road as this script, beside the mirror's own
+# signature. Without a version no server asks for the program.
+#
+# What version $1 in the current (pinned) directory is made of: the type,
+# mode and owner of every entry and the content of every file, as one sum.
+_panel_ui_sum_here() {
+  ( cd -P -- "./${1}" 2> /dev/null || exit 1
+    { find . -printf '%P %y %m %U %n\n' | LC_ALL=C sort \
+        | sed -E '/ d [0-7]+ [0-9]+ [0-9]+$/s/ [0-9]+$//'
+      find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum --
+    } | sha256sum | cut -d' ' -f1 )
+}
+# The versions of the current (pinned) directory removed but the one in force
+# ($1), the one before it, any that an account's addresses name or named when
+# nginx last took them, and the last that answered for an account (the fifth
+# word of its state), to which it goes back from one that does not.
+_panel_ui_prune_here() {
+  local _d _prev
+  _prev="$(_acct_read_here previous.txt | tr -cd '0-9.')"
+  for _d in ./[0-9]*; do
+    [ -d "${_d}" ] || continue
+    _d="${_d#./}"
+    [ "${_d}" = "${1}" ] || [ "${_d}" = "${_prev}" ] && continue
+    grep -qsF "/panel-ui/${_d}/" /data/conf/nginx_panel_ui.d/*.conf \
+      /var/backups/ltd/panelui/*.owed && continue
+    cat /var/backups/ltd/panelui/*.state 2> /dev/null | cut -d' ' -f5 \
+      | grep -qxF "${_d}" && continue
+    rm -rf -- "./${_d}" "./.${_d}.sum"
+  done
+}
+# Version $1 with the archive's SHA-256 $2 put in force in the current
+# (pinned) directory. It is fetched and unpacked aside, gets its name in one
+# rename once it is whole, and only then current.txt, which the limited-shell
+# worker reads, names it: that worker then points nginx at it, and no PHP is
+# reloaded. A copy that is no longer what was unpacked is fetched again. What
+# fails leaves everything as it was. Status: 0 it is in force, 2 the download
+# failed, 3 it is not the archive named here, 4 it is not the signed copy, 1
+# anything else.
+_panel_ui_update_here() {
+  local _ver="${1}" _sum="${2}" _n="panel-ui-${1}" _u _cur _tmp _why="" _rc=1
+  _cur="$(_acct_read_here current.txt | tr -cd '0-9.')"
+  if [ ! -d "./${_ver}" ] || [ -L "./${_ver}" ] \
+    || [ "$(_acct_read_here ".${_ver}.sum")" != "${_sum} $(_panel_ui_sum_here "${_ver}")" ]; then
+    # a directory a killed run left behind; a live run's is never this old
+    find . -maxdepth 1 -type d -name '.new.*' -mmin +60 -exec rm -rf -- {} + &> /dev/null
+    _u="${_urlDev}/${_tRee}/contrib/${_n}.tar.gz"
+    if ! _tmp="$(mktemp -d ./.new.XXXXXX)"; then
+      echo "OOPS: ${_n} was not updated (no unpack directory)"
+      return 1
+    fi
+    # shellcheck disable=SC2086
+    if ! curl ${_crlGet} --max-time 300 "${_u}" -o "${_tmp}/a.tgz"; then
+      _why="download failed"
+      _rc=2
+    elif [ "$(sha256sum < "${_tmp}/a.tgz" | cut -d' ' -f1)" != "${_sum}" ]; then
+      _why="not the archive this script names"
+      _rc=3
+    elif ! _boa_sign_url "${_u}" "${_tmp}/a.tgz"; then
+      _why="not the signed copy"
+      _rc=4
+    elif ! mkdir "${_tmp}/x" \
+      || ! tar --no-same-owner --no-same-permissions -xzf "${_tmp}/a.tgz" -C "${_tmp}/x" &> /dev/null \
+      || [ ! -f "${_tmp}/x/${_n}/index.php" ] || [ ! -d "${_tmp}/x/${_n}/public" ] \
+      || [ -n "$(find "${_tmp}/x" \( ! -type f ! -type d -o -type f -links +1 \) -print -quit)" ]; then
+      _why="unpack failed"
+    else
+      chown -R root:root "${_tmp}/x/${_n}" &> /dev/null
+      _acct_in_real_dir "${_tmp}/x/${_n}" _shared_module_modes_here &> /dev/null
+      if { [ -e "./${_ver}" ] || [ -L "./${_ver}" ]; } \
+        && ! mv -T -- "./${_ver}" "${_tmp}/old"; then
+        _why="the copy in place could not be moved aside"
+      elif ! mv -T -- "${_tmp}/x/${_n}" "./${_ver}"; then
+        [ -e "${_tmp}/old" ] && mv -T -- "${_tmp}/old" "./${_ver}"
+        _why="could not be put in place"
+      else
+        _acct_put_here ".${_ver}.sum" "${_sum} $(_panel_ui_sum_here "${_ver}")"
+      fi
+    fi
+    rm -rf -- "${_tmp}"
+    if [ -n "${_why}" ]; then
+      echo "OOPS: ${_n} was not updated (${_why}); what is in place is kept"
+      return "${_rc}"
+    fi
+  fi
+  if [ "${_cur}" != "${_ver}" ]; then
+    [ -n "${_cur}" ] && _acct_put_here previous.txt "${_cur}"
+    _acct_put_here current.txt "${_ver}" || return 1
+    echo "INFO: the new panel's program is at version ${_ver}"
+  fi
+  _panel_ui_prune_here "${_ver}"
+}
+# The program kept on a server while an account has the new panel on (its mark
+# in /etc/boa/control, written by its Octopus pass), and removed once none has
+# and no account's addresses name it. Nothing is fetched on a replication
+# standby, as for the shared modules above, and the store's directory is
+# entered as there.
+_panel_ui_update() {
+  # empty until the first version is published
+  local _PANEL_UI_VERSION=""
+  local _PANEL_UI_SHA256=""
+  local _f _on="" _st
+  [ -e "/root/.standby.cnf" ] && return 0
+  for _f in /etc/boa/control/panel-ui.*.txt; do
+    [ -f "${_f}" ] && _on=YES && break
+  done
+  if [ -z "${_on}" ]; then
+    [ -e "/data/all/panel-ui" ] || return 0
+    for _f in /data/conf/nginx_panel_ui.d/*.conf; do
+      [ -e "${_f}" ] && return 0
+    done
+  else
+    [[ "${_PANEL_UI_VERSION}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] \
+      && [[ "${_PANEL_UI_SHA256}" =~ ^[0-9a-f]{64}$ ]] || return 0
+  fi
+  _st="$(perl -e "${_ROOT_REAL_PATH_PL}" -- /data/all 2> /dev/null)"
+  if [ "${_st}" != "/data/all" ]; then
+    perl -e "${_SAT_STORE_TARGET_PL}" -- "${_st}" &> /dev/null || return 0
+  fi
+  if [ -z "${_on}" ]; then
+    _acct_in_real_dir "${_st}" rm -rf -- ./panel-ui
+    return 0
+  fi
+  _acct_in_real_dir "${_st}" mkdir -p -m 0755 -- ./panel-ui &> /dev/null
+  # noted here, with the reason as a status: the real directory is entered in
+  # a shell of its own
+  local _why="not updated"
+  _acct_in_real_dir "${_st}" _acct_in_real_dir ./panel-ui \
+    _panel_ui_update_here "${_PANEL_UI_VERSION}" "${_PANEL_UI_SHA256}"
+  case $? in
+    0) return 0 ;;
+    2) _why="not updated: download failed" ;;
+    3) _why="not updated: not the archive this script names" ;;
+    4) _why="not updated: not the signed copy" ;;
+  esac
+  _fetch_failed_note "panel-ui-${_PANEL_UI_VERSION}" \
+    "${_urlDev}/${_tRee}/contrib/panel-ui-${_PANEL_UI_VERSION}.tar.gz" "${_why}"
+  return 0
+}
+
 _fetch_failed_report() {
   local _ctx="$1" _msg
   [ "${_FETCH_FAIL_CNT:-0}" -gt 0 ] 2> /dev/null || return 0
@@ -3515,6 +3723,7 @@ _update_agents() {
     [ ! -e "/var/xdrago/monitor/check/cron_guard.sh" ] && rm -f ${_pthLog}/cron_guard.sh.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/container_guard.sh" ] && rm -f ${_pthLog}/container_guard.sh.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/autosync.sh" ] && rm -f ${_pthLog}/autosync.sh.ctrl.*.pid
+    [ ! -e "/var/xdrago/monitor/check/disk_wait.sh" ] && rm -f ${_pthLog}/disk_wait.sh.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/system.sh" ] && rm -f ${_pthLog}/system.sh.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/unbound.sh" ] && rm -f ${_pthLog}/unbound.sh.ctrl.*.pid
 
@@ -3690,7 +3899,7 @@ _update_agents() {
   # pkgbuild beside it: the panel and backend package builder, run on the
   # master by the publisher's signing tool.
   if [ -e "/root/.cf-purge.cnf" ]; then
-    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f98 --guard /local/bin/getboa
+    _fetch_versioned ${_optBin}/getboa "${_urlHmr}/tools/bin/getboa" f97 --guard /local/bin/getboa
     _fetch_versioned ${_optBin}/pkgbuild "${_urlHmr}/tools/bin/pkgbuild" f01 --guard /local/bin/pkgbuild
   fi
 
@@ -3711,21 +3920,22 @@ _update_agents() {
   fi
 
   if [ -e "/var/xdrago/monitor/check" ] && [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
-    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f71
+    _fetch_versioned /var/xdrago/monitor/check/scan_nginx.sh "${_urlHmr}/tools/system/monitor/check/scan_nginx.sh" f70
     _fetch_versioned /var/xdrago/monitor/check/java.sh "${_urlHmr}/tools/system/monitor/check/java.sh" f74
-    _fetch_versioned /var/xdrago/monitor/check/mysql.sh "${_urlHmr}/tools/system/monitor/check/mysql.sh" f44
-    _fetch_versioned /var/xdrago/monitor/check/nginx.sh "${_urlHmr}/tools/system/monitor/check/nginx.sh" f48
+    _fetch_versioned /var/xdrago/monitor/check/mysql.sh "${_urlHmr}/tools/system/monitor/check/mysql.sh" f42
+    _fetch_versioned /var/xdrago/monitor/check/nginx.sh "${_urlHmr}/tools/system/monitor/check/nginx.sh" f47
     _fetch_versioned /var/xdrago/monitor/check/nginx_guard.sh "${_urlHmr}/tools/system/monitor/check/nginx_guard.sh" f89
-    _fetch_versioned /var/xdrago/monitor/check/php.sh "${_urlHmr}/tools/system/monitor/check/php.sh" f44
+    _fetch_versioned /var/xdrago/monitor/check/php.sh "${_urlHmr}/tools/system/monitor/check/php.sh" f43
     _fetch_versioned /var/xdrago/monitor/check/fpm_tune.sh "${_urlHmr}/tools/system/monitor/check/fpm_tune.sh" f92
     _fetch_versioned /var/xdrago/monitor/check/sqlprobe.sh "${_urlHmr}/tools/system/monitor/check/sqlprobe.sh" f84
     _fetch_versioned /var/xdrago/monitor/check/sqlsnap.sh "${_urlHmr}/tools/system/monitor/check/sqlsnap.sh" f95
     _fetch_versioned /var/xdrago/monitor/check/xdr9000.sh "${_urlHmr}/tools/system/monitor/check/xdr9000.sh" f81
     _fetch_versioned /var/xdrago/monitor/check/batch_guard.sh "${_urlHmr}/tools/system/monitor/check/batch_guard.sh" f87
-    _fetch_versioned /var/xdrago/monitor/check/task_guard.sh "${_urlHmr}/tools/system/monitor/check/task_guard.sh" f93
+    _fetch_versioned /var/xdrago/monitor/check/task_guard.sh "${_urlHmr}/tools/system/monitor/check/task_guard.sh" f92
     _fetch_versioned /var/xdrago/monitor/check/cron_guard.sh "${_urlHmr}/tools/system/monitor/check/cron_guard.sh" f83
     _fetch_versioned /var/xdrago/monitor/check/container_guard.sh "${_urlHmr}/tools/system/monitor/check/container_guard.sh" f84
     _fetch_versioned /var/xdrago/monitor/check/autosync.sh "${_urlHmr}/tools/system/monitor/check/autosync.sh" f96
+    _fetch_versioned /var/xdrago/monitor/check/disk_wait.sh "${_urlHmr}/tools/system/monitor/check/disk_wait.sh" f99
     _fetch_versioned /var/xdrago/monitor/check/valkey.sh "${_urlHmr}/tools/system/monitor/check/valkey.sh" f71
     _fetch_versioned /var/xdrago/monitor/check/system.sh "${_urlHmr}/tools/system/monitor/check/system.sh" f56
     _fetch_versioned /var/xdrago/monitor/check/unbound.sh "${_urlHmr}/tools/system/monitor/check/unbound.sh" f77
@@ -3756,10 +3966,10 @@ _update_agents() {
     _fetch_versioned /var/xdrago/mysql_cluster_backup.sh "${_urlHmr}/tools/system/mysql_cluster_backup.sh" f54 --guard mysql_cluster_backup.sh
     _runner_parked runner.sh \
       || _fetch_versioned /var/xdrago/runner.sh "${_urlHmr}/tools/system/runner.sh" f52
-    _fetch_versioned /var/xdrago/minute.sh "${_urlHmr}/tools/system/minute.sh" f62
-    _fetch_versioned /var/xdrago/second.sh "${_urlHmr}/tools/system/second.sh" f51
-    _fetch_versioned /var/xdrago/ip_access.sh "${_urlHmr}/tools/system/ip_access.sh" f57
-    _fetch_versioned /var/xdrago/user_admin_access.sh "${_urlHmr}/tools/system/user_admin_access.sh" f63
+    _fetch_versioned /var/xdrago/minute.sh "${_urlHmr}/tools/system/minute.sh" f61
+    _fetch_versioned /var/xdrago/second.sh "${_urlHmr}/tools/system/second.sh" f50
+    _fetch_versioned /var/xdrago/ip_access.sh "${_urlHmr}/tools/system/ip_access.sh" f56
+    _fetch_versioned /var/xdrago/user_admin_access.sh "${_urlHmr}/tools/system/user_admin_access.sh" f62
     _fetch_versioned /var/xdrago/cloudflare_realip.sh "${_urlHmr}/tools/system/cloudflare_realip.sh" f92
     # Activate Cloudflare realip immediately by writing the set_real_ip_from
     # ranges include now, so a fresh/updated box does not wait for the daily
@@ -3770,7 +3980,7 @@ _update_agents() {
     [ -e "/var/xdrago/cloudflare_realip.sh" ] \
       && [ ! -s "/data/conf/nginx_cloudflare_real_ip.conf" ] \
       && bash /var/xdrago/cloudflare_realip.sh >/dev/null 2>&1
-    _fetch_versioned /var/xdrago/ai_policy.sh "${_urlHmr}/tools/system/ai_policy.sh" f82
+    _fetch_versioned /var/xdrago/ai_policy.sh "${_urlHmr}/tools/system/ai_policy.sh" f81
     _fetch_versioned /var/xdrago/nginx_deny.sh "${_urlHmr}/tools/system/nginx_deny.sh" f92
     _fetch_versioned /var/xdrago/nginx_deny6.sh "${_urlHmr}/tools/system/nginx_deny6.sh" f92
     _fetch_versioned /var/xdrago/nginx_fleet.sh "${_urlHmr}/tools/system/nginx_fleet.sh" f68
@@ -3848,14 +4058,14 @@ _update_agents() {
       && [ -e "/var/spool/cron/crontabs/root" ]; then
       bash /opt/local/bin/heavyslots apply --quiet &> /dev/null
     fi
-    _fetch_versioned /var/xdrago/move_sql.sh "${_urlHmr}/tools/system/move_sql.sh" f77
+    _fetch_versioned /var/xdrago/move_sql.sh "${_urlHmr}/tools/system/move_sql.sh" f74
     _fetch_versioned /var/xdrago/mysql_repair.sh "${_urlHmr}/tools/system/mysql_repair.sh" f88
     _fetch_versioned /var/xdrago/purge_binlogs.sh "${_urlHmr}/tools/system/purge_binlogs.sh" f87
     _fetch_versioned /var/xdrago/checksql.sh "${_urlHmr}/tools/system/checksql.sh" f92
     _fetch_versioned /var/xdrago/clear.sh "${_urlHmr}/tools/system/clear.sh" f48
     _fetch_versioned /var/xdrago/night/night.inc.sh "${_urlHmr}/tools/system/night/night.inc.sh" f36
     _fetch_versioned /var/xdrago/night/20-sites.sh "${_urlHmr}/tools/system/night/20-sites.sh" f84
-    _fetch_versioned /var/xdrago/night/10-account.sh "${_urlHmr}/tools/system/night/10-account.sh" f07
+    _fetch_versioned /var/xdrago/night/10-account.sh "${_urlHmr}/tools/system/night/10-account.sh" f06
     _fetch_versioned /var/xdrago/night/90-global-post.sh "${_urlHmr}/tools/system/night/90-global-post.sh" f32
     _runner_parked owl.sh \
       || _fetch_versioned /var/xdrago/owl.sh "${_urlHmr}/tools/system/owl.sh" f59
@@ -3928,7 +4138,7 @@ _update_agents() {
     # post-install steps run only when the file actually changed.
     if ! _runner_parked manage_ltd_users.sh; then
       _ltdSum="$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)"
-      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f79 --guard /xdrago/manage_ltd_users.sh
+      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f71 --guard /xdrago/manage_ltd_users.sh
       if [ -s "/var/xdrago/manage_ltd_users.sh" ] \
         && [ "$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)" != "${_ltdSum}" ]; then
         # only a dead pass's lock: --guard passes a missing worker by, and a
@@ -7295,7 +7505,7 @@ CSFSTANDBY
     _fetch_versioned ${_usrBin}/fix-drupal-site-ownership.sh       "${_urlHmr}/${_tBn}/fix-drupal-site-ownership.sh"       f59
     _fetch_versioned ${_usrBin}/lock-local-drush-permissions.sh    "${_urlHmr}/${_tBn}/lock-local-drush-permissions.sh"    f89
     _fetch_versioned ${_usrBin}/fix-drupal-site-symlinks.sh        "${_urlHmr}/${_tBn}/fix-drupal-site-symlinks.sh"        f97
-    _fetch_versioned ${_usrBin}/boa-dbctl                          "${_urlHmr}/${_tBn}/boa-dbctl"                          f97
+    _fetch_versioned ${_usrBin}/boa-dbctl                          "${_urlHmr}/${_tBn}/boa-dbctl"                          f99
     _fetch_versioned ${_usrBin}/ngxname                            "${_urlHmr}/${_tBn}/ngxname"                            f96
   fi
   mkdir -p ${_optBin}
@@ -7317,18 +7527,18 @@ CSFSTANDBY
     # documented /usr/local/bin path stays a symlink to the fleet copy.
     _fetch_versioned ${_optBin}/aegir2boa-preflight "${_urlHmr}/${_tBn}/aegir2boa-preflight" f93 --guard /local/bin/aegir2boa-preflight
     _fetch_versioned ${_optBin}/aegir2boa-stage1 "${_urlHmr}/${_tBn}/aegir2boa-stage1" f94 --guard /local/bin/aegir2boa-stage1
-    _fetch_versioned ${_optBin}/aegir2boa-stage2 "${_urlHmr}/${_tBn}/aegir2boa-stage2" f46 --symlink ${_usrBin}/aegir2boa-stage2 --guard /local/bin/aegir2boa-stage2
+    _fetch_versioned ${_optBin}/aegir2boa-stage2 "${_urlHmr}/${_tBn}/aegir2boa-stage2" f43 --symlink ${_usrBin}/aegir2boa-stage2 --guard /local/bin/aegir2boa-stage2
     _fetch_versioned ${_optBin}/aptcleanup "${_urlHmr}/${_tBn}/aptcleanup" f92 --guard /local/bin/aptcleanup
     _fetch_versioned ${_optBin}/aptfast "${_urlHmr}/${_tBn}/aptfast" f95 --guard /local/bin/aptfast
     _fetch_versioned ${_optBin}/autobeowulf "${_urlHmr}/${_tBn}/autobeowulf" f75 --guard /local/bin/autobeowulf
     _fetch_versioned ${_optBin}/autoexcalibur "${_urlHmr}/${_tBn}/autoexcalibur" f74 --guard /local/bin/autoexcalibur
     _fetch_versioned ${_optBin}/autosymlink "${_urlHmr}/${_tBn}/autosymlink" f29 --guard /local/bin/autosymlink
-    _fetch_versioned ${_optBin}/autoupboa "${_urlHmr}/${_tBn}/autoupboa" f88 --guard /local/bin/autoupboa
+    _fetch_versioned ${_optBin}/autoupboa "${_urlHmr}/${_tBn}/autoupboa" f93 --guard /local/bin/autoupboa
     # Backup family: guard on duplicity itself -- never replace a backup tool
     # while a backup run is in flight.
     _fetch_versioned ${_optBin}/backboa "${_urlHmr}/${_tBn}/backboa" f29 --guard duplicity
-    _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f14 --guard /local/bin/barracuda
-    _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f57 --guard /local/bin/boa
+    _fetch_versioned ${_optBin}/barracuda "${_urlHmr}/${_tBn}/barracuda" f15 --guard /local/bin/barracuda
+    _fetch_versioned ${_optBin}/boa "${_urlHmr}/${_tBn}/boa" f56 --guard /local/bin/boa
     # The shell login's build program: run by sudo as an account's <oN>.ftp, so
     # world-executable.
     _fetch_versioned ${_optBin}/boa-ftp-build "${_urlHmr}/${_tBn}/boa-ftp-build" f95 --mode 755 --guard /local/bin/boa-ftp-build
@@ -7352,22 +7562,22 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/ffmirror "${_urlHmr}/${_tBn}/ffmirror" f97 --guard /local/bin/ffmirror
     _fetch_versioned ${_optBin}/fixmounts "${_urlHmr}/${_tBn}/fixmounts" f98 --guard /local/bin/fixmounts
     _fetch_versioned ${_optBin}/fixrepo "${_urlHmr}/${_tBn}/fixrepo" f89 --guard /local/bin/fixrepo
-    _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f90 --guard /local/bin/instgrp
+    _fetch_versioned ${_optBin}/instgrp "${_urlHmr}/${_tBn}/instgrp" f89 --guard /local/bin/instgrp
     _fetch_versioned ${_optBin}/linkguard "${_urlHmr}/${_tBn}/linkguard" f83 --guard /local/bin/linkguard
-    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f85 --guard /local/bin/ngxstore
+    _fetch_versioned ${_optBin}/ngxstore "${_urlHmr}/${_tBn}/ngxstore" f84 --guard /local/bin/ngxstore
     _fetch_versioned ${_optBin}/valkeyacct "${_urlHmr}/${_tBn}/valkeyacct" f95 --guard /local/bin/valkeyacct
     _fetch_versioned ${_optBin}/eolreport "${_urlHmr}/${_tBn}/eolreport" f97 --symlink ${_usrBin}/eolreport --guard /local/bin/eolreport
     _fetch_core_coverage
     _fetch_versioned ${_optBin}/floodreport "${_urlHmr}/${_tBn}/floodreport" f99 --symlink ${_usrBin}/floodreport --guard /local/bin/floodreport
-    _fetch_versioned ${_optBin}/fpmreport "${_urlHmr}/${_tBn}/fpmreport" f96 --symlink ${_usrBin}/fpmreport --guard /local/bin/fpmreport
+    _fetch_versioned ${_optBin}/fpmreport "${_urlHmr}/${_tBn}/fpmreport" f94 --symlink ${_usrBin}/fpmreport --guard /local/bin/fpmreport
     _fetch_versioned ${_optBin}/heavyslots "${_urlHmr}/${_tBn}/heavyslots" f01 --symlink ${_usrBin}/heavyslots --guard /local/bin/heavyslots
     _fetch_versioned ${_optBin}/loadreport "${_urlHmr}/${_tBn}/loadreport" f89 --symlink ${_usrBin}/loadreport --guard /local/bin/loadreport
     _fetch_versioned ${_optBin}/lock.inc "${_urlHmr}/${_tBn}/lock.inc" f84 --guard /local/bin/lock.inc
     _fetch_versioned ${_optBin}/multiback "${_urlHmr}/${_tBn}/multiback" f62 --guard duplicity
     _fetch_versioned ${_optBin}/mybackup "${_urlHmr}/${_tBn}/mybackup" f81 --mode 755 --guard duplicity
-    _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f40 --guard /local/bin/octopus
+    _fetch_versioned ${_optBin}/octopus "${_urlHmr}/${_tBn}/octopus" f41 --guard /local/bin/octopus
     _fetch_versioned ${_optBin}/perftest "${_urlHmr}/${_tBn}/perftest" f89 --symlink ${_usrBin}/perftest --guard /local/bin/perftest
-    _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f34 --guard /local/bin/renameaegirhost
+    _fetch_versioned ${_optBin}/renameaegirhost "${_urlHmr}/${_tBn}/renameaegirhost" f39 --guard /local/bin/renameaegirhost
     _fetch_versioned ${_optBin}/screenfetch "${_urlHmr}/${_tBn}/screenfetch" f99 --guard /local/bin/screenfetch
     _fetch_versioned ${_optBin}/updatesymlinks "${_urlHmr}/${_tBn}/updatesymlinks" f72 --guard /local/bin/updatesymlinks
     _fetch_versioned ${_optBin}/symlinkinfo "${_urlHmr}/${_tBn}/symlinkinfo" f94 --guard /local/bin/symlinkinfo
@@ -7380,10 +7590,10 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/synproxy_snapshot "${_urlHmr}/${_tBn}/synproxy_snapshot" f99 --guard /local/bin/synproxy_snapshot
     _fetch_versioned ${_optBin}/synproxy_status "${_urlHmr}/${_tBn}/synproxy_status" f99 --guard /local/bin/synproxy_status
     _fetch_versioned ${_optBin}/webserver "${_urlHmr}/${_tBn}/webserver" f91 --guard /local/bin/webserver
-    _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f64 --guard /local/bin/xcopy
-    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f42 --guard /local/bin/xmass
-    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f25 --guard /local/bin/xoct
-    _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f02 --guard /local/bin/xtrim
+    _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f61 --guard /local/bin/xcopy
+    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f39 --guard /local/bin/xmass
+    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f21 --guard /local/bin/xoct
+    _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f01 --guard /local/bin/xtrim
     # The migration-proxy trust and realip tools ride here with xoct and xmass,
     # which run them: on a _SKYNET_MODE=OFF box the agents pass never runs, and
     # a refreshed xoct calling a stale trust tool (no adopt verb) left the
@@ -7516,6 +7726,8 @@ CSFSTANDBY
 
   # _MISC (755): misc user-space utilities
   chmod 755 ${_optBin}/{backchain,boa-ftp-build,checkmyperms,mybackup,randpass,sqlmagic,thinkdifferent,websh} &> /dev/null
+
+  _panel_ui_update
 
   _fetch_failed_report "the tools pass"
 }
