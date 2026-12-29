@@ -1514,6 +1514,12 @@
     * The mail about broken leftover site records sends its reader straight
       to Delete Site, with no Disable first.
 
+    * Two BOA runs that read the list of signed downloads at the same moment
+      no longer disturb each other.
+
+    * With _BOA_SIGN_CHECK=YES the log names each file used while a server
+      has nothing to check it with.
+
 @=> Changes and Upgrades
 
     * MySQL starts on jemalloc by default (_SQL_MALLOC=jemalloc), preloaded
