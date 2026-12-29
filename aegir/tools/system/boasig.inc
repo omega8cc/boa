@@ -31,8 +31,10 @@
 # that file and removes the record.
 # Nothing is checked until a key list is pinned at /root/.boa-sign/keys, nor
 # where no OpenSSL can check a signature or the pinned file is no key list. A
-# file is used then in every mode, since BOA.sh.txt, which mends each of the
-# three, is one of them; YES writes a line for every file (_bsig_unchecked).
+# file is used then in every mode, since BOA.sh.txt, which pins the first key
+# list and brings an OpenSSL back, is one of them; a pinned file that is no key
+# list stays until someone removes it, and the next run pins one again. YES
+# writes a line for every file (_bsig_unchecked).
 # Log: /var/log/boa/boasign.log. A mismatch that lasts, and a refused upgrade
 # tree, are also mailed to _MY_EMAIL, at most once a day for each kind
 # (_bsig_notice).
@@ -849,8 +851,10 @@ _bsig_hand_list() {
     && mv -f "$1/artifacts.manifest.$$" "$1/artifacts.manifest"
 }
 
-# Nothing could be handed over to an account phase ($1, its folder): said, in
-# the refusing mode, since that phase then uses what it downloads.
+# What an account phase checks with could not be handed over ($1, its folder):
+# said, in the refusing mode, since that phase then uses what it downloads.
+# Without the copy of this lib it asks nothing and reports nothing, so root's
+# line is the only one.
 _bsig_hand_none() {
   [[ "${_BOA_SIGN_CHECK:-REPORT}" == "YES" ]] || return 0
   _bsig_say "unchecked artifacts all: nothing could be handed over to a platform build's account phase ($1), its downloads are used without a check"
@@ -885,14 +889,15 @@ _bsig_hand() {
     # full disk is not one of the states in which nothing can be checked
     [[ "${_st}" == "ok" ]] && _st=failed
   fi
-  if [[ -s "${_lib}" ]] && cp -f "${_lib}" "${_h}/boasig.inc.$$" 2>/dev/null; then
+  if [[ -s "${_lib}" ]] \
+    && { cp -f "${_lib}" "${_h}/boasig.inc.$$" 2>/dev/null || cp -f "${_lib}" "${_h}/boasig.inc.$$" 2>/dev/null; }; then
     chmod 644 "${_h}/boasig.inc.$$" && mv -f "${_h}/boasig.inc.$$" "${_h}/boasig.inc"
   fi
   rm -f "${_h}/boasig.inc.$$"
   printf '%s %s %s\n' "${_BOA_SIGN_CHECK:-REPORT}" "${_enf}" "${_st}" > "${_h}/state.$$" \
     && chmod 644 "${_h}/state.$$" && mv -f "${_h}/state.$$" "${_h}/state"
   rm -f "${_h}/state.$$"
-  [[ -s "${_h}/state" ]] || _bsig_hand_none "${_h}"
+  [[ -s "${_h}/state" ]] && [[ -s "${_h}/boasig.inc" ]] || _bsig_hand_none "${_h}"
   return 0
 }
 
@@ -1038,16 +1043,25 @@ _bsig_tree_entries() {
   ) | LC_ALL=C sort -k 3
 }
 
-# What differs between a manifest and an unpacked tree: one path per line.
+# What differs between a manifest and an unpacked tree: one path per line. A
+# comparison that could not be made (no temporary file, a full disk) says so
+# in a line of its own and returns 1: no answer is never read as no difference.
 _bsig_tree_diff() {
-  local _d="$1" _m="$2" _have _want
-  _have="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX")" || return 1
-  _want="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX")" || { rm -f "${_have}"; return 1; }
-  _bsig_tree_entries "${_d}" > "${_have}"
-  awk 'f { print } $0 == "--" { f = 1 }' "${_m}" | LC_ALL=C sort -k 3 > "${_want}"
-  diff "${_want}" "${_have}" | grep -E '^[<>] ' | cut -c 3- \
-    | awk '{ print substr($0, 68) }' | LC_ALL=C sort -u
-  rm -f "${_have}" "${_want}"
+  local _d="$1" _m="$2" _have="" _want="" _rc=1
+  if _have="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX" 2>/dev/null)" \
+    && _want="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX" 2>/dev/null)" \
+    && _bsig_tree_entries "${_d}" 2>/dev/null > "${_have}" && [[ -s "${_have}" ]] \
+    && awk 'f { print } $0 == "--" { f = 1 }' "${_m}" | LC_ALL=C sort -k 3 2>/dev/null > "${_want}" \
+    && [[ -s "${_want}" ]]; then
+    diff "${_want}" "${_have}" | grep -E '^[<>] ' | cut -c 3- \
+      | awk '{ print substr($0, 68) }' | LC_ALL=C sort -u
+    _rc=0
+  else
+    echo "(not compared: a temporary file could not be written)"
+  fi
+  [[ -z "${_have}" ]] || rm -f "${_have}"
+  [[ -z "${_want}" ]] || rm -f "${_want}"
+  return "${_rc}"
 }
 
 # A file every tree shares (the key list, this lib) is taken from a tree's
@@ -1103,8 +1117,11 @@ _bsig_tree_check() {
     # read twice, the files and the commit, so from one copy
     _m="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX" 2>/dev/null)" && cp -f "${_BSIG_MF}" "${_m}" 2>/dev/null \
       || { [[ -n "${_m}" ]] && rm -f "${_m}"; _m=""; }
-    _diff="$(_bsig_tree_diff "${_d}" "${_m:-${_BSIG_MF}}")"
-    if [[ -n "${_diff}" ]]; then
+    _diff="$(_bsig_tree_diff "${_d}" "${_m:-${_BSIG_MF}}")" \
+      || _diff="$(_bsig_tree_diff "${_d}" "${_m:-${_BSIG_MF}}")"
+    if [[ "$?" != "0" ]]; then
+      _what="could not be compared with the signed list, a temporary file could not be written"
+    elif [[ -n "${_diff}" ]]; then
       _n="$(printf '%s\n' "${_diff}" | wc -l | tr -d ' ')"
       _what="differs from the signed list in ${_n} file(s): $(printf '%s\n' "${_diff}" | head -n 5 | tr '\n' ' ')"
     fi
