@@ -3765,6 +3765,8 @@ _update_agents() {
     [ ! -e "/var/xdrago/monitor/check/container_guard.sh" ] && rm -f ${_pthLog}/container_guard.sh.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/autosync.sh" ] && rm -f ${_pthLog}/autosync.sh.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/disk_wait.sh" ] && rm -f ${_pthLog}/disk_wait.sh.ctrl.*.pid
+    [ ! -e "/var/xdrago/monitor/check/apparmor_guard.sh" ] && rm -f ${_pthLog}/apparmor_guard.sh.ctrl.*.pid
+    [ ! -e "/var/xdrago/conf/apparmor_expected.conf" ] && rm -f ${_pthLog}/apparmor_expected.conf.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/system.sh" ] && rm -f ${_pthLog}/system.sh.ctrl.*.pid
     [ ! -e "/var/xdrago/monitor/check/unbound.sh" ] && rm -f ${_pthLog}/unbound.sh.ctrl.*.pid
 
@@ -3977,6 +3979,11 @@ _update_agents() {
     _fetch_versioned /var/xdrago/monitor/check/container_guard.sh "${_urlHmr}/tools/system/monitor/check/container_guard.sh" f83
     _fetch_versioned /var/xdrago/monitor/check/autosync.sh "${_urlHmr}/tools/system/monitor/check/autosync.sh" f96
     _fetch_versioned /var/xdrago/monitor/check/disk_wait.sh "${_urlHmr}/tools/system/monitor/check/disk_wait.sh" f99
+    # The reader of AppArmor's refusals, its list of the expected ones, and the
+    # command an operator calls it by.
+    mkdir -p /var/xdrago/conf
+    _fetch_versioned /var/xdrago/conf/apparmor_expected.conf "${_urlHmr}/tools/system/conf/apparmor_expected.conf" f99 --mode 644
+    _fetch_versioned /var/xdrago/monitor/check/apparmor_guard.sh "${_urlHmr}/tools/system/monitor/check/apparmor_guard.sh" f99 --symlink ${_usrBin}/armorreport
     _fetch_versioned /var/xdrago/monitor/check/valkey.sh "${_urlHmr}/tools/system/monitor/check/valkey.sh" f71
     _fetch_versioned /var/xdrago/monitor/check/system.sh "${_urlHmr}/tools/system/monitor/check/system.sh" f56
     _fetch_versioned /var/xdrago/monitor/check/unbound.sh "${_urlHmr}/tools/system/monitor/check/unbound.sh" f77
@@ -4007,7 +4014,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/mysql_cluster_backup.sh "${_urlHmr}/tools/system/mysql_cluster_backup.sh" f54 --guard mysql_cluster_backup.sh
     _runner_parked runner.sh \
       || _fetch_versioned /var/xdrago/runner.sh "${_urlHmr}/tools/system/runner.sh" f52
-    _fetch_versioned /var/xdrago/minute.sh "${_urlHmr}/tools/system/minute.sh" f61
+    _fetch_versioned /var/xdrago/minute.sh "${_urlHmr}/tools/system/minute.sh" f60
     _fetch_versioned /var/xdrago/second.sh "${_urlHmr}/tools/system/second.sh" f50
     _fetch_versioned /var/xdrago/ip_access.sh "${_urlHmr}/tools/system/ip_access.sh" f56
     _fetch_versioned /var/xdrago/user_admin_access.sh "${_urlHmr}/tools/system/user_admin_access.sh" f62

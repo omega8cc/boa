@@ -165,6 +165,12 @@ _launch_auto_healing() {
     if [ -e "/var/xdrago/monitor/check/disk_wait.sh" ]; then
       _launch_checker "bash /var/xdrago/monitor/check/disk_wait.sh"
     fi
+    # The reader of AppArmor's refusals, only where AppArmor was asked for:
+    # the rest of the fleet pays one file test a minute.
+    if [ -e "/root/.keep_apparmor_on.cnf" ] \
+      && [ -e "/var/xdrago/monitor/check/apparmor_guard.sh" ]; then
+      _launch_checker "bash /var/xdrago/monitor/check/apparmor_guard.sh --run"
+    fi
   fi
   if [ "${_FIN_PROXY}" != "YES" ] && [ "${_first}" = "YES" ]; then
     if [ -e "/var/xdrago/monitor/check/batch_guard.sh" ]; then

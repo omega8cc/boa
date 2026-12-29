@@ -1342,6 +1342,16 @@ _USE_CRON_GUARD=YES
 _USE_CONTAINER_GUARD=YES
 
 ###
+### AppArmor's refusals (apparmor_guard monitor): where an AppArmor mode is
+### chosen, every five minutes the monitor reads what enforce mode refused
+### and what complain mode let through, keeps one line for each kind in
+### /var/log/boa/apparmor/summary.txt (the command armorreport prints it)
+### and mails a kind once, when this server shows it for the first time.
+### Read-only. It does nothing where AppArmor is off. Set to NO to disable.
+###
+_USE_APPARMOR_GUARD=YES
+
+###
 ### Permanent health/attack archive (XDR9000): a read-only harvester
 ### copies attack bans, auto-heal incidents, backup outcomes and metric
 ### samples into an append-only archive under /var/log/boa/xdr9000/

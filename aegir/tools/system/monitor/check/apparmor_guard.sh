@@ -1,0 +1,1366 @@
+#!/bin/bash
+#
+# What AppArmor refused on this box — apparmor_guard v1.0.
+#
+# A refusal by AppArmor makes no noise: its only record is a line in
+# auditd's log, which holds every session's records too and rotates away
+# within hours. A task can read as successful while a program it needed was
+# refused, and a box run in complain mode to learn what enforce mode would
+# refuse forgets it before anyone reads it.
+#
+# On a box where an AppArmor mode is chosen this reader keeps a standing
+# summary: one line for each kind of refusal (profile, operation, name,
+# program), with its count, its first and its last time. What enforce mode
+# refused (DENIED) and what complain mode let through although enforce mode
+# would refuse it (ALLOWED) are never added together. Names that change by
+# themselves (a process number, a temporary file, an account, a site) are
+# folded, so one fault on fifty sites is one line. An explicit "deny" rule
+# in a profile refuses without writing a line, so it is never seen here.
+#
+# minute.sh starts it with --run, and it reads what is new every five
+# minutes. The command armorreport is a link to this file:
+#
+#   armorreport                       the standing summary
+#   armorreport --since <time>        the period from that time to now, the
+#                                     time as "date -d" reads it: "2 hours ago"
+#   armorreport --read <file>...      saved audit log files, on any machine
+#     --lines                         one kind a line, for a script
+#     --passes                        judge what a BOA pass did as well
+#
+# --since and --read end with 0 when every refusal is on the list of the
+# expected ones, 1 when one is not, 2 when they are used wrongly, and 3 when
+# they cannot answer: AppArmor is off, no mode is chosen, or nothing is kept
+# from that far back.
+#
+# A kind is "expected" when apparmor_expected.conf names it, "new" when it
+# was first seen in the period asked for (the last day, in the standing
+# summary) and "known" otherwise. A BOA pass keeps the profiles in complain
+# mode while it runs, so its lines are counted apart and never mailed.
+#
+# Files, in /var/log/boa/apparmor: summary.txt for a person, kinds.tsv for a
+# script, days/ with the counts of every hour for 90 days, and passes.d/,
+# where a BOA pass writes when it changed the mode and when it put it back.
+#
+# Opt-out (in /root/.barracuda.cnf):
+#   _USE_APPARMOR_GUARD=NO       fully off (unset means ON)
+#
+# Operator validation (--force skips the five minutes):
+#
+#   bash apparmor_guard.sh --run --force --stdout
+#
+# Conventions: BOA monitor sibling (cf. cron_guard.sh). No systemd.
+
+export HOME=/root
+export SHELL=/bin/bash
+export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bin:/sbin:/usr/libexec
+
+_pthDat="/var/log/boa/apparmor"
+_STAMP="${_pthDat}/.last_run"
+_MFAIL="${_pthDat}/.mail_failed"
+_RFAIL="${_pthDat}/.reader_failed"
+_pthOml="/var/log/boa/apparmor_guard.incident.log"
+_AUDIT_LOG="/var/log/audit/audit.log"
+_AUDIT_CNF="/etc/audit/auditd.conf"
+_AA_ON="/sys/module/apparmor/parameters/enabled"
+_AA_PROFILES="/sys/kernel/security/apparmor/profiles"
+
+_usage() {
+  echo "Usage: armorreport [--lines]"
+  echo "       armorreport --since <time> [--lines] [--passes]"
+  echo "       armorreport --read <file>... [--lines]"
+}
+
+_ACT=show
+_FORCE=NO
+_STDOUT=NO
+_LINES=NO
+_PASSES=NO
+_SINCE=""
+_READ=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --run)    _ACT=run ;;
+    --force)  _FORCE=YES ;;
+    --stdout) _STDOUT=YES ;;
+    --lines)  _LINES=YES ;;
+    --passes) _PASSES=YES ;;
+    --since)
+      _ACT=since
+      _SINCE="$2"
+      [ -n "${_SINCE}" ] || { _usage >&2; exit 2; }
+      shift
+      ;;
+    --read)   _ACT="read" ;;
+    -h|--help) _usage; exit 0 ;;
+    -*) echo "Unknown argument: $1" >&2; _usage >&2; exit 2 ;;
+    *)
+      [ "${_ACT}" = "read" ] || { echo "Unknown argument: $1" >&2; _usage >&2; exit 2; }
+      _READ+=("$1")
+      ;;
+  esac
+  shift
+done
+
+_say() { [ "${_STDOUT}" = "YES" ] && echo "$@"; }
+
+# The list of expected kinds lies beside the system scripts, never under
+# /etc/apparmor.d, where every file is loaded as a profile.
+_SELF="$(readlink -f "${BASH_SOURCE[0]}" 2> /dev/null)"
+[ -n "${_SELF}" ] || _SELF="${BASH_SOURCE[0]}"
+_EXPECTED="${_SELF%/*}/../../conf/apparmor_expected.conf"
+
+# The reader. Only modules of perl-base. Every value it takes comes as
+# key=value; it runs no program and hands no name from the log to a shell.
+_aa_reader() {
+  LC_ALL=C perl - "$@" << 'AA_PERL'
+use strict;
+use warnings;
+use Fcntl qw(:DEFAULT :seek);
+use POSIX qw(strftime);
+
+my $cmd = shift @ARGV;
+$cmd = '' unless defined $cmd;
+my (%o, @file);
+for (@ARGV) {
+  next unless /\A([a-z_]+)=(.*)\z/s;
+  if ($1 eq 'file') { push @file, $2 } else { $o{$1} = $2 }
+}
+sub opt { my ($k, $d) = @_; return defined $o{$k} && length $o{$k} ? $o{$k} : $d }
+
+my $dir       = opt('dir', '');
+my $now       = opt('now', time);
+my $MAX_KINDS = opt('max_kinds', 2000);
+my $MAX_NAMES = opt('max_names', 40);
+my $MAX_BYTES = opt('max_bytes', 268435456);
+my $KEEP_DAYS = opt('keep_days', 90);
+my $MAX_DAYS  = opt('max_days_bytes', 8388608);
+my $PAGE      = opt('page', 60);
+my $TAB = "\t";
+
+# ---- names -----------------------------------------------------------------
+
+# What a line of the log can hold is chosen by whoever ran the program: every
+# byte that is not plain text is written as \xNN, the length is bounded.
+sub clean {
+  my ($s, $max) = @_;
+  return '-' unless defined $s && length $s;
+  $s =~ s/([^\x20-\x5B\x5D-\x7E])/sprintf('\\x%02X', ord($1))/ge;
+  $s = substr($s, 0, $max - 3) . '...' if length($s) > $max;
+  return $s;
+}
+
+# Whether a part of a temporary name reads as made up by mktemp.
+sub made_up {
+  my ($t) = @_;
+  return 0 if length($t) < 6 || $t =~ /[^A-Za-z0-9]/ || $t =~ /\A[A-Z]?[a-z]+\z/;
+  return 1 if $t =~ /[A-Z]/ && $t =~ /[a-z]/;
+  my $n = ($t =~ tr/0-9//);
+  return $n >= 2 && $t =~ /[A-Za-z]/ ? 1 : 0;
+}
+
+# Dates, hashes and long numbers, wherever they are.
+sub fold_common {
+  my ($s) = @_;
+  $s =~ s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/HASH/gi;
+  $s =~ s/(?<![A-Za-z0-9])[0-9a-f]{16,}(?![A-Za-z0-9])/HASH/gi;
+  $s =~ s/(?<![0-9])20\d\d-?[01]\d-?[0-3]\d(?:[-_T.]?\d\d(?:[-:.]?\d\d){1,2})?(?![0-9])/DATE/g;
+  $s =~ s/(?<![0-9])\d{6}-\d{4,6}(?![0-9])/DATE/g;
+  $s =~ s/\d{5,}/N/g;
+  return $s;
+}
+
+# One part of a path below a folder of temporary files.
+sub fold_tmp {
+  my ($c) = @_;
+  return 'sh-thd.*' if $c =~ /\Ash-thd[.-]/;
+  return 'sess_*' if $c =~ /\Asess_/;
+  return "$1*" if $c =~ /\A(php|ib|ML|tmp|magick|drush|file|composer|git)([A-Za-z0-9]{6})\z/ && made_up($2);
+  $c =~ s/(\A|[._-])([A-Za-z0-9]{6,})(?=\z|[._-])/$1 . (made_up($2) ? '*' : $2)/ge;
+  $c =~ s/\d{3,}/N/g;
+  return $c;
+}
+
+my %ACCT;
+sub fold_acct_word {
+  my ($s) = @_;
+  $s =~ s{(\A|[/._-])o\d+(?=\z|[/._-])}{$1ACCOUNT}g;
+  for my $a (keys %ACCT) {
+    $s =~ s{(\A|[/._-])\Q$a\E(?=\z|[/._-])}{$1ACCOUNT}g;
+  }
+  return $s;
+}
+
+sub ending {
+  my ($c) = @_;
+  return $c =~ /[^.]\.([A-Za-z][A-Za-z0-9]{0,4})\z/ ? '.' . lc($1) : '';
+}
+
+# What lies below a folder whose names are the tenant's own: a program is
+# known by its file name, anything else by its ending.
+sub fold_tail {
+  my ($op, @c) = @_;
+  return () unless @c;
+  return @c == 1 ? ($c[0]) : ('**', $c[-1]) if $op eq 'exec' || $op eq 'child';
+  return ('**' . ending($c[-1]));
+}
+
+my %LAND = map { $_ => 1 } qw(sites modules themes profiles core vendor includes
+  libraries node_modules plugins .git);
+
+# A path below a code tree, from its first well-known folder on.
+sub fold_code {
+  my ($op, @c) = @_;
+  my $i = 0;
+  $i++ while $i < @c && !$LAND{$c[$i]};
+  return fold_tail($op, @c) if $i >= $#c;
+  splice(@c, 0, $i);
+  my @r = (shift @c);
+  if ($r[0] eq 'sites') {
+    my $s = shift @c;
+    my $file = !@c && $s =~ /\.(?:php|inc|txt|yml|json|md)\z/;
+    push @r, $file || $s =~ /\A(?:all|default)\z/ ? $s : 'SITE';
+    return @r unless @c;
+    return (@r, $c[0]) if @c == 1;
+    push @r, shift @c;
+  }
+  return (@r, fold_tail($op, @c));
+}
+
+my $HOST = qr/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/;
+
+# A path below an account's folder, or below the control panel's own.
+sub fold_home {
+  my ($op, @c) = @_;
+  return () unless @c;
+  my $top = shift @c;
+  return ('hostmaster-N', fold_code($op, @c)) if $top =~ /\A(?:hostmaster|host_master)/;
+  return ($top) unless @c;
+  if ($top eq 'distro' && @c > 1) {
+    splice(@c, 0, 2);
+    return ('distro', 'N', 'PLATFORM', fold_code($op, @c));
+  }
+  if ($top eq 'static') {
+    return ('static', @c) if $c[0] eq 'control';
+    if ($c[0] eq 'files' && @c > 1) {
+      splice(@c, 0, 2);
+      return ('static', 'files', 'SITE', @c > 1 ? (shift @c, fold_tail($op, @c)) : @c);
+    }
+    my @r = fold_code($op, @c);
+    return ('static', $LAND{$c[0]} || $r[0] =~ /\A\*\*/ || @c == 1 ? @r : ('**', @r));
+  }
+  return ('platforms', fold_code($op, @c)) if $top eq 'platforms';
+  for my $i (0 .. $#c) {
+    my $in = $i ? $c[$i - 1] : $top;
+    if ($c[$i] =~ /\A(.+)\.alias\.drushrc\.php\z/s) {
+      my $n = $1;
+      next if $n =~ /\A(?:hm|hostmaster|server_\w+)\z/;
+      $c[$i] = ($n =~ /\Aplatform_/ ? 'PLATFORM' : 'SITE') . '.alias.drushrc.php';
+    }
+    elsif ($in =~ /\A(?:vhost|ssl|pre|post|subdir)\.d\z/) { $c[$i] = 'SITE' }
+    elsif ($in eq 'platform.d') { $c[$i] = 'PLATFORM' }
+    elsif ($c[$i] =~ /\A$HOST(-(?:20\d\d|\d{6}).*)\z/s) { $c[$i] = 'SITE' . $1 }
+    elsif ($i < $#c && $c[$i] =~ /\A$HOST\z/) { $c[$i] = 'SITE' }
+  }
+  if (@c > 4) {
+    my @t = splice(@c, 4);
+    push @c, fold_tail($op, @t);
+  }
+  return ($top, @c);
+}
+
+# The one place where names are folded.
+sub fold_path {
+  my ($op, $p) = @_;
+  return $p unless $p =~ m{/};
+  if ($p =~ m{\A/proc/}) {
+    $p =~ s{\A/proc/\d+(?=/|\z)}{/proc/PID};
+    $p =~ s{/task/\d+(?=/|\z)}{/task/TID};
+    $p =~ s{/(fd|fdinfo|map_files|ns)/[^/]+\z}{/$1/N};
+    return $p;
+  }
+  $p =~ s{\A/dev/(pts/|tty|loop|nvme|dm-)\d.*\z}{/dev/$1N}s;
+  $p =~ s{/cpu\d+(?=/|\z)}{/cpuN}g if $p =~ m{\A/sys/};
+  my @r;
+  if ($p =~ m{\A/data/disk/([^/]+)(?:/(.*))?\z}s && $1 ne 'arch') {
+    @r = ('', 'data', 'disk', 'ACCOUNT', fold_home($op, split(m{/}, defined $2 ? $2 : '')));
+  }
+  elsif ($p =~ m{\A/var/aegir/(.+)\z}s) {
+    @r = ('', 'var', 'aegir', fold_home($op, split(m{/}, $1)));
+  }
+  elsif ($p =~ m{\A/home/([^/]+)(?:/(.*))?\z}s) {
+    my ($u, $rest) = ($1, defined $2 ? $2 : '');
+    my $s = $u =~ /\A[^.]+(?:\.\d\d)?(\.(?:ftp|web))\z/ ? $1 : $u =~ /\A[^.]+\../ ? '.CLIENT' : '';
+    @r = ('', 'home', 'ACCOUNT' . $s, fold_home($op, split(m{/}, $rest)));
+  }
+  elsif ($p =~ m{\A/var/lib/mysql/([^/]+)/(.+)\z}s && $1 !~ /\A(?:mysql|sys|performance_schema)\z/) {
+    @r = ('', 'var', 'lib', 'mysql', 'DB', '**' . ending($2));
+  }
+  else {
+    @r = split(m{/}, $p, -1);
+  }
+  my $tmp = 0;
+  for my $i (0 .. $#r) {
+    if (!$tmp) {
+      my $d = join('/', @r[0 .. $i]);
+      $tmp = 1 if $r[$i] =~ /\A(?:\.tmp|\.cache|temp)\z/ || $d =~ m{\A/(?:tmp|var/tmp|run|var/run|dev/shm)\z};
+      next if $tmp;
+    }
+    $r[$i] = fold_tmp($r[$i]) if $tmp;
+    $r[$i] = fold_common($r[$i]);
+  }
+  $p = join('/', @r);
+  $p = fold_acct_word($p) if $p =~ m{\A/(?:run|var|tmp|root|opt/php|etc)};
+  return $p;
+}
+
+sub fold_comm {
+  my ($c) = @_;
+  $c =~ s/([-:_\/#])\d+/$1N/g;
+  $c =~ s/\d{3,}/N/g;
+  return $c;
+}
+
+# ---- one line of the log ---------------------------------------------------
+
+my %HEX = map { $_ => 1 } qw(name comm profile peer target srcname addr peer_addr info);
+
+# (verdict, profile, operation, folded name, program, access, name as logged),
+# or nothing for a line that is no refusal.
+sub parse {
+  my ($l) = @_;
+  $l =~ s/\x1d.*\z//s;
+  return unless $l =~ /\bapparmor="(ALLOWED|DENIED|KILLED)"\s*(.*)\z/s;
+  my ($v, $rest) = ($1 eq 'ALLOWED' ? 'ALLOWED' : 'DENIED', $2);
+  my %f;
+  while ($rest =~ /(\w+)=(?:"([^"]*)"|([^\s"]+))/g) {
+    my ($k, $q, $u) = ($1, $2, $3);
+    next if exists $f{$k};
+    if (defined $q) { $f{$k} = $q; next }
+    $u = pack('H*', $u) if $HEX{$k} && $u =~ /\A(?:[0-9A-Fa-f]{2})+\z/;
+    $f{$k} = $u;
+  }
+  my $op   = defined $f{operation} ? $f{operation} : '-';
+  my $prof = defined $f{profile} ? $f{profile} : '-';
+  my $comm = fold_comm(defined $f{comm} ? $f{comm} : '-');
+  my $mask = defined $f{denied_mask} ? $f{denied_mask} : defined $f{requested_mask} ? $f{requested_mask} : '';
+  my ($name, $raw);
+  # A program that complain mode let start with no rule for it runs in a
+  # learning child, parent//null-<program>: all it did is one kind.
+  if ($prof =~ m{\A(.*?)//null-(.*)\z}s) {
+    my ($par, $kid) = ($1, $2);
+    $raw = defined $f{name} ? $f{name} : $kid;
+    $kid =~ s{//null-.*\z}{}s;
+    $kid = 'a program' if $kid =~ /\A[0-9a-f]+\z/;
+    return ($v, $par, 'child', fold_path('child', $kid), '-', '', $raw);
+  }
+  if (defined $f{capname} || $op eq 'capable') {
+    $name = $raw = defined $f{capname} ? $f{capname} : defined $f{capability} ? $f{capability} : "?";
+    $mask = '';
+  }
+  elsif (defined $f{name}) {
+    $raw = $f{name};
+    $name = fold_path($op, $raw);
+  }
+  elsif (defined $f{signal}) {
+    $raw = 'signal ' . $f{signal} . (defined $f{peer} ? ' peer ' . $f{peer} : '');
+  }
+  elsif (defined $f{family}) {
+    $raw = join(' ', 'network', grep { defined } @f{qw(family sock_type addr)});
+  }
+  elsif (defined $f{peer}) {
+    $raw = 'peer ' . $f{peer};
+  }
+  elsif (defined $f{target}) {
+    $raw = 'to ' . $f{target};
+  }
+  else {
+    $raw = '-';
+  }
+  if (!defined $name) {
+    $name = $raw;
+    $name =~ s{//null-.*\z}{//null}s;
+    $name = fold_common($name);
+  }
+  $name = "($f{info}) $name" if defined $f{info} && length $f{info};
+  return ($v, $prof, $op, $name, $comm, $mask, $raw);
+}
+
+# Its time and number, for a line auditd wrote and for one the kernel printed.
+sub id_audit { return $_[0] =~ /\A(?:node=\S+ )?type=(?:AVC|1400) msg=audit\((\d+)\.(\d+):(\d+)\)/ ? ($1, "$1.$2:$3") : () }
+sub id_ring  { return $_[0] =~ /\A\[\s*\d+\.\d+\]\s+(?:\[[^\]]*\]\s+)?audit: type=1400 audit\((\d+)\.(\d+):(\d+)\)/ ? ($1, "$1.$2:$3") : () }
+sub any_time { return $_[0] =~ /\bmsg=audit\((\d+)\.\d+:\d+\)/ ? $1 : undef }
+sub id_after {
+  my ($x, $y) = @_;
+  my ($xs, $xm, $xn) = split(/[.:]/, $x);
+  my ($ys, $ym, $yn) = split(/[.:]/, $y);
+  return $xs != $ys ? $xs > $ys : $xm != $ym ? $xm > $ym : $xn > $yn;
+}
+
+# ---- the store -------------------------------------------------------------
+
+# kinds.tsv: "#at" lines hold how far the reader got, the rest is one kind a
+# line. One file, so a run that is killed leaves both as they were.
+my @COL = qw(id class verdict count passcount profile operation name program
+  access first last passfirst passlast told example);
+my (%K, @ORDER, %AT, @WIN, @MODE, @GAP, %RINGID, %NNAME, %NCOMM);
+$AT{next} = 1;
+
+sub key { return join($TAB, @_) }
+
+sub forget_kinds { @ORDER = (); %K = (); %NNAME = (); %NCOMM = () }
+
+sub note_kind {
+  my ($r) = @_;
+  $K{key(@{$r}{qw(verdict profile operation name program)})} = $r;
+  push @ORDER, $r;
+  $NNAME{key(@{$r}{qw(verdict profile operation program)})}++;
+  $NCOMM{key(@{$r}{qw(verdict profile operation)})}{$r->{program}} = 1;
+  return $r;
+}
+
+sub load_store {
+  return 0 unless length $dir && open(my $fh, '<', "$dir/kinds.tsv");
+  while (my $l = <$fh>) {
+    chomp $l;
+    if ($l =~ /\A#at (\w+) (.*)\z/) {
+      my ($k, $v) = ($1, $2);
+      if ($k eq 'pass') { push @WIN, [split / /, $v] }
+      elsif ($k eq 'mode') { push @MODE, [split / /, $v] }
+      elsif ($k eq 'gap') { push @GAP, [split / /, $v] }
+      elsif ($k eq 'ringid') { $RINGID{$_} = 1 for split / /, $v }
+      else { $AT{$k} = $v }
+      next;
+    }
+    next if $l =~ /\A#/;
+    my @c = split(/\t/, $l, -1);
+    next unless @c == @COL;
+    my %r;
+    @r{@COL} = @c;
+    note_kind(\%r);
+  }
+  close($fh);
+  return 1;
+}
+
+sub write_file {
+  my ($path, $body) = @_;
+  my $t = "$path.new.$$";
+  open(my $fh, '>', $t) or die "cannot write $t: $!\n";
+  my $ok = print {$fh} $body;
+  $ok = close($fh) && $ok;
+  if (!$ok) { my $e = $!; unlink $t; die "cannot write $t: $e\n" }
+  chmod 0600, $t;
+  if (!rename($t, $path)) { my $e = $!; unlink $t; die "cannot move $t: $e\n" }
+}
+
+sub save_store {
+  my $out = '#' . join($TAB, @COL) . "\n";
+  $out .= "#at $_ $AT{$_}\n" for sort keys %AT;
+  $out .= '#at pass ' . join(' ', @$_) . "\n" for @WIN;
+  $out .= '#at mode ' . join(' ', @$_) . "\n" for @MODE;
+  $out .= '#at gap ' . join(' ', @$_) . "\n" for @GAP;
+  $out .= '#at ringid ' . join(' ', sort keys %RINGID) . "\n" if %RINGID;
+  for my $r (@ORDER) { $out .= join($TAB, map { defined $r->{$_} ? $r->{$_} : '' } @COL) . "\n" }
+  write_file("$dir/kinds.tsv", $out);
+}
+
+# ---- the expected kinds ----------------------------------------------------
+
+my (@EXP, %EXPMEMO);
+sub glob_re { my ($g) = @_; my $r = join('.*', map { quotemeta } split(/\*/, $g, -1)); return qr/\A(?:$r)\z/s }
+
+sub load_expected {
+  open(my $fh, '<', opt('expected', '/nonexistent')) or return;
+  while (my $l = <$fh>) {
+    chomp $l;
+    next if $l =~ /\A\s*(?:#|\z)/;
+    my @c = split(/\s*\|\s*/, $l, 5);
+    next unless @c == 5;
+    push @EXP, [(map { glob_re($_) } @c[0 .. 3]), $c[4]];
+  }
+  close($fh);
+}
+
+# The reason a kind is expected, or an empty string.
+sub expected {
+  my ($r) = @_;
+  my $k = key(@{$r}{qw(profile operation name program)});
+  return $EXPMEMO{$k} if exists $EXPMEMO{$k};
+  for my $e (@EXP) {
+    return $EXPMEMO{$k} = $e->[4] if $r->{profile} =~ $e->[0] && $r->{operation} =~ $e->[1]
+      && $r->{name} =~ $e->[2] && $r->{program} =~ $e->[3];
+  }
+  return $EXPMEMO{$k} = '';
+}
+
+# ---- when a line belongs to a BOA pass -------------------------------------
+
+sub mode_at {
+  my ($t) = @_;
+  my $m = '';
+  for (@MODE) { $m = $_->[1] if $_->[0] <= $t }
+  return $m;
+}
+
+# When a process began, in seconds since 1970; nothing when it is gone.
+sub born {
+  my ($proc, $pid, $boot) = @_;
+  open(my $fh, '<', "$proc/$pid/stat") or return;
+  my $l = <$fh>;
+  close($fh);
+  return unless defined $l && $l =~ /\A.*\)\s+(.*)\z/s;
+  my @f = split / /, $1;
+  return $boot + int($f[19] / opt('hz', 100));
+}
+
+# The windows a pass wrote: "begin <epoch> <tool>" and, once the chosen mode
+# is back, "end <epoch>", in a file named <epoch>.<pid>. One with no end whose
+# process is gone was killed: it ends now, or where the box went down.
+sub load_windows {
+  my ($save) = @_;
+  my %have = map { $_->[0] => $_ } @WIN;
+  my $boot = opt('boot', 0);
+  if (opendir(my $dh, "$dir/passes.d")) {
+    for my $n (sort grep { /\A\d{9,11}\.\d{1,10}\z/ } readdir $dh) {
+      my $p = "$dir/passes.d/$n";
+      next if -l $p || !-f _;
+      my ($begin, $tool, $e, $how) = (undef, 'pass', undef, 'said');
+      if (open(my $fh, '<', $p)) {
+        while (my $l = <$fh>) {
+          ($begin, $tool) = ($1, $2) if !defined $begin && $l =~ /\Abegin (\d{9,11}) ([a-z]{1,20})\s*\z/;
+          $e = $1 if $l =~ /\Aend (\d{9,11})\s*\z/;
+        }
+        close($fh);
+      }
+      if (!defined $begin) {
+        unlink $p if $save && $now - (split /\./, $n)[0] > 86400;
+        next;
+      }
+      $e = $have{$n}[2] if !defined $e && $have{$n};
+      if (!defined $e) {
+        my ($pid) = $n =~ /\.(\d+)\z/;
+        my $born = born(opt('proc', '/proc'), $pid, $boot);
+        if (!defined $born || $born > $begin + 1) { ($e, $how) = ($boot > $begin ? $boot : $now, 'killed') }
+      }
+      if (!defined $e) { push @WIN, [$n, $begin, 0, $tool, 'open']; next }
+      push @WIN, [$n, $begin, $e, $tool, $how] unless $have{$n};
+      unlink $p if $save && $now - $e > 86400;
+    }
+    closedir($dh);
+  }
+  # Octopus's marker file, on a box whose octopus writes no window yet.
+  if (opt('octopus', 0)) {
+    $AT{octopus} = opt('octopus', 0) unless $AT{octopus};
+    push @WIN, ['octopus', $AT{octopus}, 0, 'octopus', 'open'];
+  }
+  elsif ($AT{octopus}) {
+    push @WIN, ["octopus-$AT{octopus}", $AT{octopus}, $now, 'octopus', 'marker'];
+    delete $AT{octopus};
+  }
+}
+
+# How a line is known to be a pass's: by a window the pass wrote, by
+# Octopus's marker, or by the mode: where enforce mode is chosen, a line that
+# says ALLOWED comes from a profile somebody had put in complain mode.
+sub in_pass {
+  my ($v, $t) = @_;
+  my $by = '';
+  for (@WIN) {
+    next if $t < $_->[1] || ($_->[2] && $t > $_->[2]);
+    return 'window' if $_->[0] !~ /\Aoctopus/;
+    $by = 'marker';
+  }
+  return $by if length $by;
+  return $v eq 'ALLOWED' && mode_at($t) eq 'enforce' ? 'mode' : '';
+}
+
+# ---- counting --------------------------------------------------------------
+
+my (%HOUR, %MEMO, %BY);
+my $lines = 0;
+
+sub count_line {
+  my ($l, $t, $keep_hours) = @_;
+  my $sig = $l;
+  $sig =~ s/\A.*?(?=apparmor=")//s;
+  $sig =~ s/ pid=\d+ / /;
+  my $p = $MEMO{$sig};
+  if (!$p) {
+    my @p = parse($l) or return;
+    @p[1, 2, 4] = map { clean($_, 160) } @p[1, 2, 4];
+    $p[3] = clean($p[3], 200);
+    $p[5] = clean($p[5], 40) if length $p[5];
+    $p[6] = clean($p[6], 300);
+    %MEMO = () if keys %MEMO > 20000;
+    $p = $MEMO{$sig} = \@p;
+  }
+  $lines++;
+  my ($v, $prof, $op, $name, $comm, $mask, $raw) = @$p;
+  my $r = $K{key($v, $prof, $op, $name, $comm)};
+  if (!$r) {
+    my $nc = $NCOMM{key($v, $prof, $op)};
+    if (@ORDER >= $MAX_KINDS || ($nc && !$nc->{$comm} && keys %$nc >= $MAX_NAMES)) {
+      ($name, $comm) = ('(other names)', '(other programs)');
+    }
+    elsif (($NNAME{key($v, $prof, $op, $comm)} || 0) >= $MAX_NAMES) { $name = '(other names)' }
+    $r = $K{key($v, $prof, $op, $name, $comm)};
+  }
+  if (!$r) {
+    $r = note_kind({ id => $AT{next}++, class => 'new', verdict => $v, count => 0, passcount => 0,
+      profile => $prof, operation => $op, name => $name, program => $comm, access => '',
+      first => 0, last => 0, passfirst => 0, passlast => 0, told => '-', example => '-' });
+  }
+  my $by = in_pass($v, $t);
+  $BY{$by}++ if length $by;
+  my ($c, $f, $e) = length $by ? qw(passcount passfirst passlast) : qw(count first last);
+  $r->{$c}++;
+  $r->{$f} = $t if !$r->{$f} || $t < $r->{$f};
+  $r->{$e} = $t if $t > $r->{$e};
+  $r->{example} = $raw;
+  if ($mask =~ /\A[rwaxmklcduo]{1,8}\z/) {
+    my %h = map { $_ => 1 } split(//, $r->{access} . $mask);
+    $r->{access} = join('', sort keys %h);
+  }
+  elsif (length $mask) { $r->{access} = $mask }
+  return unless $keep_hours;
+  my $s = $HOUR{$t - $t % 3600}{$r->{id}} ||= [0, 0, $t, $t];
+  $s->[length $by ? 1 : 0]++;
+  $s->[2] = $t if $t < $s->[2];
+  $s->[3] = $t if $t > $s->[3];
+}
+
+# ---- the sources -----------------------------------------------------------
+
+# auditd's files, newest first. A rotation only moves a file to a higher
+# number, so opened in this order one can show twice and none can hide.
+sub open_logs {
+  my ($log) = @_;
+  my (@f, %seen);
+  for my $n (0 .. 999) {
+    my $fh;
+    if (!sysopen($fh, $n ? "$log.$n" : $log, O_RDONLY | O_NONBLOCK)) {
+      last if $n > 1;
+      next;
+    }
+    my @s = stat($fh);
+    next unless @s && -f _;
+    next if $seen{"$s[0]:$s[1]"}++;
+    my $head = <$fh>;
+    $head = '' unless defined $head && $head =~ /\n\z/;
+    my $id = $head =~ /msg=(audit\(\d+\.\d+:\d+\))/ ? $1 : length $head ? 'sum' . unpack('%32C*', $head) : '-';
+    push @f, { fh => $fh, node => "$s[0]:$s[1]", id => $id, size => $s[7], head => $head, newest => !@f };
+  }
+  return @f;
+}
+
+# Every line of one file from a position on, whole lines only. Returns where
+# the next run goes on.
+my $budget = $MAX_BYTES;
+sub read_from {
+  my ($f, $at, $since, $hours) = @_;
+  my $fh = $f->{fh};
+  seek($fh, $at, SEEK_SET);
+  while (my $l = <$fh>) {
+    last if $f->{newest} && $l !~ /\n\z/;
+    $at += length $l;
+    $budget -= length $l;
+    if (index($l, 'apparmor="') >= 0 && $l =~ /apparmor="(?:ALLOWED|DENIED|KILLED)"/) {
+      my ($t, $id) = id_audit($l);
+      count_line($l, $t, $hours) if defined $t && $t >= $since && !($hours && $RINGID{$id});
+    }
+    if ($hours && $budget <= 0) { $f->{more} = 1; last }
+  }
+  return $at;
+}
+
+# The audit numbers auditd's files hold, asked only when the kernel's own log
+# has a line to compare.
+sub logged_ids {
+  my %in;
+  for my $f (open_logs(opt('log', ''))) {
+    my $fh = $f->{fh};
+    seek($fh, 0, SEEK_SET);
+    while (my $l = <$fh>) {
+      next if index($l, 'apparmor="') < 0;
+      my ($t, $id) = id_audit($l);
+      $in{$id} = 1 if defined $t;
+    }
+  }
+  return \%in;
+}
+
+# What the kernel printed itself, which it does only while auditd is away.
+sub read_ring {
+  my ($after, $since, $hours) = @_;
+  my $last = $after;
+  open(my $fh, '<', opt('ring', '/nonexistent')) or return $last;
+  my @l;
+  while (my $l = <$fh>) {
+    my ($t, $id) = id_ring($l);
+    next unless defined $t;
+    next if length $after && !id_after($id, $after);
+    $last = $id if !length $last || id_after($id, $last);
+    push @l, [$l, $t, $id] if $t >= $since && $l =~ /apparmor="(?:ALLOWED|DENIED|KILLED)"/;
+  }
+  close($fh);
+  return $last unless @l;
+  my $in = logged_ids();
+  for (@l) {
+    next if $in->{$_->[2]};
+    $RINGID{$_->[2]} = 1;
+    $AT{ring_lines}++;
+    count_line($_->[0], $_->[1], $hours);
+  }
+  return $last;
+}
+
+# ---- the counts of every hour ----------------------------------------------
+
+sub day_of { return strftime('%Y-%m-%d', localtime($_[0])) }
+
+sub save_hours {
+  my %d;
+  push @{$d{day_of($_)}}, $_ for keys %HOUR;
+  mkdir "$dir/days", 0700;
+  for my $day (sort keys %d) {
+    my %h;
+    if (open(my $fh, '<', "$dir/days/$day.tsv")) {
+      while (my $l = <$fh>) {
+        chomp $l;
+        my @c = split(/\t/, $l);
+        $h{$c[0]}{$c[1]} = [@c[2 .. 5]] if @c == 6 && $l !~ /[^0-9\t]/;
+      }
+      close($fh);
+    }
+    for my $hr (@{$d{$day}}) {
+      for my $id (keys %{$HOUR{$hr}}) {
+        my $n = $HOUR{$hr}{$id};
+        my $s = $h{$hr}{$id} ||= [0, 0, $n->[2], $n->[3]];
+        $s->[0] += $n->[0];
+        $s->[1] += $n->[1];
+        $s->[2] = $n->[2] if $n->[2] < $s->[2];
+        $s->[3] = $n->[3] if $n->[3] > $s->[3];
+      }
+    }
+    my $out = '';
+    for my $hr (sort { $a <=> $b } keys %h) {
+      $out .= join($TAB, $hr, $_, @{$h{$hr}{$_}}) . "\n" for sort { $a <=> $b } keys %{$h{$hr}};
+    }
+    write_file("$dir/days/$day.tsv", $out);
+  }
+}
+
+sub day_files {
+  opendir(my $dh, "$dir/days") or return;
+  my @d = sort grep { /\A\d{4}-\d\d-\d\d\.tsv\z/ } readdir $dh;
+  closedir($dh);
+  return @d;
+}
+
+# Nothing of the reader's own grows without end: the oldest hours go first,
+# and so does a kind nobody met for as long.
+sub prune {
+  my $cut = $now - $KEEP_DAYS * 86400;
+  my $old = day_of($cut);
+  my @d = day_files();
+  my $sum = 0;
+  $sum += -s "$dir/days/$_" || 0 for @d;
+  while (@d > 1 && ($d[0] lt "$old.tsv" || $sum > $MAX_DAYS)) {
+    my $f = shift @d;
+    $sum -= -s "$dir/days/$f" || 0;
+    unlink "$dir/days/$f";
+    my ($y, $m, $dd) = $d[0] =~ /(\d+)-(\d+)-(\d+)/;
+    $AT{hours_from} = POSIX::mktime(0, 0, 0, $dd, $m - 1, $y - 1900, 0, 0, -1);
+  }
+  @WIN = grep { $_->[2] >= $cut } @WIN;
+  my @keep = grep { $_->{last} >= $cut || $_->{passlast} >= $cut } @ORDER;
+  if (@keep != @ORDER) {
+    forget_kinds();
+    note_kind($_) for @keep;
+  }
+  shift @GAP while @GAP > 5;
+}
+
+# ---- what is printed -------------------------------------------------------
+
+sub when { my ($t) = @_; return $t ? strftime('%Y-%m-%d %H:%M', localtime($t)) : '-' }
+sub clock { return strftime('%Z, UTC%z', localtime($now)) }
+
+sub classify {
+  my ($from, $passes) = @_;
+  for my $r (@ORDER) {
+    $r->{class} = length expected($r) ? 'expected'
+      : !$r->{count} && !$passes ? 'pass'
+      : ($r->{count} ? $r->{first} : $r->{passfirst}) >= $from ? 'new' : 'known';
+  }
+}
+
+my %SAY = (DENIED => 'refused', ALLOWED => 'let through, but enforce mode would refuse it');
+
+sub block {
+  my ($title, $list, $c, $f, $l) = @_;
+  return '' unless @$list;
+  my $out = "\n$title\n";
+  my @s = sort { $b->{$c} <=> $a->{$c} || $a->{id} <=> $b->{id} } @$list;
+  my $more = @s > $PAGE ? @s - $PAGE : 0;
+  splice(@s, $PAGE) if $more;
+  for my $r (@s) {
+    $out .= sprintf("  %7.0f  %s  to  %s\n", $r->{$c}, when($r->{$f}), when($r->{$l}));
+    my $what = $r->{operation} eq 'child'
+      ? "what $r->{name} did once it was let start"
+      : $r->{operation} eq "capable" ? "the capability $r->{name}"
+      : "$r->{operation} $r->{name}" . (length $r->{access} ? " [$r->{access}]" : '');
+    $out .= "           $r->{profile}: $what" . ($r->{program} ne '-' ? ", asked by $r->{program}" : '') . "\n";
+    $out .= "           last: $r->{example}\n" if $r->{example} ne $r->{name} && $r->{example} ne '-';
+    my $why = expected($r);
+    $out .= "           why: $why\n" if length $why;
+  }
+  $out .= "  ... and $more more\n" if $more;
+  return $out;
+}
+
+sub blocks {
+  my ($newtitle) = @_;
+  my $out = '';
+  for my $v ('DENIED', 'ALLOWED') {
+    my @k = grep { $_->{verdict} eq $v && $_->{count} } @ORDER;
+    for ([new => $newtitle], [known => 'Seen before'], [expected => 'Expected']) {
+      my ($c, $t) = @$_;
+      $out .= block("$t, $SAY{$v}:", [grep { $_->{class} eq $c } @k], qw(count first last));
+    }
+  }
+  for my $v ('DENIED', 'ALLOWED') {
+    $out .= block("While a BOA pass or a hand had profiles in complain mode, $SAY{$v}:",
+      [grep { $_->{passcount} && $_->{verdict} eq $v } @ORDER], qw(passcount passfirst passlast));
+  }
+  return $out;
+}
+
+sub text_lines {
+  my $out = '#' . join($TAB, qw(class verdict count passcount profile operation name program access first last example)) . "\n";
+  for my $r (sort { $a->{class} cmp $b->{class} || $b->{count} <=> $a->{count} || $a->{id} <=> $b->{id} } @ORDER) {
+    my ($f, $l) = $r->{count} ? @{$r}{qw(first last)} : @{$r}{qw(passfirst passlast)};
+    $out .= join($TAB, @{$r}{qw(class verdict count passcount profile operation name program)},
+      length $r->{access} ? $r->{access} : '-', $f, $l, $r->{example}) . "\n";
+  }
+  return $out;
+}
+
+# The profiles as the kernel has them, learning children left out.
+sub loaded {
+  my %n;
+  open(my $fh, '<', opt('profiles', '/nonexistent')) or return 'The kernel does not say which profiles it has.';
+  while (my $l = <$fh>) { $n{$1}++ if $l !~ m{//null-} && $l =~ /\((\w+)\)\s*\z/ }
+  close($fh);
+  return 'The kernel has no profile loaded.' unless %n;
+  my $s = 'Profiles loaded: ' . join(', ', map { "$n{$_} in $_ mode" } sort keys %n) . '.';
+  $s .= "\nEnforce mode is chosen, yet profiles are in complain mode now: a BOA pass runs, one was cut short, or a hand did it."
+    if opt('mode', '') eq 'enforce' && $n{complain};
+  return $s;
+}
+
+sub source_text {
+  my $s = opt('source', 'auditd');
+  return "Read from: auditd's log, " . opt('log', '') . '.' if $s eq 'auditd';
+  return "Read from: the kernel's own log, since auditd does not run. That log is short and drops lines under load."
+    if $s eq 'ring';
+  return 'Read from: nothing. auditd is told to write no log (_DISABLE_AUDITD_LOGS), so no refusal is recorded anywhere.';
+}
+
+sub summary {
+  my $out = "What AppArmor refused on this server, and what it would refuse\n\n";
+  $out .= 'Written ' . when($now) . '. Every time here is by the clock of this server (' . clock() . ").\n";
+  $out .= 'Mode chosen: ' . opt('mode', '-') . '. ' . loaded() . "\n";
+  $out .= source_text() . ' Counted since ' . when($AT{since}) . ".\n";
+  $out .= "Lines the kernel printed while auditd was away, counted too: $AT{ring_lines}.\n" if $AT{ring_lines};
+  $out .= 'Records the kernel dropped since it started, before anyone could write them: ' . opt('lost', 0) . ".\n" if opt('lost', 0);
+  $out .= 'Lines may be missing between ' . when($_->[0]) . ' and ' . when($_->[1]) . ": the log had rotated away before it was read.\n" for @GAP;
+  $out .= "\nNew: first seen in the last day. Expected: on the shipped list, with the reason.\n"
+    . "A rule that says \"deny\" refuses without a line in any log, so it is not here.\n"
+    . "A kind not met for $KEEP_DAYS days leaves this page. For a period: armorreport --since \"2 hours ago\"\n";
+  my $k = blocks('New in the last day');
+  $out .= length $k ? $k : "\nNothing was refused.\n";
+  my ($w, $m, $h) = map { $AT{"by_$_"} || 0 } qw(window marker mode);
+  $out .= "\nCounted as a pass's or a hand's: $w lines by the times the passes wrote down, $m by Octopus's marker file, "
+    . "$h because enforce mode was chosen and the line says its profile was in complain mode.\n" if $w + $m + $h;
+  return $out;
+}
+
+# ---- the commands ----------------------------------------------------------
+
+for (split / /, opt('accounts', '')) { $ACCT{$_} = 1 if /\A[A-Za-z][A-Za-z0-9_-]{1,31}\z/ && $_ ne 'arch' }
+load_expected();
+
+sub cmd_update {
+  my $had = load_store();
+  $AT{since} = $now unless $had && $AT{since};
+  my $m = opt('mode', '');
+  if (length $m && (!@MODE || $MODE[-1][1] ne $m)) {
+    my $t = opt('mode_since', $now);
+    $t = $AT{read} if @MODE && ($AT{read} || 0) > $t;
+    push @MODE, [$t > $now ? $now : $t, $m];
+    shift @MODE while @MODE > 50;
+  }
+  load_windows(1);
+  if (opt('source', 'auditd') ne 'none') {
+    my @f = open_logs(opt('log', ''));
+    if (@f) {
+      my ($at, $i) = (0, $#f);
+      my $from = any_time($f[-1]{head});
+      if (defined $AT{node}) {
+        my ($j) = grep { $f[$_]{node} eq $AT{node} && ($f[$_]{id} eq $AT{head} || $AT{head} eq '-')
+          && $f[$_]{size} >= $AT{pos} } 0 .. $#f;
+        if (defined $j) { ($i, $at) = ($j, $AT{pos}) }
+        else { push @GAP, [$AT{read} || $AT{since}, defined $from ? $from : $now] }
+      }
+      elsif (defined $from && $from < $AT{since}) { $AT{since} = $from }
+      for (; $i >= 0; $i--) {
+        @AT{qw(node head pos)} = (@{$f[$i]}{qw(node id)}, read_from($f[$i], $at, 0, 1));
+        last if $f[$i]{more};
+        $at = 0;
+      }
+    }
+    # A boot empties the kernel's log and starts its numbers again.
+    my $boot = opt('bootid', '-');
+    my $same = ($AT{ring_boot} || '') eq $boot;
+    %RINGID = () unless $same;
+    my $ring = read_ring($same && defined $AT{ring} ? $AT{ring} : '', 0, 1);
+    delete $AT{ring};
+    $AT{ring} = $ring if length $ring;
+    $AT{ring_boot} = $boot;
+    %RINGID = () if keys %RINGID > 5000;
+  }
+  $AT{read} = $now;
+  $AT{"by_$_"} = ($AT{"by_$_"} || 0) + $BY{$_} for keys %BY;
+  @WIN = grep { $_->[4] ne 'open' } @WIN;
+  save_hours();
+  prune();
+  classify($now - 86400, 0);
+  save_store();
+  my @u = grep { $_->{told} eq '-' && $_->{count} && $_->{class} ne 'expected' } @ORDER;
+  my @st = stat("$dir/summary.txt");
+  write_file("$dir/summary.txt", summary()) if $lines || !@st || $now - $st[9] >= 3600;
+  printf "%d %d %d %d\n", scalar(grep { $_->{verdict} eq 'DENIED' } @u),
+    scalar(grep { $_->{verdict} eq 'ALLOWED' } @u), $lines, $AT{next} - 1;
+  return 0;
+}
+
+sub cmd_digest {
+  load_store();
+  my @k = grep { $_->{told} eq '-' && $_->{count} && $_->{id} <= opt('upto', 0) && !length expected($_) } @ORDER;
+  forget_kinds();
+  for (@k) { @{$_}{qw(passcount class)} = (0, 'new'); note_kind($_) }
+  print "AppArmor met something on this server that it had not met before.\n\n",
+    'Mode chosen: ', opt('mode', '-'), '. Every time here is by the clock of this server (', clock(), ").\n",
+    blocks('New'),
+    "\nEach kind is mailed once. The whole picture, with the expected ones: armorreport\n";
+  return 0;
+}
+
+sub cmd_told {
+  load_store();
+  for my $r (@ORDER) {
+    $r->{told} = opt('how', 'mail') if $r->{told} eq '-' && $r->{count} && $r->{id} <= opt('upto', 0) && !length expected($r);
+  }
+  save_store();
+  return 0;
+}
+
+sub print_answer {
+  my ($head, $newtitle) = @_;
+  my $bad = grep { $_->{class} eq 'new' || $_->{class} eq 'known' } @ORDER;
+  if (opt('lines', '') eq 'YES') { print text_lines() }
+  else {
+    my $k = blocks($newtitle);
+    print $head, length $k ? $k : "\nNothing was refused.\n", "\n",
+      $bad ? "$bad kind(s) not on the expected list.\n" : "Nothing outside the expected list.\n";
+  }
+  return $bad ? 1 : 0;
+}
+
+# The counts by the hour, from the hour that holds the time asked for.
+sub from_hours {
+  my ($since) = @_;
+  my %id = map { $_->{id} => $_ } @ORDER;
+  my %sum;
+  my $h0 = $since - $since % 3600;
+  for my $d (day_files()) {
+    next if $d lt day_of($h0) . '.tsv';
+    open(my $fh, '<', "$dir/days/$d") or next;
+    while (my $l = <$fh>) {
+      chomp $l;
+      next if $l =~ /[^0-9\t]/;
+      my ($h, $id, $n, $p, $f, $e) = split(/\t/, $l);
+      next unless defined $e && $h >= $h0 && $e >= $since && $id{$id};
+      my $s = $sum{$id} ||= [0, 0, $f, $e];
+      $s->[0] += $n;
+      $s->[1] += $p;
+      $s->[2] = $f if $f < $s->[2];
+      $s->[3] = $e if $e > $s->[3];
+    }
+    close($fh);
+  }
+  my @k = grep { $sum{$_->{id}} } @ORDER;
+  forget_kinds();
+  for my $r (@k) {
+    my $s = $sum{$r->{id}};
+    @{$r}{qw(count passcount)} = @{$s}[0, 1];
+    @{$r}{qw(first last)} = @{$s}[2, 3];
+    @{$r}{qw(passfirst passlast)} = @{$s}[2, 3];
+    note_kind($r);
+  }
+  return $h0;
+}
+
+sub cmd_since {
+  my $since = opt('since', 0);
+  my $had = load_store();
+  my %first = map { $_ => $K{$_}{first} } keys %K;
+  load_windows(0);
+  push @MODE, [opt('mode_since', 0), opt('mode', '')] if !@MODE && length opt('mode', '');
+  my @f = opt('source', 'auditd') eq 'auditd' ? open_logs(opt('log', '')) : ();
+  my $from = @f ? any_time($f[-1]{head}) : undef;
+  my $how;
+  # Fewer files than auditd keeps: none was thrown away yet, so the oldest
+  # reaches back to auditd's own start.
+  if (opt('source', 'auditd') eq 'ring' || (@f && ((defined $from && $from <= $since) || @f < opt('num_logs', 5)))) {
+    forget_kinds();
+    $AT{next} = 1;
+    read_from($_, 0, $since, 0) for reverse @f;
+    read_ring('', $since, 0);
+    $how = 'Every line since then was read again, so the counts are exact.';
+  }
+  elsif ($had && ($AT{hours_from} || $AT{since}) <= $since) {
+    $how = 'The log itself no longer reaches back that far: these are the counts kept by the hour, from '
+      . when(from_hours($since)) . '.';
+  }
+  else {
+    print STDERR 'Nothing is kept from that far back', ($had ? ', only from ' . when($AT{hours_from} || $AT{since}) : ''), ".\n";
+    return 3;
+  }
+  classify($since, opt('passes', '') eq 'YES');
+  for my $r (@ORDER) {
+    my $was = $first{key(@{$r}{qw(verdict profile operation name program)})};
+    $r->{class} = 'known' if $r->{class} eq 'new' && $was && $was < $since;
+  }
+  return print_answer('AppArmor since ' . when($since) . ' by the clock of this server (' . clock() . ").\nMode chosen: "
+    . opt('mode', '-') . '. ' . loaded() . "\n$how\n", 'New since then');
+}
+
+sub cmd_read {
+  for my $p (@file) {
+    open(my $fh, '<', $p) or do { print STDERR "Cannot read $p: $!\n"; return 3 };
+    while (my $l = <$fh>) {
+      next if index($l, 'apparmor="') < 0;
+      my ($t) = id_audit($l);
+      ($t) = id_ring($l) unless defined $t;
+      count_line($l, $t, 0) if defined $t;
+    }
+    close($fh);
+  }
+  classify(0, 0);
+  return print_answer('AppArmor lines of ' . scalar(@file) . ' file(s), times by the clock here (' . clock() . ").\n", 'Found');
+}
+
+my %CMD = (update => \&cmd_update, digest => \&cmd_digest, told => \&cmd_told, since => \&cmd_since, read => \&cmd_read);
+if (!$CMD{$cmd}) { print STDERR "unknown command\n"; exit 2 }
+exit $CMD{$cmd}->();
+AA_PERL
+}
+
+_check_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    # shellcheck disable=SC1091
+    [ -e "/root/.barracuda.cnf" ] && source /root/.barracuda.cnf
+    chmod a+w /dev/null
+  else
+    echo "ERROR: This script should be run as a root user"
+    exit 2
+  fi
+}
+
+# The mode this box chose, by the same markers a pass goes by, or nothing.
+_aa_mode() {
+  [ "$(cat "${_AA_ON}" 2> /dev/null)" = "Y" ] || return 1
+  [ -e "/root/.keep_apparmor_on.cnf" ] || return 1
+  [ -e "/root/.deny.apparmor.cnf" ] && return 1
+  if [ -e "/root/.activate.apparmor.cnf" ]; then
+    _MODE=complain
+    _MODE_SINCE="$(stat -c %Y /root/.activate.apparmor.cnf 2> /dev/null)"
+  elif [ -e "/root/.enforce.apparmor.cnf" ]; then
+    _MODE=enforce
+    _MODE_SINCE="$(stat -c %Y /root/.enforce.apparmor.cnf 2> /dev/null)"
+  else
+    return 1
+  fi
+  return 0
+}
+
+# Saved files are read on any machine, by any user, with nothing kept.
+if [ "${_ACT}" = "read" ]; then
+  [ "${#_READ[@]}" -gt 0 ] || { _usage >&2; exit 2; }
+  _args=()
+  for _f in "${_READ[@]}"; do _args+=("file=${_f}"); done
+  _aa_reader read "expected=${_EXPECTED}" "lines=${_LINES}" "${_args[@]}"
+  exit $?
+fi
+
+if [ "${_ACT}" = "run" ]; then
+  # First of all: a box with no mode chosen has nothing to read, and nothing
+  # is written on it.
+  _aa_mode || exit 0
+  _check_root
+  [ "${_USE_APPARMOR_GUARD}" = "NO" ] && exit 0
+else
+  _check_root
+  if ! _aa_mode; then
+    echo "AppArmor is off on this server, or no mode is chosen: nothing is refused and nothing is recorded." >&2
+    exit 3
+  fi
+fi
+
+if [ "${_ACT}" = "show" ]; then
+  _f="${_pthDat}/summary.txt"
+  [ "${_LINES}" = "YES" ] && _f="${_pthDat}/kinds.tsv"
+  if [ ! -e "${_f}" ]; then
+    echo "Nothing was read yet: the first summary comes within five minutes of AppArmor's start." >&2
+    exit 3
+  fi
+  if [ "${_LINES}" = "YES" ]; then
+    grep -v '^#at ' "${_f}"
+  else
+    cat "${_f}"
+  fi
+  exit 0
+fi
+
+# Where the lines are: auditd's log; the kernel's own while auditd is away;
+# nowhere, where auditd runs and is told to write no log.
+_aa_source() {
+  _SOURCE=auditd
+  if ! pgrep -x auditd > /dev/null 2>&1; then
+    _SOURCE=ring
+  elif grep -qiE '^[[:space:]]*write_logs[[:space:]]*=[[:space:]]*no' "${_AUDIT_CNF}" 2> /dev/null; then
+    _SOURCE=none
+  fi
+}
+
+# Octopus's own marker, for a box whose octopus writes no window of its
+# times yet. A marker left by a killed run says nothing, so one of the
+# installer's processes has to be there too.
+_aa_octopus() {
+  _OCTOPUS=0
+  [ -e "/root/.turn_off_apparmor_in_octopus.cnf" ] || return 0
+  pgrep -u root -U root -f "^(/[^ ]*/)?bash (-c )?/(var/backups|var/opt/boa-dist)/OCTOPUS\.sh\.txt" > /dev/null 2>&1 \
+    || return 0
+  _OCTOPUS="$(stat -c %Y /root/.turn_off_apparmor_in_octopus.cnf 2> /dev/null)"
+  [ -n "${_OCTOPUS}" ] || _OCTOPUS=0
+}
+
+_aa_args() {
+  _aa_source
+  _aa_octopus
+  _ARGS=("dir=${_pthDat}" "expected=${_EXPECTED}" "log=${_AUDIT_LOG}" "ring=${_RING}"
+    "profiles=${_AA_PROFILES}" "mode=${_MODE}" "mode_since=${_MODE_SINCE}" "source=${_SOURCE}"
+    "octopus=${_OCTOPUS}"
+    "accounts=$(find -H /data/disk -mindepth 1 -maxdepth 1 -type d -printf '%f ' 2> /dev/null)"
+    "boot=$(awk '/^btime /{print $2}' /proc/stat 2> /dev/null)"
+    "bootid=$(cat /proc/sys/kernel/random/boot_id 2> /dev/null)"
+    "hz=$(getconf CLK_TCK 2> /dev/null)"
+    "num_logs=$(sed -n 's/^[[:space:]]*num_logs[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${_AUDIT_CNF}" 2> /dev/null | tail -n 1)"
+    "lost=$(auditctl -s 2> /dev/null | sed -n 's/^lost[ =]*\([0-9]*\).*/\1/p')")
+}
+
+# The kernel's own log goes through a file, never through a shell's words:
+# its names are other people's.
+_RING="$(mktemp /run/apparmor_guard.XXXXXX)" || exit 3
+trap 'rm -f "${_RING}"' EXIT
+
+_ring_fill() {
+  LC_ALL=C dmesg 2> /dev/null | LC_ALL=C grep -a 'audit: type=1400 ' > "${_RING}"
+}
+
+if [ "${_ACT}" = "since" ]; then
+  _T="$(date -d "${_SINCE}" +%s 2> /dev/null)"
+  if ! [[ "${_T}" =~ ^[0-9]+$ ]]; then
+    echo "Not a time: ${_SINCE}" >&2
+    exit 2
+  fi
+  # a line on its way through auditd gets a moment to reach the file
+  sleep 1
+  _ring_fill
+  _aa_args
+  if [ "${_SOURCE}" = "none" ]; then
+    echo "auditd is told to write no log (_DISABLE_AUDITD_LOGS): no refusal is recorded." >&2
+    exit 3
+  fi
+  _aa_reader since "since=${_T}" "lines=${_LINES}" "passes=${_PASSES}" "${_ARGS[@]}"
+  exit $?
+fi
+
+###
+### Atomic lock/unlock to prevent TOCTOU race
+###
+_manage_single_lock() {
+  _SELF_NAME="apparmor_guard.sh"
+  for _L in "/opt/local/bin/lock.inc" "/opt/local/lib/lock.inc"; do
+    # shellcheck disable=SC1090 # one of the two fixed lock.inc paths
+    [ -r "${_L}" ] && . "${_L}" && break
+  done
+  if [ -n "${_SINGLE_INSTANCE_LIB_VER:-}" ] && command -v _single_instance_lock >/dev/null 2>&1; then
+    _single_instance_lock
+  else
+    _CNT=$(pgrep -u root -U root -fc "(^|(^| )[^ ]*bash )[^ ]*/${_SELF_NAME//./\\.}( |$)")
+    if (( _CNT > 2 )); then
+      echo "Too many ${_SELF_NAME} running $(date) (count=${_CNT})" >> /var/log/boa/too.many.log
+      exit 0
+    fi
+  fi
+}
+_manage_single_lock
+
+mkdir -p "${_pthDat}"
+chmod 0700 "${_pthDat}"
+
+# Every five minutes, unless --force. minute.sh starts us on the first pass
+# of each minute, and the half minute keeps a start a second early or late
+# from moving the run by a minute.
+if [ "${_FORCE}" != "YES" ] && [ -e "${_STAMP}" ] \
+  && [ -z "$(find "${_STAMP}" -mmin +4.5 2>/dev/null)" ]; then
+  exit 0
+fi
+touch "${_STAMP}"
+
+renice 19 -p $$ &> /dev/null
+command -v ionice > /dev/null 2>&1 && ionice -c3 -p $$ &> /dev/null
+
+###
+### Load + normalize _INCIDENT_REPORT
+###
+###   OFF  == Total silence, no email alerts
+###   ALL  == Very noisy, good for debugging
+###   MINI == Only the most important alerts (default)
+###   CRIT == Only critical if _lvl=ALERT
+###
+_normalize_incident_report() {
+  : "${_INCIDENT_REPORT:=MINI}"
+  _INCIDENT_REPORT="${_INCIDENT_REPORT^^}"
+  _INCIDENT_REPORT="${_INCIDENT_REPORT//[^A-Z]/}"
+  case "${_INCIDENT_REPORT}" in
+    NO)   _INCIDENT_REPORT="OFF"  ;;
+    YES)  _INCIDENT_REPORT="MINI" ;;
+    OFF|ALL|MINI|CRIT) : ;;
+    *)    _INCIDENT_REPORT="MINI" ;;
+  esac
+}
+_normalize_incident_report
+
+# How an alert goes out now: "off" (no address, the level keeps it out, or a
+# box lock.inc never mails from), "held" (a fresh boot, a BOA pass or the
+# ratelimit holds it back) or "send". ${1} = the seconds between two mails.
+_mail_way() {
+  _MAIL_WAY=send
+  if [ -z "${_MY_EMAIL}" ]; then
+    _MAIL_WAY=off
+    return
+  fi
+  # Something new is heard at the default level (MINI); this guard has no
+  # ALERT tier of its own.
+  case "${_INCIDENT_REPORT}" in
+    OFF|CRIT) _MAIL_WAY=off; return ;;
+  esac
+  # The grace check also fails for good on a box without csf or without the
+  # Master's alias: no alert ever goes out there, so the kinds are marked.
+  if command -v _check_uptime_grace_period >/dev/null 2>&1 \
+    && ! _check_uptime_grace_period >/dev/null; then
+    if [ ! -x "/usr/sbin/csf" ] \
+      || [ ! -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
+      _MAIL_WAY=off
+    else
+      _MAIL_WAY=held
+    fi
+    return
+  fi
+  if command -v _incident_email_ratelimit >/dev/null 2>&1 \
+    && ! _incident_email_ratelimit "apparmor-guard" "${1}"; then
+    _MAIL_WAY=held
+  fi
+}
+
+_mail_send() {
+  local _subject="${1}" _hName
+  _hName="$(tr -d '\n' 2>/dev/null < /etc/hostname)"
+  [ -n "${_hName}" ] || _hName="$(hostname -f 2>/dev/null)"
+  s-nail -s "Incident Report: ${_subject} on ${_hName} at $(date)" ${_MY_EMAIL}
+}
+
+# One older copy of the log is kept past 1 MiB.
+if [ -n "$(find "${_pthOml}" -size +1024k 2> /dev/null)" ]; then
+  mv -f "${_pthOml}" "${_pthOml}.1" 2> /dev/null
+fi
+
+_ring_fill
+_aa_args
+_AERR="${_pthDat}/.reader.err"
+_out="$(_aa_reader update "${_ARGS[@]}" 2> "${_AERR}")"
+_rc=$?
+read -r _nDen _nAll _nLin _upto <<< "${_out}"
+
+# A reader that cannot run would look like a box where nothing is refused:
+# it is said once a day, by the same mail.
+if [ "${_rc}" -ne 0 ] || ! [[ "${_upto}" =~ ^[0-9]+$ ]]; then
+  _err="$(tr -cd '[:print:]\n' 2> /dev/null < "${_AERR}" | head -n 3 | cut -c1-200)"
+  _say "READERFAIL rc=${_rc} ${_err}"
+  if [ "$(cat "${_RFAIL}" 2> /dev/null)" != "$(date +%F)" ]; then
+    echo "$(date) APPARMOR: the reader of AppArmor's lines failed (exit ${_rc}): ${_err}" >> "${_pthOml}"
+    _mail_way 3600
+    if [ "${_MAIL_WAY}" != "held" ]; then
+      date +%F > "${_RFAIL}"
+      [ "${_MAIL_WAY}" = "send" ] \
+        && echo "The reader of AppArmor's lines failed (exit ${_rc}), so no refusal is counted until it works: ${_err}" \
+          | _mail_send "AppArmor's refusals cannot be read"
+    fi
+  fi
+  rm -f "${_AERR}"
+  exit 0
+fi
+rm -f "${_AERR}" "${_RFAIL}"
+_say "READ lines=${_nLin} untold refused=${_nDen} untold allowed=${_nAll} source=${_SOURCE} mode=${_MODE}"
+
+# Kinds nobody was told of yet go out in one mail: at most one an hour while
+# something is refused, one a day for what complain mode let through. What is
+# held back goes with the next one.
+if (( _nDen + _nAll > 0 )); then
+  _cool="${_INCIDENT_EMAIL_COOLDOWN_SECS//[^0-9]/}"
+  if [ -z "${_cool}" ]; then
+    _cool=86400
+    (( _nDen > 0 )) && _cool=3600
+  fi
+  _mail_way "${_cool}"
+  _say "MAIL way=${_MAIL_WAY}"
+  if [ "${_MAIL_WAY}" = "send" ]; then
+    _body="$(_aa_reader digest "upto=${_upto}" "${_ARGS[@]}" 2> /dev/null)"
+    if (( _nDen > 0 )); then
+      _subject="AppArmor refused ${_nDen} new kind(s) of access"
+      (( _nAll > 0 )) && _subject="${_subject}, would refuse ${_nAll} more"
+    else
+      _subject="AppArmor would refuse ${_nAll} new kind(s) of access in enforce mode"
+    fi
+    { echo "$(date) ${_subject}"; echo "${_body}"; echo; } >> "${_pthOml}"
+    if printf '%s\n' "${_body}" | _mail_send "${_subject}"; then
+      _aa_reader told "upto=${_upto}" how=mail "${_ARGS[@]}"
+    elif [ "$(cat "${_MFAIL}" 2> /dev/null)" != "$(date +%F)" ]; then
+      # tried once more by the next digest, then the log is the record
+      date +%F > "${_MFAIL}"
+      echo "$(date) INFO: that mail failed, the next one carries it again" >> "${_pthOml}"
+      _say "MAILFAIL"
+    else
+      echo "$(date) INFO: that mail failed again" >> "${_pthOml}"
+      _aa_reader told "upto=${_upto}" how=mailfail "${_ARGS[@]}"
+    fi
+  elif [ "${_MAIL_WAY}" = "off" ]; then
+    _aa_reader told "upto=${_upto}" how=off "${_ARGS[@]}"
+  fi
+fi
+
+exit 0
