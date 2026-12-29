@@ -58,7 +58,7 @@
 ### from the program's own clone (its bin/build), or taken already built, with
 ### the .sha256 file beside it; never built on the master, where the same
 ### commit need not give the same bytes. Its bytes go over ssh into the
-### staging folder, under dev/<tree>/contrib of all three trees, and the
+### staging folder, under dev/<tree>/static of all three trees, and the
 ### artifact run signs and publishes them there. A version already served is
 ### never given other bytes. Once the master serves the archive in all three
 ### places and its list names it, the run prints the two lines for BOA.sh.txt;
@@ -742,6 +742,25 @@ _bs_fetch_listed() {
   done
 }
 
+# Run a shell command on the master; its input is this call's.
+_bs_on_master() {
+  if [[ "${_BS_MASTER}" == local:* ]]; then
+    bash -c "$1"
+  else
+    ssh "${_BS_MASTER}" "$1"
+  fi
+}
+
+# The archives of the new panel's program that its getboa would take away from
+# their old place, one webroot path a line; none from a getboa that does not
+# know the question, or for a local master, which has none.
+_bs_panel_moved() {
+  [[ "${_BS_MASTER}" != local:* ]] || return 0
+  _bs_on_master "$(printf '%q' "${_BS_GETBOA}") moved" < /dev/null 2> /dev/null \
+    | grep -E '^dev/(dev|lts|pro)/contrib/panel-ui-[0-9]+(\.[0-9]+){1,3}\.tar\.gz$'
+  return 0
+}
+
 _bs_artifacts() {
   local _list="${_BS_WORK}/listing" _idx="${_BS_STATE}/artifacts.index" _new="${_BS_WORK}/index.new"
   local _out="${_BS_WORK}/out-artifacts" _act _sz _mt _h _p _f _rc _pub _chg=0 _whole=""
@@ -779,6 +798,16 @@ _bs_artifacts() {
   grep -Ev ' dev/[^/]+/boa\.(tar\.gz|stamp)$|\.manifest(\.ed25519|\.mldsa65)?$' "${_list}" \
     | LC_ALL=C sort -k 3 > "${_list}.s"
   _msg "artifacts: $(wc -l < "${_list}.s" | tr -d ' ') files listed"
+  # an archive of the new panel's program left at its old place is not listed
+  # again once the master's getboa names it: the run that publishes the list
+  # takes it away
+  _bs_panel_moved > "${_BS_WORK}/moved"
+  if [[ -s "${_BS_WORK}/moved" ]]; then
+    awk 'FILENAME == ARGV[1] { x[$0] = 1; next } !(substr($0, length($1) + length($2) + 3) in x)' \
+      "${_BS_WORK}/moved" "${_list}.s" > "${_list}.m" && mv -f "${_list}.m" "${_list}.s" \
+      || _die "artifacts: cannot leave the moved archives out of the listing"
+    _msg "artifacts: left out, getboa takes them away with this list, their place is static/ now: $(tr '\n' ' ' < "${_BS_WORK}/moved")"
+  fi
   # GNU sha256sum escapes a backslash, line break or carriage return in a
   # name, so the master's own checksum of such a file never matches the one
   # taken here; a line break also splits the name's listing line in two, so
@@ -1077,15 +1106,6 @@ _bs_pkg() {
   _bs_publish_purge artifacts "${_paths[@]}"
 }
 
-# Run a shell command on the master; its input is this call's.
-_bs_on_master() {
-  if [[ "${_BS_MASTER}" == local:* ]]; then
-    bash -c "$1"
-  else
-    ssh "${_BS_MASTER}" "$1"
-  fi
-}
-
 # Build version $1 of the new panel's program into the folder $2 with its
 # clone's own builder. That builds the commit the clone stands at, so it must
 # be the branch as it is now, never an older copy or work not pushed yet.
@@ -1130,7 +1150,7 @@ _bs_panel_there() {
   # shellcheck disable=SC2016  # expanded on the master
   _bs_on_master "${_set}"'
     for _t in dev lts pro; do
-      _p="dev/${_t}/contrib/${_n}"
+      _p="dev/${_t}/static/${_n}"
       _o="${_t}"
       for _d in "${_w}" "${_s}"; do
         _h=none
@@ -1157,21 +1177,21 @@ _bs_panel_carry() {
     mkdir -p "${_s}" && cd "${_s}" || exit 1
     _h=".${_n}.boasign-tmp"
     _drop() {
-      for _t in ${_trees}; do rm -f "dev/${_t}/contrib/${_h}"; done
+      for _t in ${_trees}; do rm -f "dev/${_t}/static/${_h}"; done
       echo "$1" >&2
       exit 1
     }
-    for _t in dev lts pro; do rm -f "dev/${_t}/contrib"/.panel-ui-*.boasign-tmp; done
-    for _t in ${_trees}; do mkdir -p "dev/${_t}/contrib" || _drop "no folder dev/${_t}/contrib"; done
-    cat > "dev/${_one}/contrib/${_h}" || _drop "the archive could not be written"
-    _g="$(sha256sum < "dev/${_one}/contrib/${_h}")"
+    for _t in dev lts pro; do rm -f "dev/${_t}/static"/.panel-ui-*.boasign-tmp; done
+    for _t in ${_trees}; do mkdir -p "dev/${_t}/static" || _drop "no folder dev/${_t}/static"; done
+    cat > "dev/${_one}/static/${_h}" || _drop "the archive could not be written"
+    _g="$(sha256sum < "dev/${_one}/static/${_h}")"
     [ "${_g%% *}" = "${_sum}" ] || _drop "the archive did not arrive whole"
     for _t in ${_trees}; do
-      [ "${_t}" = "${_one}" ] || cp -p "dev/${_one}/contrib/${_h}" "dev/${_t}/contrib/${_h}" \
+      [ "${_t}" = "${_one}" ] || cp -p "dev/${_one}/static/${_h}" "dev/${_t}/static/${_h}" \
         || _drop "the archive could not be copied to dev/${_t}"
     done
     for _t in ${_trees}; do
-      chmod 644 "dev/${_t}/contrib/${_h}" && mv -f "dev/${_t}/contrib/${_h}" "dev/${_t}/contrib/${_n}" \
+      chmod 644 "dev/${_t}/static/${_h}" && mv -f "dev/${_t}/static/${_h}" "dev/${_t}/static/${_n}" \
         || _drop "the archive could not be named in dev/${_t}"
     done' < "${_f}"
 }
@@ -1189,13 +1209,15 @@ _bs_panel_lines() {
   fi
   # its call in the code there, which no comment passes for
   _g="$(_bs_on_master "grep -c '^  _panel_ui_gate \"' $(printf '%q' "${_BS_GETBOA}")" < /dev/null)"
+  # and where it looks for the archive
+  [[ "$(_bs_on_master "grep -c '^_PANEL_UI_DIR=\"static\"\$' $(printf '%q' "${_BS_GETBOA}")" < /dev/null)" == "1" ]] || _g=0
   if [[ ! "${_g}" =~ ^[1-9][0-9]*$ ]]; then
-    _alrt "panel-ui: ${_ver} is signed and in place, but the getboa on ${_BS_MASTER} would still publish a tree that names an archive its mirror lacks: publish a tree that carries the newer getboa, let the master's next BOA pass install it, then run this again for the two lines BOA.sh.txt needs"
+    _alrt "panel-ui: ${_ver} is signed and in place, but the getboa on ${_BS_MASTER} would still publish a tree that names an archive its mirror lacks, or looks for it at the old place: publish a tree that carries the newer getboa, let the master's next BOA pass install it, then run this again for the two lines BOA.sh.txt needs"
     return 0
   fi
   for _t in dev lts pro; do
-    _bs_wait_served "dev/${_t}/contrib/${_n}" "${_sum}" \
-      || _die "panel-ui: ${_ver} is signed and in place on the master, but ${_BS_FETCH} did not serve dev/${_t}/contrib/${_n} within ${_BS_WAIT}s; run this again once it does"
+    _bs_wait_served "dev/${_t}/static/${_n}" "${_sum}" \
+      || _die "panel-ui: ${_ver} is signed and in place on the master, but ${_BS_FETCH} did not serve dev/${_t}/static/${_n} within ${_BS_WAIT}s; run this again once it does"
   done
   _info "panel-ui: ${_ver} is served under dev, lts and pro; BOA.sh.txt names it with:"
   printf '  local _PANEL_UI_VERSION="%s"\n  local _PANEL_UI_SHA256="%s"\n' "${_ver}" "${_sum}"
@@ -1248,15 +1270,15 @@ _bs_panel() {
   while read -r _t _web _stg _lst; do
     if [[ "${_web}" == "${_sum}" ]]; then
       [[ "${_stg}" == "none" ]] || [[ "${_stg}" == "${_sum}" ]] \
-        || _die "panel-ui: dev/${_t}/contrib/${_n} is served, but a copy with other bytes waits in ${_BS_STAGED}; nothing carried: remove that copy first"
+        || _die "panel-ui: dev/${_t}/static/${_n} is served, but a copy with other bytes waits in ${_BS_STAGED}; nothing carried: remove that copy first"
       [[ "${_lst}" == "${_sum}" ]] && _listed=$(( _listed + 1 ))
     elif [[ "${_web}" != "none" ]]; then
-      _die "panel-ui: dev/${_t}/contrib/${_n} is served with other bytes (SHA-256 ${_web}); nothing carried: a version keeps its bytes for good, give these a version of their own"
+      _die "panel-ui: dev/${_t}/static/${_n} is served with other bytes (SHA-256 ${_web}); nothing carried: a version keeps its bytes for good, give these a version of their own"
     elif [[ "${_stg}" != "${_sum}" ]]; then
       _todo+=("${_t}")
       [[ "${_stg}" == "none" ]] || _over="${_over} ${_t}"
     fi
-    _BS_MUST="${_BS_MUST}${_sum} dev/${_t}/contrib/${_n}"$'\n'
+    _BS_MUST="${_BS_MUST}${_sum} dev/${_t}/static/${_n}"$'\n'
   done <<< "${_there}"
 
   _msg "panel-ui: version ${_ver}, ${_sz} bytes, ${_BS_PANEL_FROM}"
