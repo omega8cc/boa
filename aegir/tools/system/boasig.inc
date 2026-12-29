@@ -31,10 +31,11 @@
 # that file and removes the record.
 # Nothing is checked until a key list is pinned at /root/.boa-sign/keys, nor
 # where no OpenSSL can check a signature or the pinned file is no key list. A
-# file is used then in every mode, since BOA.sh.txt, which pins the first key
-# list and brings an OpenSSL back, is one of them; a pinned file that is no key
-# list stays until someone removes it, and the next run pins one again. YES
-# writes a line for every file (_bsig_unchecked).
+# file is used then in every mode, since what ends the first two states is a
+# download itself: BOA.sh.txt, which pins the first key list, and the upgrade
+# that builds an OpenSSL. A pinned file that is no key list stays until someone
+# removes it; the next run of BOA.sh.txt then pins one again. YES writes a line
+# for every file (_bsig_unchecked).
 # Log: /var/log/boa/boasign.log. A mismatch that lasts, and a refused upgrade
 # tree, are also mailed to _MY_EMAIL, at most once a day for each kind
 # (_bsig_notice).
