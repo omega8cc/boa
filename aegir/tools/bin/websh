@@ -3220,7 +3220,7 @@ _cpp_norm() {
   if [ ! -d "${_CPP_NK}" ]; then
     if [ -f "${HOME}/.drush/${_k}.alias.drushrc.php" ] \
       || [ -f "/data/disk/${_Y_USR}/.drush/${_k}.alias.drushrc.php" ]; then
-      _CPP_WHY="${_k} is a site, not a folder; this file takes platform folders (the Aegir publish path)"
+      _CPP_WHY="${_k} is a site, not a folder; this file takes platform folders, each as the part after static/"
     else
       _CPP_WHY="there is no such folder"
     fi
