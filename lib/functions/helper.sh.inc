@@ -3304,11 +3304,122 @@ _apparmor_set_mode() {
 }
 
 #
+# The names the files of the profile folder define, as AppArmor's own parser
+# reads them (one file can hold several), a file under disable/ left out.
+# Its status is not 0 when a file does not parse: the list then lacks that one.
+_apparmor_named() {
+  apparmor_parser -q -N /etc/apparmor.d/ 2> /dev/null
+}
+
+#
+# Keep every profile loaded and in complain mode for the length of a run: the
+# running daemons stay attached, where unloading detaches them and loading
+# again does not take them back. The files keep the mode they carry, so a run
+# that is killed leaves nothing the next boot would load in complain mode where
+# enforce is chosen; the parser caches no profile it is told to load this way.
+# Status 1 when a profile of the folder is still enforced after it. One whose
+# file does not parse any more cannot be told so: the kernel keeps the copy it
+# has, in force, which is said once.
+_apparmor_load_complain() {
+  local _named _left _whole=YES
+  command -v apparmor_parser > /dev/null 2>&1 || return 1
+  rm -rf /var/cache/apparmor/* &> /dev/null
+  apparmor_parser -q -r -C /etc/apparmor.d/ &> /dev/null
+  _named=$(_apparmor_named) || _whole=NO
+  [ -n "${_named}" ] || return 1
+  if [ "${_whole}" = "NO" ] && [ "${_aaBrokenSaid}" != "YES" ]; then
+    _left=$(sed -n 's/ (enforce)$//p' /sys/kernel/security/apparmor/profiles 2> /dev/null \
+      | grep -vxF -f <(printf '%s\n' "${_named}") | tr '\n' ' ')
+    _msg "ALRT: a file in /etc/apparmor.d does not parse${_left:+, still enforced as loaded before: ${_left}}"
+    _aaBrokenSaid=YES
+  fi
+  _left=$(sed -n 's/ (enforce)$//p' /sys/kernel/security/apparmor/profiles 2> /dev/null \
+    | grep -m1 -xF -f <(printf '%s\n' "${_named}"))
+  [ -z "${_left}" ] && return 0
+  _msg "ALRT: AppArmor still enforces ${_left} after loading its profiles in complain mode"
+  return 1
+}
+
+#
+# Unload every profile, and stop auditd with them, for a run that must meet none.
+_apparmor_unload() {
+  apparmor_parser -r /etc/apparmor.d/* &> /dev/null
+  aa-complain /etc/apparmor.d/* &> /dev/null
+  service apparmor stop &> /dev/null
+  aa-teardown &> /dev/null
+  service auditd stop &> /dev/null
+}
+
+#
+# A step that must meet no enforced profile. A run that keeps the profiles
+# loaded has them in complain mode, and only a package's install script loads
+# one again, in the mode its file carries: that one goes back to complain mode.
+# Once the run has put the chosen mode on, it stays on. Any other run unloads
+# them all.
+_apparmor_aside() {
+  [ "${_aaKeptInThisRun}" = "DONE" ] && return 0
+  if [ "${_aaKeptInThisRun}" = "YES" ]; then
+    if grep -q ' (enforce)$' /sys/kernel/security/apparmor/profiles 2> /dev/null; then
+      _apparmor_load_complain
+    fi
+    return 0
+  fi
+  if [ -x "/usr/sbin/aa-teardown" ]; then
+    aa-teardown &> /dev/null
+  fi
+}
+
+#
+# Take out of the kernel each profile no file of the folder names: a package's
+# that BOA's replaced under another name, or one whose file is gone. Loading the
+# folder again never does that. A process that ran under it runs outside any
+# profile then, and is brought back like any other. A child goes with its
+# parent, and a list that is not whole takes nothing out.
+_apparmor_drop_unnamed() {
+  local _aaFs=/sys/kernel/security/apparmor
+  local _named _n
+  [ -w "${_aaFs}/.remove" ] || return 0
+  if ! _named=$(_apparmor_named) || [ -z "${_named}" ]; then
+    _msg "ALRT: a file in /etc/apparmor.d does not parse, no loaded profile was taken out"
+    return 1
+  fi
+  while IFS= read -r _n; do
+    [ -n "${_n}" ] || continue
+    grep -qxF -- "${_n%%//*}" <<< "${_named}" && continue
+    printf '%s' "${_n}" > "${_aaFs}/.remove" 2> /dev/null || continue
+    _msg "ARMR: ${_n} taken out of AppArmor, no profile file names it"
+  done < <(sed -E 's/ \([a-z]+\)$//' "${_aaFs}/profiles" 2> /dev/null | grep -v '^:')
+  return 0
+}
+
+#
+# Put BOA's profile file back where a package's install laid its own, which it
+# does once the package was purged, in the chosen mode: BOA's ship in complain
+# mode. The two may carry different names, so the package's stays loaded beside
+# BOA's until it is taken out by name.
+_apparmor_boa_file_back() {
+  local _boa="${_locCnf}/apparmor/${1}"
+  local _now="/etc/apparmor.d/${1}"
+  [ "${_aaKeptInThisRun}" = "YES" ] && [ -f "${_boa}" ] || return 0
+  [ "$(head -n 1 "${_boa}")" = "$(head -n 1 "${_now}" 2> /dev/null)" ] && return 0
+  cat "${_boa}" > "${_now}" || return 1
+  chmod 644 "${_now}"
+  if [ ! -e "/root/.activate.apparmor.cnf" ]; then
+    sed -i 's/ flags=(complain)//' "${_now}" &> /dev/null
+  fi
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "ARMR: ${1} is BOA's profile again, not the package's"
+  fi
+  _apparmor_load_complain
+  _apparmor_drop_unnamed
+}
+
+#
 # A profile in complain mode makes a learning child, parent//null-<program>, for
 # a program it runs with no rule (hosting-setup runs crontab from PHP-CLI in an
 # install and in every upgrade), and reloading the parent keeps that child in
-# complain mode until a reboot or a barracuda pass, whose aa-teardown unloads
-# it, so aa-status counts a profile in complain mode on a box in enforce.
+# complain mode until a reboot, so aa-status counts a profile in complain mode
+# on a box in enforce. Every run that kept the profiles loaded drops them.
 # Nothing enters it under an enforced parent; only the child goes.
 _apparmor_drop_learning_children() {
   local _aaFs=/sys/kernel/security/apparmor
@@ -3322,9 +3433,32 @@ _apparmor_drop_learning_children() {
 }
 
 #
+# When a run took the profiles out of the chosen mode ("begin", with the tool's
+# name) and when it put them back ("end"): what AppArmor logged between the two is
+# the run's own. One file a run, named by its start and its pid; one with no end
+# is a run that was killed. No failure here is the run's.
+_apparmor_window() {
+  local _dir=/var/log/boa/apparmor/passes.d
+  local _now
+  _now=$(date +%s)
+  if [ "${1}" = "begin" ]; then
+    _aaWindow=""
+    mkdir -p "${_dir}" 2> /dev/null && chmod 0700 "${_dir}" 2> /dev/null || return 0
+    find "${_dir}" -mindepth 1 -maxdepth 1 -type f -mtime +30 -delete 2> /dev/null
+    echo "begin ${_now} ${2}" 2> /dev/null > "${_dir}/${_now}.$$" \
+      && _aaWindow="${_dir}/${_now}.$$"
+  elif [ -n "${_aaWindow}" ] && [ -f "${_aaWindow}" ]; then
+    echo "end ${_now}" 2> /dev/null >> "${_aaWindow}"
+    _aaWindow=""
+  fi
+  return 0
+}
+
+#
 # Turn AppArmor back on after octopus, in the mode barracuda keeps: the run
-# above left every profile file in complain mode, so without this the box stayed
-# there until the next barracuda pass. Barracuda's exit handler calls it too.
+# above left every loaded profile in complain mode, so without this the box
+# stayed there until the next reboot or barracuda pass. Barracuda's exit handler
+# calls it too.
 _turn_on_apparmor_after_octopus() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _turn_on_apparmor_after_octopus"
@@ -3341,16 +3475,20 @@ _turn_on_apparmor_after_octopus() {
     if [ -x "/etc/init.d/auditd" ]; then
       service auditd start &> /dev/null
     fi
+    # A run stopped inside the package step of Unbound left the package's file.
+    _apparmor_boa_file_back usr.sbin.unbound
     apparmor_parser -r /etc/apparmor.d/* &> /dev/null
     if [ -e "/root/.activate.apparmor.cnf" ]; then
       _apparmor_set_mode complain
     else
       _apparmor_set_mode enforce && _apparmor_drop_learning_children
     fi
+    _apparmor_window end
     rm -f /root/.turn_off_apparmor_in_octopus.cnf
   fi
   # Called at the end of the run and again by the EXIT trap: once is enough.
   _aaOffInThisRun=NO
+  _aaKeptInThisRun=NO
 }
 
 #
@@ -3386,17 +3524,17 @@ _turn_off_apparmor_in_octopus() {
     fi
     # Every way out of the run owes the switch back, not only its last line.
     _aaOffInThisRun=YES
+    _aaKeptInThisRun=NO
     trap _apparmor_back_on_exit EXIT
-    rm -rf /var/cache/apparmor/* &> /dev/null
-    apparmor_parser -r /etc/apparmor.d/* &> /dev/null
     # Where a mode is chosen the profiles stay loaded in complain mode. Only an
-    # explicit deny rule still refuses, and the running daemons stay attached:
-    # unloading detaches them, and loading again does not take them back.
-    if ! _apparmor_mode_chosen || ! _apparmor_set_mode complain; then
-      aa-complain /etc/apparmor.d/* &> /dev/null
-      service apparmor stop &> /dev/null
-      aa-teardown &> /dev/null
-      service auditd stop &> /dev/null
+    # explicit deny rule still refuses there.
+    if _apparmor_mode_chosen; then
+      _apparmor_window begin octopus
+      _apparmor_load_complain && _aaKeptInThisRun=YES
+    fi
+    if [ "${_aaKeptInThisRun}" != "YES" ]; then
+      rm -rf /var/cache/apparmor/* &> /dev/null
+      _apparmor_unload
     fi
     touch /root/.turn_off_apparmor_in_octopus.cnf
   fi

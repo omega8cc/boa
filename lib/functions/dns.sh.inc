@@ -604,9 +604,7 @@ _dns_unbound_install_upgrade() {
       echo "nameserver 9.9.9.9" >> /etc/resolv.conf
       chmod 0644 /etc/resolv.conf
     fi
-    if [ -x "/usr/sbin/aa-teardown" ]; then
-      aa-teardown &> /dev/null
-    fi
+    _apparmor_aside
     # With Replaces: in play the boa-unbound overlay package owns the
     # /usr/sbin binaries, and dpkg refuses to hand those paths back to
     # the distro packages (${_INSTAPP} carries no --force-overwrite and
@@ -634,9 +632,8 @@ _dns_unbound_install_upgrade() {
     grep -q '^RESOLVCONF=' /etc/default/unbound \
       && sed -i 's/^RESOLVCONF=.*/RESOLVCONF=false/' /etc/default/unbound \
       || echo 'RESOLVCONF=false' >> /etc/default/unbound
-    if [ -x "/usr/sbin/aa-teardown" ]; then
-      aa-teardown &> /dev/null
-    fi
+    _apparmor_aside
+    _apparmor_boa_file_back usr.sbin.unbound
     ###
     [ -d /run/unbound ] || mkdir -p /run/unbound
     [ -d /run/unbound ] && chown -R unbound:unbound /run/unbound

@@ -765,8 +765,8 @@ _pam_umask_check_fix
 _pam_many_check_fix
 _avatars_check_fix
 ### The Ægir Master's task queue is held from here until the AppArmor step
-### below is done: the limits step, the init step and the enforced AppArmor
-### mode each restart Nginx, PHP-FPM or Percona.
+### below is done: the limits step and the init step each restart Nginx, PHP-FPM
+### or Percona, and so does the AppArmor step for one it finds outside its profile.
 if [ "${_STATUS}" != "INIT" ]; then
   _master_queue_hold
 fi
@@ -777,10 +777,10 @@ _initd_update
 ###
 ### Install or uninstall AppArmor after barracuda install and upgrade
 ###
-### Not before this point: the pass keeps AppArmor torn down while it runs, and
-### the MySQL and DNS steps, the last of them inside _initd_update, call
-### aa-teardown, which unloads every profile; the chosen mode is loaded once
-### they are done. Still before the Nginx step below, as it always was.
+### Not before this point: the pass keeps the profiles in complain mode while it
+### runs, or unloaded where no mode is chosen, and the MySQL and DNS steps, the
+### last of them inside _initd_update, see to that again; the chosen mode is
+### loaded once they are done. Still before the Nginx step below, as it always was.
 ###
 if [ -e "/root/.keep_apparmor_on.cnf" ] && [ ! -e "/root/.deny.apparmor.cnf" ]; then
   [ ! -e "/root/.allow.apparmor.cnf" ] && touch /root/.allow.apparmor.cnf

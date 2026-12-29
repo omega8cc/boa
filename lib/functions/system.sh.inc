@@ -9173,21 +9173,34 @@ _strict_bin_permissions() {
 }
 
 #
-# The EXIT trap of a barracuda run until its AppArmor step is done. A major OS
-# upgrade keeps AppArmor off across its passes, so it is left alone here too,
-# whether a marker file or an operator's answer started it.
-_apparmor_back_on_barracuda_exit() {
+# Whether this run is part of a major OS upgrade, which keeps AppArmor off
+# across its passes, whether a marker file or an operator's answer started it.
+_apparmor_os_upgrade_on() {
   local _hop
-  trap '' HUP INT TERM PIPE
   [ "${_RUNNING_MAJOR_OS_UPGRADE}" = "YES" ] && return 0
   for _hop in excalibur daedalus chimaera beowulf; do
     [ -e "/root/.run-to-${_hop}.cnf" ] && return 0
   done
+  return 1
+}
+
+#
+# The EXIT trap of a barracuda run until its AppArmor step is done.
+_apparmor_back_on_barracuda_exit() {
+  trap '' HUP INT TERM PIPE
+  # Stopped while it restarted Valkey: the watchdog may start it at once, not
+  # only when the marker has grown old.
+  [ "${_aaValkeyHeld}" = "YES" ] && rm -f /run/valkey_restart_running.pid
+  _apparmor_os_upgrade_on && return 0
   _turn_on_apparmor_after_octopus
 }
 
 #
-# Turn Off AppArmor temporarily.
+# Take AppArmor out of the way of this run. Where a mode is chosen the profiles
+# stay loaded, in complain mode, and every daemon stays under its own, whatever
+# restarts meanwhile included. They are unloaded where no mode is chosen, in a
+# major OS upgrade and the first pass after it, which replace every package, and
+# when complain mode could not be set.
 _turn_off_apparmor_temporarily() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _turn_off_apparmor_temporarily"
@@ -9203,13 +9216,19 @@ _turn_off_apparmor_temporarily() {
     # Only the AppArmor step near the end of the run restores it, so every way
     # out before that step owes the switch back.
     _aaOffInThisRun=YES
+    _aaKeptInThisRun=NO
     trap _apparmor_back_on_barracuda_exit EXIT
-    rm -rf /var/cache/apparmor/* &> /dev/null
-    apparmor_parser -r /etc/apparmor.d/* &> /dev/null
-    aa-complain /etc/apparmor.d/* &> /dev/null
-    service apparmor stop &> /dev/null
-    aa-teardown &> /dev/null
-    service auditd stop &> /dev/null
+    if _apparmor_mode_chosen && ! _apparmor_os_upgrade_on; then
+      _apparmor_window begin barracuda
+      if [ ! -e "/root/.run_post_major_os_upgrade.info" ] \
+        || [ -e "/root/.completed_post_major_os_upgrade.info" ]; then
+        _apparmor_load_complain && _aaKeptInThisRun=YES
+      fi
+    fi
+    if [ "${_aaKeptInThisRun}" != "YES" ]; then
+      rm -rf /var/cache/apparmor/* &> /dev/null
+      _apparmor_unload
+    fi
   fi
 }
 
@@ -9235,8 +9254,8 @@ _valkey_conf_get() {
 }
 
 #
-# The pass's AppArmor teardown leaves a running Valkey unconfined, and only a
-# new process takes its profile again: a reload does not. This Valkey is a
+# A Valkey that runs outside its profile takes it again only as a new process: a
+# reload does not do it. This Valkey is a
 # cache that saves nothing, so a plain restart would start every site's cache
 # empty: it saves on its way down, the new process loads that, and the saved
 # copy goes after the start, so no later start reads a stale one. While it
@@ -9244,15 +9263,17 @@ _valkey_conf_get() {
 # cache's save blocks every probe for as long as it takes to write, and a
 # restart then would kill it mid-save. Settings it cannot read, or a save it
 # refuses, leave it running as it was, unconfined until its next restart.
+# $1 is the mode the kernel holds its profile in, enforce or complain.
 _valkey_back_under_profile() {
   local _pid _psw _save _aof _dir _dbf _out _i _lab
+  local _own="/usr/bin/valkey-server (${1:-enforce})"
   local _mark=/run/valkey_restart_running.pid
   [ -x "/etc/init.d/valkey-server" ] || return 0
   _pid=$(pgrep -xo valkey-server)
   [ -n "${_pid}" ] || return 0
   _lab=$(tr -d '\000' 2> /dev/null < "/proc/${_pid}/attr/current")
   [ "${_lab}" = "unconfined" ] || return 0
-  grep -qxF '/usr/bin/valkey-server (enforce)' \
+  grep -qxF "${_own}" \
     /sys/kernel/security/apparmor/profiles 2> /dev/null || return 0
   _psw=$(grep -m1 "^user default on >" /etc/valkey/valkey.conf 2> /dev/null \
     | sed "s/.*>//; s/ .*//")
@@ -9264,10 +9285,12 @@ _valkey_back_under_profile() {
     _msg "ALRT: Valkey's settings could not be read, it runs unconfined until its next restart"
     return 1
   fi
+  _aaValkeyHeld=YES
   touch "${_mark}"
   _out=$(_valkey_root_cli "${_psw}" SHUTDOWN SAVE)
   if [[ "${_out}" =~ ERR ]]; then
     rm -f "${_mark}"
+    _aaValkeyHeld=NO
     _msg "ALRT: Valkey refused to save and stop, it runs unconfined until its next restart"
     return 1
   fi
@@ -9278,6 +9301,7 @@ _valkey_back_under_profile() {
   done
   if kill -0 "${_pid}" 2> /dev/null; then
     rm -f "${_mark}"
+    _aaValkeyHeld=NO
     _msg "ALRT: Valkey did not stop within 15 minutes of its save, left as it is"
     return 1
   fi
@@ -9290,9 +9314,10 @@ _valkey_back_under_profile() {
     rm -f "${_dir}/${_dbf}"
   fi
   rm -f "${_mark}"
+  _aaValkeyHeld=NO
   _pid=$(pgrep -xo valkey-server)
   _lab=$(tr -d '\000' 2> /dev/null < "/proc/${_pid:-0}/attr/current")
-  if [ "${_lab}" = "/usr/bin/valkey-server (enforce)" ]; then
+  if [ "${_lab}" = "${_own}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "ARMR: Valkey runs under its profile again, its cache kept"
     fi
@@ -9302,35 +9327,115 @@ _valkey_back_under_profile() {
 }
 
 #
-# Enforce AppArmor profiles.
-_if_enforce_apparmor_profiles() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _if_enforce_apparmor_profiles"
-  fi
-  if [ "${_isAppArmOn}" = "Y" ] || [ -d "/etc/apparmor.d" ]; then
-    if [ -e "/root/.enforce.apparmor.cnf" ]; then
-      _AA_TEST_A=$(aa-status | grep "profiles are loaded" 2>&1)
-      _AA_TEST_B=$(aa-status | grep "0 processes are in complain mode" 2>&1)
-      _AA_TEST_C=$(aa-status | grep "0 profiles are in unconfined mode" 2>&1)
-      _AA_TEST_D=$(aa-status | grep "0 processes are unconfined" 2>&1)
-      _AA_TEST_E=$(aa-status | grep "processes are unconfined but have a profile defined" 2>&1)
-      if [ -z "${_AA_TEST_A}" ] \
-        || [ -z "${_AA_TEST_B}" ] \
-        || [ -z "${_AA_TEST_C}" ] \
-        || [ -z "${_AA_TEST_D}" ] \
-        || [ ! -z "${_AA_TEST_E}" ]; then
-        if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "ARMR: Restarting services to switch them to the enforced mode"
-        fi
-        _mrun "bash /var/xdrago/move_sql.sh"
-        wait
-        _valkey_back_under_profile
-        _mrun "pkill -u unbound -x unbound"
-        _mrun "killall pure-ftpd"
-        _mrun "killall rsyslogd"
-        _mrun "service rsyslog restart"
-      fi
+# Whether a running process of a program ($1, its path) is outside every profile
+# while the kernel holds one of that name. With $2 only the program's main
+# process counts, the one init adopted: the workers of a PHP-FPM that was
+# reloaded finish their requests as they were.
+_apparmor_outside() {
+  local _p _x _lab
+  grep -qE "^${1//./\\.} \((enforce|complain)\)$" \
+    /sys/kernel/security/apparmor/profiles 2> /dev/null || return 1
+  for _p in $(pgrep -x "$(basename "${1}" | cut -c1-15)"); do
+    _x=$(readlink "/proc/${_p}/exe" 2> /dev/null)
+    [ "${_x% (deleted)}" = "${1}" ] || continue
+    if [ -n "${2}" ] \
+      && [ "$(awk '/^PPid:/ { print $2 }' "/proc/${_p}/status" 2> /dev/null)" != "1" ]; then
+      continue
     fi
+    _lab=$(tr -d '\000' 2> /dev/null < "/proc/${_p}/attr/current")
+    [ "${_lab}" = "unconfined" ] && return 0
+  done
+  return 1
+}
+
+#
+# Bring back under its profile each daemon that runs outside it: one started
+# while nothing was loaded, before a first activation or in a run that unloaded
+# the profiles. Loading a profile takes in no running process, only a new one
+# enters it. A daemon already under its profile is not touched, nor is one that
+# does not run, so nothing a box holds stopped on purpose starts here. MySQL is
+# restarted in enforce mode alone, and never on a replication standby or a
+# proxy: where it is left, the report names it.
+_apparmor_daemons_back() {
+  local _md=enforce _e _i _svc _left=""
+  local _ftpI=/usr/local/sbin/pure-config.pl
+  local _ftpC=/usr/local/etc/pure-ftpd.conf
+  local _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _apparmor_daemons_back"
+  fi
+  [ -e "/root/.activate.apparmor.cnf" ] && _md=complain
+  # First, since it takes the web tier down with it: Nginx and PHP-FPM then
+  # come back under their profiles by themselves.
+  if [ "${_md}" = "enforce" ] \
+    && [ ! -e "/root/.standby.cnf" ] \
+    && [ ! -e "/root/.proxy.cnf" ] \
+    && _apparmor_outside /usr/sbin/mysqld; then
+    _msg "ARMR: Restarting MySQL, it ran outside its AppArmor profile"
+    _mrun "bash /var/xdrago/move_sql.sh"
+    wait
+  fi
+  # A held web tier is the Nginx watchdog's to take down, never ours to restart.
+  if { [ ! -e "/root/.standby.cnf" ] \
+    || [ -e "/root/.standby.serve.cnf" ] \
+    || [ -e "/var/log/boa/.standby_promoted.pid" ]; } \
+    && _apparmor_outside /usr/sbin/nginx; then
+    _msg "ARMR: Restarting Nginx, it ran outside its AppArmor profile"
+    _mrun "service nginx restart"
+    _nginx_restart_report
+  fi
+  # A reload starts the master anew, and cuts no request.
+  for _e in ${_PHP_V}; do
+    if _apparmor_outside "/opt/php${_e}/sbin/php-fpm" main; then
+      _msg "ARMR: Reloading PHP-FPM ${_e}, it ran outside its AppArmor profile"
+      _php_fpm_reload_say "${_e}"
+    fi
+  done
+  _valkey_back_under_profile "${_md}"
+  if _apparmor_outside /usr/sbin/unbound; then
+    _msg "ARMR: Restarting Unbound, it ran outside its AppArmor profile"
+    _mrun "pkill -u unbound -x unbound"
+    _mrun "service unbound restart"
+  fi
+  if [ ! -e "/root/.standby.cnf" ] \
+    && [ -x "${_ftpI}" ] && [ -f "${_ftpC}" ] \
+    && _apparmor_outside /usr/local/sbin/pure-ftpd; then
+    _msg "ARMR: Restarting Pure-FTPd, it ran outside its AppArmor profile"
+    _mrun "killall -9 pure-ftpd"
+    ${_ftpI} ${_ftpC} &> /dev/null
+  fi
+  if _apparmor_outside /usr/sbin/rsyslogd; then
+    _msg "ARMR: Restarting rsyslog, it ran outside its AppArmor profile"
+    _mrun "killall rsyslogd"
+    _mrun "service rsyslog restart"
+  fi
+  for _svc in clamav-daemon:/usr/sbin/clamd \
+    clamav-freshclam:/usr/bin/freshclam \
+    newrelic-daemon:/usr/bin/newrelic-daemon; do
+    if [ -x "/etc/init.d/${_svc%%:*}" ] && _apparmor_outside "${_svc#*:}"; then
+      _msg "ARMR: Restarting ${_svc%%:*}, it ran outside its AppArmor profile"
+      _mrun "service ${_svc%%:*} restart"
+    fi
+  done
+  # A reloaded PHP-FPM master is the same process until it starts itself anew.
+  for _i in $(seq 1 15); do
+    _left=""
+    for _e in ${_PHP_V}; do
+      _apparmor_outside "/opt/php${_e}/sbin/php-fpm" main && _left="${_left} php${_e}-fpm"
+    done
+    [ -z "${_left}" ] && break
+    sleep 1
+  done
+  for _e in /usr/sbin/nginx /usr/bin/valkey-server /usr/sbin/unbound \
+    /usr/local/sbin/pure-ftpd /usr/sbin/rsyslogd /usr/sbin/clamd \
+    /usr/bin/freshclam /usr/bin/newrelic-daemon; do
+    _apparmor_outside "${_e}" && _left="${_left} $(basename "${_e}")"
+  done
+  if [ -n "${_left}" ]; then
+    _msg "ALRT: Outside their AppArmor profiles until their next restart:${_left}"
+  fi
+  if _apparmor_outside /usr/sbin/mysqld; then
+    _msg "NOTE: MySQL runs outside its AppArmor profile until its next restart"
   fi
 }
 
@@ -9434,8 +9539,10 @@ _sync_apparmor_profiles() {
       # loads these files as they stand, so the chosen mode is written into them:
       # enforce takes the complain flag off, and for anything else BOA's FPM
       # profiles, the only ones that ship with no mode, get it. The markers are read
-      # in the same order as below.
-      if [ "${_isAppArmOn}" != "Y" ]; then
+      # in the same order as below. With the kernel on it is done before they are
+      # loaded too: the daemons are under them, and a mode the file does not mean
+      # would hold until the tool below has gone through the whole set.
+      if [ "${_isAppArmOn}" != "Y" ] || _apparmor_mode_chosen; then
         if [ -e "/root/.enforce.apparmor.cnf" ] \
           && [ ! -e "/root/.activate.apparmor.cnf" ]; then
           find /etc/apparmor.d/ -maxdepth 1 -mindepth 1 -type f \
@@ -9467,6 +9574,7 @@ _sync_apparmor_profiles() {
       fi
       chmod 644 ${_proFile}
     done
+    _auditdOld="$(cat /etc/audit/auditd.conf 2> /dev/null)"
     if [ -e "/etc/audit/auditd.conf" ]; then
       if [ "${_DISABLE_AUDITD_LOGS}" = "YES" ] \
         || [ -e "/root/.disable.auditd.logs.cnf" ]; then
@@ -9490,34 +9598,36 @@ _sync_apparmor_profiles() {
       _apparmor_boot_links
     fi
     if [ "${_isAppArmOn}" = "Y" ]; then
-      if [ -e "/root/.activate.apparmor.cnf" ]; then
+      if [ -e "/root/.activate.apparmor.cnf" ] \
+        || [ -e "/root/.enforce.apparmor.cnf" ]; then
+        _aaMode=enforce
+        [ -e "/root/.activate.apparmor.cnf" ] && _aaMode=complain
         if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "ARMR: Activating AppArmor in the complain mode"
+          _msg "ARMR: Activating AppArmor in the ${_aaMode} mode"
         fi
         rm -rf /var/cache/apparmor/* &> /dev/null
         if [ -x "/etc/init.d/apparmor" ]; then
           service apparmor restart &> /dev/null
         fi
+        # A restart loses what is logged meanwhile: only for a new setting, or
+        # when it does not run.
         if [ -x "/etc/init.d/auditd" ]; then
-          service auditd restart &> /dev/null
+          if ! pgrep -x auditd > /dev/null 2>&1 \
+            || [ "${_auditdOld}" != "$(cat /etc/audit/auditd.conf 2> /dev/null)" ]; then
+            service auditd restart &> /dev/null
+          fi
         fi
         apparmor_parser -r /etc/apparmor.d/* &> /dev/null
-        _apparmor_set_mode complain
-      elif [ -e "/root/.enforce.apparmor.cnf" ]; then
-        if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "ARMR: Activating AppArmor in the enforced mode"
-        fi
-        rm -rf /var/cache/apparmor/* &> /dev/null
-        if [ -x "/etc/init.d/apparmor" ]; then
-          service apparmor restart &> /dev/null
-        fi
-        if [ -x "/etc/init.d/auditd" ]; then
-          service auditd restart &> /dev/null
-        fi
-        apparmor_parser -r /etc/apparmor.d/* &> /dev/null
-        _apparmor_set_mode enforce
+        _apparmor_set_mode "${_aaMode}"
+        # Nothing was unloaded, so what no file names any more is still loaded,
+        # and so are the children the run's complain mode made.
+        _apparmor_drop_unnamed
+        _apparmor_drop_learning_children
+        # The mode is back: what is logged from here on is not this run's, while
+        # a restart below can take minutes.
+        _apparmor_window end
         if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
-          _if_enforce_apparmor_profiles
+          _apparmor_daemons_back
         fi
       elif [ -e "/root/.disable.apparmor.cnf" ] \
         || [ ! -e "/root/.activate.apparmor.cnf" ] \
@@ -9593,6 +9703,8 @@ _if_install_apparmor() {
   _sync_apparmor_profiles
   if [ "${_isAppArmOn}" = "Y" ]; then
     [ -e "/root/.turn_off_apparmor_in_octopus.cnf" ] && rm -f /root/.turn_off_apparmor_in_octopus.cnf
+    # The chosen mode is on: no later step of this run unloads it.
+    _apparmor_mode_chosen && _aaKeptInThisRun=DONE
   fi
   _aaOffInThisRun=NO
 }
@@ -11865,7 +11977,6 @@ _if_major_os_upgrade() {
       || [ -e "/root/.run-to-beowulf.cnf" ]; then
       _AUTOPILOT=YES
     fi
-    _RUNNING_MAJOR_OS_UPGRADE=YES
     _msg "MODE: ${_MSG_LOC} upgrade"
     echo
     _msg "RLLY: Have you created a Fresh Backup Snapshot of this VM?"
@@ -11902,6 +12013,16 @@ _if_major_os_upgrade() {
     sleep 5
     _msg "ATTN: Ten seconds left to hit ctrl-c to stop..."
     sleep 10
+    # Only from here on is this an upgrade that keeps AppArmor off: a "no" and a
+    # stop at the question or in the countdown leave an ordinary run, whose exit
+    # puts the chosen mode back. Without a marker file the run started as one,
+    # with the profiles loaded.
+    _RUNNING_MAJOR_OS_UPGRADE=YES
+    if [ "${_aaKeptInThisRun}" = "YES" ]; then
+      _aaKeptInThisRun=NO
+      _apparmor_unload
+      _apparmor_window end
+    fi
     _msg "INFO: ${_MSG_LOC} upgrade in progress..."
     echo
     _msg "HINT: Commands to run in another terminal window to watch details"
