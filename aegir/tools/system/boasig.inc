@@ -1045,8 +1045,9 @@ _bsig_tree_entries() {
 }
 
 # What differs between a manifest and an unpacked tree: one path per line. A
-# comparison that could not be made (no temporary file, a full disk) says so
-# in a line of its own and returns 1: no answer is never read as no difference.
+# comparison that could not be made (no temporary file, a full disk, diff
+# itself failing) says so in a line of its own and returns 1: no answer is
+# never read as no difference.
 _bsig_tree_diff() {
   local _d="$1" _m="$2" _have="" _want="" _rc=1
   if _have="$(mktemp "${TMPDIR:-/tmp}/bsig.XXXXXX" 2>/dev/null)" \
@@ -1056,9 +1057,9 @@ _bsig_tree_diff() {
     && [[ -s "${_want}" ]]; then
     diff "${_want}" "${_have}" | grep -E '^[<>] ' | cut -c 3- \
       | awk '{ print substr($0, 68) }' | LC_ALL=C sort -u
-    _rc=0
+    [[ "${PIPESTATUS[0]}" -le 1 ]] && _rc=0 || echo "(not compared: diff failed)"
   else
-    echo "(not compared: a temporary file could not be written)"
+    echo "(could not be compared with the signed list)"
   fi
   [[ -z "${_have}" ]] || rm -f "${_have}"
   [[ -z "${_want}" ]] || rm -f "${_want}"
@@ -1121,7 +1122,7 @@ _bsig_tree_check() {
     _diff="$(_bsig_tree_diff "${_d}" "${_m:-${_BSIG_MF}}")" \
       || _diff="$(_bsig_tree_diff "${_d}" "${_m:-${_BSIG_MF}}")"
     if [[ "$?" != "0" ]]; then
-      _what="could not be compared with the signed list, a temporary file could not be written"
+      _what="could not be compared with the signed list"
     elif [[ -n "${_diff}" ]]; then
       _n="$(printf '%s\n' "${_diff}" | wc -l | tr -d ' ')"
       _what="differs from the signed list in ${_n} file(s): $(printf '%s\n' "${_diff}" | head -n 5 | tr '\n' ' ')"
