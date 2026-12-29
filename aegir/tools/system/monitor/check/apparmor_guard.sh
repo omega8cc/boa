@@ -40,7 +40,8 @@
 # A kind is "expected" when apparmor_expected.conf names it, "new" when it
 # was first seen in the period asked for (the last day, in the standing
 # summary) and "known" otherwise. A BOA pass keeps the profiles in complain
-# mode while it runs, so its lines are counted apart and never mailed.
+# mode while it runs, so what is let through meanwhile is counted apart and
+# never mailed. What is refused meanwhile counts like any other refusal.
 #
 # Files, in /var/log/boa/apparmor: summary.txt for a person, kinds.tsv for a
 # script, days/ with the counts of every hour for 90 days, and passes.d/,
@@ -305,6 +306,14 @@ sub fold_path {
   else {
     @r = split(m{/}, $p, -1);
   }
+  # Below a cache folder the names are those of what was cached: one fault
+  # there would be a kind for every file.
+  for my $i (1 .. $#r - 2) {
+    next unless $r[$i] =~ /\A\.?cache\z/;
+    my @t = splice(@r, $i + 2);
+    push @r, fold_tail($op, @t);
+    last;
+  }
   my $tmp = 0;
   for my $i (0 .. $#r) {
     if (!$tmp) {
@@ -563,9 +572,12 @@ sub load_windows {
 
 # How a line is known to be a pass's: by a window the pass wrote, by
 # Octopus's marker, or by the mode: where enforce mode is chosen, a line that
-# says ALLOWED comes from a profile somebody had put in complain mode.
+# says ALLOWED comes from a profile somebody had put in complain mode. A line
+# that says DENIED never is: a pass keeps the profiles in complain mode, so
+# what was refused meanwhile was refused for real.
 sub in_pass {
   my ($v, $t) = @_;
+  return '' if $v eq 'DENIED';
   my $by = '';
   for (@WIN) {
     next if $t < $_->[1] || ($_->[2] && $t > $_->[2]);
@@ -573,7 +585,7 @@ sub in_pass {
     $by = 'marker';
   }
   return $by if length $by;
-  return $v eq 'ALLOWED' && mode_at($t) eq 'enforce' ? 'mode' : '';
+  return mode_at($t) eq 'enforce' ? 'mode' : '';
 }
 
 # ---- counting --------------------------------------------------------------
@@ -831,11 +843,8 @@ sub blocks {
       $out .= block("$t, $SAY{$v}:", [grep { $_->{class} eq $c } @k], qw(count first last));
     }
   }
-  for my $v ('DENIED', 'ALLOWED') {
-    $out .= block("While a BOA pass or a hand had profiles in complain mode, $SAY{$v}:",
-      [grep { $_->{passcount} && $_->{verdict} eq $v } @ORDER], qw(passcount passfirst passlast));
-  }
-  return $out;
+  return $out . block("While a BOA pass or a hand had profiles in complain mode, $SAY{ALLOWED}:",
+    [grep { $_->{passcount} } @ORDER], qw(passcount passfirst passlast));
 }
 
 sub text_lines {
