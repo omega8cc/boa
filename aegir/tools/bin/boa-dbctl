@@ -2644,6 +2644,29 @@ _box_name() {
   printf '%s' "${_n}"
 }
 
+# Whether the box's name $1 leads back to this box: every address the
+# resolver gives for it is a loopback, one the kernel reports for this box,
+# or the one the cnf names (a forwarded address). A name can lead elsewhere
+# (an /etc/hosts line kept from an older address, DNS already moved to
+# another server): a login there offers the password to whatever answers,
+# and its answer says nothing about this box's rows.
+_box_name_here() {
+  local _own _a _n=0
+  [[ -n "${1}" ]] || return 1
+  _own=" $(hostname -I 2> /dev/null) "
+  _a=$(grep -E '^_MY_OWNIP=' "${_BCNF}" 2> /dev/null | tail -n 1 | cut -d= -f2- | tr -d "\"' ")
+  [[ -n "${_a}" ]] && _own="${_own}${_a} "
+  while IFS= read -r _a; do
+    [[ -n "${_a}" ]] || continue
+    _n=$(( _n + 1 ))
+    case "${_a}" in
+      127.*|::1) ;;
+      *) [[ "${_own}" == *" ${_a} "* ]] || return 1 ;;
+    esac
+  done <<< "$(getent ahosts "${1}" 2> /dev/null | awk '{print $1}' | sort -u)"
+  [[ "${_n}" -gt 0 ]]
+}
+
 # Whether user rows (decoded in _HOSTS) admit transport $1: the socket for a
 # localhost row, TCP to 127.0.0.1 for that row, TCP to the box's own name
 # for that row, and any of them for a pattern row.
@@ -2701,7 +2724,7 @@ _prove() {
   _BOX=$(_box_name)
   for _t in socket tcp name; do
     _admits "${_t}" || continue
-    [[ "${_t}" != "name" || -n "${_BOX}" ]] || continue
+    [[ "${_t}" != "name" ]] || _box_name_here "${_BOX}" || continue
     _transport_args "${_t}" client
     _out=$(printf '%s\n' "SELECT /*q:proof*/ CURRENT_USER(); USE \`${_db}\`; SELECT 1;" \
       | mysql --defaults-file=/dev/fd/5 "${_TARGS[@]}" -N -B -r \
@@ -4329,7 +4352,8 @@ _row_login() {
       done <<< "${_OWN_IPS}"
       ;;
     *)
-      if _own_ip "${_h}" || [[ -n "${_BOX}" && "${_h}" == "${_BOX}" ]]; then
+      if _own_ip "${_h}" \
+        || { [[ "${_h}" == "${_BOX}" ]] && _box_name_here "${_BOX}"; }; then
         _tr=("tcp:${_h}")
       else
         return 2
@@ -7082,7 +7106,11 @@ _scope_rows() {
     _SR_WHY="${_PCNF_WHY}"
     return 0
   fi
-  [[ -n "${_BOX}" ]] && _tr+=("tcp:${_BOX}")
+  if _box_name_here "${_BOX}"; then
+    _tr+=("tcp:${_BOX}")
+  elif [[ -n "${_BOX}" ]]; then
+    _sp_line "name ${_BOX} not tried: it leads to another server"
+  fi
   for _t in "${_tr[@]}"; do
     _cu=$(_login_cu "${_PCNF}" "${_t}") || continue
     [[ "${_cu%@*}" == "${_ACCT}" ]] || continue
