@@ -15,7 +15,9 @@
 # would refuse it (ALLOWED) are never added together. Names that change by
 # themselves (a process number, a temporary file, an account, a site) are
 # folded, so one fault on fifty sites is one line. An explicit "deny" rule
-# in a profile refuses without writing a line, so it is never seen here.
+# in a profile refuses without writing a line, so it is never seen here. A
+# refused capability is written once for each processor and not again until
+# its profile is changed or the server restarted.
 #
 # minute.sh starts it with --run, and it reads what is new every five
 # minutes. The command armorreport is a link to this file:
@@ -36,7 +38,8 @@
 # expected ones and the whole period was read, 1 when one is not on it, 2 when
 # they are used wrongly, and 3 when they cannot answer: AppArmor is off, no
 # mode is chosen, nothing is kept from that far back, or nothing was found and
-# lines of the period may be missing.
+# lines of the period may be missing: auditd was away for a part of it, or a
+# capability was refused before it, which the kernel may not write again.
 #
 # A kind is "expected" when apparmor_expected.conf names it, "new" when it
 # was first seen in the period asked for (the last day, in the standing
@@ -448,7 +451,7 @@ sub id_after {
 # line. One file, so a run that is killed leaves both as they were.
 my @COL = qw(id class verdict count passcount profile operation name program
   access first last passfirst passlast told example);
-my (%K, @ORDER, %AT, @WIN, @MODE, @GAP, @PEND, %RINGID, %NNAME, %NCOMM, %START);
+my (%K, @ORDER, %AT, @WIN, @MODE, @GAP, @PEND, %RINGID, %NNAME, %NCOMM, %START, %ONCE);
 $AT{next} = 1;
 $AT{run} = 0;
 
@@ -477,6 +480,7 @@ sub load_store {
       elsif ($k eq 'gap') { push @GAP, [split / /, $v] }
       elsif ($k eq 'hour') { push @PEND, [split / /, $v] }
       elsif ($k eq 'ringid') { $RINGID{$_} = 1 for split / /, $v }
+      elsif ($k eq 'once') { my @c = split(/\t/, $v); $ONCE{key(@c[1, 2])} = \@c if @c == 5 }
       else { $AT{$k} = $v }
       next;
     }
@@ -510,6 +514,7 @@ sub save_store {
   $out .= '#at gap ' . join(' ', @$_) . "\n" for @GAP;
   $out .= '#at hour ' . join(' ', @$_) . "\n" for @PEND;
   $out .= '#at ringid ' . join(' ', sort keys %RINGID) . "\n" if %RINGID;
+  $out .= '#at once ' . join($TAB, @{$ONCE{$_}}) . "\n" for sort keys %ONCE;
   for my $r (@ORDER) { $out .= join($TAB, map { defined $r->{$_} ? $r->{$_} : '' } @COL) . "\n" }
   write_file("$dir/kinds.tsv", $out);
 }
@@ -655,21 +660,56 @@ sub news_again {
   $r->{told} = '-' if $more || ($r->{name} eq '(other names)' && $now - $at >= 86400);
 }
 
-sub count_line {
-  my ($l, $t, $keep_hours) = @_;
+sub fields {
+  my ($l) = @_;
   my $sig = $l;
   $sig =~ s/\A.*?(?=apparmor=")//s;
   $sig =~ s/ pid=\d+ / /;
-  my $p = $MEMO{$sig};
-  if (!$p) {
-    my @p = parse($l) or return;
-    @p[1, 2, 4] = map { clean($_, 160) } @p[1, 2, 4];
-    $p[3] = clean($p[3], 200);
-    $p[5] = clean($p[5], 40) if length $p[5];
-    $p[6] = clean($p[6], 300);
-    %MEMO = () if keys %MEMO > 20000;
-    $p = $MEMO{$sig} = \@p;
-  }
+  return $MEMO{$sig} if $MEMO{$sig};
+  my @p = parse($l) or return;
+  @p[1, 2, 4] = map { clean($_, 160) } @p[1, 2, 4];
+  $p[3] = clean($p[3], 200);
+  $p[5] = clean($p[5], 40) if length $p[5];
+  $p[6] = clean($p[6], 300);
+  %MEMO = () if keys %MEMO > 20000;
+  return $MEMO{$sig} = \@p;
+}
+
+# The kernel writes a refused capability once for each processor and then keeps
+# still about it, until the profile is changed or the server restarted. So one
+# that was refused before a period can be refused in it with no line: when each
+# was last written is kept, by profile and capability.
+sub note_once {
+  my ($l, $t) = @_;
+  return if index($l, 'operation="capable"') < 0;
+  my $p = fields($l) or return;
+  my ($v, $prof, $op, $name, $comm) = @$p;
+  $ONCE{key($prof, $name)} = [$t, $prof, $name, $comm, $v] if $op eq 'capable';
+}
+sub profile_changed {
+  my ($l) = @_;
+  my ($t) = id_audit($l);
+  return if !defined $t || $l !~ /\boperation="profile_(?:load|replace|remove)"/ || $l =~ /\binfo="/;
+  my ($q, $h) = $l =~ /\bname=(?:"([^"]*)"|((?:[0-9A-F]{2})+)\b)/ or return;
+  my $n = clean(defined $q ? $q : pack('H*', $h), 160);
+  delete $ONCE{$_} for grep { $ONCE{$_}[0] <= $t && $ONCE{$_}[1] eq $n } keys %ONCE;
+}
+sub once_text {
+  my ($since) = @_;
+  my $boot = opt('boot', 0);
+  my @s = grep { $_->[0] >= $boot && ($_->[0] < $since || length in_pass($_->[4], $_->[0]))
+    && !length expected({ profile => $_->[1], operation => 'capable', name => $_->[2], program => $_->[3] })
+  } map { $ONCE{$_} } sort keys %ONCE;
+  return unless @s;
+  my $more = @s > 3 ? ' and ' . (@s - 3) . ' more' : '';
+  return 'The kernel writes a refused capability once, not each time, so one of these may have been refused again with no line: '
+    . join('; ', map { "$_->[2] of $_->[1], last written " . when($_->[0]) } @s[0 .. ($more ? 2 : $#s)])
+    . "$more. It is written again once its profile is changed or the server restarted.";
+}
+
+sub count_line {
+  my ($l, $t, $keep_hours) = @_;
+  my $p = fields($l) or return;
   $lines++;
   my ($v, $prof, $op, $name, $comm, $mask, $raw) = @$p;
   my $r = $K{key($v, $prof, $op, $name, $comm)};
@@ -789,10 +829,12 @@ sub read_from {
       if (index($l, 'apparmor="') >= 0 && $l =~ /apparmor="(?:ALLOWED|DENIED|KILLED)"/) {
         my ($t, $id) = id_audit($l);
         if (defined $t && !(length $AFTER && !id_after($id, $AFTER))) {
+          note_once($l, $t);
           $AT{lastid} = $id if $hours && (!defined $AT{lastid} || id_after($id, $AT{lastid}));
           count_line($l, $t, $hours) if $t >= $since && !($hours && $RINGID{$id});
         }
       }
+      elsif (%ONCE && index($l, 'apparmor="STATUS"') >= 0) { profile_changed($l) }
     }
     if ($hours && $budget <= 0) { $f->{more} = 1; last }
   }
@@ -834,6 +876,7 @@ sub read_ring {
   for (@l) {
     next if $in->{$_->[2]};
     $RINGID{$_->[2]} = 1;
+    note_once($_->[0], $_->[1]);
     $AT{ring_lines}++;
     count_line($_->[0], $_->[1], $hours);
   }
@@ -917,6 +960,7 @@ sub prune_kinds {
   }
   @GAP = grep { $_->[1] >= $cut } @GAP;
   shift @GAP while @GAP > 200;
+  delete $ONCE{$_} for grep { $ONCE{$_}[0] < opt('boot', 0) } keys %ONCE;
 }
 
 # The days that go, and from when the hours are kept without them: the store
@@ -1044,6 +1088,7 @@ sub summary {
   $out .= gap_text($_) . "\n" for @GAP > 5 ? @GAP[-5 .. -1] : @GAP;
   $out .= "\nNew: first seen in the last day. Expected: on the shipped list, with the reason.\n"
     . "A rule that says \"deny\" refuses without a line in any log, so it is not here.\n"
+    . "A refused capability is written once for each processor, not each time: its count does not say how often.\n"
     . "A kind not met for $KEEP_DAYS days leaves this page. For a period: armorreport --since \"2 hours ago\"\n";
   my $k = blocks('New in the last day');
   $out .= length $k ? $k : "\nNo refusal was found.\n";
@@ -1262,7 +1307,9 @@ sub cmd_since {
     print STDERR 'Nothing is kept from that far back', ($had ? ', only from ' . when($AT{hours_from} || $AT{since}) : ''), ".\n";
     return 3;
   }
-  my $doubt = join(' ', map { gap_text($_) } grep { $_->[1] >= $since } @GAP);
+  my @doubt = map { gap_text($_) } grep { $_->[1] >= $since } @GAP;
+  push @doubt, once_text($since);
+  my $doubt = join(' ', @doubt);
   $window = 'incomplete' if length $doubt;
   my %m = modes();
   classify($since, opt('passes', '') eq 'YES');
