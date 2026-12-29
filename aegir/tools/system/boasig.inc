@@ -43,7 +43,9 @@ _BSIG_LOG="${_BSIG_LOG:-/var/log/boa/boasign.log}"
 # lasts this long is also written to the incident log.
 _BSIG_LAG_MIN="${_BSIG_LAG_MIN:-60}"
 _BSIG_INCIDENT="${_BSIG_INCIDENT:-/var/log/boa/mirror.incident.log}"
-# How long a caller waits, in seconds, while another works on the same list.
+# How long a caller waits, in seconds, while another works on the same list,
+# each time it loads one; then it fetches and checks a copy of its own, which
+# takes the time a fetch takes.
 _BSIG_WAIT="${_BSIG_WAIT:-60}"
 # The mode: the caller's, else the last line of /root/.barracuda.cnf that
 # sets it, else the one the checked install line recorded (_bsig_seed), which
@@ -271,28 +273,24 @@ _bsig_keys_whole() {
 }
 
 # Unpack the key list $1 into the new folder $2: 0 whole, 1 the file is no key
-# list with a complete set, 2 it could not be done.
+# list with a complete set, 2 it could not be done. A set counts when both its
+# keys reach their last line; a flaw elsewhere in the list (another key cut
+# short, a line of a kind this lib does not know) costs that set alone, never
+# the check of the others.
 _bsig_keys_unpack() {
-  local _l="" _want _have _s
-  [[ -s "$1" ]] && IFS= read -r _l 2>/dev/null < "$1" || return 2
+  local _l="" _want
+  # read answers with a failure for a last line without its line end too, so
+  # whether the file can be read is asked apart from what it holds
+  [[ -s "$1" ]] && [[ -r "$1" ]] || return 2
+  IFS= read -r _l 2>/dev/null < "$1"
   [[ "${_l}" == "BOA-SIGN-KEYS 1" ]] || return 1
-  # the complete sets the list itself names, each key to its last line
   _want="$(awk '
-    /^key: / { k++ }
-    /^key: [a-z0-9-]+ (ed25519|mldsa65)$/ { a[$2 " " $3] = 1; if (!($2 in s)) { s[$2] = 1; o[n++] = $2 } }
-    $0 == "-----END PUBLIC KEY-----" { e++ }
-    END { if (!k || k != e) exit 9
-      for (i = 0; i < n; i++) if (((o[i] " ed25519") in a) && ((o[i] " mldsa65") in a)) print o[i] }' "$1")"
-  case "$?" in
-    0) [[ -n "${_want}" ]] || return 1 ;;
-    9) return 1 ;;
-    *) return 2 ;;
-  esac
-  _have="$(_bsig_keys_split "$1" "$2")" || return 2
-  for _s in ${_want}; do
-    [[ $'\n'"${_have}"$'\n' == *$'\n'"${_s}"$'\n'* ]] || return 2
-  done
-  printf '%s\n' "${_have}" 2>/dev/null > "$2/.sets" && _bsig_keys_whole "$2" || return 2
+    w { if ($0 == "-----END PUBLIC KEY-----") { a[w] = 1; w = "" }; next }
+    /^key: [a-z0-9-]+ (ed25519|mldsa65)$/ { w = $2 " " $3; if (!($2 in s)) { s[$2] = 1; o[n++] = $2 } }
+    END { for (i = 0; i < n; i++) if (((o[i] " ed25519") in a) && ((o[i] " mldsa65") in a)) print o[i] }' "$1")" || return 2
+  [[ -n "${_want}" ]] || return 1
+  _bsig_keys_split "$1" "$2" > /dev/null || return 2
+  printf '%s\n' "${_want}" | LC_ALL=C sort 2>/dev/null > "$2/.sets" && _bsig_keys_whole "$2" || return 2
 }
 
 # The key list this process checks with, split once into a folder named by
