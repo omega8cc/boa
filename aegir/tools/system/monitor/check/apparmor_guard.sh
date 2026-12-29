@@ -24,7 +24,12 @@
 #   armorreport --since <time>        the period from that time to now, the
 #                                     time as "date -d" reads it: "2 hours ago"
 #   armorreport --read <file>...      saved audit log files, on any machine
-#     --lines                         one kind a line, for a script
+#     --lines                         one kind a line, for a script; --since
+#                                     puts "#note" lines first: the mode, the
+#                                     profiles in each mode now, whether the
+#                                     period was read whole ("window exact"),
+#                                     the source, and what the kernel dropped
+#                                     since it started
 #     --passes                        judge what a BOA pass did as well
 #
 # --since and --read end with 0 when every refusal is on the list of the
@@ -56,8 +61,10 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 
 _pthDat="/var/log/boa/apparmor"
 _STAMP="${_pthDat}/.last_run"
-_MFAIL="${_pthDat}/.mail_failed"
-_RFAIL="${_pthDat}/.reader_failed"
+_OCTNOTE="${_pthDat}/.octopus"
+# in /run, for a full disk under the store is one of the failures they mark
+_MFAIL="/run/apparmor_guard.mail_failed"
+_RFAIL="/run/apparmor_guard.reader_failed"
 _pthOml="/var/log/boa/apparmor_guard.incident.log"
 _AUDIT_LOG="/var/log/audit/audit.log"
 _AUDIT_CNF="/etc/audit/auditd.conf"
@@ -548,15 +555,10 @@ sub load_windows {
     }
     closedir($dh);
   }
-  # Octopus's marker file, on a box whose octopus writes no window yet.
-  if (opt('octopus', 0)) {
-    $AT{octopus} = opt('octopus', 0) unless $AT{octopus};
-    push @WIN, ['octopus', $AT{octopus}, 0, 'octopus', 'open'];
-  }
-  elsif ($AT{octopus}) {
-    push @WIN, ["octopus-$AT{octopus}", $AT{octopus}, $now, 'octopus', 'marker'];
-    delete $AT{octopus};
-  }
+  # Octopus's marker file, on a box whose octopus writes no window yet: since
+  # when it was there, and whether it still is.
+  my $o = opt('octopus', 0);
+  push @WIN, ["octopus-$o", $o, opt('octopus_on', 0) ? 0 : $now, 'octopus', opt('octopus_on', 0) ? 'open' : 'marker'] if $o;
 }
 
 # How a line is known to be a pass's: by a window the pass wrote, by
@@ -846,12 +848,17 @@ sub text_lines {
   return $out;
 }
 
-# The profiles as the kernel has them, learning children left out.
-sub loaded {
+# The profiles as the kernel has them now, by mode, learning children left out.
+sub modes {
   my %n;
-  open(my $fh, '<', opt('profiles', '/nonexistent')) or return 'The kernel does not say which profiles it has.';
+  open(my $fh, '<', opt('profiles', '/nonexistent')) or return;
   while (my $l = <$fh>) { $n{$1}++ if $l !~ m{//null-} && $l =~ /\((\w+)\)\s*\z/ }
   close($fh);
+  return %n;
+}
+
+sub loaded {
+  my %n = modes();
   return 'The kernel has no profile loaded.' unless %n;
   my $s = 'Profiles loaded: ' . join(', ', map { "$n{$_} in $_ mode" } sort keys %n) . '.';
   $s .= "\nEnforce mode is chosen, yet profiles are in complain mode now: a BOA pass runs, one was cut short, or a hand did it."
@@ -862,7 +869,7 @@ sub loaded {
 sub source_text {
   my $s = opt('source', 'auditd');
   return "Read from: auditd's log, " . opt('log', '') . '.' if $s eq 'auditd';
-  return "Read from: the kernel's own log, since auditd does not run. That log is short and drops lines under load."
+  return "Read from: the kernel's own log, since auditd does not run. The kernel prints only some of its records there and drops the rest, so every count is too low."
     if $s eq 'ring';
   return 'Read from: nothing. auditd is told to write no log (_DISABLE_AUDITD_LOGS), so no refusal is recorded anywhere.';
 }
@@ -966,10 +973,12 @@ sub cmd_told {
   return 0;
 }
 
+# The answer, and its exit status. The notes are for a script that has to know
+# what the answer stands on: they come before the kinds, as comments.
 sub print_answer {
-  my ($head, $newtitle) = @_;
+  my ($head, $newtitle, @note) = @_;
   my $bad = grep { $_->{class} eq 'new' || $_->{class} eq 'known' } @ORDER;
-  if (opt('lines', '') eq 'YES') { print text_lines() }
+  if (opt('lines', '') eq 'YES') { print @note, text_lines() }
   else {
     my $k = blocks($newtitle);
     print $head, length $k ? $k : "\nNothing was refused.\n", "\n",
@@ -1020,7 +1029,7 @@ sub cmd_since {
   push @MODE, [opt('mode_since', 0), opt('mode', '')] if !@MODE && length opt('mode', '');
   my @f = opt('source', 'auditd') eq 'auditd' ? open_logs(opt('log', '')) : ();
   my $from = @f ? any_time($f[-1]{head}) : undef;
-  my $how;
+  my ($how, $window);
   # Fewer files than auditd keeps: none was thrown away yet, so the oldest
   # reaches back to auditd's own start.
   if (opt('source', 'auditd') eq 'ring' || (@f && ((defined $from && $from <= $since) || @f < opt('num_logs', 5)))) {
@@ -1029,22 +1038,27 @@ sub cmd_since {
     read_from($_, 0, $since, 0) for reverse @f;
     read_ring('', $since, 0);
     $how = 'Every line since then was read again, so the counts are exact.';
+    $window = 'exact';
   }
   elsif ($had && ($AT{hours_from} || $AT{since}) <= $since) {
     $how = 'The log itself no longer reaches back that far: these are the counts kept by the hour, from '
       . when(from_hours($since)) . '.';
+    $window = (grep { $_->[1] >= $since } @GAP) ? 'hours-with-gaps' : 'hours';
   }
   else {
     print STDERR 'Nothing is kept from that far back', ($had ? ', only from ' . when($AT{hours_from} || $AT{since}) : ''), ".\n";
     return 3;
   }
+  my %m = modes();
   classify($since, opt('passes', '') eq 'YES');
   for my $r (@ORDER) {
     my $was = $first{key(@{$r}{qw(verdict profile operation name program)})};
     $r->{class} = 'known' if $r->{class} eq 'new' && $was && $was < $since;
   }
   return print_answer('AppArmor since ' . when($since) . ' by the clock of this server (' . clock() . ").\nMode chosen: "
-    . opt('mode', '-') . '. ' . loaded() . "\n$how\n", 'New since then');
+    . opt('mode', '-') . '. ' . loaded() . "\n$how\n", 'New since then',
+    '#note mode ' . opt('mode', '-') . "\n", '#note profiles ' . join(' ', map { "$_=$m{$_}" } sort keys %m) . "\n",
+    "#note window $window\n", '#note source ' . opt('source', 'auditd') . "\n", '#note dropped ' . opt('lost', 0) . "\n");
 }
 
 sub cmd_read {
@@ -1146,23 +1160,31 @@ _aa_source() {
 }
 
 # Octopus's own marker, for a box whose octopus writes no window of its
-# times yet. A marker left by a killed run says nothing, so one of the
+# times yet. A pass can begin and end between two reads, so every minute's
+# start notes since when the marker is there, and the next read takes the
+# note away. A marker left by a killed run says nothing, so one of the
 # installer's processes has to be there too.
 _aa_octopus() {
-  _OCTOPUS=0
+  local _t
+  _OCTOPUS_ON=0
   [ -e "/root/.turn_off_apparmor_in_octopus.cnf" ] || return 0
   pgrep -u root -U root -f "^(/[^ ]*/)?bash (-c )?/(var/backups|var/opt/boa-dist)/OCTOPUS\.sh\.txt" > /dev/null 2>&1 \
     || return 0
-  _OCTOPUS="$(stat -c %Y /root/.turn_off_apparmor_in_octopus.cnf 2> /dev/null)"
-  [ -n "${_OCTOPUS}" ] || _OCTOPUS=0
+  _t="$(stat -c %Y /root/.turn_off_apparmor_in_octopus.cnf 2> /dev/null)"
+  [[ "${_t}" =~ ^[0-9]+$ ]] || return 0
+  _OCTOPUS_ON=1
+  _OCTOPUS="${_t}"
 }
 
 _aa_args() {
+  local _t
   _aa_source
   _aa_octopus
+  _t="$(tr -dc '0-9' 2> /dev/null < "${_OCTNOTE}")"
+  [ -n "${_t}" ] && _OCTOPUS="${_t}"
   _ARGS=("dir=${_pthDat}" "expected=${_EXPECTED}" "log=${_AUDIT_LOG}" "ring=${_RING}"
     "profiles=${_AA_PROFILES}" "mode=${_MODE}" "mode_since=${_MODE_SINCE}" "source=${_SOURCE}"
-    "octopus=${_OCTOPUS}"
+    "octopus=${_OCTOPUS}" "octopus_on=${_OCTOPUS_ON}"
     "accounts=$(find -H /data/disk -mindepth 1 -maxdepth 1 -type d -printf '%f ' 2> /dev/null)"
     "boot=$(awk '/^btime /{print $2}' /proc/stat 2> /dev/null)"
     "bootid=$(cat /proc/sys/kernel/random/boot_id 2> /dev/null)"
@@ -1172,9 +1194,11 @@ _aa_args() {
 }
 
 # The kernel's own log goes through a file, never through a shell's words:
-# its names are other people's.
+# its names are other people's. The reader's errors lie beside it, since a
+# full disk under the store is one of them.
 _RING="$(mktemp /run/apparmor_guard.XXXXXX)" || exit 3
-trap 'rm -f "${_RING}"' EXIT
+_AERR="${_RING}.err"
+trap 'rm -f "${_RING}" "${_AERR}"' EXIT
 
 _ring_fill() {
   LC_ALL=C dmesg 2> /dev/null | LC_ALL=C grep -a 'audit: type=1400 ' > "${_RING}"
@@ -1221,6 +1245,9 @@ _manage_single_lock
 
 mkdir -p "${_pthDat}"
 chmod 0700 "${_pthDat}"
+
+_aa_octopus
+[ "${_OCTOPUS_ON}" = "1" ] && [ ! -s "${_OCTNOTE}" ] && echo "${_OCTOPUS}" > "${_OCTNOTE}"
 
 # Every five minutes, unless --force. minute.sh starts us on the first pass
 # of each minute, and the half minute keeps a start a second early or late
@@ -1301,7 +1328,6 @@ fi
 
 _ring_fill
 _aa_args
-_AERR="${_pthDat}/.reader.err"
 _out="$(_aa_reader update "${_ARGS[@]}" 2> "${_AERR}")"
 _rc=$?
 read -r _nDen _nAll _nLin _upto <<< "${_out}"
@@ -1321,10 +1347,10 @@ if [ "${_rc}" -ne 0 ] || ! [[ "${_upto}" =~ ^[0-9]+$ ]]; then
           | _mail_send "AppArmor's refusals cannot be read"
     fi
   fi
-  rm -f "${_AERR}"
   exit 0
 fi
-rm -f "${_AERR}" "${_RFAIL}"
+rm -f "${_RFAIL}"
+[ "${_OCTOPUS_ON}" = "1" ] || rm -f "${_OCTNOTE}"
 _say "READ lines=${_nLin} untold refused=${_nDen} untold allowed=${_nAll} source=${_SOURCE} mode=${_MODE}"
 
 # Kinds nobody was told of yet go out in one mail: at most one an hour while
