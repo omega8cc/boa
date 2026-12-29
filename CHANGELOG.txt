@@ -811,6 +811,12 @@
       has come. A rebase that somebody has open in a shell is left alone,
       with "Force" as well.
 
+    * Git pull with "Force", started by a person, frees a site that an
+      older pull had left stuck. What was not committed there is lost, as
+      with every pull with "Force". Where Git has recorded work since that
+      pull stopped, such as a commit or a checkout, nothing is changed, and
+      the log names the command.
+
     * Git pull with "Force", which every queued and automatic one is, works
       on a codebase that is in Git whole and whose own Drush is locked. Git
       stopped at the first folder the lock has closed, and the pull failed.
