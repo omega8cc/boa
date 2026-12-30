@@ -4742,6 +4742,7 @@ _barracuda_cnf() {
     echo "_USE_TASK_GUARD=${_USE_TASK_GUARD}"                 >> ${_barCnf}
     echo "_USE_CRON_GUARD=${_USE_CRON_GUARD}"                 >> ${_barCnf}
     echo "_USE_CONTAINER_GUARD=${_USE_CONTAINER_GUARD}"       >> ${_barCnf}
+    echo "_USE_APPARMOR_GUARD=${_USE_APPARMOR_GUARD:-YES}"    >> ${_barCnf}
     echo "_XDR9000=${_XDR9000}"                               >> ${_barCnf}
 
     echo "###"                                                >> ${_barCnf}
@@ -5474,6 +5475,11 @@ _barracuda_cnf() {
     _USE_CONTAINER_GUARD_TEST=$(grep _USE_CONTAINER_GUARD ${_barCnf} 2>&1)
     if [[ ! "${_USE_CONTAINER_GUARD_TEST}" =~ "_USE_CONTAINER_GUARD" ]]; then
       echo "_USE_CONTAINER_GUARD=${_USE_CONTAINER_GUARD}" >> ${_barCnf}
+    fi
+
+    _USE_APPARMOR_GUARD_TEST=$(grep _USE_APPARMOR_GUARD ${_barCnf} 2>&1)
+    if [[ ! "${_USE_APPARMOR_GUARD_TEST}" =~ "_USE_APPARMOR_GUARD" ]]; then
+      echo "_USE_APPARMOR_GUARD=${_USE_APPARMOR_GUARD:-YES}" >> ${_barCnf}
     fi
 
     _XDR9000_TEST=$(grep _XDR9000 ${_barCnf} 2>&1)
