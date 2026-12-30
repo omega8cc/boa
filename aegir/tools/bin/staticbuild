@@ -324,6 +324,14 @@ _COMMERCE_DISTPKG="centarro/commerce_kickstart"  # not on drupal.org; profile ve
 _COMMERCE_CORE="11.4.15"
 _LOCALGOV_SPEC="drupal/localgov_project:^4"
 _LOCALGOV_DISTPKG="drupal/localgov"
+# LocalGov asks for drush/drush >=10 with no upper end, so on Drupal 11.5 it takes Drush
+# 15, which has no drush.php and is refused before Drupal 12 (_finalize_distro). The build
+# requires this line at the project's root, as the other distributions that carry Drush
+# do. It is no held release (_COMPOSER_CONFLICTS): those stay in every distribution's
+# composer.json, and a conflict with no upper end there refuses the Drush 15 a codebase
+# needs once it is moved to Drupal 12, while a new require simply replaces this one.
+# Drop it when _LOCALGOV_SPEC moves to a line on Drupal 12.
+_LOCALGOV_DRUSH="drush/drush:^13"
 _THUNDER_SPEC="thunder/thunder-project"
 _THUNDER_DISTPKG="thunder/thunder-distribution"
 # PINNED to a template whose committed lock was proven to install AND clone. The
@@ -347,6 +355,12 @@ _VARBASE_SPEC="Vardot/varbase-project:11.0.10"
 # template carries its own lock.
 _VARBASE_CORE="11.4.15"
 _VARBASE_CORE_PATCHES="11.4.0.8"
+# The Gin releases the advisory fix step may take. That lock's varbase-patches 11.0.47
+# patches Gin, and from 5.0.17 on, which fixes the same thing itself, the patch no longer
+# applies and the whole install stops on it. 5.0.16 still takes the patch and has the fix
+# of SA-CONTRIB-2026-219. An advisory on what this leaves is recorded as not fixed. Drop
+# it with the two above.
+_VARBASE_GIN="drupal/gin:<5.0.17"
 # The 11 line's committed lock pins drupal/ai_provider_amazeeio 1.4.2 (via
 # drupal/drupal_cms_ai), which declares ext-pdo_pgsql; BOA's PHP builds carry no
 # PostgreSQL driver, so a lock-faithful install must ignore that one platform
@@ -1906,14 +1920,16 @@ _fix_advisories() {
   # with it, unless the distribution or the project pins them (_fix_dependents). A
   # library that no move up fixed then steps down to the newest fixed release of an
   # older line (_fix_older), which its row and its record name. The result installs
-  # once. Sets _FIX_BEFORE (the count before), _FIX_LINES (the record
+  # once. $4 = a package:constraint every resolve here keeps to, without a word of it
+  # in the shipped composer.json; an advisory it leaves on that package is recorded as
+  # not fixed. Sets _FIX_BEFORE (the count before), _FIX_LINES (the record
   # for .advisories) and _FIX_NOTE (the row's notes). Returns 1 when the fixed lock
   # does not install.
-  local _wd="$1" _label="$2" _hold=" ${3:-} " _rep _pkgs _p _v0 _v1 _moved=0
-  local _todo="" _out _rc _keep _nodev=""
+  local _wd="$1" _label="$2" _hold=" ${3:-} " _cap="${4:-}" _rep _pkgs _p _v0 _v1 _moved=0
+  local _todo="" _out _rc _keep _nodev="" _capped=""
   local -A _was=() _held=() _why=() _via=() _open=() _down=()
   local _env="${_ADV_BLOCK_OFF}"
-  local _up="${_env} composer update --no-install --no-scripts --with-dependencies --minimal-changes ${_FIX_IGNORE_EXT}"
+  local _up="${_env} composer update --no-install --no-scripts --with-dependencies --minimal-changes ${_FIX_IGNORE_EXT}${_cap:+ --with '${_cap}'}"
   _FIX_BEFORE=""
   _FIX_NOTE=""
   _FIX_LINES=()
@@ -1984,8 +2000,14 @@ _fix_advisories() {
   fi
   _fix_dependents "${_wd}" "${_label}" && _fix_older "${_wd}" "${_label}"
   _run_as_o8 "cd '${_DAY_DIR}' && rm -rf .fix-newest.php .fix-show.php .fix-show .fix-older.php .fix-older"
+  if [[ -n "${_cap}" ]] \
+    && _fix_named "$(_audit_tree "${_wd}")" | cut -f2 | grep -qxF -- "${_cap%%:*}"; then
+    _capped="${_cap%%:*}"
+    _why[${_capped}]="this build takes ${_cap#*:} only"
+  fi
   # One line per package, read from the final lock: a package another fix moved as its
-  # dependency counts as moved, whatever its own resolve did.
+  # dependency counts as moved, whatever its own resolve did. The capped one can have
+  # moved and still carry an advisory, and then has both lines.
   for _p in ${_pkgs}; do
     [[ -n "${_was[${_p}]+x}" ]] || continue
     _v1="$(_lock_version "${_wd}" "${_p}")"
@@ -1997,9 +2019,9 @@ _fix_advisories() {
       fi
       _FIX_LINES+=("# updated: ${_p} ${_was[${_p}]} -> ${_v1}${_via[${_p}]:+ (with ${_via[${_p}]}, which held it)}${_down[${_p}]:+ (stepped down from ${_down[${_p}]}: no update reached a newer fixed release)}")
       _moved=1
-    else
-      _FIX_LINES+=("# not fixed: ${_p} ${_v1} (${_why[${_p}]:-no fixed release within the constraints})")
+      [[ "${_p}" == "${_capped}" ]] || continue
     fi
+    _FIX_LINES+=("# not fixed: ${_p} ${_v1} (${_why[${_p}]:-no fixed release within the constraints})")
   done
   if [[ "${_moved}" != "1" ]]; then
     # Nothing moved, but a resolve may still have rewritten the lock (its content-hash
@@ -2740,15 +2762,16 @@ _fix_step() {
   # before any hand work (patches, moved directories, seds), so the hand work always
   # applies to the final tree and fails closed if it no longer fits. $1 workdir,
   # $2 label, $3 packages the step must not move (the one whose version names the
-  # platform). A fixed lock that does not install fails the build, and so does a
-  # declared patch that is neither applied once nor cleanly ignored. A build that took
+  # platform), $4 a package:constraint its resolves keep to (Varbase's _VARBASE_GIN). A
+  # fixed lock that does not install fails the build, and so does a declared patch
+  # that is neither applied once nor cleanly ignored. A build that took
   # the held releases (_composer_prepare) gets its Twig hold first, by its core, and
   # fails at the end on a Twig its core cannot run; Varbase checks its own.
   if [[ -n "${_HELD_TREES[$1]+x}" ]] && ! _twig_hold_by_core "$1" "$2"; then
     _record_fail "$2 (Twig hold did not install)"
     return 1
   fi
-  if ! _fix_advisories "$1" "$2" "${3:-}"; then
+  if ! _fix_advisories "$1" "$2" "${3:-}" "${4:-}"; then
     _record_fail "$2 (fixed lock did not install)"
     return 1
   fi
@@ -3393,7 +3416,9 @@ build_localgov() {
   local _wd="${_DAY_DIR}/.build.localgov" _dver
   _dver="$(_create_project "${_wd}" "${_LOCALGOV_SPEC}" "drupal/localgov_project" "")" \
     || { _record_fail "localgov"; return 1; }
-  if ! { _composer_prepare "${_wd}" && _with_core_fallback "${_wd}" "localgov" _composer_build; }; then
+  if ! { _composer_prepare "${_wd}" \
+         && _run_as_o8 "cd '${_wd}' && composer require --no-update --no-scripts '${_LOCALGOV_DRUSH}'" \
+         && _with_core_fallback "${_wd}" "localgov" _composer_build; }; then
     _record_fail "localgov"
     return 1
   fi
@@ -3621,7 +3646,7 @@ build_varbase() {
     _record_fail "varbase"
     return 1
   fi
-  _fix_step "${_wd}" "varbase" "${_VARBASE_DISTPKG}" || return 1
+  _fix_step "${_wd}" "varbase" "${_VARBASE_DISTPKG}" "${_VARBASE_GIN}" || return 1
   # The Twig hold never reaches this build (upstream's config stays as shipped), and the
   # template lock's Twig, or a fix step's move, can need a newer core than _VARBASE_CORE.
   # Holding Twig here would re-resolve upstream's tested lock; the core pin is ours, so
