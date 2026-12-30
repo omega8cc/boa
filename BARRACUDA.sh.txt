@@ -311,11 +311,18 @@ done
 # fresh once per release; still stale, the run aborts while the master holds
 # its web-group record (the copy would give the master pools the line before
 # the next webconvert aegir re-checked the master's shares), and goes on
-# with a note otherwise.
-if ! declare -F _master_web_group_rb > /dev/null 2>&1; then
+# with a note otherwise. The same, by a mark of its own, for one that does not
+# know the setting for AppArmor: it goes by the marker files, and unloads a server
+# that has none.
+if ! declare -F _master_web_group_rb > /dev/null 2>&1 \
+  || ! declare -F _apparmor_start > /dev/null 2>&1; then
   _libRefetchMark="/opt/tmp/.libtree-refetch-mwg.${_X_VERSION:-unknown}"
+  if declare -F _master_web_group_rb > /dev/null 2>&1 || [ -e "${_libRefetchMark}" ]; then
+    declare -F _apparmor_start > /dev/null 2>&1 \
+      || _libRefetchMark="/opt/tmp/.libtree-refetch-aa.${_X_VERSION:-unknown}"
+  fi
   if [ ! -e "${_libRefetchMark}" ]; then
-    echo "NOTE: the lib tree predates this launcher (_master_web_group_rb missing); fetching a fresh tree"
+    echo "NOTE: the lib tree predates this launcher; fetching a fresh tree"
     touch "${_libRefetchMark}"
     rm -rf /opt/tmp/boa-refetch
     mkdir -p /opt/tmp/boa-refetch
@@ -326,6 +333,7 @@ if ! declare -F _master_web_group_rb > /dev/null 2>&1; then
     if [ -e "/opt/tmp/boa-refetch/boa/aegir/helpers/apt.conf.noi.nrml" ] \
       && [ -e "/opt/tmp/boa-refetch/boa/aegir/helpers/apt.conf.noi.dist" ] \
       && grep -q "^_master_web_group_rb() {" /opt/tmp/boa-refetch/boa/lib/functions/php.sh.inc 2> /dev/null \
+      && grep -q "^_apparmor_start() {" /opt/tmp/boa-refetch/boa/lib/functions/helper.sh.inc 2> /dev/null \
       && _boa_sign_tree /opt/tmp/boa-refetch/boa; then
       rm -rf /opt/tmp/boa
       mv -f /opt/tmp/boa-refetch/boa /opt/tmp/boa
@@ -364,12 +372,28 @@ declare -F _master_db_broker_settle > /dev/null 2>&1 || _master_db_broker_settle
 # The master's web group arm: a lib tree without it converts nothing this
 # pass, and the next pass does.
 declare -F _instgrp_web_master_arm > /dev/null 2>&1 || _instgrp_web_master_arm() { return 0; }
+# The question what is asked of AppArmor: a lib tree without it gives no answer,
+# and the AppArmor step below then installs and removes nothing this pass. Its own
+# easing step knows no setting either, so that is said where a mode came by it.
+if ! declare -F _apparmor_start > /dev/null 2>&1 \
+  && { grep -qE "^(enforce|complain) setting " /etc/boa/control/apparmor.applied 2> /dev/null \
+    || grep -aqiE "^[[:space:]]*(export[[:space:]]+)?_APPARMOR_MODE[[:space:]]*=[[:space:]\"']*(ENFORCE|COMPLAIN)" /root/.barracuda.cnf 2> /dev/null; }; then
+  echo "ALRT: the lib tree predates _APPARMOR_MODE and goes by the marker files alone: without them AppArmor is unloaded in this run, until the next one with a current tree"
+fi
+declare -F _apparmor_start > /dev/null 2>&1 || _apparmor_start() { return 0; }
+declare -F _apparmor_step_end > /dev/null 2>&1 || _apparmor_step_end() { return 0; }
 
 
 ###
 ### Make sure we are running as root
 ###
 _if_running_as_root_barracuda
+
+
+###
+### Ask once what is asked of AppArmor, for the whole run
+###
+_apparmor_start
 
 
 ###
@@ -765,8 +789,8 @@ _pam_umask_check_fix
 _pam_many_check_fix
 _avatars_check_fix
 ### The Ægir Master's task queue is held from here until the AppArmor step
-### below is done: the limits step, the init step and the enforced AppArmor
-### mode each restart Nginx, PHP-FPM or Percona.
+### below is done: the limits step and the init step each restart Nginx, PHP-FPM
+### or Percona, and so does the AppArmor step for one it finds outside its profile.
 if [ "${_STATUS}" != "INIT" ]; then
   _master_queue_hold
 fi
@@ -775,30 +799,43 @@ _initd_update
 
 
 ###
-### Install or uninstall AppArmor after barracuda install and upgrade
+### Install or uninstall AppArmor after barracuda install and upgrade, as
+### _APPARMOR_MODE asks, or the marker files where it has no value. Only where
+### they decide are the two marker files below written.
 ###
-### Not before this point: the pass keeps AppArmor torn down while it runs, and
-### the MySQL and DNS steps, the last of them inside _initd_update, call
-### aa-teardown, which unloads every profile; the chosen mode is loaded once
-### they are done. Still before the Nginx step below, as it always was.
+### Not before this point: the pass keeps the profiles in complain mode while it
+### runs, or unloaded where no mode is chosen, and the MySQL and DNS steps, the
+### last of them inside _initd_update, see to that again; the chosen mode is
+### loaded once they are done. Still before the Nginx step below, as it always was.
 ###
-if [ -e "/root/.keep_apparmor_on.cnf" ] && [ ! -e "/root/.deny.apparmor.cnf" ]; then
-  [ ! -e "/root/.allow.apparmor.cnf" ] && touch /root/.allow.apparmor.cnf
-  if [ ! -e "/root/.run-to-excalibur.cnf" ] \
-    && [ ! -e "/root/.run-to-daedalus.cnf" ] \
-    && [ ! -e "/root/.run-to-chimaera.cnf" ] \
-    && [ ! -e "/root/.run-to-beowulf.cnf" ]; then
-    if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
-      _if_install_apparmor
+case "${_aaAsked}" in
+  enforce|complain|none)
+    if [ "${_aaFrom}" = "markers" ]; then
+      [ ! -e "/root/.allow.apparmor.cnf" ] && touch /root/.allow.apparmor.cnf
     fi
-  fi
-else
-  [ -e "/root/.allow.apparmor.cnf" ] && rm -f /root/.allow.apparmor.cnf
-  [ ! -e "/root/.deny.apparmor.cnf" ] && touch /root/.deny.apparmor.cnf
-  if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
-    _if_remove_apparmor
-  fi
-fi
+    if [ ! -e "/root/.run-to-excalibur.cnf" ] \
+      && [ ! -e "/root/.run-to-daedalus.cnf" ] \
+      && [ ! -e "/root/.run-to-chimaera.cnf" ] \
+      && [ ! -e "/root/.run-to-beowulf.cnf" ]; then
+      if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
+        _if_install_apparmor
+      fi
+    fi
+    ;;
+  off)
+    if [ "${_aaFrom}" = "markers" ]; then
+      [ -e "/root/.allow.apparmor.cnf" ] && rm -f /root/.allow.apparmor.cnf
+      [ ! -e "/root/.deny.apparmor.cnf" ] && touch /root/.deny.apparmor.cnf
+    fi
+    if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
+      _if_remove_apparmor
+    fi
+    ;;
+  undecided)
+    _apparmor_undecided
+    ;;
+esac
+_apparmor_step_end
 _master_queue_release
 
 
