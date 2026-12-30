@@ -45,9 +45,10 @@
 # part of it, where more than three minutes of it have no record of any kind,
 # where its log was emptied, taken away, begins later or is not at its place,
 # where the kernel dropped records, and where a capability was refused before
-# the period, which the kernel may not write again. A capability whose line was
-# gone before this reader's first run, or was lost while auditd was away, stays
-# unknown until its profile is changed or the server restarted.
+# the period, which the kernel may not write again until its profile is changed
+# or the server restarted: only a period that begins after that is free of it. A
+# capability whose line was gone before this reader's first run, or was lost
+# while auditd was away, stays unknown until then.
 #
 # A kind is "expected" when apparmor_expected.conf names it, "new" when it
 # was first seen in the period asked for (the last day, in the standing
@@ -456,6 +457,7 @@ sub id_after {
   my ($ys, $ym, $yn) = split(/[.:]/, $y);
   return $xs != $ys ? $xs > $ys : $xm != $ym ? $xm > $ym : $xn > $yn;
 }
+sub sec { return $_[0] =~ /\A(\d+)/ ? $1 : 0 }
 
 # ---- the store -------------------------------------------------------------
 
@@ -493,7 +495,7 @@ sub load_store {
       elsif ($k eq 'hour') { push @PEND, [split / /, $v] }
       elsif ($k eq 'boot') { push @BOOT, [split / /, $v] }
       elsif ($k eq 'ringid') { $RINGID{$_} = 1 for split / /, $v }
-      elsif ($k eq 'once') { my @c = split(/\t/, $v); $ONCE{key(@c[1, 2])} = \@c if @c == 5 }
+      elsif ($k eq 'once') { my @c = split(/\t/, $v); push @{$ONCE{key(@c[4, 5])}}, \@c if @c == 8 }
       else { $AT{$k} = $v }
       next;
     }
@@ -528,7 +530,7 @@ sub save_store {
   $out .= '#at hour ' . join(' ', @$_) . "\n" for @PEND;
   $out .= '#at boot ' . join(' ', @$_) . "\n" for @BOOT;
   $out .= '#at ringid ' . join(' ', sort keys %RINGID) . "\n" if %RINGID;
-  $out .= '#at once ' . join($TAB, @{$ONCE{$_}}) . "\n" for sort keys %ONCE;
+  $out .= '#at once ' . join($TAB, @$_) . "\n" for map { @{$ONCE{$_}} } sort keys %ONCE;
   for my $r (@ORDER) { $out .= join($TAB, map { defined $r->{$_} ? $r->{$_} : '' } @COL) . "\n" }
   write_file("$dir/kinds.tsv", $out);
 }
@@ -700,42 +702,85 @@ sub fields {
 # For each processor the kernel remembers the last profile that was refused a
 # capability, and which ones, and writes none of them again until another
 # profile takes that place, the profile is changed or the server restarted. So
-# one refused before a period can be refused in it with no line: when each was
-# last written is kept, by profile and capability. The two logs are read one
-# after the other, so the times decide, not the order.
+# one refused before a period can be refused in it with no line, and a change or
+# a restart within the period ends that only for the time after it. Kept for each
+# profile and capability is every stretch from one such end to the next: its
+# first line, its last, the last that was not a pass's, what ended it ("-" while
+# it lasts), profile, capability, program and verdict. The two logs are read one
+# after the other, so the times and numbers of the records decide, not the order.
+sub once_ends {
+  my ($id, $prof) = @_;
+  for my $s (map { @$_ } values %ONCE) {
+    next if defined $prof && $s->[4] ne $prof;
+    $s->[3] = $id if id_after($id, $s->[1]) && ($s->[3] eq '-' || id_after($s->[3], $id));
+  }
+}
+my %STRETCH;
 sub note_once {
-  my ($l, $t) = @_;
+  my ($l, $t, $id) = @_;
   return if index($l, 'operation="capable"') < 0;
   my $p = fields($l) or return;
   my ($v, $prof, $op, $name, $comm) = @$p;
+  return if $op ne 'capable' || (once_a_second() && $t >= opt('boot', 0));
+  # most lines lie in the stretch of the one before, or go on with it: a change
+  # that is known would have ended it
   my $k = key($prof, $name);
-  return if $op ne 'capable' || ($CHANGED{$prof} || 0) > $t || ($ONCE{$k} && $ONCE{$k}[0] > $t);
-  $ONCE{$k} = [$t, $prof, $name, $comm, $v];
+  my $s = $STRETCH{$k};
+  return if $s && !id_after($s->[0], $id) && !id_after($id, $s->[1]);
+  if (!$s || $s->[3] ne '-' || !id_after($id, $s->[1])) {
+    my $all = $ONCE{$k} ||= [];
+    my $end = '-';
+    for (@{$CHANGED{$prof} || []}, (map { "$_->[0].000:0" } @BOOT), grep { $_ ne '-' } map { $_->[3] } @$all) {
+      $end = $_ if id_after($_, $id) && ($end eq '-' || id_after($end, $_));
+    }
+    ($s) = grep { $_->[3] eq $end } @$all;
+    push @$all, $s = [$id, $id, '-', $end, $prof, $name, $comm, $v] unless $s;
+    $STRETCH{$k} = $s;
+  }
+  $s->[0] = $id if id_after($s->[0], $id);
+  @{$s}[1, 6, 7] = ($id, $comm, $v) if id_after($id, $s->[1]);
+  $s->[2] = $id unless length in_pass($v, $t) || ($s->[2] ne '-' && id_after($s->[2], $id));
 }
 sub profile_changed {
-  my ($l, $t) = @_;
+  my ($l, $id) = @_;
   return if $l !~ /\boperation="profile_(?:load|replace|remove)"/ || $l =~ /\binfo="/;
   my ($q, $h) = $l =~ /\bname=(?:"([^"]*)"|((?:[0-9A-F]{2})+)\b)/ or return;
   my $n = clean(defined $q ? $q : pack('H*', $h), 160);
-  $CHANGED{$n} = $t if $t > ($CHANGED{$n} || 0);
-  delete $ONCE{$_} for grep { $ONCE{$_}[0] <= $t && $ONCE{$_}[1] eq $n } keys %ONCE;
+  push @{$CHANGED{$n}}, $id;
+  once_ends($id, $n);
 }
 # From Linux 6.13 on it keeps still for one second only.
 sub once_a_second {
   my ($x, $y) = opt('kernel', '') =~ /\A(\d+)\.(\d+)/ or return 0;
   return $x > 6 || ($x == 6 && $y >= 13);
 }
+# Whether one may have been refused unseen in a period: in the part of its stretch
+# that lies there, at a time that is judged, which a pass's is not. A line of the
+# period that counts is an answer by itself. A change in the period's first second
+# comes before it: a time is given in whole seconds.
+sub once_hides {
+  my ($s, $since) = @_;
+  my ($from, $last, $own, $end) = map { sec($_) } @{$s}[0 .. 3];
+  my $all = opt('passes', '') eq 'YES';
+  $end = $now + 1 if !$end;
+  return 0 if $end <= $since || ($all ? $last : $own) >= $since;
+  $from = $since if $from < $since;
+  return $all || grep { $_ >= $from && $_ < $end && !length in_pass($s->[7], $_) }
+    $from, (map { $_->[2] + 1 } grep { $_->[2] } @WIN), map { $_->[0] } @MODE;
+}
 sub once_text {
   my ($since) = @_;
-  return if once_a_second();
-  my $boot = opt('boot', 0);
-  my @s = grep { $_->[0] >= $boot && ($_->[0] < $since || length in_pass($_->[4], $_->[0])) }
-    map { $ONCE{$_} } sort keys %ONCE;
+  my @s;
+  for my $k (sort keys %ONCE) {
+    my @h = sort { id_after($a->[1], $b->[1]) ? 1 : -1 } grep { once_hides($_, $since) } @{$ONCE{$k}};
+    push @s, $h[-1] if @h;
+  }
   return unless @s;
   my $more = @s > 3 ? ' and ' . (@s - 3) . ' more' : '';
   return 'The kernel does not write a refused capability each time, so these, or other capabilities of the same profiles, may have been refused with no line: '
-    . join('; ', map { "$_->[2] of $_->[1], last written " . when($_->[0]) } @s[0 .. ($more ? 2 : $#s)])
-    . "$more. After a change of the profile, or a restart of the server, they are written again.";
+    . join('; ', map { "$_->[5] of $_->[4], last written " . when(sec($_->[1]))
+      . ($_->[3] eq '-' ? '' : ', in doubt until ' . strftime('%Y-%m-%d %H:%M:%S', localtime(sec($_->[3])))) } @s[0 .. ($more ? 2 : $#s)])
+    . "$more. After a change of the profile, or a restart of the server, they are written again: only a period that begins after it can be clean.";
 }
 
 sub count_line {
@@ -948,14 +993,14 @@ sub read_from {
       if (index($l, 'apparmor="') >= 0 && $l =~ /apparmor="(?:ALLOWED|DENIED|KILLED)"/) {
         my ($t, $id) = id_audit($l);
         if (defined $t && !(length $AFTER && !id_after($id, $AFTER))) {
-          note_once($l, $t);
+          note_once($l, $t, $id);
           $AT{lastid} = $id if $hours && (!defined $AT{lastid} || id_after($id, $AT{lastid}));
           count_line($l, $t, $hours) if $t >= $since && !($hours && $RINGID{$id});
         }
       }
       elsif (index($l, 'apparmor="STATUS"') >= 0) {
         my ($t, $id) = id_audit($l);
-        profile_changed($l, $t) if defined $t && !(length $AFTER && !id_after($id, $AFTER));
+        profile_changed($l, $id) if defined $t;
       }
     }
     if ($hours && $budget <= 0) { $f->{more} = 1; last }
@@ -993,7 +1038,7 @@ sub read_ring {
     next if length $after && !id_after($id, $after);
     $last = $id if !length $last || id_after($id, $last);
     next unless $l =~ /apparmor="(?:ALLOWED|DENIED|KILLED)"/;
-    note_once($l, $t) if !length $seen || id_after($id, $seen);
+    note_once($l, $t, $id) if !length $seen || id_after($id, $seen);
     push @l, [$l, $t, $id] if $t >= $since;
   }
   close($fh);
@@ -1085,7 +1130,17 @@ sub prune_kinds {
   }
   @GAP = grep { $_->[1] >= $cut } @GAP;
   shift @GAP while @GAP > 200;
-  delete $ONCE{$_} for grep { $ONCE{$_}[0] < opt('boot', 0) } keys %ONCE;
+  # past a hundred stretches of one capability the two oldest become one, which
+  # doubts the time between them too
+  for my $k (keys %ONCE) {
+    my @s = sort { id_after($a->[0], $b->[0]) ? 1 : -1 } grep { $_->[3] eq '-' || sec($_->[3]) >= $cut } @{$ONCE{$k}};
+    while (@s > 100) {
+      my $o = shift @s;
+      $s[0][0] = $o->[0];
+      $s[0][7] = $o->[7] if $o->[7] eq 'DENIED';
+    }
+    if (@s) { $ONCE{$k} = \@s } else { delete $ONCE{$k} }
+  }
 }
 
 # The days that go, and from when the hours are kept without them: the store
@@ -1333,6 +1388,7 @@ sub note_boot {
   $ran = !$start || $start < $ran ? $ran : $start < $boot ? $start : 0;
   push @BOOT, [$boot, $ran < $boot ? $ran : 0];
   shift @BOOT while @BOOT > 50;
+  once_ends("$boot.000:0");
 }
 
 sub cmd_update {
