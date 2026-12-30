@@ -3529,8 +3529,9 @@ _apparmor_loaded() {
 #
 # The mode a run comes back to, in _aaMode: the one the last pass applied. Whatever
 # is asked for now, only the AppArmor step of a pass that gets that far applies it.
-# Where no pass has written it down yet, what is loaded says what was applied, and
-# the marker files do where a run that was killed left nothing loaded. The record can
+# Where no pass has written it down yet the marker files say it while they are there,
+# for a run that was killed can have left complain mode loaded, or nothing. Once they
+# are gone what is loaded says it, never what is asked for. The record can
 # come back with a restored /etc or an image, so a mode in it counts only while the
 # kernel has AppArmor or the boot that starts it is owed: _aaWasOn says YES then.
 _apparmor_start() {
@@ -3547,10 +3548,10 @@ _apparmor_start() {
       fi
       ;;
     "")
-      _aaMode=$(_apparmor_loaded)
-      if [ -z "${_aaMode}" ]; then
-        case "${_aaMarks}" in enforce|complain) _aaMode="${_aaMarks}" ;; esac
-      fi
+      case "${_aaMarks}" in
+        enforce|complain) _aaMode="${_aaMarks}" ;;
+        off) _aaMode=$(_apparmor_loaded) ;;
+      esac
       ;;
   esac
 }

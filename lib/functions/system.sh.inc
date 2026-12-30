@@ -9687,12 +9687,8 @@ _sync_apparmor_profiles() {
         # and so are the children the run's complain mode made.
         _apparmor_drop_unnamed
         _apparmor_drop_learning_children
-        # The mode is back: what is logged from here on is not this run's, while
-        # a restart below can take minutes.
+        # The mode is back: what is logged from here on is not this run's.
         _apparmor_window end
-        if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
-          _apparmor_daemons_back
-        fi
       else
         if [ "${_DEBUG_MODE}" = "YES" ]; then
           _msg "ARMR: Deactivating AppArmor using aa-teardown"
@@ -9784,7 +9780,7 @@ _apparmor_grub_write() {
 #
 # Manage AppArmor.
 _if_install_apparmor() {
-  local _PKG _pkgs=NO _write=NO _miss=""
+  local _PKG _pkgs=NO _audit=NO _write=NO _miss=""
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_install_apparmor"
   fi
@@ -9821,12 +9817,6 @@ _if_install_apparmor() {
       _msg "WAIT: This may take a while, please wait..."
     fi
   fi
-  # auditd by itself, whatever the kernel has: AppArmor works without it, and what
-  # it refuses is then hardly recorded. The others are left alone for its sake.
-  if ! _pkg_installed auditd; then
-    _mrun "${_INSTAPP} auditd"
-    _pkg_installed auditd && _pkgs=YES
-  fi
   if [ "${_pkgs}" = "YES" ]; then
     for _PKG in apparmor apparmor-utils apparmor-notify apparmor-profiles; do
       if ! _pkg_installed "${_PKG}"; then
@@ -9844,11 +9834,18 @@ _if_install_apparmor() {
     fi
   fi
   _apparmor_alarm_over packages
-  if _pkg_installed auditd; then
-    _apparmor_alarm_over auditd
-  else
-    _apparmor_alarm auditd "The package auditd could not be installed, AppArmor goes without it. The next barracuda upgrade tries again"
+  # auditd by itself, whatever the kernel has: AppArmor works without it, and what
+  # it refuses is then hardly recorded. No other package is looked at for its sake,
+  # and a server kept without a mode has no use for it once the kernel has AppArmor.
+  if ! _pkg_installed auditd && { [ "${_aaAsked}" != "none" ] || [ "${_isAppArmOn}" != "Y" ]; }; then
+    _mrun "${_INSTAPP} auditd"
+    if _pkg_installed auditd; then
+      _audit=YES
+    else
+      _apparmor_alarm auditd "The package auditd could not be installed, AppArmor goes without it. The next barracuda upgrade tries again"
+    fi
   fi
+  _pkg_installed auditd && _apparmor_alarm_over auditd
   _isAppArmOn=N
   _apparmor_in_kernel && _isAppArmOn=Y
   # Also before the kernel has AppArmor: the boot that turns it on loads what the
@@ -9857,13 +9854,18 @@ _if_install_apparmor() {
   # boot has come and the kernel still has none, the files are left alone once
   # they carry the mode asked for.
   if [ "${_isAppArmOn}" = "Y" ] || [ "${_pkgs}" = "YES" ] || [ "${_write}" = "YES" ] \
-    || [ "${_aaDone}" != "${_aaAsked}" ] || _apparmor_boot_owed; then
+    || [ "${_audit}" = "YES" ] || [ "${_aaDone}" != "${_aaAsked}" ] || _apparmor_boot_owed; then
     _sync_apparmor_profiles
   fi
-  # Last, once BOA's profiles lie there in their mode and the record names it: a run
-  # ended before this leaves no boot that starts AppArmor with the packages' own.
+  # Once BOA's profiles lie there in their mode and the record names it: a run ended
+  # before this leaves no boot that starts AppArmor with the packages' own.
   if [ "${_write}" = "YES" ]; then
     _apparmor_grub_write 1
+  fi
+  # Last, for a restart can take minutes, and a run ended in one leaves all that has
+  # to outlive it written.
+  if [ "${_isAppArmOn}" = "Y" ] && [ -n "${_aaMode}" ]; then
+    _apparmor_daemons_back
   fi
   if [ "${_isAppArmOn}" = "Y" ]; then
     [ -e "/root/.turn_off_apparmor_in_octopus.cnf" ] && rm -f /root/.turn_off_apparmor_in_octopus.cnf
@@ -12232,12 +12234,12 @@ _if_major_os_upgrade() {
         _msg "NOTE: first, or set _APPARMOR_MODE=OFF to go on without AppArmor"
       else
         _msg "NOTE: Use 'boa reboot' command first, then run the major OS upgrade again"
-      fi
-      if [ -e "/root/.run-to-excalibur.cnf" ] \
-        || [ -e "/root/.run-to-daedalus.cnf" ] \
-        || [ -e "/root/.run-to-chimaera.cnf" ] \
-        || [ -e "/root/.run-to-beowulf.cnf" ]; then
-        _msg "NOTE: The one asked for by its marker file goes on by itself after a reboot"
+        if [ -e "/root/.run-to-excalibur.cnf" ] \
+          || [ -e "/root/.run-to-daedalus.cnf" ] \
+          || [ -e "/root/.run-to-chimaera.cnf" ] \
+          || [ -e "/root/.run-to-beowulf.cnf" ]; then
+          _msg "NOTE: The one asked for by its marker file goes on by itself after it"
+        fi
       fi
       echo
       sleep 3

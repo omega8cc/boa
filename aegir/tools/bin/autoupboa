@@ -947,6 +947,7 @@ _apparmor_param_off() {
 ###
 _turn_off_apparmor() {
   local _PKG _pkgs=""
+  _aaHad=""
 
   # Fix shell in AppArmor scripts (only do this if needed)
   grep -q "/usr/bin/sh" /lib/apparmor/apparmor.systemd && \
@@ -984,6 +985,7 @@ _turn_off_apparmor() {
   for _PKG in auditd apparmor apparmor-utils apparmor-notify apparmor-profiles apparmor-profiles-extra; do
     _pkg_installed "${_PKG}" && _pkgs="${_pkgs} ${_PKG}"
   done
+  _aaHad="${_pkgs}"
   # Security updates that run are ended for this, so only with a package to remove.
   if [ -n "${_pkgs}" ]; then
     _free_dpkg_lock
@@ -1015,12 +1017,13 @@ _if_off_apparmor() {
   if [ "${_isAppArmOn}" = "Y" ]; then
     if _apparmor_left; then
       _turn_off_apparmor
-      # A package or a profile that stays brings this round again: said once.
-      if [ "${_aaDone}" != "off" ]; then
-        if _apparmor_left; then
-          _apparmor_log "AppArmor is not off yet, a package or a profile stays, tried again every five minutes: ${_why}"
-        else
+      # A package or a profile that stays brings this round again: said once. The
+      # record can say off already, by a pass that was ended on its way there.
+      if [ "${_aaDone}" != "off" ] || [ -n "${_aaHad}" ]; then
+        if ! _apparmor_left; then
           _apparmor_log "AppArmor taken off: ${_why}"
+        elif ! tail -n 1 "${_log}" 2> /dev/null | grep -q "AppArmor is not off yet"; then
+          _apparmor_log "AppArmor is not off yet, a package or a profile stays, tried again every five minutes: ${_why}"
         fi
       fi
       _apparmor_record off "${_aaFrom}"
@@ -1045,9 +1048,9 @@ _if_off_apparmor() {
 }
 
 #
-# Write the first record of a server that ran on its marker files before there was
-# one: what is loaded, while no run has eased it. Without it nobody could tell the
-# applied mode from one asked for once the marker files are edited or gone.
+# Write the first record of a server that has BOA's profiles loaded and none yet: what
+# its marker files name, and where they are gone what is loaded, while no run has
+# eased it. Later nobody could tell the applied mode from one asked for.
 _apparmor_first_record() {
   local _l
   _apparmor_resolve
@@ -1055,8 +1058,9 @@ _apparmor_first_record() {
   [ ! -e "/run/boa_run.pid" ] && [ ! -e "/run/octopus_install_run.pid" ] \
     && [ ! -e "/root/.turn_off_apparmor_in_octopus.cnf" ] || return 0
   _l=$(_apparmor_loaded)
-  [ -n "${_l}" ] && _apparmor_record "${_l}" markers
-  return 0
+  [ -n "${_l}" ] || return 0
+  [ "${_aaMarks}" = "off" ] || _l="${_aaMarks}"
+  _apparmor_record "${_l}" markers
 }
 # The look that tells a later boot apart comes first, whatever is asked for.
 _apparmor_boot_owed
