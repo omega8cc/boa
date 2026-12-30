@@ -156,6 +156,64 @@
       for each site and platform. The address in use today goes on working
       until the new one, shown on the edit form, gets its first push.
 
+    * With an AppArmor mode chosen, a barracuda upgrade keeps the profiles
+      loaded, in complain mode while it works, and every daemon stays under
+      its own. It no longer restarts MySQL, Nginx, PHP-FPM, Valkey, Unbound,
+      Pure-FTPd and rsyslog in enforce mode at every upgrade only to bring
+      them back, which stopped sites for about half a minute, and in
+      complain mode it no longer leaves most daemons outside their profiles,
+      nor ClamAV's two in either mode. A daemon found outside is brought back
+      alone; in complain mode MySQL is left running and named in the
+      upgrade's report. A server with no mode chosen is as it was.
+
+    * An upgrade puts the chosen AppArmor mode back also after a stop at the
+      question or in the countdown of a major OS upgrade.
+
+    * An upgrade puts BOA's AppArmor profile for Unbound back where the
+      package laid its own.
+
+    * An upgrade names a file in /etc/apparmor.d that does not parse.
+
+    * An upgrade notes in /var/log/boa/apparmor/passes.d/ when it left the
+      chosen AppArmor mode and when it put it back.
+
+    * A server with an AppArmor mode chosen keeps a standing summary of what
+      AppArmor refused, and of what complain mode let through although
+      enforce mode would refuse it. The new command armorreport prints it,
+      or answers for a period with an exit status for scripts, and does not
+      say clean where it knows that lines of the period may be missing. A
+      kind of refusal the server had not shown before is mailed to
+      _MY_EMAIL. Until now the only record was a line in the audit log, gone
+      within hours. _USE_APPARMOR_GUARD=NO switches it off. A server with no
+      mode chosen is as it was.
+
+    * One setting, _APPARMOR_MODE in /root/.barracuda.cnf, switches
+      AppArmor: ENFORCE, COMPLAIN or OFF. BOA writes the empty line and
+      never a value. A server with neither a value there nor marker files
+      stays without AppArmor, as before, and where marker files chose a
+      mode they go on deciding. Every barracuda upgrade and boa info say
+      which mode is asked for, what is in force and what is left to do. A
+      value that is no mode changes nothing and is named.
+
+    * The first boot with AppArmor is the operator's own boa reboot, also on
+      a server its marker files switch on: the night reboot for a new kernel
+      and a major OS upgrade wait for it.
+
+    * An Octopus upgrade no longer puts a new AppArmor mode on, chosen by
+      marker files or by the setting: it comes back in the one the last
+      barracuda upgrade applied and names the other in its report.
+
+    * Where the kernel never takes BOA's AppArmor parameter, as in a
+      container, a barracuda upgrade no longer installs and writes all of it
+      again each time, and autoupboa no longer goes through its removal
+      every five minutes.
+
+    * A barracuda upgrade with an AppArmor mode chosen tries again to
+      install an auditd that is missing. It says when AppArmor's packages do
+      not install, when update-grub is missing or fails, and when grub.cfg
+      does not get the parameter: once with an ALRT line, then with a NOTE
+      while it lasts.
+
 @=> New Features
 
     * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
@@ -1640,6 +1698,19 @@
 
     * pkgbuild leaves a folder out of make_local.tar.gz when the panel's
       makefiles no longer name it, and stops when one they name is missing.
+
+    * Where AppArmor is off, a barracuda upgrade on Daedalus and Excalibur
+      now also keeps SELinux and TOMOYO out of the kernel. Debian's kernel
+      starts both in AppArmor's place, without a policy, so they protected
+      nothing and were still asked at every look-up of a path. Two test
+      servers with every processor busy built one plain Drupal 11 page for a
+      signed-in user 26 to 38 % more often per second without them. The
+      upgrade writes security=none beside apparmor=0 for GRUB and says so
+      once in its report. It holds from the server's next boot, and BOA
+      makes no boot for it: use boa reboot when it suits you. Until then the
+      server runs as before. Nothing changes for an owner who uses one of
+      the two: where /etc/selinux/config or /etc/tomoyo is there, or a file
+      of GRUB's other than BOA's own names security= or lsm=.
 
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
