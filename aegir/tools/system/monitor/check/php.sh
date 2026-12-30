@@ -373,10 +373,11 @@ _fpm_proc_max_detection() {
       # as bytes and text: a NUL a worker writes through its stderr made
       # grep read the rest as binary and miss every later hit
       # a cron-only pool (<account>.c<ver>) has two workers by design and
-      # serves BOA's own scheduled cron calls alone: no capacity signal
+      # serves BOA's own scheduled cron calls alone, and the new panel's pool
+      # (<account>.u<ver>) two to four, which serve no site: no capacity signal
       _new=$(tail -c +"$(( _off + 1 ))" "${_f}" 2>/dev/null \
         | LC_ALL=C grep -a -v -E "${_FPM_WORKER_LINE}" \
-        | LC_ALL=C grep -a -v -E '\[pool [a-z0-9][a-z0-9_-]*\.c[0-9]+\] ' \
+        | LC_ALL=C grep -a -v -E '\[pool [a-z0-9][a-z0-9_-]*\.[cu][0-9]+\] ' \
         | LC_ALL=C grep -a -c -- "reached max_children setting")
       [[ "${_new}" =~ ^[0-9]+$ ]] || _new=0
       if (( _new > 0 )); then
@@ -675,9 +676,9 @@ _fpm_fastcgi_temp() {
 # every version, and a barracuda pass puts every www pool back -- and a
 # master started on it without its www socket was restarted every round.
 # Not on a standby, which a failback serves from, and never the version of
-# the panel front or of the panel pool.
+# the panel front, of the panel pool or of a new panel's pool.
 _fpm_held_read() {
-  local _v
+  local _v _p
   _FPM_HELD=""
   [ -f "/root/.proxy.cnf" ] && [ ! -e "/root/.standby.cnf" ] || return 0
   for _v in $(grep -m1 '^_XTRIM_FPM_DOWN=' /root/.proxy.cnf 2> /dev/null \
@@ -685,6 +686,9 @@ _fpm_held_read() {
     [[ "${_v}" =~ ^[0-9]{2}$ ]] || continue
     [ "${_v}" = "${_PHP_FPM_VERSION//[^0-9]/}" ] && continue
     [ "${_v}" = "${_HM_FPM_VERSION//[^0-9]/}" ] && continue
+    for _p in "/opt/php${_v}/etc/pool.d/"*".u${_v}.conf"; do
+      [ -e "${_p}" ] && continue 2
+    done
     _FPM_HELD="${_FPM_HELD} ${_v}"
   done
 }

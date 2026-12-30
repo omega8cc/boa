@@ -2548,6 +2548,15 @@ _wg_versions() {
           printf '%s %s %s\n' "${_e}" "${_WP_A}.c${_e}" "${_u}" ;;
       esac
     fi
+    # and the new panel's pool (oN.uNN), as the panel pool's user: every
+    # worker of that user is read below, whichever pool it is of
+    if [ -f "/opt/php${_e}/etc/pool.d/${_WP_A}.u${_e}.conf" ]; then
+      _u=$(sed -n 's/^user = //p' "/opt/php${_e}/etc/pool.d/${_WP_A}.u${_e}.conf" 2>/dev/null | head -n 1 | tr -d ' ')
+      case "${_u}" in
+        "${_WP_A}.web"|"${_WP_A}".[0-9][0-9].web)
+          printf '%s %s %s\n' "${_e}" "${_WP_A}.u${_e}" "${_u}" ;;
+      esac
+    fi
   done
 }
 
@@ -2564,7 +2573,8 @@ _wg_pool_files() {
     for _f in "/opt/php${_e}/etc/pool.d/${_WP_A}.conf" \
       "/opt/php${_e}/etc/pool.d/${_WP_A}.${_e}.conf" \
       "/opt/php${_e}/etc/pool.d/${_WP_A}.hm.conf" \
-      "/opt/php${_e}/etc/pool.d/${_WP_A}.c${_e}.conf"; do
+      "/opt/php${_e}/etc/pool.d/${_WP_A}.c${_e}.conf" \
+      "/opt/php${_e}/etc/pool.d/${_WP_A}.u${_e}.conf"; do
       [ -f "${_f}" ] && [ ! -L "${_f}" ] && printf '%s %s\n' "${_e}" "${_f}"
     done
   done

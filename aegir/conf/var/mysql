@@ -118,9 +118,9 @@ stamp_ready() {
 }
 
 # The server answers: any reply, a refusal included, as BOA's database
-# watchdog reads it.
+# watchdog reads it. -k, because mysqladmin catches the TERM and waits on.
 server_answers() {
-    case "$(timeout 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
+    case "$(timeout -k 2 5 mysqladmin -u root --connect-timeout=2 ping 2>&1)" in
         *"is alive"*|*"denied"*|*"Too many connections"*|*"max_user_connections"*) return 0 ;;
     esac
     return 1
