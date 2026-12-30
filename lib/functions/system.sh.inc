@@ -9943,9 +9943,9 @@ _apparmor_off_follow() {
     return 0
   fi
   if [[ "${_aaOffLine}" == *" security=none"* ]]; then
-    _msg "NOTE: BOA's file for the boot loader now also keeps SELinux and TOMOYO out, which Debian's kernel starts without a policy where AppArmor is off. This holds from the next boot of a kernel that GRUB starts"
+    _msg "NOTE: BOA's file for the boot loader now also keeps SELinux and TOMOYO out, which Debian's kernel starts without a policy where AppArmor is off. This holds from the next boot of a kernel that GRUB starts, use 'boa reboot' when it suits you"
   elif [ "${_wrote}" = "YES" ]; then
-    _msg "NOTE: BOA's file for the boot loader no longer keeps SELinux and TOMOYO out, since ${_aaOffWhy}. This holds from the next boot of a kernel that GRUB starts"
+    _msg "NOTE: BOA's file for the boot loader no longer keeps SELinux and TOMOYO out, since ${_aaOffWhy}. This holds from the next boot of a kernel that GRUB starts, use 'boa reboot' when it suits you"
   fi
   [ "${_wrote}" = "YES" ] && command -v update-grub > /dev/null 2>&1 || return 0
   _out=$(update-grub 2>&1)
