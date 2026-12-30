@@ -3517,6 +3517,20 @@ _apparmor_words() {
 }
 
 #
+# Whether BOA's file for the boot loader holds one of BOA's two lines for off and
+# nothing else: the plain one, or the one of a barracuda upgrade that keeps SELinux
+# and TOMOYO out as well. Sets _aaOffNow, what the file holds.
+# Copied whole into each tool that cannot source this library.
+_apparmor_off_ours() {
+  _aaOffNow=$(grep -v '^[[:space:]]*$' /etc/default/grub.d/apparmor.cfg 2> /dev/null)
+  case "${_aaOffNow}" in
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"') return 0 ;;
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0 security=none"') return 0 ;;
+  esac
+  return 1
+}
+
+#
 # The mode BOA's own profiles are loaded in, or nothing where none is. Read from
 # PHP-FPM's: no package has them, and they come with no mode of their own.
 # Copied whole into each tool that cannot source this library.

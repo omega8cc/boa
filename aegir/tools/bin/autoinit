@@ -1453,6 +1453,20 @@ _apparmor_resolve() {
 }
 
 #
+# Whether BOA's file for the boot loader holds one of BOA's two lines for off and
+# nothing else: the plain one, or the one of a barracuda upgrade that keeps SELinux
+# and TOMOYO out as well. Sets _aaOffNow, what the file holds.
+# Copied whole into each tool that cannot source this library.
+_apparmor_off_ours() {
+  _aaOffNow=$(grep -v '^[[:space:]]*$' /etc/default/grub.d/apparmor.cfg 2> /dev/null)
+  case "${_aaOffNow}" in
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"') return 0 ;;
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0 security=none"') return 0 ;;
+  esac
+  return 1
+}
+
+#
 # Whether AppArmor may be taken off outside a barracuda upgrade: the setting says
 # OFF, or there is no value, nothing keeps AppArmor on, and what the last upgrade
 # applied did not come from the setting. A value that was lost or mistyped is no
@@ -1517,8 +1531,10 @@ _turn_off_apparmor() {
     fi
   done
   _isAppArmorGrubFile="/etc/default/grub.d/apparmor.cfg"
-  mkdir -p /etc/default/grub.d
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' | tee ${_isAppArmorGrubFile} >> "${_logSlt}"
+  if ! _apparmor_off_ours; then
+    mkdir -p /etc/default/grub.d
+    echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' | tee ${_isAppArmorGrubFile} >> "${_logSlt}"
+  fi
   update-grub >> "${_logSlt}"
   # A marker file never repeats what the setting says.
   if [ "${_aaFrom}" = "markers" ]; then

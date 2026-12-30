@@ -1699,6 +1699,19 @@
     * pkgbuild leaves a folder out of make_local.tar.gz when the panel's
       makefiles no longer name it, and stops when one they name is missing.
 
+    * Where AppArmor is off, a barracuda upgrade on Daedalus and Excalibur
+      now also keeps SELinux and TOMOYO out of the kernel. Debian's kernel
+      starts both in AppArmor's place, without a policy, so they protected
+      nothing and were still asked at every look-up of a path. Two test
+      servers with every processor busy built one plain Drupal 11 page for a
+      signed-in user 26 to 38 % more often per second without them. The
+      upgrade writes security=none beside apparmor=0 for GRUB and says so
+      once in its report. It holds from the server's next boot, and BOA
+      makes no boot for it: use boa reboot when it suits you. Until then the
+      server runs as before. Nothing changes for an owner who uses one of
+      the two: where /etc/selinux/config or /etc/tomoyo is there, or a file
+      of GRUB's other than BOA's own names security= or lsm=.
+
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION
 ### Date: Sat 12 Dec 2026 03:02:16 CET in Warsaw

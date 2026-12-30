@@ -920,6 +920,20 @@ _apparmor_left() {
 }
 
 #
+# Whether BOA's file for the boot loader holds one of BOA's two lines for off and
+# nothing else: the plain one, or the one of a barracuda upgrade that keeps SELinux
+# and TOMOYO out as well. Sets _aaOffNow, what the file holds.
+# Copied whole into each tool that cannot source this library.
+_apparmor_off_ours() {
+  _aaOffNow=$(grep -v '^[[:space:]]*$' /etc/default/grub.d/apparmor.cfg 2> /dev/null)
+  case "${_aaOffNow}" in
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"') return 0 ;;
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0 security=none"') return 0 ;;
+  esac
+  return 1
+}
+
+#
 # Have the coming boot start without AppArmor. BOA's file says so at once; whether
 # the boot loader's took it over is asked of that file. One that did not, as with a
 # full /boot, is tried again after an hour, and said once. An hour that began before
@@ -928,9 +942,11 @@ _apparmor_param_off() {
   local _failed=/run/boa_apparmor_off_failed.info
   grep -q "apparmor=0" /etc/default/grub.d/apparmor.cfg 2> /dev/null || rm -f "${_failed}"
   [ -n "$(find "${_failed}" -mmin -60 2> /dev/null)" ] && return 1
-  mkdir -p /etc/default/grub.d
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' \
-    > /etc/default/grub.d/apparmor.cfg
+  if ! _apparmor_off_ours; then
+    mkdir -p /etc/default/grub.d
+    echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' \
+      > /etc/default/grub.d/apparmor.cfg
+  fi
   update-grub &> /dev/null
   _apparmor_boot_owed
   if [ "${_aaNext}" = "1" ]; then

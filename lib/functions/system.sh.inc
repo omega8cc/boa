@@ -9741,20 +9741,54 @@ _apparmor_alarm_over() {
 }
 
 #
+# The line for off that this pass wants, in _aaOffLine. With apparmor=0 alone
+# Debian's kernel starts SELinux and TOMOYO in AppArmor's place. No policy comes with
+# them, so they protect nothing and are asked at every look-up of a path all the same.
+# security=none keeps both out and leaves landlock, yama and lockdown where they
+# are. Not where an owner uses one of the two: the packages that set it up bring
+# /etc/selinux/config or /etc/tomoyo, and no stock system has either. Nor where a
+# file of his names the kernel's modules; _aaOffWhy says which it was. And only on
+# the systems whose kernels were seen to take it.
+_apparmor_off_line() {
+  local _f
+  _aaOffWhy=""
+  _aaOffLine='GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"'
+  case "${_OS_CODE}" in daedalus|excalibur) ;; *) return 0 ;; esac
+  for _f in /etc/selinux/config /etc/tomoyo; do
+    [ -e "${_f}" ] || continue
+    _aaOffWhy="${_f} is on this server"
+    return 0
+  done
+  for _f in /etc/default/grub /etc/default/grub.d/*.cfg; do
+    [ -f "${_f}" ] && [ "${_f##*/}" != "apparmor.cfg" ] || continue
+    grep -v '^[[:space:]]*#' "${_f}" 2> /dev/null \
+      | grep -qE "(^|[[:space:]\"'=])(security|lsm)=" || continue
+    _aaOffWhy="${_f} names security= or lsm="
+    return 0
+  done
+  _aaOffLine='GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0 security=none"'
+}
+
+#
 # Write BOA's kernel parameter, 1 or 0, in its own file and have the boot loader
 # take it over. That file says what was written last. What fails is said: without
 # the parameter in the boot loader's file no boot changes anything. A guest that
 # has no such file is not started by GRUB, which is a state and no failure.
 _apparmor_grub_write() {
   local _cfg=/boot/grub/grub.cfg
-  local _set="apparmor=${1}" _out _rc
+  local _set="apparmor=${1}" _line _out _rc
   _apparmor_alarm_over "parameter$((1 - ${1}))"
-  [ "${1}" = "1" ] && _set="apparmor=1 security=apparmor"
+  if [ "${1}" = "1" ]; then
+    _set="apparmor=1 security=apparmor"
+    _line="GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT ${_set}\""
+  else
+    _apparmor_off_line
+    _line="${_aaOffLine}"
+  fi
   # What the file held when this boot came up has to be known before it changes.
   _apparmor_boot_owed
   mkdir -p /etc/default/grub.d
-  echo "GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT ${_set}\"" \
-    > /etc/default/grub.d/apparmor.cfg
+  echo "${_line}" > /etc/default/grub.d/apparmor.cfg
   if ! command -v update-grub > /dev/null 2>&1; then
     [ -e "${_cfg}" ] || return 0
     _apparmor_alarm "parameter${1}" "update-grub is missing, ${_cfg} does not get ${_set}"
@@ -9877,8 +9911,58 @@ _if_install_apparmor() {
 }
 
 #
+# Whether the boot loader's own file holds the line for off that is wanted.
+_apparmor_off_taken() {
+  local _first
+  _first=" $(awk '$1 ~ /^linux(16|efi)?$/ { print; exit }' /boot/grub/grub.cfg 2> /dev/null) "
+  if [[ "${_aaOffLine}" == *" security=none"* ]]; then
+    [[ "${_first}" == *" security=none "* ]]
+  else
+    [[ "${_first}" == *" apparmor=0 "* ]] && [[ "${_first}" != *" apparmor=0 security=none "* ]]
+  fi
+}
+
+#
+# Have BOA's file hold the line for off that is wanted now, where it holds the other
+# one of BOA's two. AppArmor is off before and after and nothing that was asked for is
+# missed, so whatever fails here is a NOTE. It is not tried again: every kernel
+# package runs update-grub by itself. Takes what the file held before the pass.
+_apparmor_off_follow() {
+  local _cfg=/boot/grub/grub.cfg
+  local _out _rc _wrote=NO
+  _apparmor_os_upgrade_on && return 0
+  case "${_OS_CODE}" in daedalus|excalibur) ;; *) return 0 ;; esac
+  _apparmor_off_ours || return 0
+  _apparmor_off_line
+  if [ "${_aaOffNow}" != "${_aaOffLine}" ]; then
+    echo "${_aaOffLine}" > /etc/default/grub.d/apparmor.cfg
+    _wrote=YES
+  elif [ "${1}" = "${_aaOffLine}" ] || { [ -e "${_cfg}" ] && ! _apparmor_off_taken; }; then
+    # It stood there before the pass, or the pass has switched off by itself and the
+    # boot loader has not taken the line over: no boot is promised for it.
+    return 0
+  fi
+  if [[ "${_aaOffLine}" == *" security=none"* ]]; then
+    _msg "NOTE: BOA's file for the boot loader now also keeps SELinux and TOMOYO out, which Debian's kernel starts without a policy where AppArmor is off. This holds from the next boot of a kernel that GRUB starts"
+  elif [ "${_wrote}" = "YES" ]; then
+    _msg "NOTE: BOA's file for the boot loader no longer keeps SELinux and TOMOYO out, since ${_aaOffWhy}. This holds from the next boot of a kernel that GRUB starts"
+  fi
+  [ "${_wrote}" = "YES" ] && command -v update-grub > /dev/null 2>&1 || return 0
+  _out=$(update-grub 2>&1)
+  _rc=$?
+  [ -n "${_LOG_INFO}" ] && echo "${_out}" >> "${_LOG_INFO}"
+  if [ "${_rc}" != "0" ]; then
+    # Never its own words: barracuda reads some of them as a failed upgrade.
+    _msg "NOTE: update-grub failed (exit ${_rc}) and has not taken that line over${_LOG_INFO:+, see ${_LOG_INFO}}"
+  elif [ -e "${_cfg}" ] && ! _apparmor_off_taken; then
+    _msg "NOTE: ${_cfg} does not hold that line after update-grub, another file in /etc/default may set it"
+  fi
+}
+
+#
 # Remove AppArmor.
 _if_remove_apparmor() {
+  local _was
   # Here, and nowhere before, the mode that was applied goes: nothing is kept
   # loaded for a mode to come back to. An installer older than this library comes
   # here by the marker files alone, also where the setting asks for a mode.
@@ -9889,6 +9973,8 @@ _if_remove_apparmor() {
   _aaMode=""
   _apparmor_applied
   _apparmor_boot_owed
+  _apparmor_off_ours
+  _was="${_aaOffNow}"
   _isApparmor="$(which aa-status)"
   if [ ! -z "${_isApparmor}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -9912,6 +9998,7 @@ _if_remove_apparmor() {
     # The packages went before, and the coming boot would still start AppArmor.
     _apparmor_grub_write 0
   fi
+  _apparmor_off_follow "${_was}"
   _aaStepDone=YES
 }
 
