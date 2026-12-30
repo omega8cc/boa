@@ -9188,16 +9188,18 @@ _apparmor_os_upgrade_on() {
 # The EXIT trap of a barracuda run until its AppArmor step is done.
 _apparmor_back_on_barracuda_exit() {
   trap '' HUP INT TERM PIPE
+  if _apparmor_os_upgrade_on; then
+    _apparmor_mysql_complain off
+  else
+    _turn_on_apparmor_after_octopus
+  fi
   # Stopped while it restarted Valkey: with none running the watchdog may start
-  # it at once, not only when the marker has grown old. One that runs still
-  # writes its cache on its way down, or reads it back, and answers no probe:
-  # the marker stays, or a heal would cut that short.
+  # it at once, not only when the marker has grown old. One that runs may still
+  # write its cache on its way down and answer no probe: the marker stays, or a
+  # heal would cut that short. Asked last, when most saves are over.
   if [ "${_aaValkeyHeld}" = "YES" ] && ! pgrep -x valkey-server > /dev/null 2>&1; then
     rm -f /run/valkey_restart_running.pid
   fi
-  _apparmor_mysql_complain off
-  _apparmor_os_upgrade_on && return 0
-  _turn_on_apparmor_after_octopus
 }
 
 #

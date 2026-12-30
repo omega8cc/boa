@@ -3379,7 +3379,9 @@ _apparmor_aside() {
 # AppArmor's parser forces complain mode on a name it finds in its own folder for
 # that. The name here is a link to a marker in /run, so no profile file changes,
 # and what a killed run leaves leads nowhere after a restart. "off" takes both
-# away before the chosen mode is loaded. A name an operator put there stays.
+# away before the chosen mode is loaded, also what a killed barracuda run left
+# when Octopus is next. A name an operator put there is not touched here;
+# aa-enforce takes away one that is a link, as it always has.
 _apparmor_mysql_complain() {
   local _dir=/etc/apparmor.d/force-complain
   local _link="${_dir}/usr.sbin.mysqld"
@@ -3495,6 +3497,7 @@ _turn_on_apparmor_after_octopus() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _turn_on_apparmor_after_octopus"
   fi
+  _apparmor_mysql_complain off
   if [ "${_aaOffInThisRun}" = "YES" ] && _apparmor_mode_chosen; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "ARMR: Turning AppArmor back on..."
