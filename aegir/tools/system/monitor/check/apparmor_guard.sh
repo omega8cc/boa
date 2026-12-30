@@ -42,12 +42,12 @@
 # they are used wrongly, and 3 when they cannot answer: AppArmor is off, no
 # mode is chosen, nothing is kept from that far back, or nothing was found and
 # lines of the period may be missing. That is so where auditd was away for a
-# part of it, or has written nothing for more than three minutes, where its log
-# was emptied, taken away or is not at its place, where the kernel dropped
-# records, and where a capability was refused before the period, which the
-# kernel may not write again. A capability whose line was gone before this
-# reader's first run, or was lost while auditd was away, stays unknown until
-# its profile is changed or the server restarted.
+# part of it, where more than three minutes of it have no record of any kind,
+# where its log was emptied, taken away, begins later or is not at its place,
+# where the kernel dropped records, and where a capability was refused before
+# the period, which the kernel may not write again. A capability whose line was
+# gone before this reader's first run, or was lost while auditd was away, stays
+# unknown until its profile is changed or the server restarted.
 #
 # A kind is "expected" when apparmor_expected.conf names it, "new" when it
 # was first seen in the period asked for (the last day, in the standing
@@ -161,6 +161,8 @@ my $MAX_BYTES = opt('max_bytes', 268435456);
 my $KEEP_DAYS = opt('keep_days', 90);
 my $MAX_DAYS  = opt('max_days_bytes', 8388608);
 my $PAGE      = opt('page', 60);
+# A BOA server's cron alone writes a record every minute, and a pass has left
+# the log silent for less than a minute and a half.
 my $QUIET     = opt('quiet', 180);
 my $TAB = "\t";
 
@@ -489,7 +491,7 @@ sub load_store {
       elsif ($k eq 'mode') { push @MODE, [split / /, $v] }
       elsif ($k eq 'gap') { push @GAP, [split / /, $v] }
       elsif ($k eq 'hour') { push @PEND, [split / /, $v] }
-      elsif ($k eq 'boot') { push @BOOT, $v }
+      elsif ($k eq 'boot') { push @BOOT, [split / /, $v] }
       elsif ($k eq 'ringid') { $RINGID{$_} = 1 for split / /, $v }
       elsif ($k eq 'once') { my @c = split(/\t/, $v); $ONCE{key(@c[1, 2])} = \@c if @c == 5 }
       else { $AT{$k} = $v }
@@ -524,7 +526,7 @@ sub save_store {
   $out .= '#at mode ' . join(' ', @$_) . "\n" for @MODE;
   $out .= '#at gap ' . join(' ', @$_) . "\n" for @GAP;
   $out .= '#at hour ' . join(' ', @$_) . "\n" for @PEND;
-  $out .= "#at boot $_\n" for @BOOT;
+  $out .= '#at boot ' . join(' ', @$_) . "\n" for @BOOT;
   $out .= '#at ringid ' . join(' ', sort keys %RINGID) . "\n" if %RINGID;
   $out .= '#at once ' . join($TAB, @{$ONCE{$_}}) . "\n" for sort keys %ONCE;
   for my $r (@ORDER) { $out .= join($TAB, map { defined $r->{$_} ? $r->{$_} : '' } @COL) . "\n" }
@@ -790,7 +792,11 @@ sub open_once {
   my ($miss, @f, %seen) = (0);
   for my $n (0 .. 999) {
     my $fh;
-    if (!sysopen($fh, $n ? "$log.$n" : $log, O_RDONLY | O_NONBLOCK)) { $miss = 1; next }
+    if (!sysopen($fh, $n ? "$log.$n" : $log, O_RDONLY | O_NONBLOCK)) {
+      last if $n > 1;
+      $miss = 1;
+      next;
+    }
     my @s = stat($fh);
     next unless @s && -f _;
     next if $seen{"$s[0]:$s[1]"}++;
@@ -837,13 +843,18 @@ sub gap {
   push @GAP, [$from, $to, $why];
 }
 
-# A file of the log was taken away: from the last record of the older one beside
-# it to the first of the newer one nothing here says what it held.
+# A file of the log was taken away or emptied: from the last record of the older
+# one beside it to the first of the newer one nothing here says what it held. A
+# missing number tells it, and once later rotations have closed the numbers the
+# time between the two does. Not where auditd's own start begins the newer one:
+# whether that is a hole is for the lines to say.
 sub removed {
   my (@f) = @_;
-  for my $i (grep { $f[$_]{miss} } 0 .. $#f) {
+  for my $i (0 .. $#f) {
+    next unless $i || $f[$i]{miss};
     my ($from, $to) = (last_time($f[$i]), $i ? any_time($f[$i - 1]{head}) : undef);
     $from = 0 unless defined $from;
+    next unless $f[$i]{miss} || (defined $to && $to - $from > $QUIET && $f[$i - 1]{head} !~ /\btype=DAEMON_START /);
     $to = $now unless defined $to;
     gap($from, $to, 'removed') if $to > $from;
   }
@@ -864,30 +875,49 @@ sub dropped {
 # auditd was stopped, or died, or had suspended itself, and came back: whatever
 # happened meanwhile is at best in the kernel's own log. Over a restart of the
 # server, told by its time or by the numbers of the records that start again,
-# little ran in between: the last moments before it and the first after it. But
-# where more than five minutes lie between the stop and the restart, or between
-# the restart and the start, it is a hole like any other. With no word of a stop
-# the server is taken to have gone down hard, with auditd there to the end.
+# little ran in between: the last moments before it and the first after it. That
+# holds where its last record lies within five minutes of the restart, or where
+# this reader's own runs, one every five minutes, stopped when the records did,
+# so that the server was down; and where auditd started within five minutes of
+# the restart. All else is a hole.
 my $NEAR = 300;
-my ($down, $up, $before, $ended, $why);
+my ($down, $up, $before, $heard, $why);
 sub daemon_line {
   my ($l) = @_;
   my $t = any_time($l);
   return unless defined $t;
-  if ($l =~ /\btype=DAEMON_END /) { ($down, $ended) = ($t, 1) }
-  elsif ($l =~ /\btype=DAEMON_(START|RESUME) /) {
+  if ($l =~ /\btype=DAEMON_(START|RESUME) /) {
     my $how = $1 eq 'START' ? 'away' : 'stalled';
-    ($down, $ended) = (any_time($before), 0) if !defined $down && defined $before;
+    daemon_gap(0) if defined $up;
+    $down = $heard if !defined $down;
     ($up, $why) = ($t, $how) if defined $down;
+    $heard = $t;
+  }
+  else {
+    daemon_gap(0) if defined $up;
+    heard($t);
+    $down = $t if $l =~ /\btype=DAEMON_END /;
   }
 }
 sub daemon_gap {
   my ($anew) = @_;
-  my @b = grep { $down < $_ && $_ <= $up } @BOOT;
-  @b = ($up) if $anew && !@b;
-  my $over = @b == 1 && (!$ended || $b[0] - $down <= $NEAR) && $up - $b[0] <= $NEAR;
+  my @b = grep { $down < $_->[0] && $_->[0] <= $up } @BOOT;
+  @b = ([$up, 0]) if $anew && !@b;
+  my $over = 0;
+  if (@b == 1) {
+    my ($boot, $ran) = @{$b[0]};
+    $over = $up - $boot <= $NEAR
+      && ($boot - $down <= $NEAR || ($ran >= $down - $NEAR - 60 && $ran <= $down + $QUIET));
+  }
   gap($down, $up, $why) if $up - $down > 5 && !$over;
-  ($down, $up, $ended, $why) = ();
+  ($down, $up, $why) = ();
+}
+# Every record tells that auditd wrote. A silence longer than a server has at
+# rest is a hole, whatever made it.
+sub heard {
+  my ($t) = @_;
+  gap($heard, $t, 'stalled') if defined $heard && $t - $heard > $QUIET;
+  $heard = $t if !defined $heard || $t > $heard;
 }
 sub daemon_back {
   my ($l) = @_;
@@ -912,6 +942,8 @@ sub read_from {
     else {
       daemon_back($l) if defined $up;
       $before = $l;
+      my $h = any_time($l);
+      heard($h) if defined $h;
       if (index($l, 'apparmor="') >= 0 && $l =~ /apparmor="(?:ALLOWED|DENIED|KILLED)"/) {
         my ($t, $id) = id_audit($l);
         if (defined $t && !(length $AFTER && !id_after($id, $AFTER))) {
@@ -1173,7 +1205,8 @@ my %WHY = (
   dropped => 'the kernel dropped audit records before anyone could write them',
   away    => "auditd did not run, and the kernel's own log holds only some of the lines",
   off     => 'auditd was told to write no log',
-  stalled => 'auditd ran and wrote nothing, as it does for good once its disk was nearly full, until it is restarted',
+  stalled => 'auditd wrote nothing, as it does from the moment its disk is nearly full until it is restarted or told to resume',
+  begins  => 'the log begins later',
 );
 sub gap_text {
   my ($g) = @_;
@@ -1234,9 +1267,8 @@ sub lost_place {
 sub read_new {
   my $src = opt('source', 'auditd');
   if ($src eq 'none') { gap($AT{read} || $AT{since}, $now, 'off'); return }
-  $before = $AT{before};
-  ($down, $ended) = split(/ /, $AT{down}) if defined $AT{down};
-  ($up, $why) = split(/ /, $AT{up}) if defined $AT{up};
+  ($before, $heard) = @AT{qw(before heard)};
+  ($down, $up, $why) = split(/ /, $AT{up}) if defined $AT{up};
   my @f = open_logs(opt('log', ''));
   if (@f) {
     my ($at, $i) = (0, $#f);
@@ -1246,7 +1278,7 @@ sub read_new {
       if (defined $j) { ($i, $at) = ($j, $AT{pos}) }
       else {
         $AFTER = $AT{lastid} if defined $AT{lastid};
-        ($down, $up, $before) = ();
+        ($down, $up, $before, $heard) = ();
         lost_place(@f);
       }
     }
@@ -1260,9 +1292,9 @@ sub read_new {
     gap($f[0]{wrote}, $now, 'stalled') if $src eq 'auditd' && stalled(@f);
   }
   elsif ($src eq 'auditd') { gap($AT{read} || $AT{since}, $now, 'nolog') }
-  delete @AT{qw(down up before)};
-  $AT{down} = $down . ' ' . ($ended ? 1 : 0) if defined $down;
-  $AT{up} = "$up $why" if defined $up;
+  delete @AT{qw(up before heard)};
+  $AT{heard} = $heard if defined $heard;
+  $AT{up} = "$down $up $why" if defined $up;
   $AT{before} = $1 if defined $before && $before =~ /\b(msg=audit\(\d+\.\d+:\d+\))/;
   gap($AT{read} || $AT{since}, $now, 'away') if $src eq 'ring';
   # A boot empties the kernel's log and starts its numbers again.
@@ -1291,9 +1323,11 @@ sub note_mode {
 }
 
 # The restarts of the server that are known: those the runs saw, and the last.
+# Beside each the time of the last run before it.
 sub note_boot {
   my $boot = opt('boot', 0);
-  push @BOOT, $boot if $boot && !grep { abs($_ - $boot) <= 5 } @BOOT;
+  my $ran = $AT{read} || 0;
+  push @BOOT, [$boot, $ran < $boot ? $ran : 0] if $boot && !grep { abs($_->[0] - $boot) <= 5 } @BOOT;
   shift @BOOT while @BOOT > 50;
 }
 
@@ -1339,7 +1373,7 @@ sub cmd_digest {
   for (@k) { @{$_}{qw(passcount class)} = (0, 'new'); note_kind($_) }
   print "AppArmor met something new on this server.\n\n",
     'Mode chosen: ', opt('mode', '-'), '. Every time here is by the clock of this server (', clock(), ").\n",
-    blocks('New', ', in the next mail'),
+    blocks('New', ', in the next mails'),
     "\nA kind is mailed when it is new, and again when it asks for another sort of access. The whole picture, with the expected ones: armorreport\n";
   return 0;
 }
@@ -1438,9 +1472,9 @@ sub cmd_since {
   removed(@f);
   lost_place(@f) if @f && defined $AT{node} && !defined place(@f);
   my ($how, $window, $lost);
-  # Fewer files than auditd keeps: none was thrown away yet, so the oldest
-  # reaches back to auditd's own start. Not where the store knows of an
-  # earlier time: then somebody emptied the log.
+  # Fewer files than auditd keeps: none was thrown away yet, so the files are
+  # all there is. Not where the store knows of an earlier time: then somebody
+  # emptied the log.
   my $reach = (@f && ((defined $from && $from <= $since)
       || (@f < opt('num_logs', 5) && !($had && defined $from && $AT{since} < $from))))
     || (!@f && $src eq 'ring');
@@ -1451,6 +1485,12 @@ sub cmd_since {
   if ($reach && !($torn && $kept)) {
     forget_kinds();
     $AT{next} = 1;
+    # what was before the oldest record nobody knows, but for a server that had
+    # only just started
+    if (defined $from && $from > $since) {
+      my $boot = opt('boot', 0);
+      gap($since, $from, 'begins') unless $boot <= $since && $from - $boot <= $NEAR;
+    }
     read_from($_, 0, $since, 0) for reverse @f;
     gap($since, $now, 'away') if $src eq 'ring';
     read_ring('', $since, 0);
@@ -1469,13 +1509,9 @@ sub cmd_since {
   }
   # auditd came back, and no record has followed yet
   daemon_gap(0) if defined $up;
-  # A BOA server's cron alone writes records every minute. Where none came for
-  # longer, auditd has suspended itself.
   if ($src eq 'auditd' && @f) {
-    my $newest;
-    for (@f) { last if defined($newest = last_time($_)) }
-    $newest = $since unless defined $newest;
-    gap($newest, $now, 'stalled') if $now - $newest > $QUIET;
+    if (defined $heard) { heard($now) }
+    else { gap($since, $now, 'stalled') }
   }
   my @doubt = map { gap_text($_) } grep { $_->[1] >= $since } @GAP;
   push @doubt, "$lost line(s) of that time are of kinds that are no longer kept." if $lost;
