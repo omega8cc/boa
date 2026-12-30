@@ -167,12 +167,14 @@ _launch_auto_healing() {
     fi
     # The reader of AppArmor's refusals, only where the kernel has AppArmor and
     # the last barracuda upgrade applied a mode, or has written nothing down yet:
-    # then the reader itself finds out. Two reads by the shell, so a server that
-    # has nothing to read starts no process for it.
+    # then the reader itself finds out. Not in a guest that can load no profile,
+    # where the kernel says Y all the same. Two reads and a look by the shell, so a
+    # server that has nothing to read starts no process for it.
     if [ -e "/var/xdrago/monitor/check/apparmor_guard.sh" ]; then
       _aaOn=""
       _aaWas=""
       read -r _aaOn 2> /dev/null < /sys/module/apparmor/parameters/enabled
+      [ -e "/sys/kernel/security/apparmor/profiles" ] || _aaOn=""
       if [ "${_aaOn}" = "Y" ]; then
         read -r _aaWas _ 2> /dev/null < /etc/boa/control/apparmor.applied
       fi

@@ -9208,6 +9208,12 @@ _apparmor_back_on_barracuda_exit() {
   if _apparmor_os_upgrade_on; then
     _apparmor_mysql_complain off
   else
+    # Ended while it put a first mode on, or took the last one off: none is
+    # applied, so none stays loaded.
+    if [ "${_aaOffInThisRun}" = "YES" ] && [ -z "${_aaMode}" ] \
+      && grep -q . /sys/kernel/security/apparmor/profiles 2> /dev/null; then
+      _apparmor_unload
+    fi
     _turn_on_apparmor_after_octopus
   fi
   # Stopped while it restarted Valkey: with none running the watchdog may start
@@ -9527,8 +9533,11 @@ _apparmor_applied() {
 }
 
 #
-# Sync AppArmor profiles.
+# Sync AppArmor profiles, and put the mode asked for on. A run that is ended before
+# that mode is in force comes back in the applied one, so _aaMode changes here.
 _sync_apparmor_profiles() {
+  local _new=""
+  case "${_aaAsked}" in enforce|complain) _new="${_aaAsked}" ;; esac
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _sync_apparmor_profiles"
   fi
@@ -9599,8 +9608,8 @@ _sync_apparmor_profiles() {
       # it is done before they are loaded too: the daemons are under them, and a
       # mode the file does not mean would hold until the tool below has gone
       # through the whole set.
-      if [ "${_isAppArmOn}" != "Y" ] || _apparmor_mode_chosen; then
-        if [ "${_aaMode}" = "enforce" ]; then
+      if [ "${_isAppArmOn}" != "Y" ] || [ -n "${_new}" ]; then
+        if [ "${_new}" = "enforce" ]; then
           find /etc/apparmor.d/ -maxdepth 1 -mindepth 1 -type f \
             -exec sed -i 's/ flags=(complain)//' {} + &> /dev/null
         else
@@ -9650,13 +9659,13 @@ _sync_apparmor_profiles() {
     # A pass with no mode chosen takes AppArmor and auditd out of the boot
     # order (the last arm below); a mode chosen later puts them back, or the
     # next boot loads no profile at all and nothing says so.
-    if _apparmor_mode_chosen; then
+    if [ -n "${_new}" ]; then
       _apparmor_boot_links
     fi
     if [ "${_isAppArmOn}" = "Y" ]; then
-      if _apparmor_mode_chosen; then
+      if [ -n "${_new}" ]; then
         if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "ARMR: Activating AppArmor in the ${_aaMode} mode"
+          _msg "ARMR: Activating AppArmor in the ${_new} mode"
         fi
         rm -rf /var/cache/apparmor/* &> /dev/null
         if [ -x "/etc/init.d/apparmor" ]; then
@@ -9671,15 +9680,16 @@ _sync_apparmor_profiles() {
           fi
         fi
         apparmor_parser -r /etc/apparmor.d/* &> /dev/null
-        _apparmor_set_mode "${_aaMode}"
+        _apparmor_set_mode "${_new}"
+        _aaMode="${_new}"
+        _apparmor_applied
         # Nothing was unloaded, so what no file names any more is still loaded,
         # and so are the children the run's complain mode made.
         _apparmor_drop_unnamed
         _apparmor_drop_learning_children
         # The mode is back: what is logged from here on is not this run's, while
-        # a restart below can take minutes. Written down for the same reason.
+        # a restart below can take minutes.
         _apparmor_window end
-        _apparmor_applied
         if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
           _apparmor_daemons_back
         fi
@@ -9701,7 +9711,13 @@ _sync_apparmor_profiles() {
         if [ -x "/usr/sbin/aa-teardown" ]; then
           aa-teardown &> /dev/null
         fi
+        _aaMode=""
+        _apparmor_applied
       fi
+    else
+      # The coming boot loads the files in the mode they carry now.
+      _aaMode="${_new}"
+      _apparmor_applied
     fi
   fi
 }
@@ -9787,7 +9803,7 @@ _if_install_apparmor() {
   [ -z "${_isAppArmorStatus}" ] && _pkgs=YES
   grep -q "apparmor=1 security=apparmor" "${_isAppArmorGrubFile}" 2> /dev/null || _write=YES
   if [ "${_isAppArmOn}" != "Y" ]; then
-    for _PKG in auditd apparmor apparmor-utils apparmor-notify apparmor-profiles; do
+    for _PKG in apparmor apparmor-utils apparmor-notify apparmor-profiles; do
       _pkg_installed "${_PKG}" || _pkgs=YES
     done
   fi
@@ -9805,8 +9821,14 @@ _if_install_apparmor() {
       _msg "WAIT: This may take a while, please wait..."
     fi
   fi
+  # auditd by itself, whatever the kernel has: AppArmor works without it, and what
+  # it refuses is then hardly recorded. The others are left alone for its sake.
+  if ! _pkg_installed auditd; then
+    _mrun "${_INSTAPP} auditd"
+    _pkg_installed auditd && _pkgs=YES
+  fi
   if [ "${_pkgs}" = "YES" ]; then
-    for _PKG in auditd apparmor apparmor-utils apparmor-notify apparmor-profiles; do
+    for _PKG in apparmor apparmor-utils apparmor-notify apparmor-profiles; do
       if ! _pkg_installed "${_PKG}"; then
         _mrun "${_INSTAPP} ${_PKG}"
       fi
@@ -9820,17 +9842,12 @@ _if_install_apparmor() {
       _apparmor_alarm packages "AppArmor is not set up, these packages could not be installed:${_miss}. The next barracuda upgrade tries again"
       return 1
     fi
-    if ! _pkg_installed auditd; then
-      _apparmor_alarm auditd "The package auditd could not be installed: AppArmor is set up without it"
-    fi
   fi
   _apparmor_alarm_over packages
-  _pkg_installed auditd && _apparmor_alarm_over auditd
-  # Here, and nowhere before, the mode asked for takes the place of the applied.
-  _aaMode=""
-  case "${_aaAsked}" in enforce|complain) _aaMode="${_aaAsked}" ;; esac
-  if [ "${_write}" = "YES" ]; then
-    _apparmor_grub_write 1
+  if _pkg_installed auditd; then
+    _apparmor_alarm_over auditd
+  else
+    _apparmor_alarm auditd "The package auditd could not be installed, AppArmor goes without it. The next barracuda upgrade tries again"
   fi
   _isAppArmOn=N
   _apparmor_in_kernel && _isAppArmOn=Y
@@ -9842,6 +9859,11 @@ _if_install_apparmor() {
   if [ "${_isAppArmOn}" = "Y" ] || [ "${_pkgs}" = "YES" ] || [ "${_write}" = "YES" ] \
     || [ "${_aaDone}" != "${_aaAsked}" ] || _apparmor_boot_owed; then
     _sync_apparmor_profiles
+  fi
+  # Last, once BOA's profiles lie there in their mode and the record names it: a run
+  # ended before this leaves no boot that starts AppArmor with the packages' own.
+  if [ "${_write}" = "YES" ]; then
+    _apparmor_grub_write 1
   fi
   if [ "${_isAppArmOn}" = "Y" ]; then
     [ -e "/root/.turn_off_apparmor_in_octopus.cnf" ] && rm -f /root/.turn_off_apparmor_in_octopus.cnf
@@ -9860,7 +9882,10 @@ _if_remove_apparmor() {
   # here by the marker files alone, also where the setting asks for a mode.
   _apparmor_start
   [ "${_aaAsked}" = "off" ] || return 0
+  # Written down first: a run ended anywhere below unloads what is left, and
+  # autoupboa or the next pass goes on from there.
   _aaMode=""
+  _apparmor_applied
   _apparmor_boot_owed
   _isApparmor="$(which aa-status)"
   if [ ! -z "${_isApparmor}" ]; then
@@ -9888,6 +9913,14 @@ _if_remove_apparmor() {
   _aaStepDone=YES
 }
 
+_apparmor_undecided_say() {
+  if [ -n "${_aaValue}" ]; then
+    _msg "ALRT: _APPARMOR_MODE=${_aaValue} in ${_barCnf} is no mode, use ENFORCE, COMPLAIN or OFF, or leave it empty: ${1}"
+  else
+    _msg "ALRT: ${_barCnf} cannot be read for _APPARMOR_MODE: ${1}"
+  fi
+}
+
 #
 # A setting that names no mode leaves AppArmor as it is, down to its packages and
 # files: only what this run eased for its own length goes back to the applied
@@ -9895,11 +9928,7 @@ _if_remove_apparmor() {
 _apparmor_undecided() {
   local _stay="no mode is applied or taken off"
   [ -n "${_aaMode}" ] && ! _apparmor_os_upgrade_on && _stay="AppArmor stays in ${_aaMode} mode"
-  if [ -n "${_aaValue}" ]; then
-    _msg "ALRT: _APPARMOR_MODE=${_aaValue} in ${_barCnf} is no mode, use ENFORCE, COMPLAIN or OFF, or leave it empty: ${_stay}"
-  else
-    _msg "ALRT: ${_barCnf} cannot be read for _APPARMOR_MODE: ${_stay}"
-  fi
+  _apparmor_undecided_say "${_stay}"
   if ! _apparmor_os_upgrade_on; then
     _turn_on_apparmor_after_octopus
     [ -n "${_aaMode}" ] && _aaKeptInThisRun=DONE
@@ -12149,8 +12178,10 @@ _apparmor_boot_waits() {
 #
 # Do here what an earlier update-grub did not manage, for a pass that finds the
 # marker file of a major OS upgrade leaves the AppArmor step out. Status 0 where
-# the parameter was taken back, so that nothing waits for a boot any more.
+# the parameter was taken back, so that nothing waits for a boot any more. A setting
+# that names no mode has nothing written for it.
 _apparmor_boot_settled() {
+  [ "${_aaAsked}" = "undecided" ] && return 1
   if [ "${_aaAsked}" = "off" ]; then
     _apparmor_grub_write 0 && ! _apparmor_boot_waits || return 1
     _apparmor_applied
@@ -12194,6 +12225,8 @@ _if_major_os_upgrade() {
       if [ "${_aaAsked}" = "off" ]; then
         _msg "NOTE: AppArmor is off for BOA, but /boot/grub/grub.cfg still holds apparmor=1"
         _msg "NOTE: Have update-grub work first, then run the major OS upgrade again"
+      elif [ "${_aaAsked}" = "undecided" ]; then
+        _apparmor_undecided_say "put that right first, then run the major OS upgrade again"
       elif [ "${_aaNext}" != "1" ]; then
         _msg "NOTE: /boot/grub/grub.cfg does not hold apparmor=1 yet: have update-grub work"
         _msg "NOTE: first, or set _APPARMOR_MODE=OFF to go on without AppArmor"

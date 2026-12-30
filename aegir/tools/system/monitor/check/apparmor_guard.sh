@@ -1775,6 +1775,7 @@ _apparmor_resolve() {
 # since when, since a mode asked for later is not in force yet. Where no upgrade
 # has written that down, the marker files say it. What is asked for goes beside it
 # where it differs. Reads the control file itself: --run asks before it is loaded.
+# In a guest that can load no profile nothing is refused, whatever the kernel says.
 _aa_mode() {
   _apparmor_resolve
   _ASKED=""
@@ -1786,7 +1787,7 @@ _aa_mode() {
     _MODE_SINCE="${_aaMarksAt}"
   fi
   [ "${_aaAsked}" = "${_MODE}" ] || _ASKED="${_aaAsked}"
-  [ "$(cat "${_AA_ON}" 2> /dev/null)" = "Y" ] || return 1
+  [ "$(cat "${_AA_ON}" 2> /dev/null)" = "Y" ] && [ -e "${_AA_PROFILES}" ] || return 1
   case "${_MODE}" in enforce|complain) return 0 ;; esac
   return 1
 }
@@ -1796,6 +1797,7 @@ _aa_asked_text() {
   case "${_ASKED}" in
     enforce|complain) echo " The ${_ASKED} mode is asked for: the coming barracuda upgrade applies it, and it can need a reboot (boa info says so)." ;;
     undecided) echo " _APPARMOR_MODE in /root/.barracuda.cnf does not hold a mode." ;;
+    "") case "${_aaDone}" in enforce|complain) echo " The ${_aaDone} mode is applied and not in force: boa info says what is left to do." ;; esac ;;
   esac
 }
 
@@ -2078,8 +2080,10 @@ case "${_blind}" in
       "auditd has stopped writing its log"
     ;;
   away)
+    _todo="Start it: service auditd start"
+    [ -x "/usr/sbin/auditd" ] || [ -x "/sbin/auditd" ] || _todo="Its package is not installed, and every barracuda upgrade tries to install it"
     _blind_notice "${_BLIND}" \
-      "auditd does not run, so most refusals of AppArmor are not recorded. Start it: service auditd start" \
+      "auditd does not run, so most refusals of AppArmor are not recorded. ${_todo}" \
       "auditd does not run"
     ;;
   nolog)

@@ -3517,11 +3517,20 @@ _apparmor_words() {
 }
 
 #
-# The mode a run comes back to, in _aaMode: the one the last pass applied, or
-# the marker files' where no pass has written it down. Whatever is asked for now,
-# only the AppArmor step of a pass that gets that far applies it. With no record
-# and no keep marker the setting alone can have put the kernel parameter into
-# BOA's file: a pass that was ended before it wrote its record. The record can
+# The mode BOA's own profiles are loaded in, or nothing where none is. Read from
+# PHP-FPM's: no package has them, and they come with no mode of their own.
+# Copied whole into each tool that cannot source this library.
+_apparmor_loaded() {
+  awk '/^\/opt\/php[0-9]+\/sbin\/php-fpm \(/ { if (/\(enforce\)$/) e = 1; else if (/\(complain\)$/) c = 1 }
+    END { if (e) print "enforce"; else if (c) print "complain" }' \
+    /sys/kernel/security/apparmor/profiles 2> /dev/null
+}
+
+#
+# The mode a run comes back to, in _aaMode: the one the last pass applied. Whatever
+# is asked for now, only the AppArmor step of a pass that gets that far applies it.
+# Where no pass has written it down yet, what is loaded says what was applied, and
+# the marker files do where a run that was killed left nothing loaded. The record can
 # come back with a restored /etc or an image, so a mode in it counts only while the
 # kernel has AppArmor or the boot that starts it is owed: _aaWasOn says YES then.
 _apparmor_start() {
@@ -3538,10 +3547,9 @@ _apparmor_start() {
       fi
       ;;
     "")
-      case "${_aaMarks}" in enforce|complain) _aaMode="${_aaMarks}" ;; esac
-      if [ "${_aaFrom}" = "setting" ] && [ "${_aaAsked}" != "off" ] && [ "${_aaKeep}" = "NO" ] \
-        && grep -q "apparmor=1" /etc/default/grub.d/apparmor.cfg 2> /dev/null; then
-        _aaMode="${_aaAsked}"
+      _aaMode=$(_apparmor_loaded)
+      if [ -z "${_aaMode}" ]; then
+        case "${_aaMarks}" in enforce|complain) _aaMode="${_aaMarks}" ;; esac
       fi
       ;;
   esac

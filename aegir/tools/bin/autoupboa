@@ -873,6 +873,16 @@ _apparmor_boot_owed() {
 }
 
 #
+# The mode BOA's own profiles are loaded in, or nothing where none is. Read from
+# PHP-FPM's: no package has them, and they come with no mode of their own.
+# Copied whole into each tool that cannot source this library.
+_apparmor_loaded() {
+  awk '/^\/opt\/php[0-9]+\/sbin\/php-fpm \(/ { if (/\(enforce\)$/) e = 1; else if (/\(complain\)$/) c = 1 }
+    END { if (e) print "enforce"; else if (c) print "complain" }' \
+    /sys/kernel/security/apparmor/profiles 2> /dev/null
+}
+
+#
 # Whether AppArmor may be taken off outside a barracuda upgrade: the setting says
 # OFF, or there is no value, nothing keeps AppArmor on, and what the last upgrade
 # applied did not come from the setting. A value that was lost or mistyped is no
@@ -1033,8 +1043,24 @@ _if_off_apparmor() {
     fi
   fi
 }
+
+#
+# Write the first record of a server that ran on its marker files before there was
+# one: what is loaded, while no run has eased it. Without it nobody could tell the
+# applied mode from one asked for once the marker files are edited or gone.
+_apparmor_first_record() {
+  local _l
+  _apparmor_resolve
+  [ -z "${_aaDone}" ] || return 0
+  [ ! -e "/run/boa_run.pid" ] && [ ! -e "/run/octopus_install_run.pid" ] \
+    && [ ! -e "/root/.turn_off_apparmor_in_octopus.cnf" ] || return 0
+  _l=$(_apparmor_loaded)
+  [ -n "${_l}" ] && _apparmor_record "${_l}" markers
+  return 0
+}
 # The look that tells a later boot apart comes first, whatever is asked for.
 _apparmor_boot_owed
+_apparmor_first_record
 _if_off_apparmor
 
 # Define default values

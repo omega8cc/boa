@@ -311,11 +311,16 @@ done
 # fresh once per release; still stale, the run aborts while the master holds
 # its web-group record (the copy would give the master pools the line before
 # the next webconvert aegir re-checked the master's shares), and goes on
-# with a note otherwise. The same for one that does not know the setting for
-# AppArmor: it would go by the marker files and unload a server that has none.
+# with a note otherwise. The same, by a mark of its own, for one that does not
+# know the setting for AppArmor: it goes by the marker files, and unloads a server
+# that has none.
 if ! declare -F _master_web_group_rb > /dev/null 2>&1 \
   || ! declare -F _apparmor_start > /dev/null 2>&1; then
   _libRefetchMark="/opt/tmp/.libtree-refetch-mwg.${_X_VERSION:-unknown}"
+  if declare -F _master_web_group_rb > /dev/null 2>&1 || [ -e "${_libRefetchMark}" ]; then
+    declare -F _apparmor_start > /dev/null 2>&1 \
+      || _libRefetchMark="/opt/tmp/.libtree-refetch-aa.${_X_VERSION:-unknown}"
+  fi
   if [ ! -e "${_libRefetchMark}" ]; then
     echo "NOTE: the lib tree predates this launcher; fetching a fresh tree"
     touch "${_libRefetchMark}"
@@ -368,7 +373,13 @@ declare -F _master_db_broker_settle > /dev/null 2>&1 || _master_db_broker_settle
 # pass, and the next pass does.
 declare -F _instgrp_web_master_arm > /dev/null 2>&1 || _instgrp_web_master_arm() { return 0; }
 # The question what is asked of AppArmor: a lib tree without it gives no answer,
-# and the AppArmor step below then installs and removes nothing this pass.
+# and the AppArmor step below then installs and removes nothing this pass. Its own
+# easing step knows no setting either, so that is said where a mode came by it.
+if ! declare -F _apparmor_start > /dev/null 2>&1 \
+  && { grep -qE "^(enforce|complain) setting " /etc/boa/control/apparmor.applied 2> /dev/null \
+    || grep -aqiE "^[[:space:]]*(export[[:space:]]+)?_APPARMOR_MODE[[:space:]]*=[[:space:]\"']*(ENFORCE|COMPLAIN)" /root/.barracuda.cnf 2> /dev/null; }; then
+  echo "ALRT: the lib tree predates _APPARMOR_MODE and goes by the marker files alone: without them AppArmor is unloaded in this run, until the next one with a current tree"
+fi
 declare -F _apparmor_start > /dev/null 2>&1 || _apparmor_start() { return 0; }
 declare -F _apparmor_step_end > /dev/null 2>&1 || _apparmor_step_end() { return 0; }
 
