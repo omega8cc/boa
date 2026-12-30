@@ -177,6 +177,16 @@
     * An upgrade notes in /var/log/boa/apparmor/passes.d/ when it left the
       chosen AppArmor mode and when it put it back.
 
+    * A server with an AppArmor mode chosen keeps a standing summary of what
+      AppArmor refused, and of what complain mode let through although
+      enforce mode would refuse it. The new command armorreport prints it,
+      or answers for a period with an exit status for scripts, and does not
+      say clean where it knows that lines of the period may be missing. A
+      kind of refusal the server had not shown before is mailed to
+      _MY_EMAIL. Until now the only record was a line in the audit log, gone
+      within hours. _USE_APPARMOR_GUARD=NO switches it off. A server with no
+      mode chosen is as it was.
+
 @=> New Features
 
     * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
