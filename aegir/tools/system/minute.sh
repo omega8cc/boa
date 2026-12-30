@@ -162,6 +162,9 @@ _launch_auto_healing() {
     if [ -e "/var/xdrago/monitor/check/xdr9000.sh" ]; then
       _launch_checker /var/xdrago/monitor/check/xdr9000.sh
     fi
+    if [ -e "/var/xdrago/monitor/check/disk_wait.sh" ]; then
+      _launch_checker "bash /var/xdrago/monitor/check/disk_wait.sh"
+    fi
   fi
   if [ "${_FIN_PROXY}" != "YES" ] && [ "${_first}" = "YES" ]; then
     if [ -e "/var/xdrago/monitor/check/batch_guard.sh" ]; then

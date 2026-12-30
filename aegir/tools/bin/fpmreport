@@ -228,7 +228,7 @@ function cfg_pool(ver, pool,   cf, line, val, inc) {
 # Read the configured plan (_CLIENT_OPTION) and engines/cores for the Octopus
 # instance behind a pool, from its live control files — the same inputs the
 # sizing logic keys on. The instance name is the pool minus any .NN version,
-# .hm or .cNN (e.g. o8.84 -> o8). cores.txt as root wrote it wins over the
+# .hm, .cNN or .uNN (e.g. o8.84 -> o8). cores.txt as root wrote it wins over the
 # .octopus.cnf value, matching the sizing path; its value comes in cores_map,
 # read by the shell.
 # Returns via globals CFG_PLAN and CFG_CORES.
@@ -237,7 +237,7 @@ function cfg_plan(pool,   user, cf, line, val) {
   user = pool
   sub(/\.[0-9]+$/, "", user)
   sub(/\.hm$/, "", user)
-  sub(/\.c[0-9]+$/, "", user)
+  sub(/\.[cu][0-9]+$/, "", user)
   cf = "/root/." user ".octopus.cnf"
   while ((getline line < cf) > 0) {
     if (line ~ /^[ \t]*_CLIENT_OPTION[ \t]*=/) {
@@ -482,13 +482,14 @@ END {
       }
       # A cron-only pool (oN.cNN) has two workers by design: two crons at
       # once fill it and the next call waits for one. No fault, no tuning.
-      cronfull = (mcrD[pk] > 0 && PP[pk] ~ /\.c[0-9]+$/)
+      # The pool of a new panel (oN.uNN) has two to four, and a short queue.
+      cronfull = (mcrD[pk] > 0 && PP[pk] ~ /\.[cu][0-9]+$/)
       if (cronfull) {
         nfind++
-        if (json) printf "{\"json\":\"fpm-tune-report/1\",\"type\":\"finding\",\"kind\":\"cron_pool_full\",\"host\":\"%s\",\"pool\":\"%s\",\"mcr_delta\":%d,\"per_day\":%.1f,\"cap_inferred\":%d,\"max_listen_queue\":%d}\n", \
-          h, PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mactW[pk], mlqW[pk] + 0
-        else printf "CRONFULL pool %-10s cron-only pool full %d times (%.1f/day); later cron calls waited, queue peak %d (informational)\n", \
-          PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mlqW[pk] + 0
+        if (json) printf "{\"json\":\"fpm-tune-report/1\",\"type\":\"finding\",\"kind\":\"%s\",\"host\":\"%s\",\"pool\":\"%s\",\"mcr_delta\":%d,\"per_day\":%.1f,\"cap_inferred\":%d,\"max_listen_queue\":%d}\n", \
+          (PP[pk] ~ /\.u/ ? "panel_ui_pool_full" : "cron_pool_full"), h, PP[pk], mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), mactW[pk], mlqW[pk] + 0
+        else printf "%s pool %-10s %s full %d times (%.1f/day); later %scalls waited, queue peak %d (informational)\n", \
+          (PP[pk] ~ /\.u/ ? "PANELFULL" : "CRONFULL"), PP[pk], (PP[pk] ~ /\.u/ ? "new-panel pool" : "cron-only pool"), mcrD[pk], (hours > 0 ? mcrD[pk] * 24.0 / hours : 0), (PP[pk] ~ /\.u/ ? "" : "cron "), mlqW[pk] + 0
       } else if (mcrD[pk] > 0) {
         nfind++
         if (json) printf "{\"json\":\"fpm-tune-report/1\",\"type\":\"finding\",\"kind\":\"starving_pool\",\"host\":\"%s\",\"pool\":\"%s\",\"mcr_delta\":%d,\"per_day\":%.1f,\"cap_inferred\":%d,\"active_p95\":%d}\n", \

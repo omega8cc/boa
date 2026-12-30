@@ -59,6 +59,12 @@
       the barracuda system pass that installs them, also with
       _SKYNET_MODE=OFF, under the floor's usual rules.
 
+    * OpenSSH 10.7p1, upstream's security release of 28 December 2026,
+      replaces 10.6p2. A server takes it with its next barracuda upgrade,
+      which keeps its host keys and adds one of the new type ML-DSA-87.
+      Upstream's 10.7p1 archive calls itself 10.7p2; BOA builds it so that
+      ssh -V says 10.7p1.
+
     * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
       SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
 
@@ -131,6 +137,24 @@
     * The Aegir panel holds a site's client and certificate, the backup a
       task names, the target of Migrate and Clone and the values of Git
       tasks to what the account and the site may use, for every role.
+
+    * A hosted control panel keeps its closed pages closed, and no page of a
+      control panel is kept for the next visitor.
+
+    * A hosted control panel's servers, its own platform and its own site are
+      changed by the host alone, on their pages, by their tasks and from the
+      lists, and its settings open to who administers hosting. Cancelling a
+      person there leaves the person's sites, platforms and clients in the
+      panel. A panel on a name of its own is as it was.
+
+    * The control panel's role root no longer changes permissions and roles, on
+      any panel: a person with it opens neither page and gives no roles to
+      people. The panel's first account (user 1) does both, in the panel or by
+      Drush. A permission given back by hand lasts until the next night.
+
+    * The address a Git service calls to start a Pull has a random code in it
+      for each site and platform. The address in use today goes on working
+      until the new one, shown on the edit form, gets its first push.
 
 @=> New Features
 
@@ -461,7 +485,146 @@
       by default (_PANEL_TWO_FACTOR in the account's Octopus settings,
       _MASTER_TWO_FACTOR in /root/.barracuda.cnf for the Master panel).
 
+    * A server is ready for a second, simpler panel at /app/ on the control
+      panel's own address, off by default (_PANEL_UI in the account's Octopus
+      settings). It runs in a PHP pool of its own on PHP 8.5 or 8.6, which
+      the server's own tools make, test and heal; when it does not answer,
+      the control panel goes on as it is. Its program is not published yet:
+      until then YES shows nobody more than a page that says so.
+
+    * boasign panel-ui brings a version of the new panel's program to the
+      mirror, signed. getboa publishes a tree that names a version only when
+      the mirror serves it with the checksum named beside it and the signed
+      list names it too, so no server is told to fetch what is not there.
+
+    * When a server cannot fetch the new panel's program, the line in
+      /var/log/boa/mirror.incident.log says why: the download failed, the
+      file is not the one named, or it is not the signed copy.
+
+    * BOA mails _MY_EMAIL when a disk of the server has become slow while it
+      is not under heavy load, a fault most often in the storage under a
+      virtual server that shows in no log: once about two hours after it
+      starts, once a week while it lasts and once when it is over, with the
+      figures by day for a ticket to the hosting provider. The new monitor,
+      disk_wait.sh, reads sysstat's history every ten minutes, on a standby
+      and a proxy too, and reports a disk that has been slow for weeks when
+      it arrives, which is with the script update. _DISK_WAIT_ALERT=NO in
+      /root/.barracuda.cnf switches it off; _DISK_WAIT_MS (10) is the limit
+      in milliseconds.
+
 @=> Important Fixes
+
+    * The database watchdog heals a MySQL that hangs in the middle of a
+      watchdog pass. Its own calls had no time limit, so a server that took
+      the connection and never answered held the pass for good, and no later
+      pass could run. Every call now ends within seconds, a call left
+      unanswered never reads as an empty answer, and for a minute after one
+      only the health check's ping is asked.
+
+    * The database watchdog leaves a clean MySQL stop alone while the server
+      works on it. A large server stops answering at once on service mysql
+      stop or restart and then flushes for a minute or more, and the watchdog
+      used to kill it in the middle of that. A stopping server that does no
+      work is still healed at once.
+
+    * move_sql.sh restart no longer keeps Nginx and PHP-FPM down behind a
+      MySQL that does not answer: it ends such a server the way the database
+      watchdog does. A server without its pid file, in crash recovery for
+      example, is left alone and the sites stay up. restart ends with a
+      non-zero status when the running server was not ended, as stop does,
+      or when the new one did not come up; stop never kills.
+
+    * The database watchdog's restart signals only the MySQL server it found
+      hung, never a new one that is just starting in its place.
+
+    * The standby checks of second.sh and of the Nginx watchdog end within
+      seconds when MySQL does not answer. They used to hold the load control
+      and the web checks of a standby server until it did.
+
+    * An Octopus upgrade says when a module of the control panel could not be
+      switched on or off. It asks the panel once for all of them, tries again
+      what is not as wanted, and names in its log what is left. Until now
+      such a module stayed off without a word.
+
+    * Classic Drush 8.5.27 (Ægir's Drush 8): a command no longer hides others
+      from those that follow it. Drush keeps a list of the files its commands
+      are in. When the first command after "drush cc drush" was a sign-in
+      link (uli), the list it left was short, and the panel's queue stood
+      until the next clear, since its own command was unknown. Two platforms
+      with the same modules shared one list as well, though one could lack a
+      command the other has. Every list is whole now, each platform has its
+      own, and none is read while it is half written.
+
+    * A Verify of the control panel's own site no longer fails with a
+      "Duplicate entry" while an Octopus upgrade enables a module of the
+      panel. Both wrote what is new in the code into the panel's list of
+      modules. The panel's list of features only reads it now, a Drupal 7
+      site's Verify tries once more when another process was first, and so
+      does the upgrade before it says that a module could not be enabled.
+
+    * With AppArmor enforced, long cron calls of Drupal 9.5 and newer sites
+      run in the account's cron-only PHP pool, as they do elsewhere. Nginx's
+      profile did not let it read the maps that send them there, so they
+      took the pool of the site's visitors, without a word in any log of BOA.
+
+    * With AppArmor enforced, the control panel makes sites and platforms
+      from Git. Until now every clone ended as failed, most of them at Git's
+      own submodule command, also for a repository without submodules. A
+      server takes this with its next full or system barracuda upgrade; an
+      aegir one does not bring it.
+
+    * With AppArmor enforced, the panel's Git tasks work with a
+      repository in the account's own folder on the server, given by its
+      path. A pull and a push failed there, and a checkout went by what
+      the server had already. A server takes this with its next full or
+      system barracuda upgrade.
+
+    * With AppArmor enforced, the control panel sends the account's key with
+      its scheduled cron calls, by which the cron watchdog knows them. The
+      file for the key could be neither made nor read there, and where a
+      key was there from before, the watchdog judged none of the account's
+      scheduled cron. A server takes this with its next full or system
+      barracuda upgrade.
+
+    * The container check (container_guard.sh) reads the containers of Drupal
+      8 and newer sites also where AppArmor is enforced. Until now it read
+      none there, so this check did not find a site whose saved container had
+      no modules.
+
+    * The container check says once a day in its incident log when it could
+      not read new containers, and how many where it can tell. It used to
+      pass over them without a word.
+
+    * The task guard writes down how long a task ran that it marks as failed,
+      as the control panel does for a task it gives up. Until now nobody
+      could tell when such a task had ended.
+
+    * An nginx include written for the control panel's own PHP pool that
+      nginx refuses is taken back. It stayed on disk, and every later test
+      of the server's nginx config failed with it.
+
+    * The last line of an account's access.txt, user_admin.txt and policy.txt
+      counts when the file does not end with a line end. The site on such a
+      line was passed over without a word, so its addresses, its login lock
+      or its AI policy never applied, and a file of one such line did
+      nothing. Each file is read again once after this update: a site that
+      was passed over gets its lock or its policy then, over HTTP and HTTPS,
+      with no change to the file. The server's own access.txt is read the
+      same way.
+
+    * A line in /etc/hosts that names the server at a private address the
+      server does not have is removed. Such a line, left by the system's
+      installer when the server later moved to another address, wins over
+      DNS, so the server reached another machine under its own name. The file
+      before the change is kept as /etc/.was.hosts. A server with no public
+      address of its own, or in local network mode, keeps its lines. BOA's
+      older removal of a line with the server's public address now matches
+      that address alone, not a longer one that begins with it.
+
+    * boa-dbctl logs in to the database by the server's own name only while
+      that name leads to the server itself. Otherwise it leaves that way out
+      and says so, and no longer offers a site's password to another machine
+      or waits for it to answer.
 
     * fpmreport no longer reports a full cron-only pool as a starving pool.
       Such a pool has two workers by design and fills whenever two sites'
@@ -483,6 +646,232 @@
       nginx files of its subdirectory sites, tests the nginx config and
       reloads nginx once. Where nothing is missing it changes nothing.
 
+    * "Migrate Sites" in the control panel offers the only other platform
+      there is when the one the sites stand on is locked. The panel's own
+      platform is no longer offered there.
+
+    * "Upgrade all sites" no longer says that sites on the locked platform
+      cannot be moved or cloned. They can, to another platform.
+
+    * A deleted client no longer stays on the lists of platforms other
+      clients are on, in the control panel. The account's next Octopus
+      upgrade takes off those deleted before.
+
+    * The control panel's pages do not delete a client that is the only one
+      on a platform's list. They name the platform: the client is taken off
+      its list first, which opens the platform to every client, or another
+      client is put there. Where the record of such a client goes another
+      way, its line stays, and the platform is offered to no client until
+      the line is taken off on its Clients tab, which opens it as well.
+
+    * The Clients tab of a platform changes nothing when the list is another
+      one than the page showed. It shows the list as it is and says so.
+
+    * The control panel's content list deletes a record only where the
+      record's own page would, and neither deletes a package that a platform
+      or a site uses: a site whose install profile it was could be neither
+      moved nor cloned any more. The list unpublishes no such package, no
+      client, and no platform or site that is not deleted.
+
+    * A task that is waiting or running is not deleted in the control panel,
+      nor is the record of a site or a platform that has such a task: the
+      task would go along without a word.
+
+    * A person is cancelled with the content deleted or unpublished only
+      where that may be done with each of that person's records, and not with
+      tasks that are waiting or running or belong to a site, a platform or a
+      server that stays: their logs, and the way back after an Upgrade, are
+      that site's. The page says how many have to stay as they are, and why.
+
+    * A package that was unpublished while nothing used it is published again
+      by the Verify that finds it in use.
+
+    * A copy of a site starts with CiviCRM's scheduled jobs off, as it starts
+      with its own cron off: a Clone, the copy an upgrade makes, a site the
+      Verify of a platform finds, an imported one. The control panel ran the
+      original's jobs on such a copy within a minute or two, the mailings and
+      reminders scheduled in it included. Whoever clones a site to relaunch
+      it, or has one found by a platform's Verify, switches the jobs on in
+      the site's form (CiviCRM cron interval). A copy of a site without
+      CiviCRM starts the same way, unseen, and shows "Disabled" once it
+      stands on a platform with CiviCRM. A new site keeps the default.
+
+    * Go back after an Upgrade leaves CiviCRM's scheduled jobs off on the
+      site it puts back, and ends in Warning with the reason: that site has
+      the database of the time of the upgrade, so a mailing sent since then
+      may still be scheduled in it and would be sent again. The line names
+      the interval the jobs had. The owner looks at the scheduled mailings
+      first, then switches the jobs on in the site's form.
+
+    * A site keeps its CiviCRM keys through an Upgrade and a Go back. The
+      copy an Upgrade makes to go back to had four new keys, so after a Go
+      back other systems that call CiviCRM with the site key were refused,
+      and passwords CiviCRM stores encrypted could not be read. Go back from
+      a copy an earlier Upgrade made puts the keys of the site right as
+      well; where it cannot, the result says so and where the old keys are.
+      A site that went back with an earlier version has had other keys since
+      then: those it had before are in civicrm.settings.php of the site that
+      was set aside, so look there before you delete that site. A Clone goes
+      on getting keys of its own.
+
+    * The control panel starts none of a site's CiviCRM jobs while a task on
+      that site is running. Those that ran during a Migrate, a rename or an
+      Upgrade wrote into the database that was left behind, so a mailing
+      sent in that time was sent once more by the moved site.
+
+    * The log of a Backdrop cutover says when CiviCRM's scheduled jobs are off
+      on the site that took the live name, and where to switch them on.
+
+    * A site moved from a classic Aegir site by site (aegir2boa) keeps the
+      interval of its CiviCRM scheduled jobs. An interval that could not be
+      read or written is reported.
+
+    * CiviCRM's scheduled jobs run for the sites of a locked platform too. The
+      control panel left those sites out without a word, and Upgrade all sites
+      locks a platform by itself. The site's form and page show the interval
+      and the last run there as well. A site whose jobs waited runs them once
+      on the day of the upgrade, as after an unlock, then at its interval.
+
+    * The CiviCRM sites whose scheduled jobs are due take their turn over all
+      platforms, the one that has waited longest first. Before, a platform
+      with more than five sites at a short interval could keep the jobs of
+      other platforms waiting.
+
+    * The copies that stand on a locked platform have CiviCRM's scheduled jobs
+      set to Disabled by this upgrade, as their jobs would start again with
+      it. A copy is known by its own cron, which is off. A living site there
+      whose cron is run from outside the control panel looks the same: switch
+      its CiviCRM jobs on again in the site's form.
+
+    * A copy of a CiviCRM site made before this version, on a platform that is
+      not locked, goes on running the scheduled jobs of its original. Look at
+      such copies, and set the CiviCRM cron interval to Disabled where a copy
+      is not meant to act. The upgrade changes none of them. It names the
+      sites that may be copies in its log, and drush8 @hostmaster vget
+      hosting_civicrm_cron_copies shows them later.
+
+    * The control panel shows the site key a CiviCRM site uses. Until now it
+      could show another one. Each Verify of a site reads the key in the
+      site's own civicrm.settings.php. After this upgrade the site's page
+      says that the key was not read yet: the site still uses the key it had,
+      and its next Verify shows it. The page says it after a Restore, which
+      brings the key of the backup, and after a Go back as well.
+
+    * The form of a site takes no other CiviCRM site key, and no empty one for
+      a new key. For years such a change reached the panel's record alone and
+      never the site. The key is changed where the site has it, as
+      CIVICRM_SITE_KEY in its civicrm.settings.php. A Verify that cannot read
+      the key there ends in a warning that says why.
+
+    * The CiviCRM site key is no longer written to task logs, nor to the
+      site's alias and drushrc.php.
+
+    * A hosted control panel keeps the first records of its install, and the
+      packages it is made of, to its host.
+
+    * A push to GitHub or Bitbucket starts the automatic Git pull of a
+      site or a platform from every address the two services publish for
+      their webhooks, IPv6 included. The control panel's list of allowed
+      addresses was old and refused many of them. The account's next
+      Octopus upgrade also completes a list that was changed by hand and
+      keeps what was added to it; an empty list stays empty. The addresses
+      Bitbucket names for its build machines are not on the list.
+
+    * The control panel shows whether the code of a site or a platform
+      stands on a branch, on a tag or on a commit without a tag, from the
+      end of the Git task or the Install that put it there. After Git tag
+      with "Checkout Tag" it went on showing the branch, and a Verify
+      could name another tag of the same commit.
+
+    * Automatic Git pull, by the webhook or by time, leaves a site or a
+      platform alone while its code stands on no branch, and "Last
+      request" and the page say so. It queued a pull each time, which
+      could only fail.
+
+    * Git commit in the control panel stops before it stages anything
+      while the code stands on no branch, as on a tag or in an open
+      rebase, and says what to do. The commit was made, could not be
+      pushed, and was gone from the site after the next Git checkout.
+      Whoever commits on a tag to tag that commit starts a branch first now.
+
+    * Git checkout stops when it would leave commits behind that are on no
+      branch, on no tag and not in the repository, and says how many. A
+      new branch takes them along. It does so in an open rebase or merge
+      as well, and starts no new branch from there: that brought Git's
+      conflict marks into the repository.
+
+    * Git checkout looks for the name before "Run git reset --hard before
+      checkout?" throws anything away: a name typed wrong, or one a new
+      branch cannot have, changes nothing any more. A repository that does
+      not answer no longer stops a checkout of what is on the server.
+
+    * A branch started with Git checkout and not pushed is made in the
+      repository by the next Git commit with "Push to Remote", also when
+      there is nothing to commit. The control panel could never push it. A
+      branch of that name that is in the repository already, on another
+      commit, is not moved, neither by this push nor by the one of Git checkout.
+
+    * Git pull finds out that it cannot work before "Force" resets the
+      files: on a tag, on a branch the repository does not have or has no
+      more, and when the repository does not answer. Uncommitted changes
+      were lost for a pull that then failed.
+
+    * Git checkout ends on a branch of the repository also when a tag has
+      the same name. Its form opens with "Run git reset --hard before
+      checkout?" unchecked, as it opens for a new branch, which needs no
+      reset. The box is checked when "Create a new branch." is not.
+
+    * Queued and automatic Git pulls say where they are chosen that each
+      pull reverts uncommitted changes.
+
+    * Git pull puts a commit that was made on the server and not pushed on
+      top of the new code. It stopped half way as soon as somebody else had
+      pushed, and every later pull of the site failed, as Git had no name
+      for who commits there. Several such commits come out one after the
+      other, also where the server had a merge, and a tag on one of them
+      stays on the old commit.
+
+    * Git pull puts the code back when it stops because a commit of the
+      server and the pushed code changed the same place. Git's conflict
+      marks stayed in the site's files, and every later pull failed. The
+      task says which files and which commit met, and how the two are
+      brought together, and the next pull does not begin while nothing new
+      has come. A rebase that somebody has open in a shell is left alone,
+      with "Force" as well.
+
+    * Git pull with "Force", started by a person, frees a site that an
+      older pull had left stuck. What was not committed there is lost, as
+      with every pull with "Force". Where Git has recorded work since that
+      pull stopped, such as a commit or a checkout, nothing is changed, and
+      the log names the command.
+
+    * Git pull with "Force", which every queued and automatic one is, works
+      on a codebase that is in Git whole and whose own Drush is locked. Git
+      stopped at the first folder the lock has closed, and the pull failed.
+
+    * An automatic Git pull that has failed, with no conflict, tries the
+      same commits again after an hour, and sooner when something new is
+      pushed. It tried each time it was due, and reset the site's files each
+      time. A Git pull you run yourself always tries.
+
+    * The control panel's own site and platform are kept from destructive
+      tasks also where the setting that names the site is empty. "Build
+      newer version" is offered there for platforms built in the shell,
+      as elsewhere.
+
+    * A site's password (HTTP Basic Authentication in the control panel) is
+      asked for at every address of the site, its .nodns. aliases and its
+      address in a subdirectory of a domain included. A site in a
+      subdirectory that has a password of its own asks for that one only,
+      also where the domain has one, whose password then stops working
+      there; without one it asks for the domain's. The account's next
+      Octopus upgrade verifies the sites this concerns, and a Verify that
+      finds an address without the password ends in a warning naming it.
+
+    * The cron addresses of a site in a subdirectory take the server's own
+      scheduled call only, as those of other sites do, from the site's next
+      Verify on.
+
     * The control panel no longer sends a scheduled cron call again when
       the first one was cut or answered an error page: a run that may have
       started is never repeated, by name or by address, so a queue item is
@@ -492,6 +881,15 @@
     * Two control panel cron runners at the same moment no longer call the
       same site twice: each claims the site in the database before calling
       it, and a site whose run is still going is not due again meanwhile.
+
+    * Removing the record of a deleted platform from the control panel no
+      longer takes along the record of a site that has moved to another
+      platform since. It could where an older revision of the site's record
+      still named the deleted one.
+
+    * The control panel keeps the record of a deleted platform while a site
+      that stands on it is still on the server. It names the site and says
+      whether its Delete task can still run there.
 
     * The list of Drupal core lines that still get security fixes, which
       the catalogue build publishes for the servers, leaves out a line once
@@ -983,6 +1381,14 @@
       not. The next server no longer takes the account for one it imported
       already, and the moved control panel never arrives in maintenance mode.
 
+    * An account that arrives by xoct under another name keeps its
+      platforms built from Git or Composer working: renameaegirhost
+      renames the account's folder in the build folder the control panel
+      has on record for them too, and in the address of a repository or
+      makefile inside the account's own folder. Their next Verify looked
+      for the old account's folder and failed, and saving the platform's
+      form put the old path back.
+
     * An import by xoct no longer takes the record of an account's earlier
       move for leave to load the dumps of that move over the live account,
       which an account that then came along with its whole server still
@@ -1004,6 +1410,15 @@
       when every vhost of the account relays, is the control panel's or is
       held back on purpose; any other is named, with what to do about it.
       xmass uses the same step.
+
+    * A move names the server's own root cron lines it leaves behind.
+      /var/xdrago/cron/custom.txt goes with no migration tool: xmass now
+      prints a NOTE with the lines the other server does not have, in
+      prep-target, sync, status and verify and again at the end of a
+      cutover, and an autosync pass logs their number once a day. A
+      transfer by xoct or xcopy names the lines that name the account's
+      directory. Nothing is copied: put the lines in the same file there
+      by hand.
 
     * create, pretransfer and transfer of xoct and xcopy ask the target
       for databases a purged account left there under the name of a site
@@ -1078,6 +1493,10 @@
       general location without them. A site gets it when its vhost is
       rendered again by this release's Provision.
 
+    * Nginx serves .mjs files as application/javascript. They went out as
+      application/octet-stream, which browsers refuse to load as JavaScript
+      modules, PDF.js on Drupal 11 among them.
+
     * Discord shows link previews of hosted sites again. The nginx list of
       refused crawlers held DBot without word boundaries, so it also
       matched Discordbot, FeedBot and GravGuardBot and every site answered
@@ -1091,7 +1510,59 @@
     * BOA gives the server root's home folder back to root by itself when
       its owner or mode would lock root out.
 
+    * The control panel's client, platform, server, alias and build forms
+      refuse a wrong entry with a message, where some ended in an error page
+      or saved something else. Delete Server asks first, Retry and Cancel act
+      only on a task that still allows it, and a site's tasks follow the site
+      to another client.
+
+    * The control panel opens the form that edits a client nobody belongs
+      to. On PHP 8 it ended in an error page, so such a client could not be
+      renamed and nobody could be added to it.
+
+    * A task cancelled as the queue takes it no longer runs all the same.
+
+    * Migrate and Clone offer a client every platform open to it for a site
+      with HTTPS on too, where only the site's own platform was listed.
+
+    * An edit of a site or platform that is saved in the control panel while
+      a task of it runs stays, and its own Verify brings it onto the server.
+      The end of the task put the old settings back without a word: HTTPS
+      turned on right after a site was made was lost to the Verify that
+      follows its Install.
+
+    * Deleting a platform leaves the folder of its Git repository in place
+      while another platform or a site uses it, when it is no Git repository,
+      and when it is a folder of the account itself.
+
+    * The welcome mail names My Account as the way to the control panel's
+      password, and says that nothing mails a new SSH password when the old
+      one expires.
+
+    * The mail about broken leftover site records sends its reader straight
+      to Delete Site, with no Disable first.
+
+    * Two BOA runs that read the list of signed downloads at the same moment
+      no longer disturb each other.
+
+    * With _BOA_SIGN_CHECK=YES the log names each file used while a server
+      has nothing to check it with.
+
 @=> Changes and Upgrades
+
+    * MySQL starts on jemalloc by default (_SQL_MALLOC=jemalloc), preloaded
+      for mysqld alone. On a busy server glibc can keep several GB of freed
+      memory that MySQL's own figures do not show, more of it each day until
+      the next restart; jemalloc keeps it level. A new install starts on it.
+      On an existing server the next barracuda upgrade changes, once, the
+      _SQL_MALLOC=glibc line earlier upgrades wrote, and installs
+      libjemalloc2 where it is missing. Nothing restarts MySQL for it: the
+      server moves to jemalloc at its next MySQL start, whether that is a
+      reboot, an SQL upgrade or a restart of your own. To go back, set
+      _SQL_MALLOC=glibc in /root/.barracuda.cnf after that upgrade: it is
+      never changed again. To keep glibc throughout, write the line as
+      _SQL_MALLOC=glibc # keep before it. A Percona 5.7 server started by
+      the package's own init script stays as it is.
 
     * A site backup that carries files holds the content of the site's own
       files and private folders, as before, and keeps every other symlink
@@ -1140,6 +1611,11 @@
     * The control panel opens a site's domain aliases, on its page and its
       edit form, in a new browser tab, so the panel's own tab stays open, as
       the site's Go to link already did.
+
+    * The control panel's icon in a browser tab is BOA's logo, drawn for the
+      sizes a tab shows and visible on light and dark tabs. An account's
+      panel has it from its next Octopus upgrade, the Aegir master's from
+      the next Barracuda upgrade. Hosted sites keep their own icons.
 
     * AI search crawlers (the search class, such as OAI-SearchBot,
       PerplexityBot and ShapBot) are paced at 10 requests a minute per

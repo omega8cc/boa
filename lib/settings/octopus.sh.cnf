@@ -275,6 +275,58 @@ _PANEL_API=NO
 
 
 ###----------------------------------------###
+### NEW PANEL BESIDE THE CONTROL PANEL     ###
+###----------------------------------------###
+###
+### A second, simpler panel for the people of
+### this account: their sites, tasks and
+### backups, at /app/ on the control panel's
+### own address, with the same accounts and
+### passwords. The control panel stays beside
+### it as it is; its front page then leads
+### whoever is not signed in to the new one,
+### and /user still opens the old one. It is
+### off by default on all systems, hosted
+### ones too, and changes with the next full
+### install or upgrade of this Octopus
+### instance; the server's own tools bring
+### the program and switch it on within
+### minutes after that.
+###
+### YES needs _PANEL_API=YES above, the
+### panel's own PHP pool (_HM_FPM_POOL=YES,
+### the default) on PHP 7.4 or later, and
+### PHP 8.5 or 8.6 among the versions this
+### server installs. Where something is
+### missing, the upgrade says what, and a
+### control panel that never had the new one
+### stays as it is: put it right, then
+### upgrade again. Where the new panel was
+### on and that pool moves to an older PHP,
+### /app/ says that it is not available,
+### and it is back by itself within minutes
+### after the pool is on 7.4 or later.
+### Whoever can sign in to the control panel
+### can sign in to the new one: the role
+### "authenticated user" gets the permission
+### "use the panel interface" for it, and
+### the control panel links to /app/. A
+### permission or a link that is there
+### already, set by hand, stays as it is.
+###
+### NO set later takes the address, the
+### program's PHP pool, and the permission
+### and the link where this setting gave them
+### away again, also with
+### _PLATFORMS_ONLY=YES, which turns nothing
+### on.
+###
+### _PANEL_UI=YES
+###
+_PANEL_UI=NO
+
+
+###----------------------------------------###
 ### TWO-FACTOR SIGN-IN TO THE PANEL        ###
 ###----------------------------------------###
 ###

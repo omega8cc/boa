@@ -5059,7 +5059,7 @@ _xmass_push_account_cnf() {
     _GHOST_PLATFORMS_CLEANUP _GHOST_VHOSTS_CLEANUP _GHOST_SITES_CLEANUP \
     _GHOST_SITE_FILES_CLEANUP _GHOST_ALIASES_CLEANUP _SEND_UPGRADE_EMAIL \
     _DEL_OLD_BACKUPS _DEL_OLD_TMP _DEL_OLD_EMPTY_PLATFORMS \
-    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_TWO_FACTOR _HOT_SAUCE \
+    _SQL_CONVERT _STRONG_PASSWORDS _BACKDROP_SUPPORT _GRAV_SUPPORT _TXP_SUPPORT _STATIC_COPIES _PANEL_API _PANEL_UI _PANEL_TWO_FACTOR _HOT_SAUCE \
     _USE_CURRENT _PLATFORMS_LIST \
     _AUTOPILOT _DNS_SETUP_TEST _DB_COUNT_MAX"
   echo "_USER=\"${_acct}\"" > "${_lTmp}"
@@ -13377,6 +13377,96 @@ _xmass_wg_box_tell() {
   return 0
 }
 
+### This server's own root cron lines, /var/xdrago/cron/custom.txt, one line:
+### "XMCC:NONE:." with no such file, "XMCC:OK:<base64>:." with its content,
+### "XMCC:ODD:." for anything but a plain file of at most 64 KiB, or one that
+### could not be read. Run here, or sent to the other server. The file is
+### data: nothing in it is ever evaluated.
+# shellcheck disable=SC2329
+_custom_cron_here() {
+  local _f="/var/xdrago/cron/custom.txt" _z _b
+  if [ ! -e "${_f}" ] && [ ! -L "${_f}" ]; then
+    echo "XMCC:NONE:."
+    return 0
+  fi
+  _z=$(stat -c %s -- "${_f}" 2> /dev/null)
+  if [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ "${_z:-65537}" -le 65536 ] \
+    && _b=$(set -o pipefail; timeout 10 dd if="${_f}" iflag=nofollow,nonblock,fullblock \
+      bs=65536 count=1 status=none 2> /dev/null | base64 -w0); then
+    echo "XMCC:OK:${_b}:."
+    return 0
+  fi
+  echo "XMCC:ODD:."
+}
+### The answer above asked of the server $1; nothing when it cannot be asked.
+_xmass_cron_on() {
+  { declare -f _custom_cron_here
+    printf '%s\n' "_custom_cron_here"; } \
+    | ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+      root@"${1}" "bash -s" 2> /dev/null \
+    | grep -m1 -x -E 'XMCC:(NONE|ODD|OK:[A-Za-z0-9+/]*={0,2}):\.'
+}
+### The text of an "XMCC:OK:" answer $1.
+_xmass_cron_text() {
+  local _t="${1#XMCC:OK:}"
+  printf '%s' "${_t%:.}" | base64 -d 2> /dev/null | tr -d '\000'
+}
+### The root cron lines written by hand for this server that the server $1
+### does not hold, as whole lines: no move carries that file, and a barracuda
+### pass is what adds it to root's crontab. A NOTE, never a refusal nor a
+### copy: a line may name what the other server does not have. $2 count tells
+### how many, without the lines.
+_xmass_cron_notes() {
+  local _h="${1}" _how="${2:-lines}" _f="/var/xdrago/cron/custom.txt" _here _there _left _n _what
+  _here=$(_custom_cron_here)
+  case "${_here}" in
+    XMCC:NONE:.) return 0 ;;
+    XMCC:OK:*) ;;
+    *)
+      echo "NOTE: ${_f} here could not be read as a plain file of at most 64 KiB: the move does not carry it, compare it with the one on ${_h} by hand"
+      return 0
+      ;;
+  esac
+  _left=$(_xmass_cron_text "${_here}" | LC_ALL=C grep -avE '^[[:space:]]*(#|$)')
+  [ -n "${_left}" ] || return 0
+  _what="that ${_h} does not have"
+  _there=$(_xmass_cron_on "${_h}")
+  case "${_there}" in
+    XMCC:NONE:.) ;;
+    XMCC:OK:*)
+      _left=$(LC_ALL=C grep -avxF -f <(_xmass_cron_text "${_there}") <<< "${_left}")
+      [ -n "${_left}" ] || return 0
+      ;;
+    *) _what="of its own, and that file on ${_h} could not be read" ;;
+  esac
+  _n=$(LC_ALL=C grep -ac '' <<< "${_left}")
+  _what="NOTE: ${_f} here has ${_n} root cron line(s) ${_what}. The move does not carry this file: put what is needed at the same path there by hand, the next barracuda pass there adds it to root's crontab"
+  if [ "${_how}" = "count" ]; then
+    echo "${_what} ('xmass status' names the lines)"
+    return 0
+  fi
+  echo "${_what}:"
+  LC_ALL=C tr -d '\001-\010\013-\037\177' <<< "${_left}" | sed 's/^/  /'
+  return 0
+}
+### The NOTE above at every sync and at the cutover's final one; an autosync
+### pass, whose log a failure mails, tells the number alone, once a day.
+_xmass_cron_tell() {
+  local _d="/var/log/boa/xmass_autosync" _out
+  if [ "${_XMASS_AUTO}" = "YES" ]; then
+    [ -z "$(find "${_d}/.cronnotes_box" -mmin -1440 2> /dev/null)" ] || return 0
+    _out=$(_xmass_cron_notes "${_tgt}" count)
+    [ -n "${_out}" ] || return 0
+    mkdir -p "${_d}" 2> /dev/null
+    touch "${_d}/.cronnotes_box" 2> /dev/null
+  else
+    _out=$(_xmass_cron_notes "${_tgt}")
+    [ -n "${_out}" ] || return 0
+  fi
+  printf '%s\n' "${_out}" | sed 's/^/  /'
+  return 0
+}
+
 ### Run on a box just promoted (the cutover's target, or post-mig there):
 ### the accounts converted by this box's own policy, now that no standby
 ### mark holds them, as the arm would on their next Octopus pass:
@@ -14139,6 +14229,8 @@ _xmass_cleanup_churn() {   # 1 = this box's store  2 = the target's store
 # the active's store from its archives (older archive mtimes), while both
 # boxes recorded the store clean; the first pass without -u sends every
 # such file, since its mtime differs.
+# The program of the new panel (panel-ui) never travels: each server's own
+# script brings it, whole and in the version that server is to run.
 # A real /data/disk/all that is not this box's store goes under its own
 # name as before, unless the target keeps its store there: then it is not
 # sent, with an alert when no platform here resolves through that name and
@@ -14197,7 +14289,7 @@ _xmass_sync_store() {
     # --return-accounts writes to a box that serves: only what it lacks of the
     # store, nothing it holds replaced or removed
     [ "${_XMASS_STORE_ADDITIVE:-}" = "YES" ] && _la="${_ieni} --ignore-existing"
-    _xmass_rsync -aEAXq ${_la} ${_XMASS_OUT_EXCL} -e ssh \
+    _xmass_rsync -aEAXq ${_la} ${_XMASS_OUT_EXCL} --exclude=/panel-ui -e ssh \
       "${_sp}/" "root@${_tgt}:${_tp}/"
     _xmass_materialise_out_links "${_sp}" "${_tp}"
   fi
@@ -16889,6 +16981,13 @@ fi
 if [ -e '${_MIG_REC_DIR}/.${_oct}.migproxy.proxied' ] || [ -L '${_MIG_REC_DIR}/.${_oct}.migproxy.proxied' ]; then
   rm -f -- '${_MIG_REC_DIR}/.${_oct}.migproxy.proxied'
   echo "  ${_oct}: removed stale root proxied marker"
+fi
+# The new panel (_PANEL_UI) starts on a promoted box as on any other the
+# account comes to, with its own next Octopus pass: a mark from the time before
+# this box was a standby can say what the account has switched off since.
+if [ -e '/etc/boa/control/panel-ui.${_oct}.txt' ]; then
+  rm -f -- '/etc/boa/control/panel-ui.${_oct}.txt'
+  echo "  ${_oct}: the new panel at /app/ waits for the next Octopus pass here"
 fi
 ( cd -P -- "/data/disk/${_oct}/log" 2>/dev/null && [ "\$(/bin/pwd -P)" = "\${_w}/log" ] \
     || exit 0
@@ -20790,6 +20889,7 @@ _xmass_lay_account() {
     --exclude=/backups --exclude=/backup-exports --exclude=/undo --exclude=/src --exclude=/.drush \
     '--exclude=/.tmp/*' '--exclude=/tmp/*' --exclude=/u --exclude=/tools/le --exclude=/config/ssl.d \
     --exclude=/config/server_master/ssl.d '--exclude=/config/server_master/nginx/*/*' \
+    '--exclude=/config/includes/ai_policy/*.conf.ui' \
     --exclude=/remote_backups
   # A second panel dir under one name stops a cutover's rewire. A panel this lane
   # did not begin keeps its place (an install that lost one witness), and one it
@@ -21723,6 +21823,7 @@ _xmass_cmd_verify() {
   # what converts on each box of the pair: the arm, phase B and the master's
   # own web group (read only; told when they differ)
   _xmass_wg_box_notes "${_tgt}" | sed 's/^/  /'
+  _xmass_cron_notes "${_tgt}" | sed 's/^/  /'
   _info "verify sweep complete (read-only)"
 }
 
@@ -23455,6 +23556,7 @@ _xmass_cmd_sync() {
   done
   # what converts on each box of the pair (the arm, phase B, the master)
   _xmass_wg_box_tell
+  _xmass_cron_tell
 
   if [ "${_MODE}" = "LIVE" ]; then
     # the head of each final error: the mail carries only the pass log's tail
@@ -23806,6 +23908,7 @@ _xmass_cmd_status() {
   # a standing pair: what converts on each box after a switch
   if [ "${_XMASS_PHASE}" = "syncing" ] && [ -n "${_XMASS_TARGET_IP}" ]; then
     _xmass_wg_box_notes "${_XMASS_TARGET_IP}" | sed 's/^/  /'
+    _xmass_cron_notes "${_XMASS_TARGET_IP}" | sed 's/^/  /'
   fi
   echo ""
 }
@@ -24833,6 +24936,8 @@ REMOTE
   fi
   # xoct named these once, mid-way through each account's report
   _xmass_https_parked_report "${_tgt}" "${_ELIGIBLE_ACCOUNTS}" "" || true
+  # root cron lines of this server the promoted one still lacks
+  _xmass_cron_notes "${_tgt}" | sed 's/^/  /'
   _info "  Proxy modes are per account: see 'xoct proxy-mode --all' on this box"
   _info "  Next: run 'xmass post-mig' on the TARGET after DNS is updated"
   if [ -n "${_XMASS_ADMAIL}" ]; then
@@ -25073,6 +25178,7 @@ _xmass_cmd_cutover() {
       _xmass_sync_account "${_oct}"
     done
     _xmass_wg_box_tell
+    _xmass_cron_tell
     _xmass_finalize_dry "${_tgt}"
     return 0
   fi
@@ -25246,6 +25352,7 @@ _xmass_cmd_cutover() {
   done
   _XMASS_STORE_IN_FINAL_PASS=NO
   _xmass_wg_box_tell
+  _xmass_cron_tell
 
   # A store/symlink that could not be placed on the target, or a failed transfer, is
   # a hard stop BEFORE any destructive step (write freeze, target promotion) — abort
@@ -26255,6 +26362,7 @@ _xmass_cmd_prep_target() {
   # what converts on each box once the pair switches (the arm, phase B, the
   # master), told while both are still being set up
   _xmass_wg_box_notes "${_tgt}" | sed 's/^/  /'
+  _xmass_cron_notes "${_tgt}" | sed 's/^/  /'
 
   # Any used Solr version still missing installs on one system pass here --
   # unless the PHP fix above already ran one, which the driver detects and

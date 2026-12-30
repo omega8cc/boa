@@ -41,9 +41,10 @@ _aegir_health_check="/var/aegir/.drush/hm.alias.drushrc.php"
 _drush_health_check="/var/aegir/drush/drush"
 _server_ip_file="/root/.found_correct_ipv4.cnf"
 
-# Bump when the emitted shape changes, to force regeneration independent of the
-# control-file mtime. A context with no marker yet reads as a change.
-_emit_version="2"
+# Bump when the emitted shape changes, or how the control file is read, to force
+# regeneration independent of the control-file mtime. A context with no marker
+# yet reads as a change.
+_emit_version="3"
 
 # The deployed front includes the front files only once it carries these lines;
 # until then none are written, so a front deploy never meets an unvalidated one.
@@ -602,7 +603,7 @@ _ensure_owners() {
   # the index. $1 = control file, $2 = the context's vhost.d dir.
   local _line _s _need=""
   [[ -n "${_front_on}" && -z "${_owners_built}" ]] || return 0
-  while LC_ALL=C IFS= read -r _line; do
+  while LC_ALL=C IFS= read -r _line || [[ -n "${_line}" ]]; do
     _line="${_line%%#*}"
     [[ -z "${_line// /}" ]] && continue
     read -r _s _ <<< "${_line}"
@@ -842,7 +843,7 @@ _front_signature() {
   local _line _s
   echo "front:${_front_on}"
   [[ -n "${_front_on}" ]] || return 0
-  while LC_ALL=C IFS= read -r _line; do
+  while LC_ALL=C IFS= read -r _line || [[ -n "${_line}" ]]; do
     _line="${_line%%#*}"
     [[ -z "${_line// /}" ]] && continue
     read -r _s _ <<< "${_line}"
@@ -1155,7 +1156,7 @@ _process_context() {
   local -a _ip_list
   rm -rf -- "${_new}" "${_front_new}"
   mkdir -m 0755 -- "${_new}" "${_front_new}" || return 1
-  while LC_ALL=C IFS= read -r _line; do
+  while LC_ALL=C IFS= read -r _line || [[ -n "${_line}" ]]; do
     _line="${_line%%#*}"
     [[ -z "${_line// /}" ]] && continue
     read -ra _fields <<< "${_line}"

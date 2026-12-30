@@ -962,11 +962,14 @@ _standby_role_read() {
   # The return code decides, never emptiness alone: on Percona 5.7 the
   # first dialect always fails, and a dropped connection on the second
   # would otherwise read as "no replica config" on a running replica.
+  # Every read has a limit: the replica status waits behind a STOP REPLICA,
+  # and this pass holds the lock of every later one. Out of time is UNKNOWN,
+  # and the second dialect is not asked then.
   local _rpl _rc _sro
-  _rpl=$(mysql --connect-timeout=5 -e "SHOW REPLICA STATUS\G" 2>/dev/null)
+  _rpl=$(timeout -k 2 10 mysql --connect-timeout=5 -e "SHOW REPLICA STATUS\G" 2>/dev/null)
   _rc=$?
-  if [ "${_rc}" -ne "0" ]; then
-    _rpl=$(mysql --connect-timeout=5 -e "SHOW SLAVE STATUS\G" 2>/dev/null)
+  if [ "${_rc}" -ne "0" ] && [ "${_rc}" -ne "124" ] && [ "${_rc}" -ne "137" ]; then
+    _rpl=$(timeout -k 2 10 mysql --connect-timeout=5 -e "SHOW SLAVE STATUS\G" 2>/dev/null)
     _rc=$?
   fi
   if [ "${_rc}" -ne "0" ]; then
@@ -979,7 +982,7 @@ _standby_role_read() {
     _NGX_STANDBY_ROLE_WHY="a replica config is still present"
     return 0
   fi
-  _sro=$(mysql --connect-timeout=5 -N -e "SELECT @@super_read_only" 2>/dev/null | tr -dc '0-9')
+  _sro=$(timeout -k 2 10 mysql --connect-timeout=5 -N -e "SELECT @@super_read_only" 2>/dev/null | tr -dc '0-9')
   if [ "${_sro}" = "0" ]; then
     _NGX_ROLE_ANSWER=PROMOTED
     _NGX_STANDBY_ROLE_WHY=""
