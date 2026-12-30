@@ -59,7 +59,7 @@
 # Files, in /var/log/boa/apparmor: summary.txt for a person, kinds.tsv and
 # days/, where the reader keeps the kinds and the counts of every hour for 90
 # days (a script asks with --lines), and passes.d/, where a BOA pass writes
-# when it changed the mode and when it put it back.
+# when it changed the mode and when it put it back: the reader only reads there.
 #
 # Opt-out (in /root/.barracuda.cnf):
 #   _USE_APPARMOR_GUARD=NO       fully off (unset means ON)
@@ -603,16 +603,17 @@ sub born {
 # is back, "end <epoch>", in a file named <epoch>.<pid>. One with no end whose
 # process is gone was killed: it ends now, or where the box went down. None ends
 # later than now or lasts longer than half a day, whatever its file says: a
-# stale file may not hide for good what complain mode lets through.
+# stale file may not hide for good what complain mode lets through. Once ended it
+# is in the store and its file is not read again; the files are the passes' own,
+# and they alone take them away.
 my $LONGEST = 43200;
 sub load_windows {
-  my ($save) = @_;
   my %have = map { $_->[0] => $_ } @WIN;
   my $boot = opt('boot', 0);
   if (opendir(my $dh, "$dir/passes.d")) {
     for my $n (sort grep { /\A\d{9,11}\.\d{1,10}\z/ } readdir $dh) {
       my $p = "$dir/passes.d/$n";
-      next if -l $p || !-f _;
+      next if $have{$n} || -l $p || !-f _;
       my ($begin, $tool, $e, $how) = (undef, 'pass', undef, 'said');
       if (open(my $fh, '<', $p)) {
         while (my $l = <$fh>) {
@@ -621,12 +622,7 @@ sub load_windows {
         }
         close($fh);
       }
-      if (!defined $begin) {
-        unlink $p if $save && $now - (split /\./, $n)[0] > 86400;
-        next;
-      }
-      next if $begin > $now;
-      $e = $have{$n}[2] if !defined $e && $have{$n};
+      next if !defined $begin || $begin > $now;
       if (!defined $e) {
         my ($pid) = $n =~ /\.(\d+)\z/;
         my $born = born(opt('proc', '/proc'), $pid, $boot);
@@ -635,8 +631,7 @@ sub load_windows {
       ($e, $how) = ($begin + $LONGEST, 'killed') if !defined $e && $now > $begin + $LONGEST;
       if (!defined $e) { push @WIN, [$n, $begin, 0, $tool, 'open']; next }
       for my $max ($now, $begin + $LONGEST) { $e = $max if $e > $max }
-      push @WIN, [$n, $begin, $e, $tool, $how] unless $have{$n};
-      unlink $p if $save && $now - $e > 86400;
+      push @WIN, [$n, $begin, $e, $tool, $how];
     }
     closedir($dh);
   }
@@ -1399,7 +1394,7 @@ sub cmd_update {
   else { unlink "$dir/days/$_" for day_files() }
   note_mode();
   note_boot();
-  load_windows(1);
+  load_windows();
   dropped();
   read_new();
   $AT{read} = $now;
@@ -1523,7 +1518,7 @@ sub cmd_since {
   my $src = opt('source', 'auditd');
   my $had = load_store();
   my %first = map { $_ => $K{$_}{first} } keys %K;
-  load_windows(0);
+  load_windows();
   note_mode();
   note_boot();
   dropped();
