@@ -3439,7 +3439,7 @@ _apparmor_boot_owed() {
 _apparmor_words() {
   local _aaFs=/sys/kernel/security/apparmor/profiles
   local _cfg=/boot/grub/grub.cfg
-  local _in=NO _late=NO _now _by _e _c
+  local _in=NO _late=NO _now _by _was _e _c
   case "${_aaAsked}:${_aaFrom}" in
     undecided:*) _by="undecided, _APPARMOR_MODE does not hold a mode" ;;
     *:setting) _by="${_aaAsked}, by _APPARMOR_MODE" ;;
@@ -3463,14 +3463,20 @@ _apparmor_words() {
     _now="nothing, the kernel runs without AppArmor"
   fi
   echo "AppArmor asked for: ${_by}; in force: ${_now}"
+  # A record that came with a restored /etc or an image tells of another server:
+  # it counts only while the kernel has AppArmor or the boot that starts it is owed.
+  _was="${_aaDone:-${_aaMarks}}"
+  if [ "${_was}" != "${_aaAsked}" ] && [ "${_in}" = "NO" ] && ! _apparmor_boot_owed; then
+    _was="${_aaMarks}"
+  fi
   if [ "${_aaAsked}" = "undecided" ]; then
     echo "AppArmor stays as it is until _APPARMOR_MODE is ENFORCE, COMPLAIN, OFF or empty"
-  elif [ "${_aaAsked}" != "${_aaDone:-${_aaMarks}}" ]; then
+  elif [ "${_aaAsked}" != "${_was}" ]; then
     _late=YES
     if [ "${_aaAsked}" = "off" ]; then
       echo "Not applied yet: BOA switches AppArmor off within minutes, or in the coming barracuda upgrade"
     else
-      echo "Not applied yet: the coming barracuda upgrade goes from ${_aaDone:-${_aaMarks}} to ${_aaAsked}"
+      echo "Not applied yet: the coming barracuda upgrade goes from ${_was} to ${_aaAsked}"
     fi
   fi
   case "${_aaAsked}" in
@@ -3501,21 +3507,27 @@ _apparmor_words() {
 }
 
 #
-# The mode a pass or an Octopus run comes back to, in _aaMode: the one the last
-# pass applied, where a mode is still asked for, since a new one is applied by the
-# AppArmor step of a pass alone. An undecided setting changes nothing, so there
-# too it is the applied one, or the marker files' where no pass wrote it down.
+# The mode a run comes back to, in _aaMode: the one the last pass applied, or
+# the marker files' where no pass has written it down. Whatever is asked for now,
+# only the AppArmor step of a pass that gets that far applies it. The record can
+# come back with a restored /etc or an image, so a mode in it counts only while the
+# kernel has AppArmor or the boot that starts it is owed: _aaWasOn says YES then.
 _apparmor_start() {
-  local _was
   [ "${_aaStarted}" = "$$" ] && return 0
   _aaStarted=$$
   _apparmor_resolve
   _aaMode=""
-  _was="${_aaDone:-${_aaMarks}}"
-  case "${_was}" in enforce|complain) ;; *) _was="" ;; esac
-  case "${_aaAsked}" in
-    enforce|complain) _aaMode="${_was:-${_aaAsked}}" ;;
-    undecided) _aaMode="${_was}" ;;
+  _aaWasOn=NO
+  case "${_aaDone}" in
+    enforce|complain)
+      if _apparmor_in_kernel || _apparmor_boot_owed; then
+        _aaMode="${_aaDone}"
+        _aaWasOn=YES
+      fi
+      ;;
+    "")
+      case "${_aaMarks}" in enforce|complain) _aaMode="${_aaMarks}" ;; esac
+      ;;
   esac
 }
 
@@ -3775,6 +3787,14 @@ _turn_on_apparmor_after_octopus() {
     fi
     _apparmor_window end
     rm -f /root/.turn_off_apparmor_in_octopus.cnf
+  fi
+  # Only a pass applies another mode, so a run that comes back to the old one says
+  # what is still asked for.
+  if [ "${_aaOffInThisRun}" = "YES" ] && [ "${_aaAsked}" != "undecided" ]; then
+    case "${_aaAsked}:${_aaMode}" in
+      enforce:enforce|complain:complain|off:|none:) ;;
+      *) _msg "NOTE: AppArmor stays ${_aaMode:-off} after this run: ${_aaAsked} is asked for, and a barracuda upgrade applies it" ;;
+    esac
   fi
   # Called at the end of the run and again by the EXIT trap: once is enough.
   _aaOffInThisRun=NO

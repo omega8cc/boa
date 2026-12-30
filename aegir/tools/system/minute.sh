@@ -110,93 +110,6 @@ _launch_checker() {
   nohup bash -c "${_cmd}" > /dev/null 2>&1 &
 }
 
-#
-# What this server asks of AppArmor, and what the last pass applied. The setting
-# is read from the control file itself, where its last line wins: a tool may not
-# have loaded that file. With no value there the marker files decide. A value that
-# is no mode, or a control file that cannot be read, is "undecided": nothing of
-# AppArmor is installed, removed or changed then. A run asks once and keeps the
-# answer to its end. Sets:
-#   _aaAsked   enforce, complain, off, none (kept, no mode chosen) or undecided
-#   _aaFrom    setting or markers, empty when undecided
-#   _aaValue   the value that is no mode, to be named
-#   _aaLine    YES where the control file has a line for the setting
-#   _aaKeep    YES where the marker that keeps AppArmor on is there
-#   _aaMarks   what the marker files alone say, _aaMarksAt since when
-#   _aaDone    the mode the last pass applied, with _aaDoneFrom and _aaDoneAt
-# Copied whole into each tool that cannot source this library.
-_apparmor_resolve() {
-  local _cnf=/root/.barracuda.cnf
-  local _rec=/etc/boa/control/apparmor.applied
-  local _key='^[[:space:]]*(export[[:space:]]+)?_APPARMOR_MODE[[:space:]]*='
-  local _val=$'^[[:space:]"\']*(.*[^[:space:]"\'])?[[:space:]"\']*$'
-  local _ok='^(enforce|complain|off|none) (setting|markers) [0-9]+$'
-  local _v="" _rc=1
-  [ "${_aaResolved}" = "$$" ] && return 0
-  _aaResolved=$$
-  _aaFrom=markers
-  _aaValue=""
-  _aaLine=NO
-  _aaKeep=NO
-  _aaMarks=off
-  _aaMarksAt=""
-  if [ -e "/root/.keep_apparmor_on.cnf" ]; then
-    _aaKeep=YES
-    if [ ! -e "/root/.deny.apparmor.cnf" ]; then
-      _aaMarks=none
-      if [ -e "/root/.activate.apparmor.cnf" ]; then
-        _aaMarks=complain
-        _aaMarksAt=$(stat -c %Y /root/.activate.apparmor.cnf 2> /dev/null)
-      elif [ -e "/root/.enforce.apparmor.cnf" ]; then
-        _aaMarks=enforce
-        _aaMarksAt=$(stat -c %Y /root/.enforce.apparmor.cnf 2> /dev/null)
-      fi
-    fi
-  fi
-  _aaAsked="${_aaMarks}"
-  if [ -f "${_cnf}" ]; then
-    _v=$(LC_ALL=C grep -aE "${_key}" "${_cnf}" 2> /dev/null)
-    _rc=$?
-  elif [ -e "${_cnf}" ] || [ -L "${_cnf}" ]; then
-    _rc=2
-  fi
-  if [ "${_rc}" = "0" ]; then
-    _aaLine=YES
-    _v="${_v##*$'\n'}"
-    _v="${_v#*=}"
-    _v="${_v%%[[:space:]]#*}"
-    [[ "${_v}" =~ ${_val} ]] && _v="${BASH_REMATCH[1]}"
-    case "${_v^^}" in
-      ENFORCE|COMPLAIN|OFF)
-        _aaAsked="${_v,,}"
-        _aaFrom=setting
-        ;;
-      "") ;;
-      *)
-        _aaAsked=undecided
-        _aaFrom=""
-        _v="${_v//[^[:print:]]/?}"
-        _aaValue="${_v:0:40}"
-        ;;
-    esac
-  elif [ "${_rc}" != "1" ]; then
-    _aaAsked=undecided
-    _aaFrom=""
-  fi
-  _aaDone=""
-  _aaDoneFrom=""
-  _aaDoneAt=""
-  if [ -s "${_rec}" ]; then
-    read -r _aaDone _aaDoneFrom _aaDoneAt _v < "${_rec}"
-    if ! [[ "${_aaDone} ${_aaDoneFrom} ${_aaDoneAt}" =~ ${_ok} ]]; then
-      _aaDone=""
-      _aaDoneFrom=""
-      _aaDoneAt=""
-    fi
-  fi
-  return 0
-}
-
 # A finalized proxy relays the old names and keeps the accounts' panels,
 # nothing else. It is told as autoupboa tells it: /root/.proxy.cnf naming
 # the PHP xtrim finalize kept, and no standby marker or standby preparation.
@@ -252,12 +165,19 @@ _launch_auto_healing() {
     if [ -e "/var/xdrago/monitor/check/disk_wait.sh" ]; then
       _launch_checker "bash /var/xdrago/monitor/check/disk_wait.sh"
     fi
-    # The reader of AppArmor's refusals, only where a mode is applied:
-    # elsewhere one search of the control file a minute is all.
+    # The reader of AppArmor's refusals, only where the kernel has AppArmor and
+    # the last barracuda upgrade applied a mode, or has written nothing down yet:
+    # then the reader itself finds out. Two reads by the shell, so a server that
+    # has nothing to read starts no process for it.
     if [ -e "/var/xdrago/monitor/check/apparmor_guard.sh" ]; then
-      _apparmor_resolve
-      case "${_aaDone:-${_aaMarks}}" in
-        enforce|complain)
+      _aaOn=""
+      _aaWas=""
+      read -r _aaOn 2> /dev/null < /sys/module/apparmor/parameters/enabled
+      if [ "${_aaOn}" = "Y" ]; then
+        read -r _aaWas _ 2> /dev/null < /etc/boa/control/apparmor.applied
+      fi
+      case "${_aaOn}:${_aaWas}" in
+        Y:|Y:enforce|Y:complain)
           _launch_checker "bash /var/xdrago/monitor/check/apparmor_guard.sh --run"
           ;;
       esac

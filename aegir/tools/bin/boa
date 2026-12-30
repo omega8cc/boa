@@ -3964,7 +3964,7 @@ _apparmor_boot_owed() {
 _apparmor_words() {
   local _aaFs=/sys/kernel/security/apparmor/profiles
   local _cfg=/boot/grub/grub.cfg
-  local _in=NO _late=NO _now _by _e _c
+  local _in=NO _late=NO _now _by _was _e _c
   case "${_aaAsked}:${_aaFrom}" in
     undecided:*) _by="undecided, _APPARMOR_MODE does not hold a mode" ;;
     *:setting) _by="${_aaAsked}, by _APPARMOR_MODE" ;;
@@ -3988,14 +3988,20 @@ _apparmor_words() {
     _now="nothing, the kernel runs without AppArmor"
   fi
   echo "AppArmor asked for: ${_by}; in force: ${_now}"
+  # A record that came with a restored /etc or an image tells of another server:
+  # it counts only while the kernel has AppArmor or the boot that starts it is owed.
+  _was="${_aaDone:-${_aaMarks}}"
+  if [ "${_was}" != "${_aaAsked}" ] && [ "${_in}" = "NO" ] && ! _apparmor_boot_owed; then
+    _was="${_aaMarks}"
+  fi
   if [ "${_aaAsked}" = "undecided" ]; then
     echo "AppArmor stays as it is until _APPARMOR_MODE is ENFORCE, COMPLAIN, OFF or empty"
-  elif [ "${_aaAsked}" != "${_aaDone:-${_aaMarks}}" ]; then
+  elif [ "${_aaAsked}" != "${_was}" ]; then
     _late=YES
     if [ "${_aaAsked}" = "off" ]; then
       echo "Not applied yet: BOA switches AppArmor off within minutes, or in the coming barracuda upgrade"
     else
-      echo "Not applied yet: the coming barracuda upgrade goes from ${_aaDone:-${_aaMarks}} to ${_aaAsked}"
+      echo "Not applied yet: the coming barracuda upgrade goes from ${_was} to ${_aaAsked}"
     fi
   fi
   case "${_aaAsked}" in

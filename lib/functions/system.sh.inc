@@ -9782,6 +9782,10 @@ _if_install_apparmor() {
 #
 # Remove AppArmor.
 _if_remove_apparmor() {
+  # Here, and nowhere before, the mode that was applied goes: nothing is kept
+  # loaded for a mode to come back to.
+  _apparmor_start
+  _aaMode=""
   _isApparmor="$(which aa-status)"
   if [ ! -z "${_isApparmor}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -9828,7 +9832,7 @@ _apparmor_step_end() {
   if [ "${_aaStepDone}" = "YES" ]; then
     # Nobody wrote OFF, and yet a mode the setting had switched on goes: a lost
     # line does the same, so it is said in the one pass that does it.
-    if [ "${_aaFrom}" = "markers" ] && [ "${_aaDoneFrom}" = "setting" ]; then
+    if [ "${_aaFrom}" = "markers" ] && [ "${_aaDoneFrom}" = "setting" ] && [ "${_aaWasOn}" = "YES" ]; then
       case "${_aaDone}:${_aaAsked}" in
         enforce:off|enforce:none|complain:off|complain:none)
           _msg "ALRT: AppArmor was in ${_aaDone} mode by _APPARMOR_MODE, which ${_barCnf} has no value for now: this pass switched it off. Set the mode again, or OFF to keep it off"
@@ -9836,6 +9840,9 @@ _apparmor_step_end() {
       esac
     fi
     _apparmor_record "${_aaAsked}" "${_aaFrom}"
+    # A step that ends without a mode has none to put back, and with it no end of
+    # the time in which the profiles were eased.
+    _apparmor_window end
   elif [ -n "${_aaMode}" ] && _apparmor_os_upgrade_on; then
     _msg "NOTE: AppArmor stays off through a major OS upgrade, the first barracuda upgrade after it puts it back"
   fi
