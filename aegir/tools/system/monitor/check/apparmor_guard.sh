@@ -18,8 +18,9 @@
 # in a profile refuses without writing a line, so it is never seen here. Nor
 # is a refused capability written each time: Linux before 6.13 can keep still
 # about it after its first line, until the profile is changed or the server
-# restarted. Linux before 6.1.120 can do so about another capability of the
-# same profile too, with no line at all.
+# restarted. Without a fix of December 2024, which 6.1.120 and 6.12.2 have, it
+# can do so about another capability of the same profile too, with no line at
+# all.
 #
 # minute.sh starts it with --run, and it reads what is new every five
 # minutes. The command armorreport is a link to this file:
