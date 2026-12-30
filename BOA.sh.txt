@@ -2440,8 +2440,8 @@ _panel_ui_update_here() {
 # entered as there.
 _panel_ui_update() {
   # empty until the first version is published
-  local _PANEL_UI_VERSION="0.9.76"
-  local _PANEL_UI_SHA256="c8a5309bc35f03894ac76af4a72cc06050c09361911bcf4d69515d9a46afe9ae"
+  local _PANEL_UI_VERSION="0.9.77"
+  local _PANEL_UI_SHA256="5a4ed83fc385477d541afedad5e9652a2cec5903af557990a4b5db2731b31380"
   local _f _on="" _st
   [ -e "/root/.standby.cnf" ] && return 0
   for _f in /etc/boa/control/panel-ui.*.txt; do
@@ -3918,7 +3918,7 @@ _update_agents() {
   # existing build user (o8 unless -u says otherwise) and never guesses one
   # from /data/disk.
   if [ -e "/root/.stackbuild.cnf" ]; then
-    _fetch_versioned ${_optBin}/staticbuild "${_urlHmr}/tools/bin/staticbuild" f98 --mode 755 --symlink ${_usrBin}/staticbuild --guard /local/bin/staticbuild
+    _fetch_versioned ${_optBin}/staticbuild "${_urlHmr}/tools/bin/staticbuild" f97 --mode 755 --symlink ${_usrBin}/staticbuild --guard /local/bin/staticbuild
     _fetch_versioned ${_optBin}/stackbuild "${_urlHmr}/tools/bin/stackbuild" f83 --mode 755 --symlink ${_usrBin}/stackbuild --guard /local/bin/stackbuild
   else
     # A box that is not a build box carries no copy of either. Boxes that had
