@@ -9721,7 +9721,9 @@ _if_install_apparmor() {
   fi
   ###--------------------###
   # Here, and nowhere before, the mode asked for takes the place of the applied.
+  # An installer older than this library comes here by the marker files alone.
   _apparmor_start
+  case "${_aaAsked}" in enforce|complain|none) ;; *) return 0 ;; esac
   _aaMode=""
   case "${_aaAsked}" in enforce|complain) _aaMode="${_aaAsked}" ;; esac
   _isAppArmorGrubFile="/etc/default/grub.d/apparmor.cfg"
@@ -9783,8 +9785,10 @@ _if_install_apparmor() {
 # Remove AppArmor.
 _if_remove_apparmor() {
   # Here, and nowhere before, the mode that was applied goes: nothing is kept
-  # loaded for a mode to come back to.
+  # loaded for a mode to come back to. An installer older than this library comes
+  # here by the marker files alone, also where the setting asks for a mode.
   _apparmor_start
+  [ "${_aaAsked}" = "off" ] || return 0
   _aaMode=""
   _isApparmor="$(which aa-status)"
   if [ ! -z "${_isApparmor}" ]; then

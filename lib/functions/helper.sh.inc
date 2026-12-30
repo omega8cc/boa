@@ -3377,12 +3377,8 @@ _apparmor_record() {
 # can be loaded, which some containers do not allow although it does.
 # Copied whole into each tool that cannot source this library.
 _apparmor_in_kernel() {
-  local _on
-  _on=$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)
-  [ "${_on}" = "Y" ] || return 1
-  [ -e "/sys/kernel/security/apparmor/profiles" ] && return 0
-  mount -t securityfs securityfs /sys/kernel/security &> /dev/null
-  [ -e "/sys/kernel/security/apparmor/profiles" ]
+  [ "$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)" = "Y" ] \
+    && [ -e "/sys/kernel/security/apparmor/profiles" ]
 }
 
 #

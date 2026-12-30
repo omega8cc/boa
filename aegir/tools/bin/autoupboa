@@ -991,8 +991,9 @@ _if_off_apparmor() {
   if [ "${_isAppArmOn}" = "Y" ]; then
     if _apparmor_left; then
       _turn_off_apparmor
+      # A package that cannot be removed brings this round again: said once.
+      [ "${_aaDone}" = "off" ] || _apparmor_log "AppArmor taken off: ${_why}"
       _apparmor_record off "${_aaFrom}"
-      _apparmor_log "AppArmor taken off: ${_why}"
     elif { [ ! -e "/boot/grub/grub.cfg" ] \
       || [ "$(cat /run/boa_apparmor_boot.info 2> /dev/null)" = "0" ]; } \
       && ! grep -q "stays switched on in the kernel" "${_log}" 2> /dev/null; then
