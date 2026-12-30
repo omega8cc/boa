@@ -3978,9 +3978,18 @@ _php_not_used_enable_again() {
 # is about to stop, would answer 502 until the worker's next run. Its include
 # goes first, so the panel falls back to the account's default include, and
 # nginx reloads once, its old workers waited for; the worker builds the pool
-# again where the switch points and writes the include back.
+# again where the switch points and writes the include back. The addresses of
+# a new panel (_PANEL_UI) that name a pool of that version go the same way, or
+# the control panel's front page would lead to a pool that is gone: root's
+# record, the account's file, and the text nginx was last seen to take
+# (<account>.owed), which the worker would put back when nginx refuses the next
+# one. Each goes by the socket it names itself: a pool file of that version can
+# be left from a try nginx refused, or be gone already. A link under the file's
+# name is not read: it goes, as a name, where root's record of that panel goes.
+# Where the account's folder is no real one its file cannot go, and its record
+# stays with it.
 _php_panel_include_off() {
-  local _pf _usr _inc _did=NO _old _p _try _left
+  local _pf _usr _inc _rec _did=NO _old _p _try _left _kept=" "
   for _pf in /opt/php"${1}"/etc/pool.d/*.hm.conf; do
     [ -f "${_pf}" ] || continue
     _usr="${_pf##*/}"
@@ -3989,6 +3998,30 @@ _php_panel_include_off() {
     _inc="/data/disk/${_usr}/config/server_master/nginx/post.d"
     [ -f "${_inc}/fpm_include_panel.inc" ] && [ ! -L "${_inc}/fpm_include_panel.inc" ] || continue
     _acct_in_real_dir "${_inc}" rm -f -- ./fpm_include_panel.inc && _did=YES
+  done
+  for _pf in /data/disk/*/config/includes/ai_policy/*.conf.ui; do
+    [ -f "${_pf}" ] || [ -L "${_pf}" ] || continue
+    _inc="${_pf%/*}"
+    _usr="${_inc#/data/disk/}"
+    _usr="${_usr%%/*}"
+    _acct_in_real_dir "${_inc}" true || { _kept="${_kept}${_usr} "; continue; }
+    if [ -L "${_pf}" ]; then
+      _rec="/data/conf/nginx_panel_ui.d/${_usr}.conf"
+      [ -f "${_rec}" ] && [ ! -L "${_rec}" ] \
+        && grep -qsF "/run/${_usr}.u${1}.fpm.socket" "${_rec}" \
+        && [ "$(awk '{ print $4; exit }' "${_rec}").conf.ui" = "${_pf##*/}" ] || continue
+    else
+      _acct_read_in "${_inc}" "${_pf##*/}" | grep -qaF "/run/${_usr}.u${1}.fpm.socket" || continue
+    fi
+    _acct_in_real_dir "${_inc}" rm -f -- "./${_pf##*/}" && _did=YES
+  done
+  for _pf in /data/conf/nginx_panel_ui.d/*.conf /var/backups/ltd/panelui/*.owed; do
+    [ -f "${_pf}" ] && [ ! -L "${_pf}" ] || continue
+    _usr="${_pf##*/}"
+    _usr="${_usr%.*}"
+    [[ "${_pf}" = *.conf && "${_kept}" = *" ${_usr} "* ]] && continue
+    grep -qsF "/run/${_usr}.u${1}.fpm.socket" "${_pf}" || continue
+    rm -f -- "${_pf}" && _did=YES
   done
   [ "${_did}" = "YES" ] || return 0
   _old=$(pgrep -f '^nginx: worker process' 2> /dev/null | tr '\n' ' ')

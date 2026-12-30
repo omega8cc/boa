@@ -79,6 +79,10 @@
   /data/disk/*/platforms/** r,
   /data/disk/*/static/** r,
   /data/disk/*/static-copies/** r,
+  # A backup file the new panel hands out (_PANEL_UI); where the folder is a link into the
+  # account's store, the lines for static/ above and below cover it
+  /data/disk/*/backup-exports/ r,
+  /data/disk/*/backup-exports/** r,
   /mnt/**/files/*/static/files/ r,
   /mnt/**/files/*/static/files/** r,
   /data/disk/*/tools/le/** r,
@@ -93,6 +97,11 @@
 
   /data/conf/ r,
   /data/conf/* r,
+
+  # Which cron calls run in an account's cron-only PHP pool: a map for each account, which
+  # nginx_limit_req_zones.conf includes. Left out without a word where it may not be read
+  /data/conf/nginx_cron_pool.d/ r,
+  /data/conf/nginx_cron_pool.d/*.map r,
 
   # Other required directories and files
   /proc/sys/** r,

@@ -884,6 +884,28 @@ _wg_migration_notes() {
   return 0
 }
 
+# The root cron lines written by hand for this server that name the account
+# $1: /var/xdrago/cron/custom.txt goes with no move. A NOTE; $2 the account on
+# the target $3. A file that cannot be read as a plain one of at most 64 KiB
+# is said to be so: a barracuda pass follows a link there, so its lines do run
+# here. The lines are data, never evaluated. Verbatim in xoct and xcopy.
+_custom_cron_account_notes() {
+  local _a="${1}" _d="${2}" _h="${3}" _f="/var/xdrago/cron/custom.txt" _z _o
+  [ -e "${_f}" ] || [ -L "${_f}" ] || return 0
+  _z=$(stat -c %s -- "${_f}" 2> /dev/null)
+  if [ ! -f "${_f}" ] || [ -L "${_f}" ] || [ "${_z:-65537}" -gt 65536 ] \
+    || ! _o=$(set -o pipefail; timeout 10 dd if="${_f}" iflag=nofollow,nonblock,fullblock \
+      bs=65536 count=1 status=none 2> /dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177'); then
+    echo "NOTE: ${_f} here could not be read as a plain file of at most 64 KiB: the move does not carry it, look in it by hand for root cron lines that name ${_a}"
+    return 0
+  fi
+  _o=$(LC_ALL=C grep -aE "^[[:space:]]*[^#[:space:]].*/data/disk/${_a}([^A-Za-z0-9_-]|\$)" <<< "${_o}")
+  [ -n "${_o}" ] || return 0
+  echo "NOTE: ${_f} here has root cron line(s) that name ${_a}. The move does not carry this file: put what ${_d} needs at the same path on ${_h} by hand, unless it is there already; the next barracuda pass there adds it to root's crontab:"
+  printf '%s\n' "${_o}" | sed 's/^/  /'
+  return 0
+}
+
 # A free of account $1's web group name that a kill cut short (instgrp's
 # E1 route) is unfinished: its journal,
 # /etc/boa/control/instgrp-web.<account>.free.txt, is there and does not
@@ -7529,7 +7551,9 @@ _xcopy_store_kind_says() {   # 1 = R|L|N
 # replaced, followed or re-pointed; into /data/all when the target keeps
 # it there or has nothing there. The copy adds to the target's store and
 # replaces nothing newer there (-u): the target's own serials and cores
-# stay as they are. Refused before anything travels, each a DENY: any
+# stay as they are. The program of the new panel (panel-ui) never travels:
+# each server's own script brings it, whole and in the version that
+# server is to run. Refused before anything travels, each a DENY: any
 # other link, or anything but a directory, at /data/all on either box; a
 # real /data/disk/all on either box that is not its store (beside a real
 # /data/all, or with nothing at /data/all), a layout BOA does not build;
@@ -7580,7 +7604,7 @@ _xcopy_sync_store() {   # 1 = target
   echo "INFO: the shared store goes from ${_sp} here into ${_tp} on ${_tgt}"
   [ "${_MODE}" = "LIVE" ] && _XCOPY_RSYNC_ERR="$(mktemp /tmp/xmig-leg-err.XXXXXX 2> /dev/null)"
   # shellcheck disable=SC2086
-  _xcopy_rsync -aEAXqu ${_ieni} -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
+  _xcopy_rsync -aEAXqu ${_ieni} --exclude=/panel-ui -e ssh "${_sp}/" "root@${_tgt}:${_tp}/"
   _rc="$(_xcopy_leg_rc "$?")"
   [ "${_MODE}" = "LIVE" ] || return 0
   # 24, or a 23 only vanished files caused: files gone while the copy ran
@@ -9016,6 +9040,7 @@ _migrate_init() {
           # the target's cnf lacks: xcopy carries it only at create), named
           # once the copy is there, never a refusal.
           [ "${_cmd}" = "transfer" ] && _wg_migration_notes "${_oct}" "${_DST##*/}" "${_tgt}" cnf
+          [ "${_cmd}" = "transfer" ] && _custom_cron_account_notes "${_oct}" "${_DST##*/}" "${_tgt}"
 
           if [ "${_MODE}" = "LIVE" ]; then
             # The copy landed with this box's numeric gids; hand the tree

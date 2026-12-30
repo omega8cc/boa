@@ -2361,8 +2361,10 @@ _restore_stage_a() {
       continue
     fi
     ### So are the cron-only pools (oN.cNN.conf), from the pools they twin.
+    ### And the new panel's pool (oN.uNN.conf), where the panel stayed here
+    ### and its mark is still there.
     case "$(basename "${_p}")" in
-      "${_oN}".c[0-9]*.conf) rm -f "${_p}"; continue ;;
+      "${_oN}".[cu][0-9]*.conf) rm -f "${_p}"; continue ;;
     esac
     ### Multi pool oN.NN.conf encodes its tree in the filename; the single
     ### pool oN.conf is pinned by the ACCOUNT's static/control/fpm.info --
@@ -2550,6 +2552,9 @@ _stage_a() {
     [ -n "${_panel_pool}" ] && [ "$(basename "${_p}")" = "${_oN}.${_panel_pool}.conf" ] && continue
     # a local panel also keeps the pool of its own (oN.hm), on any version
     [ "${_MAP_PANEL_LOCAL}" = "YES" ] && [ "$(basename "${_p}")" = "${_oN}.hm.conf" ] && continue
+    # and the new panel's beside it, while its addresses stand
+    [ "${_MAP_PANEL_LOCAL}" = "YES" ] && [ -e "/data/conf/nginx_panel_ui.d/${_oN}.conf" ] \
+      && [[ "$(basename "${_p}")" =~ ^"${_oN}"\.u[0-9][0-9]\.conf$ ]] && continue
     _m=$(echo "${_p}" | sed "s|/opt/php\([0-9]*\)/.*|\1|")
     ### root's record of the tree each pool came from: the restore puts a
     ### pool back there, never where a file of the account's names
@@ -2974,7 +2979,7 @@ _proxy_sql_pool_status() {
 ### binary, the test the PHP watchdog uses) goes in one of the two lists.
 ### $1 the panel front's version, $2 the masters the local panels answer
 ### through and the box's command line. A version holding a panel pool
-### (oN.hm) is kept too: a panel answers through it. Sets _FPM_KEEP,
+### (oN.hm) or a new panel's (oN.uNN) is kept too: a panel answers through it. Sets _FPM_KEEP,
 ### _FPM_DOWN (installed, to stand down and park now) and _FPM_HELD (those
 ### and the versions an earlier run parked, as the marker names them).
 _finalize_fpm_sets() {
@@ -2992,7 +2997,7 @@ _finalize_fpm_sets() {
     fi
     [ -e "/etc/init.d/php${_v}-fpm" ] && [ -x "/opt/php${_v}/bin/php" ] || continue
     _h=""
-    for _p in "/opt/php${_v}/etc/pool.d/"*.hm.conf; do
+    for _p in "/opt/php${_v}/etc/pool.d/"*.hm.conf "/opt/php${_v}/etc/pool.d/"*".u${_v}.conf"; do
       [ -e "${_p}" ] && _h=YES && break
     done
     case " $1 $2 " in
@@ -3236,7 +3241,11 @@ _finalize() {
     _panel_note "${_p%%:*}" "${_mode}"
   done
   if [ "${_mode}" != "LIVE" ]; then
-    _info "[DRY-PLAN] would remove shared codebases /data/all"
+    if compgen -G "/etc/boa/control/panel-ui.*.txt" > /dev/null && [ -d "/data/all/panel-ui" ]; then
+      _info "[DRY-PLAN] would remove shared codebases /data/all, but for the new panel's program"
+    else
+      _info "[DRY-PLAN] would remove shared codebases /data/all"
+    fi
     if [ -n "${_keep_sql}" ]; then
       _info "[DRY-PLAN] would KEEP mysql running for the local control panel database(s):${_keep_sql}"
       _proxy_sql_pool DRY
@@ -3271,8 +3280,15 @@ _finalize() {
     return 0
   fi
   ### Shared codebases live under BOTH roots.
-  [ -d "/data/all" ] && rm -rf /data/all && _info "finalize: removed /data/all"
-  [ -d "/data/disk/all" ] && rm -rf /data/disk/all && _info "finalize: removed /data/disk/all"
+  if compgen -G "/etc/boa/control/panel-ui.*.txt" > /dev/null && [ -d "/data/all/panel-ui" ]; then
+    # the program of the new panel (_PANEL_UI) of an account whose panel stayed;
+    # /data/all can be root's link to /data/disk/all, which then stays too
+    find /data/all/ -mindepth 1 -maxdepth 1 ! -name panel-ui -exec rm -rf -- {} + \
+      && _info "finalize: removed all of /data/all but the new panel's program"
+  else
+    [ -d "/data/all" ] && rm -rf /data/all && _info "finalize: removed /data/all"
+  fi
+  [ -d "/data/disk/all" ] && [ ! -L "/data/all" ] && rm -rf /data/disk/all && _info "finalize: removed /data/disk/all"
   ### Solr off -- and DISARMED: the /var/xdrago/monitor tree is deliberately
   ### not .proxy.cnf-gated, and java.sh restarts any solr whose init script
   ### is executable. Dropping the exec bit is the guard's own key; the
