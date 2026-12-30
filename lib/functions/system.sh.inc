@@ -9188,9 +9188,14 @@ _apparmor_os_upgrade_on() {
 # The EXIT trap of a barracuda run until its AppArmor step is done.
 _apparmor_back_on_barracuda_exit() {
   trap '' HUP INT TERM PIPE
-  # Stopped while it restarted Valkey: the watchdog may start it at once, not
-  # only when the marker has grown old.
-  [ "${_aaValkeyHeld}" = "YES" ] && rm -f /run/valkey_restart_running.pid
+  # Stopped while it restarted Valkey: with none running the watchdog may start
+  # it at once, not only when the marker has grown old. One that runs still
+  # writes its cache on its way down, or reads it back, and answers no probe:
+  # the marker stays, or a heal would cut that short.
+  if [ "${_aaValkeyHeld}" = "YES" ] && ! pgrep -x valkey-server > /dev/null 2>&1; then
+    rm -f /run/valkey_restart_running.pid
+  fi
+  _apparmor_mysql_complain off
   _apparmor_os_upgrade_on && return 0
   _turn_on_apparmor_after_octopus
 }
@@ -9198,9 +9203,12 @@ _apparmor_back_on_barracuda_exit() {
 #
 # Take AppArmor out of the way of this run. Where a mode is chosen the profiles
 # stay loaded, in complain mode, and every daemon stays under its own, whatever
-# restarts meanwhile included. They are unloaded where no mode is chosen, in a
-# major OS upgrade and the first pass after it, which replace every package, and
-# when complain mode could not be set.
+# restarts meanwhile included. What comes before this step runs in the chosen
+# mode, the full package upgrade among it, and so does a program whose package
+# loads its profile again, MySQL aside, until the next _apparmor_aside. The
+# profiles are unloaded where no mode is chosen, in a major OS upgrade and the
+# first pass after it, which replace every package, and when complain mode could
+# not be set.
 _turn_off_apparmor_temporarily() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _turn_off_apparmor_temporarily"
@@ -9224,6 +9232,7 @@ _turn_off_apparmor_temporarily() {
         || [ -e "/root/.completed_post_major_os_upgrade.info" ]; then
         _apparmor_load_complain && _aaKeptInThisRun=YES
       fi
+      _apparmor_mysql_complain on
     fi
     if [ "${_aaKeptInThisRun}" != "YES" ]; then
       rm -rf /var/cache/apparmor/* &> /dev/null
@@ -9384,7 +9393,8 @@ _apparmor_daemons_back() {
     _mrun "service nginx restart"
     _nginx_restart_report
   fi
-  # A reload starts the master anew, and cuts no request.
+  # A reload starts the master anew and gives a request BOA's
+  # process_control_timeout, five seconds, to finish.
   for _e in ${_PHP_V}; do
     if _apparmor_outside "/opt/php${_e}/sbin/php-fpm" main; then
       _msg "ARMR: Reloading PHP-FPM ${_e}, it ran outside its AppArmor profile"
@@ -9476,6 +9486,7 @@ _sync_apparmor_profiles() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _sync_apparmor_profiles"
   fi
+  _apparmor_mysql_complain off
   if [ "${_isAppArmOn}" = "Y" ] || [ -d "/etc/apparmor.d" ]; then
     _msg "ARMR: All profiles will be updated now..."
     if [ -d "/etc/apparmor.d" ]; then

@@ -3342,6 +3342,9 @@ _apparmor_load_complain() {
 
 #
 # Unload every profile, and stop auditd with them, for a run that must meet none.
+# It leaves complain mode in the files until the run's AppArmor step or its exit
+# writes the chosen one, so where enforce is chosen a run killed before that, and
+# a major OS upgrade up to the first pass after it, boot in complain mode.
 _apparmor_unload() {
   apparmor_parser -r /etc/apparmor.d/* &> /dev/null
   aa-complain /etc/apparmor.d/* &> /dev/null
@@ -3353,9 +3356,9 @@ _apparmor_unload() {
 #
 # A step that must meet no enforced profile. A run that keeps the profiles
 # loaded has them in complain mode, and only a package's install script loads
-# one again, in the mode its file carries: that one goes back to complain mode.
-# Once the run has put the chosen mode on, it stays on. Any other run unloads
-# them all.
+# one again, in the mode its file carries (MySQL's aside, see below): that one
+# goes back to complain mode. Once the run has put the chosen mode on, it stays
+# on. Any other run unloads them all.
 _apparmor_aside() {
   [ "${_aaKeptInThisRun}" = "DONE" ] && return 0
   if [ "${_aaKeptInThisRun}" = "YES" ]; then
@@ -3367,6 +3370,33 @@ _apparmor_aside() {
   if [ -x "/usr/sbin/aa-teardown" ]; then
     aa-teardown &> /dev/null
   fi
+}
+
+#
+# While a run keeps the profiles loaded ("on"), MySQL's is loaded in complain mode
+# whoever loads it: Percona's installer does, in the mode the file carries, and
+# starts the new server under it, whose first start may convert every table.
+# AppArmor's parser forces complain mode on a name it finds in its own folder for
+# that. The name here is a link to a marker in /run, so no profile file changes,
+# and what a killed run leaves leads nowhere after a restart. "off" takes both
+# away before the chosen mode is loaded. A name an operator put there stays.
+_apparmor_mysql_complain() {
+  local _dir=/etc/apparmor.d/force-complain
+  local _link="${_dir}/usr.sbin.mysqld"
+  local _mark=/run/boa_apparmor_mysql_complain.pid
+  if [ "${1}" = "on" ]; then
+    [ "${_aaKeptInThisRun}" = "YES" ] || return 0
+    if [ -e "${_link}" ] || [ -L "${_link}" ]; then
+      [ "$(readlink "${_link}" 2> /dev/null)" = "${_mark}" ] || return 0
+    fi
+    mkdir -p "${_dir}"
+    echo "$$" > "${_mark}"
+    ln -sfn "${_mark}" "${_link}"
+  else
+    rm -f "${_mark}"
+    [ "$(readlink "${_link}" 2> /dev/null)" = "${_mark}" ] && rm -f "${_link}"
+  fi
+  return 0
 }
 
 #
@@ -3419,7 +3449,9 @@ _apparmor_boa_file_back() {
 # a program it runs with no rule (hosting-setup runs crontab from PHP-CLI in an
 # install and in every upgrade), and reloading the parent keeps that child in
 # complain mode until a reboot, so aa-status counts a profile in complain mode
-# on a box in enforce. Every run that kept the profiles loaded drops them.
+# on a box in enforce. Barracuda's AppArmor step drops them in either mode, any
+# other end of a run only once enforce mode is on: one made in complain mode
+# stays until the next pass and harms nothing there.
 # Nothing enters it under an enforced parent; only the child goes.
 _apparmor_drop_learning_children() {
   local _aaFs=/sys/kernel/security/apparmor
