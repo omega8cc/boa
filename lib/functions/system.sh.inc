@@ -9504,6 +9504,29 @@ _apparmor_mysql_local() {
 }
 
 #
+# Write down what this pass applied, once, as soon as it holds: a run that is ended
+# later must not leave a mode nobody knows of.
+_apparmor_applied() {
+  [ "${_aaWritten}" = "$$" ] && return 0
+  _aaWritten=$$
+  # Nobody wrote OFF, and yet a mode the setting had switched on goes: a lost
+  # line does the same, so it is said in the one pass that does it.
+  if [ "${_aaFrom}" = "markers" ] && [ "${_aaDoneFrom}" = "setting" ] && [ "${_aaWasOn}" = "YES" ]; then
+    case "${_aaDone}:${_aaAsked}" in
+      enforce:off|enforce:none|complain:off|complain:none)
+        _msg "ALRT: AppArmor was in ${_aaDone} mode by _APPARMOR_MODE, which ${_barCnf} has no value for now: this pass switched it off. Set the mode again, or OFF to keep it off"
+        ;;
+    esac
+  fi
+  case "${_aaDone}:${_aaDoneFrom}:${_aaAsked}:${_aaFrom}" in
+    off:setting:enforce:markers|off:setting:complain:markers)
+      _msg "NOTE: _APPARMOR_MODE was OFF and ${_barCnf} has no value for it now: the marker files switch AppArmor on"
+      ;;
+  esac
+  _apparmor_record "${_aaAsked}" "${_aaFrom}"
+}
+
+#
 # Sync AppArmor profiles.
 _sync_apparmor_profiles() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -9654,8 +9677,9 @@ _sync_apparmor_profiles() {
         _apparmor_drop_unnamed
         _apparmor_drop_learning_children
         # The mode is back: what is logged from here on is not this run's, while
-        # a restart below can take minutes.
+        # a restart below can take minutes. Written down for the same reason.
         _apparmor_window end
+        _apparmor_applied
         if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
           _apparmor_daemons_back
         fi
@@ -9683,16 +9707,36 @@ _sync_apparmor_profiles() {
 }
 
 #
+# Say what failed: an ALRT the first time, and a NOTE for as long as it lasts, for
+# an ALRT has every upgrade reported as failed. What was said is kept under the
+# name in the first argument until _apparmor_alarm_over takes that name out.
+_apparmor_alarm() {
+  local _said=/etc/boa/control/apparmor.alarms
+  if grep -qxF "${1}" "${_said}" 2> /dev/null; then
+    _msg "NOTE: ${2}"
+    return 0
+  fi
+  mkdir -p /etc/boa/control 2> /dev/null
+  { echo "${1}" >> "${_said}"; } 2> /dev/null
+  _msg "ALRT: ${2}"
+}
+
+_apparmor_alarm_over() {
+  local _said=/etc/boa/control/apparmor.alarms
+  [ -e "${_said}" ] || return 0
+  sed -i "/^${1}$/d" "${_said}" &> /dev/null
+  [ -s "${_said}" ] || rm -f "${_said}"
+}
+
+#
 # Write BOA's kernel parameter, 1 or 0, in its own file and have the boot loader
 # take it over. That file says what was written last. What fails is said: without
 # the parameter in the boot loader's file no boot changes anything. A guest that
-# has no such file is not started by GRUB, which is a state and no failure. Where
-# BOA's file said the same already an earlier pass has raised the alarm, and what
-# lasts is a NOTE: an ALRT would have every upgrade reported as failed.
+# has no such file is not started by GRUB, which is a state and no failure.
 _apparmor_grub_write() {
   local _cfg=/boot/grub/grub.cfg
-  local _set="apparmor=${1}" _word=ALRT _out _rc
-  grep -q "${_set}" /etc/default/grub.d/apparmor.cfg 2> /dev/null && _word=NOTE
+  local _set="apparmor=${1}" _out _rc
+  _apparmor_alarm_over "parameter$((1 - ${1}))"
   [ "${1}" = "1" ] && _set="apparmor=1 security=apparmor"
   # What the file held when this boot came up has to be known before it changes.
   _apparmor_boot_owed
@@ -9701,7 +9745,7 @@ _apparmor_grub_write() {
     > /etc/default/grub.d/apparmor.cfg
   if ! command -v update-grub > /dev/null 2>&1; then
     [ -e "${_cfg}" ] || return 0
-    _msg "${_word}: update-grub is missing, ${_cfg} does not get ${_set}"
+    _apparmor_alarm "parameter${1}" "update-grub is missing, ${_cfg} does not get ${_set}"
     return 1
   fi
   _out=$(update-grub 2>&1)
@@ -9709,12 +9753,15 @@ _apparmor_grub_write() {
   [ -n "${_LOG_INFO}" ] && echo "${_out}" >> "${_LOG_INFO}"
   [ -e "${_cfg}" ] || return 0
   if [ "${_rc}" != "0" ]; then
-    _msg "${_word}: update-grub failed (exit ${_rc}), ${_cfg} does not get ${_set}: $(tail -n 1 <<< "${_out}" | cut -c1-120)"
+    _apparmor_alarm "parameter${1}" "update-grub failed (exit ${_rc}), ${_cfg} does not get ${_set}: $(tail -n 1 <<< "${_out}" | cut -c1-120)"
     return 1
   fi
   _apparmor_boot_owed
-  [ "${_aaNext}" = "${1}" ] && return 0
-  _msg "${_word}: ${_cfg} does not hold apparmor=${1} after update-grub, another file in /etc/default may set it"
+  if [ "${_aaNext}" = "${1}" ]; then
+    _apparmor_alarm_over "parameter${1}"
+    return 0
+  fi
+  _apparmor_alarm "parameter${1}" "${_cfg} does not hold apparmor=${1} after update-grub, another file in /etc/default may set it"
   return 1
 }
 
@@ -9764,16 +9811,21 @@ _if_install_apparmor() {
         _mrun "${_INSTAPP} ${_PKG}"
       fi
     done
-    for _PKG in auditd apparmor apparmor-utils; do
+    for _PKG in apparmor apparmor-utils; do
       _pkg_installed "${_PKG}" || _miss="${_miss} ${_PKG}"
     done
     # Without them a boot would start AppArmor with nothing to load: no mode is
     # applied, and the run comes back in the one that was.
     if [ -n "${_miss}" ]; then
-      _msg "ALRT: AppArmor is not set up, these packages could not be installed:${_miss}. The next barracuda upgrade tries again"
+      _apparmor_alarm packages "AppArmor is not set up, these packages could not be installed:${_miss}. The next barracuda upgrade tries again"
       return 1
     fi
+    if ! _pkg_installed auditd; then
+      _apparmor_alarm auditd "The package auditd could not be installed: AppArmor is set up without it"
+    fi
   fi
+  _apparmor_alarm_over packages
+  _pkg_installed auditd && _apparmor_alarm_over auditd
   # Here, and nowhere before, the mode asked for takes the place of the applied.
   _aaMode=""
   case "${_aaAsked}" in enforce|complain) _aaMode="${_aaAsked}" ;; esac
@@ -9841,10 +9893,12 @@ _if_remove_apparmor() {
 # files: only what this run eased for its own length goes back to the applied
 # mode, and stays there to the end of the run.
 _apparmor_undecided() {
+  local _stay="no mode is applied or taken off"
+  [ -n "${_aaMode}" ] && ! _apparmor_os_upgrade_on && _stay="AppArmor stays in ${_aaMode} mode"
   if [ -n "${_aaValue}" ]; then
-    _msg "ALRT: _APPARMOR_MODE=${_aaValue} in ${_barCnf} is no mode, use ENFORCE, COMPLAIN or OFF, or leave it empty: AppArmor is left as it is"
+    _msg "ALRT: _APPARMOR_MODE=${_aaValue} in ${_barCnf} is no mode, use ENFORCE, COMPLAIN or OFF, or leave it empty: ${_stay}"
   else
-    _msg "ALRT: ${_barCnf} cannot be read for _APPARMOR_MODE: AppArmor is left as it is"
+    _msg "ALRT: ${_barCnf} cannot be read for _APPARMOR_MODE: ${_stay}"
   fi
   if ! _apparmor_os_upgrade_on; then
     _turn_on_apparmor_after_octopus
@@ -9860,21 +9914,7 @@ _apparmor_step_end() {
   [ "${_OS_CODE}" = "stretch" ] && return 0
   [ "${_OS_CODE}" = "jessie" ] && return 0
   if [ "${_aaStepDone}" = "YES" ]; then
-    # Nobody wrote OFF, and yet a mode the setting had switched on goes: a lost
-    # line does the same, so it is said in the one pass that does it.
-    if [ "${_aaFrom}" = "markers" ] && [ "${_aaDoneFrom}" = "setting" ] && [ "${_aaWasOn}" = "YES" ]; then
-      case "${_aaDone}:${_aaAsked}" in
-        enforce:off|enforce:none|complain:off|complain:none)
-          _msg "ALRT: AppArmor was in ${_aaDone} mode by _APPARMOR_MODE, which ${_barCnf} has no value for now: this pass switched it off. Set the mode again, or OFF to keep it off"
-          ;;
-      esac
-    fi
-    case "${_aaDone}:${_aaDoneFrom}:${_aaAsked}:${_aaFrom}" in
-      off:setting:enforce:markers|off:setting:complain:markers)
-        _msg "NOTE: _APPARMOR_MODE was OFF and ${_barCnf} has no value for it now: the marker files switch AppArmor on"
-        ;;
-    esac
-    _apparmor_record "${_aaAsked}" "${_aaFrom}"
+    _apparmor_applied
     # A step that ends without a mode has none to put back, and with it no end of
     # the time in which the profiles were eased.
     _apparmor_window end
@@ -12106,6 +12146,20 @@ _apparmor_boot_waits() {
     && grep -q "apparmor=1" /etc/default/grub.d/apparmor.cfg 2> /dev/null
 }
 
+#
+# Do here what an earlier update-grub did not manage, for a pass that finds the
+# marker file of a major OS upgrade leaves the AppArmor step out. Status 0 where
+# the parameter was taken back, so that nothing waits for a boot any more.
+_apparmor_boot_settled() {
+  if [ "${_aaAsked}" = "off" ]; then
+    _apparmor_grub_write 0 && ! _apparmor_boot_waits || return 1
+    _apparmor_applied
+    return 0
+  fi
+  [ "${_aaNext}" = "1" ] || _apparmor_grub_write 1
+  return 1
+}
+
 _if_major_os_upgrade() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_major_os_upgrade"
@@ -12133,20 +12187,24 @@ _if_major_os_upgrade() {
     fi
     # The upgrade restarts the server by itself, more than once. Where that would
     # be the first boot with AppArmor the operator's own reboot comes first.
-    if _apparmor_boot_waits; then
+    if _apparmor_boot_waits && ! _apparmor_boot_settled; then
       echo
       _msg "NOTE: This server has not been started with AppArmor yet, and the"
       _msg "NOTE: major OS upgrade would do that by itself in the middle of its work"
-      if [ "${_aaNext}" != "1" ]; then
-        _msg "NOTE: /boot/grub/grub.cfg does not hold apparmor=1 yet: run a barracuda upgrade"
-        _msg "NOTE: before that reboot, or set _APPARMOR_MODE=OFF to go on without it"
+      if [ "${_aaAsked}" = "off" ]; then
+        _msg "NOTE: AppArmor is off for BOA, but /boot/grub/grub.cfg still holds apparmor=1"
+        _msg "NOTE: Have update-grub work first, then run the major OS upgrade again"
+      elif [ "${_aaNext}" != "1" ]; then
+        _msg "NOTE: /boot/grub/grub.cfg does not hold apparmor=1 yet: have update-grub work"
+        _msg "NOTE: first, or set _APPARMOR_MODE=OFF to go on without AppArmor"
+      else
+        _msg "NOTE: Use 'boa reboot' command first, then run the major OS upgrade again"
       fi
-      _msg "NOTE: Use 'boa reboot' command first, then run the major OS upgrade again"
       if [ -e "/root/.run-to-excalibur.cnf" ] \
         || [ -e "/root/.run-to-daedalus.cnf" ] \
         || [ -e "/root/.run-to-chimaera.cnf" ] \
         || [ -e "/root/.run-to-beowulf.cnf" ]; then
-        _msg "NOTE: The one asked for by its marker file goes on by itself after it"
+        _msg "NOTE: The one asked for by its marker file goes on by itself after a reboot"
       fi
       echo
       sleep 3

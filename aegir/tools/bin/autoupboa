@@ -912,9 +912,11 @@ _apparmor_left() {
 #
 # Have the coming boot start without AppArmor. BOA's file says so at once; whether
 # the boot loader's took it over is asked of that file. One that did not, as with a
-# full /boot, is tried again after an hour, and said once.
+# full /boot, is tried again after an hour, and said once. An hour that began before
+# AppArmor was switched on again does not count.
 _apparmor_param_off() {
   local _failed=/run/boa_apparmor_off_failed.info
+  grep -q "apparmor=0" /etc/default/grub.d/apparmor.cfg 2> /dev/null || rm -f "${_failed}"
   [ -n "$(find "${_failed}" -mmin -60 2> /dev/null)" ] && return 1
   mkdir -p /etc/default/grub.d
   echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' \
