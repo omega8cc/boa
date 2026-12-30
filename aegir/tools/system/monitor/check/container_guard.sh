@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# BOA service container watchdog — container_guard v1.8.
+# BOA service container watchdog — container_guard v1.9.
 #
 # Drupal 8+ compiles its service container once and keeps it in a cache; on
 # BOA that cache is Valkey (db 8, or the account's own database where each
@@ -495,11 +495,10 @@ _REPL="${_pthDat}/.replies"
 _NAMES="${_pthDat}/.names"
 _CONT="${_pthDat}/.cont"
 _ENT="${_pthDat}/.ent"
-_READER="${_pthDat}/.read.php"
 _cleanup() {
   rm -f "${_KEYS}" "${_CMDS}" "${_REPL}" "${_NAMES}" "${_STATE}.new" "${_SEEN}.new" "${_FOUND}.new" \
     "${_KEYS}.db" "${_REPL}.db" "${_CONT}" "${_CONT}.new" "${_CONT}.read" "${_ENT}" "${_ENT}.k" \
-    "${_ENT}.r" "${_READER}" "${_CONT_STATE}.new" "${_HEALED}.new" "${_pthDat}/.cand" \
+    "${_ENT}.r" "${_CONT_STATE}.new" "${_HEALED}.new" "${_pthDat}/.cand" \
     "${_pthDat}/.cand.raw" "${_HEAL_CARRY}.new" "${_SWEEP}.new" "${_SWEPT}.new" "${_NOTED}.new"
   [[ -z "${_RELAY_PID}" ]] || touch "${_RELAY_STOP}" 2> /dev/null
 }
@@ -1631,14 +1630,11 @@ _reader_bin() {
 # The reader: one line in ("<db> TAB <key>"), one out ("<db> TAB <key> TAB
 # <created> TAB <verdict>"): E has no modules, F has some, U was not read.
 # It matches the module list's parameter in the stored definition (inflated
-# when stored compressed) and never unserializes it.
-_reader_php() {
-  cat > "${_READER}" <<'PHPEOF'
-<?php
-$pass = '';
-if (is_readable('/root/.valkey.pass.txt')) {
-  $pass = trim((string) strtok((string) file_get_contents('/root/.valkey.pass.txt'), "\n"));
-}
+# when stored compressed) and never unserializes it. PHP gets the code on its
+# command line and the password by the environment, as valkey-cli does: where
+# AppArmor is enforced its profile opens neither this folder nor root's home.
+IFS= read -r -d '' _READER <<'PHPEOF'
+$pass = trim((string) getenv('REDISCLI_AUTH'));
 $r = new Redis();
 try {
   $ok = file_exists('/run/valkey/valkey.sock') ? $r->connect('/run/valkey/valkey.sock') : $r->connect('127.0.0.1', 6379, 2.0);
@@ -1684,6 +1680,18 @@ while (($l = fgets(STDIN)) !== FALSE) {
   echo $db, "\t", $key, "\t", $c, "\t", $v, "\n";
 }
 PHPEOF
+
+# Containers the reader did not read are read again at the next check. It is
+# said once a day, as a Valkey that cannot be read is: until then no site
+# whose container has no modules is found among them.
+_reader_short() {
+  local _today
+  _say "READER $1"
+  _today="$(date +%F)"
+  if [[ "$(cat "${_UNREAD}.php" 2> /dev/null)" != "${_today}" ]]; then
+    echo "${_today}" > "${_UNREAD}.php"
+    echo "$(date) INFO: container_guard could not read new containers ($1); a site whose container has no modules is not found among them until it can" >> "${_pthOml}"
+  fi
 }
 
 _now="$(date +%s)"
@@ -1718,13 +1726,16 @@ LC_ALL=C awk -F'\t' -v sf="${_CONT_STATE}" '
 if [[ -s "${_CONT}.new" ]]; then
   _rBin="$(_reader_bin)"
   if [[ -n "${_rBin}" ]]; then
-    _reader_php
     cut -f1,2 "${_CONT}.new" \
-      | timeout 600 "${_rBin}" -d memory_limit=1024M -d display_errors=0 "${_READER}" > "${_CONT}.read" 2> /dev/null
+      | timeout 600 "${_rBin}" -d memory_limit=1024M -d display_errors=0 -r "${_READER}" > "${_CONT}.read" 2> /dev/null
     _rRc=$?
-    [[ "${_rRc}" -eq 0 ]] || _say "READER rc=${_rRc} read=$(wc -l < "${_CONT}.read")"
+    _rNew="$(wc -l < "${_CONT}.new" | tr -d ' ')"
+    _rGot="$(wc -l < "${_CONT}.read" | tr -d ' ')"
+    if [[ "${_rRc}" -ne 0 ]] || (( _rGot < _rNew )); then
+      _reader_short "PHP ended with ${_rRc}, ${_rGot} of ${_rNew} read"
+    fi
   else
-    _say "READER none (no PHP with phpredis)"
+    _reader_short "no PHP with phpredis here"
   fi
 fi
 # Each container of this check, with the time and verdict of its last read.
