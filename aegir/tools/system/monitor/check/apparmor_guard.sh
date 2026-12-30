@@ -1330,6 +1330,15 @@ sub summary {
   return $out;
 }
 
+# The page names the mode, what is asked for and what is loaded: one that says it
+# otherwise is old, also where nothing was logged since, and so is one of an hour ago.
+sub page_is_old {
+  open(my $fh, '<', "$dir/summary.txt") or return 1;
+  my $page = do { local $/; <$fh> };
+  return 1 if !defined $page || index($page, 'Mode chosen: ' . mode_text() . loaded() . "\n") < 0;
+  return $now - (stat($fh))[9] >= 3600;
+}
+
 # ---- the commands ----------------------------------------------------------
 
 {
@@ -1459,8 +1468,7 @@ sub cmd_update {
     unlink "$dir/days/$_" for @go;
   }
   my @u = grep { $_->{told} eq '-' && $_->{count} && $_->{class} ne 'expected' } @ORDER;
-  my @st = stat("$dir/summary.txt");
-  write_file("$dir/summary.txt", summary()) if $lines || !@st || $now - $st[9] >= 3600;
+  write_file("$dir/summary.txt", summary()) if $lines || page_is_old();
   # blind for a quarter of an hour now: somebody has to be told
   my ($blind) = map { $_->[2] } grep { $_->[1] == $now && $now - $_->[0] > 900 && $_->[2] =~ /\A(?:away|stalled|nolog)\z/ } @GAP;
   $blind = '-' unless defined $blind;
