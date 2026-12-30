@@ -453,10 +453,10 @@ sub id_audit { return $_[0] =~ /\A(?:node=\S+ )?type=(?:AVC|1400) msg=audit\((\d
 sub id_ring  { return $_[0] =~ /\A\[\s*\d+\.\d+\]\s+(?:\[[^\]]*\]\s+)?audit: type=1400 audit\((\d+)\.(\d+):(\d+)\)/ ? ($1, "$1.$2:$3") : () }
 sub any_time { return $_[0] =~ /\bmsg=audit\((\d+)\.\d+:\d+\)/ ? $1 : undef }
 sub id_after {
+  no warnings 'numeric';
   my ($x, $y) = @_;
-  my ($xs, $xm, $xn) = split(/[.:]/, $x);
-  my ($ys, $ym, $yn) = split(/[.:]/, $y);
-  return $xs != $ys ? $xs > $ys : $xm != $ym ? $xm > $ym : $xn > $yn;
+  return $x > $y if $x != $y;
+  return (split(/:/, $x))[1] > (split(/:/, $y))[1];
 }
 sub sec { return $_[0] =~ /\A(\d+)/ ? $1 : 0 }
 
@@ -496,7 +496,7 @@ sub load_store {
       elsif ($k eq 'hour') { push @PEND, [split / /, $v] }
       elsif ($k eq 'boot') { push @BOOT, [split / /, $v] }
       elsif ($k eq 'ringid') { $RINGID{$_} = 1 for split / /, $v }
-      elsif ($k eq 'once') { my @c = split(/\t/, $v); push @{$ONCE{key(@c[4, 5])}}, \@c if @c == 8 }
+      elsif ($k eq 'once') { my @c = split(/\t/, $v); push @{$ONCE{$c[4]}{$c[5]}}, \@c if @c == 8 }
       else { $AT{$k} = $v }
       next;
     }
@@ -531,7 +531,7 @@ sub save_store {
   $out .= '#at hour ' . join(' ', @$_) . "\n" for @PEND;
   $out .= '#at boot ' . join(' ', @$_) . "\n" for @BOOT;
   $out .= '#at ringid ' . join(' ', sort keys %RINGID) . "\n" if %RINGID;
-  $out .= '#at once ' . join($TAB, @$_) . "\n" for map { @{$ONCE{$_}} } sort keys %ONCE;
+  $out .= '#at once ' . join($TAB, @$_) . "\n" for map { my $p = $ONCE{$_}; map { @{$p->{$_}} } sort keys %$p } sort keys %ONCE;
   for my $r (@ORDER) { $out .= join($TAB, map { defined $r->{$_} ? $r->{$_} : '' } @COL) . "\n" }
   write_file("$dir/kinds.tsv", $out);
 }
@@ -606,7 +606,8 @@ sub born {
 # later than now or lasts longer than half a day, whatever its file says: a
 # stale file may not hide for good what complain mode lets through. Once ended it
 # is in the store and its file is not read again; the files are the passes' own,
-# and they alone take them away.
+# and they alone take them away. Where no run was there to see a killed one end,
+# complain mode's lines after it may stand in its part: that time is a hole.
 my $LONGEST = 43200;
 sub load_windows {
   my %have = map { $_->[0] => $_ } @WIN;
@@ -633,6 +634,7 @@ sub load_windows {
       if (!defined $e) { push @WIN, [$n, $begin, 0, $tool, 'open']; next }
       for my $max ($now, $begin + $LONGEST) { $e = $max if $e > $max }
       push @WIN, [$n, $begin, $e, $tool, $how];
+      gap($begin, $e, 'killed') if $how eq 'killed' && $now - ($AT{read} || 0) > 900 && opt('mode', '') ne 'enforce';
     }
     closedir($dh);
   }
@@ -704,11 +706,13 @@ sub fields {
 # first line, its last, the last that was not a pass's, what ended it ("-" while
 # it lasts), profile, capability, program and verdict. The two logs are read one
 # after the other, so the times and numbers of the records decide, not the order.
+# A line with the other verdict tells of a change that nobody saw: it ends the
+# stretches of the verdict before it.
 sub once_ends {
-  my ($id, $prof) = @_;
-  for my $s (map { @$_ } values %ONCE) {
-    next if defined $prof && $s->[4] ne $prof;
-    $s->[3] = $id if id_after($id, $s->[1]) && ($s->[3] eq '-' || id_after($s->[3], $id));
+  my ($id, $prof, $v) = @_;
+  for my $s (map { @$_ } map { values %$_ } defined $prof ? $ONCE{$prof} || {} : values %ONCE) {
+    next if defined $v && $s->[7] eq $v;
+    $s->[3] = $id if ($s->[3] eq '-' || id_after($s->[3], $id)) && id_after($id, $s->[1]);
   }
 }
 my %STRETCH;
@@ -723,23 +727,25 @@ sub note_once {
   my $k = key($prof, $name);
   my $s = $STRETCH{$k};
   return if $s && !id_after($s->[0], $id) && !id_after($id, $s->[1]);
-  if (!$s || $s->[3] ne '-' || !id_after($id, $s->[1])) {
-    my $all = $ONCE{$k} ||= [];
+  if (!$s || $s->[3] ne '-' || $s->[7] ne $v || !id_after($id, $s->[1])) {
+    once_ends($id, $prof, $v);
+    my $all = $ONCE{$prof}{$name} ||= [];
     my $end = '-';
-    for (@{$CHANGED{$prof} || []}, (map { "$_->[0].000:0" } @BOOT), grep { $_ ne '-' } map { $_->[3] } @$all) {
+    for (@{$CHANGED{$prof} || []}, (map { "$_->[0].000:0" } @BOOT),
+        grep { $_ ne '-' } map { ($_->[3], $_->[7] ne $v ? $_->[0] : ()) } @$all) {
       $end = $_ if id_after($_, $id) && ($end eq '-' || id_after($end, $_));
     }
-    ($s) = grep { $_->[3] eq $end } @$all;
+    ($s) = grep { $_->[3] eq $end && $_->[7] eq $v } @$all;
     push @$all, $s = [$id, $id, '-', $end, $prof, $name, $comm, $v] unless $s;
     $STRETCH{$k} = $s;
   }
   $s->[0] = $id if id_after($s->[0], $id);
-  @{$s}[1, 6, 7] = ($id, $comm, $v) if id_after($id, $s->[1]);
+  @{$s}[1, 6] = ($id, $comm) if id_after($id, $s->[1]);
   $s->[2] = $id unless length in_pass($v, $t) || ($s->[2] ne '-' && id_after($s->[2], $id));
 }
 sub profile_changed {
   my ($l, $id) = @_;
-  return if $l !~ /\boperation="profile_(?:load|replace|remove)"/ || $l =~ /\binfo="/;
+  return if $l !~ /\boperation="profile_(?:load|replace|remove)"/ || $l =~ /\b(?:info|ns)="/;
   my ($q, $h) = $l =~ /\bname=(?:"([^"]*)"|((?:[0-9A-F]{2})+)\b)/ or return;
   my $n = clean(defined $q ? $q : pack('H*', $h), 160);
   push @{$CHANGED{$n}}, $id;
@@ -752,26 +758,32 @@ sub once_a_second {
 }
 # Whether one may have been refused unseen in a period: in the part of its stretch
 # that lies there, at a time that is judged, which a pass's is not. A line of the
-# period that counts is an answer by itself. A change in the period's first second
-# comes before it: a time is given in whole seconds.
+# period that counts is an answer by itself, unless its pass came to be known only
+# after it was read. A change in the period's first second comes before it: a time
+# is given in whole seconds.
 sub once_hides {
   my ($s, $since) = @_;
   my ($from, $last, $own, $end) = map { sec($_) } @{$s}[0 .. 3];
   my $all = opt('passes', '') eq 'YES';
-  $end = $now + 1 if !$end;
-  return 0 if $end <= $since || ($all ? $last : $own) >= $since;
+  return 0 if $end && $end <= $since;
+  $own = 0 if length in_pass($s->[7], $own);
+  return 0 if ($all ? $last : $own) >= $since;
+  $end ||= $now;
   $from = $since if $from < $since;
-  return $all || grep { $_ >= $from && $_ < $end && !length in_pass($s->[7], $_) }
+  return $all || grep { $_ >= $from && $_ <= $end && !length in_pass($s->[7], $_) }
     $from, (map { $_->[2] + 1 } grep { $_->[2] } @WIN), map { $_->[0] } @MODE;
 }
 sub once_text {
   my ($since) = @_;
   my @s;
-  for my $k (sort keys %ONCE) {
-    my @h = sort { id_after($a->[1], $b->[1]) ? 1 : -1 } grep { once_hides($_, $since) } @{$ONCE{$k}};
-    push @s, $h[-1] if @h;
+  # each once, and first the one that is in doubt longest: its time clears all
+  my $longer = sub { my ($x, $y) = map { $_->[3] eq '-' ? '9' x 11 . ':0' : $_->[3] } @_; return id_after($x, $y) ? -1 : id_after($y, $x) ? 1 : 0 };
+  for my $all (map { my $p = $ONCE{$_}; map { $p->{$_} } sort keys %$p } sort keys %ONCE) {
+    my @h = sort { $longer->($a, $b) } grep { once_hides($_, $since) } @$all;
+    push @s, $h[0] if @h;
   }
   return unless @s;
+  @s = sort { $longer->($a, $b) } @s;
   my $more = @s > 3 ? ' and ' . (@s - 3) . ' more' : '';
   return 'The kernel does not write a refused capability each time, so these, or other capabilities of the same profiles, may have been refused with no line: '
     . join('; ', map { "$_->[5] of $_->[4], last written " . when(sec($_->[1]))
@@ -1020,6 +1032,23 @@ sub logged_ids {
   return \%in;
 }
 
+# A line counted from the kernel's own log is in no file. Once that log has let it
+# go, by a restart or by its own length, only the counts have it. Kept is the
+# newest time of such a line; a question asks for it.
+sub ring_forget {
+  for (map { sec($_) } keys %RINGID) { $AT{ring_gone} = $_ if $_ > ($AT{ring_gone} || 0) }
+  %RINGID = ();
+}
+sub ring_gone {
+  my ($n, %in) = ($AT{ring_gone} || 0);
+  if (($AT{ring_boot} || '') eq opt('bootid', '-') && open(my $fh, '<', opt('ring', '/nonexistent'))) {
+    while (my $l = <$fh>) { my ($t, $id) = id_ring($l); $in{$id} = 1 if defined $t }
+    close($fh);
+  }
+  for (map { sec($_) } grep { !$in{$_} } keys %RINGID) { $n = $_ if $_ > $n }
+  return $n;
+}
+
 # What the kernel printed itself, which it does only while auditd is away.
 sub read_ring {
   my ($after, $since, $hours) = @_;
@@ -1033,8 +1062,10 @@ sub read_ring {
     next unless defined $t;
     next if length $after && !id_after($id, $after);
     $last = $id if !length $last || id_after($id, $last);
+    my $new = !length $seen || id_after($id, $seen);
+    profile_changed($l, $id) if $new && index($l, 'apparmor="STATUS"') >= 0;
     next unless $l =~ /apparmor="(?:ALLOWED|DENIED|KILLED)"/;
-    note_once($l, $t, $id) if !length $seen || id_after($id, $seen);
+    note_once($l, $t, $id) if $new;
     push @l, [$l, $t, $id] if $t >= $since;
   }
   close($fh);
@@ -1118,24 +1149,26 @@ sub day_files {
 # and so does a kind nobody met for as long.
 sub prune_kinds {
   my $cut = $now - $KEEP_DAYS * 86400;
-  @WIN = grep { $_->[2] >= $cut } @WIN;
+  # windows, holes and doubts stay as long as a question can reach back to them
+  my $old = $AT{hours_from} || $AT{since};
+  $old = $cut if $cut < $old;
+  @WIN = grep { $_->[2] >= $old } @WIN;
   my @keep = grep { $_->{last} >= $cut || $_->{passlast} >= $cut } @ORDER;
   if (@keep != @ORDER) {
     forget_kinds();
     note_kind($_) for @keep;
   }
-  @GAP = grep { $_->[1] >= $cut } @GAP;
+  @GAP = grep { $_->[1] >= $old } @GAP;
   shift @GAP while @GAP > 200;
   # past a hundred stretches of one capability the two oldest become one, which
   # doubts the time between them too
-  for my $k (keys %ONCE) {
-    my @s = sort { id_after($a->[0], $b->[0]) ? 1 : -1 } grep { $_->[3] eq '-' || sec($_->[3]) >= $cut } @{$ONCE{$k}};
-    while (@s > 100) {
-      my $o = shift @s;
-      $s[0][0] = $o->[0];
-      $s[0][7] = $o->[7] if $o->[7] eq 'DENIED';
+  for my $all (map { values %$_ } values %ONCE) {
+    @$all = sort { id_after($a->[0], $b->[0]) ? 1 : -1 } grep { $_->[3] eq '-' || sec($_->[3]) >= $old } @$all;
+    while (@$all > 100) {
+      my $o = shift @$all;
+      $all->[0][0] = $o->[0];
+      $all->[0][7] = $o->[7] if $o->[7] eq 'DENIED';
     }
-    if (@s) { $ONCE{$k} = \@s } else { delete $ONCE{$k} }
   }
 }
 
@@ -1259,6 +1292,7 @@ my %WHY = (
   off     => 'auditd was told to write no log',
   stalled => 'auditd wrote nothing, as it does from the moment its disk is nearly full until it is restarted or told to resume',
   begins  => 'the log begins later',
+  killed  => 'a BOA pass was cut short in it, and when is not known',
 );
 sub gap_text {
   my ($g) = @_;
@@ -1352,12 +1386,12 @@ sub read_new {
   # A boot empties the kernel's log and starts its numbers again.
   my $boot = opt('bootid', '-');
   my $same = ($AT{ring_boot} || '') eq $boot;
-  %RINGID = () unless $same;
+  ring_forget() unless $same;
   my $ring = read_ring($same && defined $AT{ring} ? $AT{ring} : '', 0, 1);
   delete $AT{ring};
   $AT{ring} = $ring if length $ring;
   $AT{ring_boot} = $boot;
-  %RINGID = () if keys %RINGID > 5000;
+  ring_forget() if keys %RINGID > 5000;
 }
 
 # auditd writes the records of cron's own sessions every minute. Where it runs
@@ -1377,9 +1411,12 @@ sub note_mode {
 # The restarts of the server that are known: those the runs saw, and the last.
 # Beside each the time of the last run before it, also of one that could not
 # save anything: a full disk stops auditd and the store alike, not the server.
+# Each boot has a name: its time moves when the clock is set, or the server stood
+# still for a while.
 sub note_boot {
-  my $boot = opt('boot', 0);
-  return if !$boot || grep { abs($_->[0] - $boot) <= 5 } @BOOT;
+  my ($boot, $id) = (opt('boot', 0), opt('bootid', '-'));
+  return if !$boot || ($AT{boot_id} || '') eq $id;
+  $AT{boot_id} = $id;
   my ($ran, $start) = ($AT{read} || 0, opt('started', 0));
   $ran = !$start || $start < $ran ? $ran : $start < $boot ? $start : 0;
   push @BOOT, [$boot, $ran < $boot ? $ran : 0];
@@ -1537,8 +1574,12 @@ sub cmd_since {
   my $kept = $had && ($AT{hours_from} || $AT{since}) <= $since;
   # Where the log was emptied, or a file of it taken away, within the period, the
   # files that are left hold less than the store counted in time.
-  my $torn = grep { $_->[1] >= $since && $_->[2] =~ /\A(?:rotated|removed)\z/ } @GAP;
+  # So do they where the kernel's own log had lines of it, and has them no longer.
+  my $gone = ring_gone();
+  $gone = 0 if $gone < $since;
+  my $torn = $gone || grep { $_->[1] >= $since && $_->[2] =~ /\A(?:rotated|removed)\z/ } @GAP;
   if ($reach && !($torn && $kept)) {
+    gap($since, $gone, 'away') if $gone;
     forget_kinds();
     $AT{next} = 1;
     # what was before the oldest record nobody knows, but for a server that had
