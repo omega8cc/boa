@@ -78,9 +78,7 @@ _sql_pass_fp() {
 
 _check_mysql_version() {
   _DB_V=
-  if [ -x "/usr/sbin/aa-teardown" ]; then
-    aa-teardown &> /dev/null
-  fi
+  _apparmor_aside
   # Prefer the SERVER binary: a partial apt transaction can leave an 8.x
   # client next to a 5.7 server, and every version-keyed my.cnf branch
   # below must follow the binary that will actually parse the file.
@@ -1441,9 +1439,7 @@ _check_mysqld_running() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _check_mysqld_running"
   fi
-  if [ -x "/usr/sbin/aa-teardown" ]; then
-    aa-teardown &> /dev/null
-  fi
+  _apparmor_aside
   # Mirrors the triply-bounded wait in _check_sql_running (kept separate by
   # design -- mirror fixes, don't unify): consecutive-dead cap for a mysqld
   # that died on config/datadir, stall ceiling for a live one that writes
@@ -1618,9 +1614,7 @@ _prep_for_install_db_sql() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _prep_for_install_db_sql"
   fi
-  if [ -x "/usr/sbin/aa-teardown" ]; then
-    aa-teardown &> /dev/null
-  fi
+  _apparmor_aside
 
   # Create the mysql group if it doesn't exist
   if ! getent group mysql > /dev/null; then
@@ -1986,9 +1980,7 @@ _install_with_aptitude_sql() {
       _clean_pid_exit _db_server_install_pkg_missing
     fi
   fi
-  if [ -x "/usr/sbin/aa-teardown" ]; then
-    aa-teardown &> /dev/null
-  fi
+  _apparmor_aside
   if [ "${_DB_SERVER}" = "Percona" ] \
     && [ "${_SQL_FORCE_REINSTALL}" = "YES" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then

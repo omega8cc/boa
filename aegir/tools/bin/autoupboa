@@ -716,10 +716,254 @@ _pkg_installed() {
   /usr/bin/dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -qx 'install ok installed'
 }
 
+#
+# What this server asks of AppArmor, and what the last pass applied. The setting
+# is read from the control file itself, where its last line wins: a tool may not
+# have loaded that file. With no value there the marker files decide. A value that
+# is no mode, or a control file that cannot be read, is "undecided": nothing of
+# AppArmor is installed, removed or changed then. A run asks once and keeps the
+# answer to its end. Sets:
+#   _aaAsked   enforce, complain, off, none (kept, no mode chosen) or undecided
+#   _aaFrom    setting or markers, empty when undecided
+#   _aaValue   the value that is no mode, to be named
+#   _aaLine    YES where the control file has a line for the setting
+#   _aaKeep    YES where the marker that keeps AppArmor on is there
+#   _aaMarks   what the marker files alone say, _aaMarksAt since when
+#   _aaDone    the mode the last pass applied, with _aaDoneFrom and _aaDoneAt
+# Copied whole into each tool that cannot source this library.
+_apparmor_resolve() {
+  local _cnf=/root/.barracuda.cnf
+  local _rec=/etc/boa/control/apparmor.applied
+  local _key='^[[:space:]]*(export[[:space:]]+)?_APPARMOR_MODE[[:space:]]*='
+  local _val=$'^[[:space:]"\']*(.*[^[:space:]"\'])?[[:space:]"\']*$'
+  local _ok='^(enforce|complain|off|none) (setting|markers) [0-9]+$'
+  local _v="" _rc=1
+  [ "${_aaResolved}" = "$$" ] && return 0
+  _aaResolved=$$
+  _aaFrom=markers
+  _aaValue=""
+  _aaLine=NO
+  _aaKeep=NO
+  _aaMarks=off
+  _aaMarksAt=""
+  if [ -e "/root/.keep_apparmor_on.cnf" ]; then
+    _aaKeep=YES
+    if [ ! -e "/root/.deny.apparmor.cnf" ]; then
+      _aaMarks=none
+      if [ -e "/root/.activate.apparmor.cnf" ]; then
+        _aaMarks=complain
+        _aaMarksAt=$(stat -c %Y /root/.activate.apparmor.cnf 2> /dev/null)
+      elif [ -e "/root/.enforce.apparmor.cnf" ]; then
+        _aaMarks=enforce
+        _aaMarksAt=$(stat -c %Y /root/.enforce.apparmor.cnf 2> /dev/null)
+      fi
+    fi
+  fi
+  _aaAsked="${_aaMarks}"
+  if [ -f "${_cnf}" ]; then
+    _v=$(LC_ALL=C grep -aE "${_key}" "${_cnf}" 2> /dev/null)
+    _rc=$?
+  elif [ -e "${_cnf}" ] || [ -L "${_cnf}" ]; then
+    _rc=2
+  fi
+  if [ "${_rc}" = "0" ]; then
+    _aaLine=YES
+    _v="${_v##*$'\n'}"
+    _v="${_v#*=}"
+    _v="${_v%%[[:space:]]#*}"
+    [[ "${_v}" =~ ${_val} ]] && _v="${BASH_REMATCH[1]}"
+    case "${_v^^}" in
+      ENFORCE|COMPLAIN|OFF)
+        _aaAsked="${_v,,}"
+        _aaFrom=setting
+        ;;
+      "") ;;
+      *)
+        _aaAsked=undecided
+        _aaFrom=""
+        _v="${_v//[^[:print:]]/?}"
+        _aaValue="${_v:0:40}"
+        ;;
+    esac
+  elif [ "${_rc}" != "1" ]; then
+    _aaAsked=undecided
+    _aaFrom=""
+  fi
+  _aaDone=""
+  _aaDoneFrom=""
+  _aaDoneAt=""
+  if [ -s "${_rec}" ]; then
+    read -r _aaDone _aaDoneFrom _aaDoneAt _v < "${_rec}"
+    if ! [[ "${_aaDone} ${_aaDoneFrom} ${_aaDoneAt}" =~ ${_ok} ]]; then
+      _aaDone=""
+      _aaDoneFrom=""
+      _aaDoneAt=""
+    fi
+  fi
+  return 0
+}
+
+#
+# Write down the mode a pass applied and where it came from. The time says since
+# when the mode holds, so it stays where only the source changes. The first
+# record of a mode the marker files name too begins with the marker's own time.
+# Copied whole into each tool that cannot source this library.
+_apparmor_record() {
+  local _rec=/etc/boa/control/apparmor.applied
+  local _at
+  _at=$(date +%s)
+  if [ -n "${_aaDone}" ]; then
+    [ "${1}" = "${_aaDone}" ] && _at="${_aaDoneAt}"
+  elif [ "${1}" = "${_aaMarks}" ] && [ -n "${_aaMarksAt}" ]; then
+    _at="${_aaMarksAt}"
+  fi
+  _aaDone="${1}"
+  _aaDoneFrom="${2}"
+  _aaDoneAt="${_at}"
+  mkdir -p /etc/boa/control 2> /dev/null
+  chmod 0755 /etc/boa /etc/boa/control 2> /dev/null
+  { echo "${1} ${2} ${_at}" > "${_rec}.$$" && chmod 0644 "${_rec}.$$" \
+    && mv -f "${_rec}.$$" "${_rec}"; } 2> /dev/null || rm -f "${_rec}.$$" 2> /dev/null
+}
+
+#
+# Whether the coming boot would be the first with AppArmor: the running kernel has
+# none and was started without its parameter, and the boot loader's file holds
+# it, but did not when this boot came up. A guest that is not started from that
+# file, as a container or one on its provider's kernel, had it there before its
+# boot too: another boot changes nothing. What the file held at the first look
+# since the boot is kept in /run, which the boot empties. Where that first look
+# finds the parameter, a file younger than the first process was written since:
+# told by the kernel's ticks, for a container may show the uptime of its host.
+# Sets _aaNext, the parameter in the file, and _aaRan, the running kernel's.
+# Copied whole into each tool that cannot source this library.
+_apparmor_boot_owed() {
+  local _cfg=/boot/grub/grub.cfg
+  local _look=/run/boa_apparmor_boot.info
+  local _was="" _s="" _f=() _init="" _self="" _hz=""
+  _aaNext=""
+  if [ -f "${_cfg}" ]; then
+    _aaNext=$(awk '$1 ~ /^linux(16|efi)?$/ {
+      for (i = NF; i > 1; i--) if ($i ~ /^apparmor=/) { print substr($i, 10); exit }
+      exit }' "${_cfg}" 2> /dev/null)
+  fi
+  _aaRan=$(tr ' ' '\n' 2> /dev/null < /proc/cmdline | sed -n 's/^apparmor=//p' | tail -n 1)
+  if [ -s "${_look}" ]; then
+    _was=$(cat "${_look}" 2> /dev/null)
+  else
+    _was="${_aaNext:-none}"
+    if [ "${_was}" = "1" ]; then
+      read -r _s 2> /dev/null < /proc/1/stat
+      read -r -a _f 2> /dev/null <<< "${_s##*) }"
+      _init="${_f[19]}"
+      _self=$(read -r _s 2> /dev/null < /proc/self/stat
+        read -r -a _f 2> /dev/null <<< "${_s##*) }"
+        echo "${_f[19]}")
+      _hz=$(getconf CLK_TCK 2> /dev/null)
+      [[ "${_hz}" =~ ^[1-9][0-9]*$ ]] || _hz=100
+      if [[ "${_init}" =~ ^[0-9]+$ ]] && [[ "${_self}" =~ ^[0-9]+$ ]] \
+        && [ "$(stat -c %Y "${_cfg}" 2> /dev/null)" -ge $(( $(date +%s) - (_self - _init) / _hz )) ]; then
+        _was=none
+      fi
+    fi
+    { echo "${_was}" > "${_look}"; } 2> /dev/null
+  fi
+  [ "$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)" = "Y" ] && return 1
+  [ "${_aaNext}" = "1" ] && [ "${_was}" != "1" ] && [ "${_aaRan}" != "1" ]
+}
+
+#
+# The mode BOA's own profiles are loaded in, or nothing where none is. Read from
+# PHP-FPM's: no package has them, and they come with no mode of their own.
+# Copied whole into each tool that cannot source this library.
+_apparmor_loaded() {
+  awk '/^\/opt\/php[0-9]+\/sbin\/php-fpm \(/ { if (/\(enforce\)$/) e = 1; else if (/\(complain\)$/) c = 1 }
+    END { if (e) print "enforce"; else if (c) print "complain" }' \
+    /sys/kernel/security/apparmor/profiles 2> /dev/null
+}
+
+#
+# Whether AppArmor may be taken off outside a barracuda upgrade: the setting says
+# OFF, or there is no value, nothing keeps AppArmor on, and what the last upgrade
+# applied did not come from the setting. A value that was lost or mistyped is no
+# reason: the next upgrade judges it, where its report is read.
+_apparmor_unwanted() {
+  _apparmor_resolve
+  [ "${_aaAsked}" = "off" ] && [ "${_aaFrom}" = "setting" ] && return 0
+  [ "${_aaFrom}" = "markers" ] && [ "${_aaKeep}" = "NO" ] || return 1
+  case "${_aaDone}:${_aaDoneFrom}" in
+    enforce:setting|complain:setting) return 1 ;;
+  esac
+  return 0
+}
+
+#
+# What this tool did to AppArmor between two upgrades, for whoever looks later:
+# its own output goes nowhere.
+_apparmor_log() {
+  [ -d "/var/log/boa" ] || mkdir -p /var/log/boa
+  echo "$(date) ${1}" >> /var/log/boa/apparmor.mode.log
+}
+
+#
+# Whether anything of AppArmor is left to take off: a loaded profile, a package,
+# or BOA's own file that does not say apparmor=0. With nothing left there is
+# nothing to repeat, however long the kernel goes on saying Y: to the next boot,
+# or for good in a container on a host that has AppArmor.
+_apparmor_left() {
+  local _PKG
+  grep -q . /sys/kernel/security/apparmor/profiles 2> /dev/null && return 0
+  for _PKG in auditd apparmor apparmor-utils apparmor-notify apparmor-profiles apparmor-profiles-extra; do
+    _pkg_installed "${_PKG}" && return 0
+  done
+  ! grep -q "apparmor=0" /etc/default/grub.d/apparmor.cfg 2> /dev/null
+}
+
+#
+# Whether BOA's file for the boot loader holds one of BOA's two lines for off and
+# nothing else: the plain one, or the one of a barracuda upgrade that keeps SELinux
+# and TOMOYO out as well. Sets _aaOffNow, what the file holds.
+# Copied whole into each tool that cannot source this library.
+_apparmor_off_ours() {
+  _aaOffNow=$(grep -v '^[[:space:]]*$' /etc/default/grub.d/apparmor.cfg 2> /dev/null)
+  case "${_aaOffNow}" in
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"') return 0 ;;
+    'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0 security=none"') return 0 ;;
+  esac
+  return 1
+}
+
+#
+# Have the coming boot start without AppArmor. BOA's file says so at once; whether
+# the boot loader's took it over is asked of that file. One that did not, as with a
+# full /boot, is tried again after an hour, and said once. An hour that began before
+# AppArmor was switched on again does not count.
+_apparmor_param_off() {
+  local _failed=/run/boa_apparmor_off_failed.info
+  grep -q "apparmor=0" /etc/default/grub.d/apparmor.cfg 2> /dev/null || rm -f "${_failed}"
+  [ -n "$(find "${_failed}" -mmin -60 2> /dev/null)" ] && return 1
+  if ! _apparmor_off_ours; then
+    mkdir -p /etc/default/grub.d
+    echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' \
+      > /etc/default/grub.d/apparmor.cfg
+  fi
+  update-grub &> /dev/null
+  _apparmor_boot_owed
+  if [ "${_aaNext}" = "1" ]; then
+    [ -e "${_failed}" ] || _apparmor_log "update-grub did not take AppArmor's kernel parameter back: the coming boot still starts AppArmor. Tried again every hour"
+    touch "${_failed}"
+    return 1
+  fi
+  rm -f "${_failed}"
+  return 0
+}
+
 ###
 ### Turn off AppArmor
 ###
 _turn_off_apparmor() {
+  local _PKG _pkgs=""
+  _aaHad=""
 
   # Fix shell in AppArmor scripts (only do this if needed)
   grep -q "/usr/bin/sh" /lib/apparmor/apparmor.systemd && \
@@ -754,33 +998,89 @@ _turn_off_apparmor() {
   if [ -x "/usr/sbin/aa-teardown" ]; then
     aa-teardown &> /dev/null
   fi
-  _free_dpkg_lock
   for _PKG in auditd apparmor apparmor-utils apparmor-notify apparmor-profiles apparmor-profiles-extra; do
-    if _pkg_installed "${_PKG}"; then
-      /usr/bin/apt-get remove ${_PKG} -y -qq &> /dev/null
-    fi
+    _pkg_installed "${_PKG}" && _pkgs="${_pkgs} ${_PKG}"
   done
-  _isAppArmorGrubFile="/etc/default/grub.d/apparmor.cfg"
-  mkdir -p /etc/default/grub.d
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' | tee ${_isAppArmorGrubFile} &> /dev/null
-  update-grub &> /dev/null
-  [ ! -e "/root/.disable.apparmor.cnf" ] && touch /root/.disable.apparmor.cnf
+  _aaHad="${_pkgs}"
+  # Security updates that run are ended for this, so only with a package to remove.
+  if [ -n "${_pkgs}" ]; then
+    _free_dpkg_lock
+    for _PKG in ${_pkgs}; do
+      /usr/bin/apt-get remove ${_PKG} -y -qq &> /dev/null
+    done
+  fi
+  if ! grep -q "apparmor=0" /etc/default/grub.d/apparmor.cfg 2> /dev/null; then
+    _apparmor_param_off
+  fi
+  # A marker file never repeats what the setting says.
+  if [ "${_aaFrom}" = "markers" ]; then
+    [ ! -e "/root/.disable.apparmor.cnf" ] && touch /root/.disable.apparmor.cnf
+  fi
 }
 
 ###
 ### Only disable AppArmor if it’s active (profiles currently loaded)
 ###
 _if_off_apparmor() {
-  if [ ! -e "/root/.keep_apparmor_on.cnf" ]; then
-    _isAppArmOn=N
-    if [ -e "/sys/module/apparmor/parameters/enabled" ]; then
-      _isAppArmOn="$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null | tr -d '\n')"
-    fi
-    if [ "${_isAppArmOn}" = "Y" ]; then
+  local _log=/var/log/boa/apparmor.mode.log
+  local _why="no setting and no marker file keeps it on"
+  _apparmor_unwanted || return 0
+  [ "${_aaFrom}" = "setting" ] && _why="_APPARMOR_MODE=OFF"
+  _isAppArmOn=N
+  if [ -e "/sys/module/apparmor/parameters/enabled" ]; then
+    _isAppArmOn="$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null | tr -d '\n')"
+  fi
+  if [ "${_isAppArmOn}" = "Y" ]; then
+    if _apparmor_left; then
       _turn_off_apparmor
+      # A package or a profile that stays brings this round again: said once. The
+      # record can say off already, by a pass that was ended on its way there.
+      if [ "${_aaDone}" != "off" ] || [ -n "${_aaHad}" ]; then
+        if ! _apparmor_left; then
+          _apparmor_log "AppArmor taken off: ${_why}"
+        elif ! tail -n 1 "${_log}" 2> /dev/null | grep -q "AppArmor is not off yet"; then
+          _apparmor_log "AppArmor is not off yet, a package or a profile stays, tried again every five minutes: ${_why}"
+        fi
+      fi
+      _apparmor_record off "${_aaFrom}"
+    elif { [ ! -e "/boot/grub/grub.cfg" ] \
+      || [ "$(cat /run/boa_apparmor_boot.info 2> /dev/null)" = "0" ]; } \
+      && ! grep -q "stays switched on in the kernel" "${_log}" 2> /dev/null; then
+      _apparmor_log "AppArmor is off, no profile is loaded and no package is left. It stays switched on in the kernel, which does not take BOA's parameter, as in a container: that is left alone"
+    fi
+    # Off now, and the coming boot would start it again.
+    if [ "${_aaNext}" = "1" ] && _apparmor_param_off; then
+      _apparmor_log "AppArmor's kernel parameter taken back: ${_why}"
+    fi
+  elif [ "${_aaFrom}" = "setting" ] \
+    && { [ "${_aaNext}" = "1" ] || grep -q "apparmor=1" /etc/default/grub.d/apparmor.cfg 2> /dev/null; }; then
+    # Written by an upgrade and not booted yet: OFF holds for that boot too. The
+    # packages do nothing meanwhile, and the next upgrade removes them.
+    if _apparmor_param_off; then
+      _apparmor_record off "${_aaFrom}"
+      _apparmor_log "AppArmor's kernel parameter taken back before the boot that would have started it: ${_why}"
     fi
   fi
 }
+
+#
+# Write the first record of a server that has BOA's profiles loaded and none yet: what
+# its marker files name, and where they are gone what is loaded, while no run has
+# eased it. Later nobody could tell the applied mode from one asked for.
+_apparmor_first_record() {
+  local _l
+  _apparmor_resolve
+  [ -z "${_aaDone}" ] || return 0
+  [ ! -e "/run/boa_run.pid" ] && [ ! -e "/run/octopus_install_run.pid" ] \
+    && [ ! -e "/root/.turn_off_apparmor_in_octopus.cnf" ] || return 0
+  _l=$(_apparmor_loaded)
+  [ -n "${_l}" ] || return 0
+  [ "${_aaMarks}" = "off" ] || _l="${_aaMarks}"
+  _apparmor_record "${_l}" markers
+}
+# The look that tells a later boot apart comes first, whatever is asked for.
+_apparmor_boot_owed
+_apparmor_first_record
 _if_off_apparmor
 
 # Define default values
@@ -2107,6 +2407,18 @@ Pin-Priority: -1"
   _kguard_meta_back
 }
 
+#
+# A kernel reboot that waits for the first boot with AppArmor is written down
+# once, with its date, beside the reboots that happened. The next boot ends it.
+_apparmor_hold_log() {
+  local _said=/run/boa_apparmor_held.info
+  [ -e "${_said}" ] && return 0
+  [ -d "/var/log/boa" ] || mkdir -p /var/log/boa
+  echo "[$(date 2>/dev/null)] HELD: a staged kernel waits for the operator's own 'boa reboot', since that boot is the first with AppArmor" \
+    >> /var/log/boa/kernel-reboot.log
+  touch "${_said}"
+}
+
 _announce_kernel_reboot() {
   # An unattended kernel-activation reboot must never be silent: log it
   # in /var/log/boa/ and alert the admin by email before firing, so an
@@ -2180,6 +2492,14 @@ _if_new_kernel_reboot() {
       ### not purged): GRUB's stock default boots the newest kernel in /boot.
       if [ "${_KERNEL_GUARD:-}" != "NO" ] && _kguard_newest_broken; then
         echo "NOTE: kernel reboot pending, refused: the newest kernel in /boot is a broken build the kernel guard keeps out"
+        return 0
+      fi
+      ### Never the first boot with AppArmor: the running kernel has none and
+      ### the boot loader would start it. In either mode it can refuse what a
+      ### program needs, so that boot is the operator's own.
+      if _apparmor_boot_owed; then
+        _apparmor_hold_log
+        echo "NOTE: kernel reboot pending, deferred: the first boot with AppArmor waits for 'boa reboot'"
         return 0
       fi
       ### A staged kernel is activated only inside the silent night

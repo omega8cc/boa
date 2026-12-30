@@ -4742,6 +4742,8 @@ _barracuda_cnf() {
     echo "_USE_TASK_GUARD=${_USE_TASK_GUARD}"                 >> ${_barCnf}
     echo "_USE_CRON_GUARD=${_USE_CRON_GUARD}"                 >> ${_barCnf}
     echo "_USE_CONTAINER_GUARD=${_USE_CONTAINER_GUARD}"       >> ${_barCnf}
+    echo "_USE_APPARMOR_GUARD=${_USE_APPARMOR_GUARD:-YES}"    >> ${_barCnf}
+    echo "_APPARMOR_MODE="                                    >> ${_barCnf}
     echo "_XDR9000=${_XDR9000}"                               >> ${_barCnf}
 
     echo "###"                                                >> ${_barCnf}
@@ -5474,6 +5476,21 @@ _barracuda_cnf() {
     _USE_CONTAINER_GUARD_TEST=$(grep _USE_CONTAINER_GUARD ${_barCnf} 2>&1)
     if [[ ! "${_USE_CONTAINER_GUARD_TEST}" =~ "_USE_CONTAINER_GUARD" ]]; then
       echo "_USE_CONTAINER_GUARD=${_USE_CONTAINER_GUARD}" >> ${_barCnf}
+    fi
+
+    _USE_APPARMOR_GUARD_TEST=$(grep _USE_APPARMOR_GUARD ${_barCnf} 2>&1)
+    if [[ ! "${_USE_APPARMOR_GUARD_TEST}" =~ "_USE_APPARMOR_GUARD" ]]; then
+      echo "_USE_APPARMOR_GUARD=${_USE_APPARMOR_GUARD:-YES}" >> ${_barCnf}
+    fi
+
+    # Whatever _apparmor_resolve reads as the setting counts as its line, an
+    # exported or indented one too: a second line, empty, would win over it.
+    # Always the empty value: only an operator writes another one here. The file
+    # is read again for this, since a line written after this run began counts.
+    if ! ( _aaResolved=""
+      _apparmor_resolve
+      [ "${_aaLine}" = "YES" ] || [ "${_aaAsked}" = "undecided" ] ); then
+      echo "_APPARMOR_MODE=" >> ${_barCnf}
     fi
 
     _XDR9000_TEST=$(grep _XDR9000 ${_barCnf} 2>&1)
@@ -9173,29 +9190,63 @@ _strict_bin_permissions() {
 }
 
 #
-# The EXIT trap of a barracuda run until its AppArmor step is done. A major OS
-# upgrade keeps AppArmor off across its passes, so it is left alone here too,
-# whether a marker file or an operator's answer started it.
-_apparmor_back_on_barracuda_exit() {
+# Whether this run is part of a major OS upgrade, which keeps AppArmor off
+# across its passes, whether a marker file or an operator's answer started it.
+_apparmor_os_upgrade_on() {
   local _hop
-  trap '' HUP INT TERM PIPE
   [ "${_RUNNING_MAJOR_OS_UPGRADE}" = "YES" ] && return 0
   for _hop in excalibur daedalus chimaera beowulf; do
     [ -e "/root/.run-to-${_hop}.cnf" ] && return 0
   done
-  _turn_on_apparmor_after_octopus
+  return 1
 }
 
 #
-# Turn Off AppArmor temporarily.
+# The EXIT trap of a barracuda run until its AppArmor step is done.
+_apparmor_back_on_barracuda_exit() {
+  trap '' HUP INT TERM PIPE
+  if _apparmor_os_upgrade_on; then
+    _apparmor_mysql_complain off
+  else
+    # Ended while it put a first mode on, or took the last one off: none is
+    # applied, so none stays loaded.
+    if [ "${_aaOffInThisRun}" = "YES" ] && [ -z "${_aaMode}" ] \
+      && grep -q . /sys/kernel/security/apparmor/profiles 2> /dev/null; then
+      _apparmor_unload
+    fi
+    _turn_on_apparmor_after_octopus
+  fi
+  # Stopped while it restarted Valkey: with none running the watchdog may start
+  # it at once, not only when the marker has grown old. One that runs may still
+  # write its cache on its way down and answer no probe: the marker stays, or a
+  # heal would cut that short. Asked last, when most saves are over.
+  if [ "${_aaValkeyHeld}" = "YES" ] && ! pgrep -x valkey-server > /dev/null 2>&1; then
+    rm -f /run/valkey_restart_running.pid
+  fi
+}
+
+#
+# Take AppArmor out of the way of this run. Where a mode is chosen the profiles
+# stay loaded, in complain mode, and every daemon stays under its own, whatever
+# restarts meanwhile included. What comes before this step runs in the chosen
+# mode, the full package upgrade among it, and so does a program whose package
+# loads its profile again, MySQL aside, until the next _apparmor_aside. The
+# profiles are unloaded where no mode is chosen, in a major OS upgrade and the
+# first pass after it, which replace every package, and when complain mode could
+# not be set.
 _turn_off_apparmor_temporarily() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _turn_off_apparmor_temporarily"
   fi
+  _apparmor_start
   _isAppArmOn=N
-  if [ -e "/sys/module/apparmor/parameters/enabled" ]; then
-    _isAppArmOn="$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null | tr -d '\n')"
-  fi
+  _apparmor_in_kernel && _isAppArmOn=Y
+  # A setting that names no mode changes nothing: with none applied and nothing
+  # loaded there is nothing to take off. Profiles BOA never put there, a package's
+  # own, are still unloaded for the run, as wherever no mode is applied: an
+  # install by a mistyped setting would meet them in force.
+  [ "${_aaAsked}" = "undecided" ] && [ -z "${_aaMode}" ] \
+    && ! grep -q . /sys/kernel/security/apparmor/profiles 2> /dev/null && return 0
   if [ "${_isAppArmOn}" = "Y" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "ARMR: Turning off AppArmor temporarily..."
@@ -9203,13 +9254,20 @@ _turn_off_apparmor_temporarily() {
     # Only the AppArmor step near the end of the run restores it, so every way
     # out before that step owes the switch back.
     _aaOffInThisRun=YES
+    _aaKeptInThisRun=NO
     trap _apparmor_back_on_barracuda_exit EXIT
-    rm -rf /var/cache/apparmor/* &> /dev/null
-    apparmor_parser -r /etc/apparmor.d/* &> /dev/null
-    aa-complain /etc/apparmor.d/* &> /dev/null
-    service apparmor stop &> /dev/null
-    aa-teardown &> /dev/null
-    service auditd stop &> /dev/null
+    if _apparmor_mode_chosen && ! _apparmor_os_upgrade_on; then
+      _apparmor_window begin barracuda
+      if [ ! -e "/root/.run_post_major_os_upgrade.info" ] \
+        || [ -e "/root/.completed_post_major_os_upgrade.info" ]; then
+        _apparmor_load_complain && _aaKeptInThisRun=YES
+      fi
+      _apparmor_mysql_complain on
+    fi
+    if [ "${_aaKeptInThisRun}" != "YES" ]; then
+      rm -rf /var/cache/apparmor/* &> /dev/null
+      _apparmor_unload
+    fi
   fi
 }
 
@@ -9235,8 +9293,8 @@ _valkey_conf_get() {
 }
 
 #
-# The pass's AppArmor teardown leaves a running Valkey unconfined, and only a
-# new process takes its profile again: a reload does not. This Valkey is a
+# A Valkey that runs outside its profile takes it again only as a new process: a
+# reload does not do it. This Valkey is a
 # cache that saves nothing, so a plain restart would start every site's cache
 # empty: it saves on its way down, the new process loads that, and the saved
 # copy goes after the start, so no later start reads a stale one. While it
@@ -9244,15 +9302,17 @@ _valkey_conf_get() {
 # cache's save blocks every probe for as long as it takes to write, and a
 # restart then would kill it mid-save. Settings it cannot read, or a save it
 # refuses, leave it running as it was, unconfined until its next restart.
+# $1 is the mode the kernel holds its profile in, enforce or complain.
 _valkey_back_under_profile() {
   local _pid _psw _save _aof _dir _dbf _out _i _lab
+  local _own="/usr/bin/valkey-server (${1:-enforce})"
   local _mark=/run/valkey_restart_running.pid
   [ -x "/etc/init.d/valkey-server" ] || return 0
   _pid=$(pgrep -xo valkey-server)
   [ -n "${_pid}" ] || return 0
   _lab=$(tr -d '\000' 2> /dev/null < "/proc/${_pid}/attr/current")
   [ "${_lab}" = "unconfined" ] || return 0
-  grep -qxF '/usr/bin/valkey-server (enforce)' \
+  grep -qxF "${_own}" \
     /sys/kernel/security/apparmor/profiles 2> /dev/null || return 0
   _psw=$(grep -m1 "^user default on >" /etc/valkey/valkey.conf 2> /dev/null \
     | sed "s/.*>//; s/ .*//")
@@ -9264,10 +9324,12 @@ _valkey_back_under_profile() {
     _msg "ALRT: Valkey's settings could not be read, it runs unconfined until its next restart"
     return 1
   fi
+  _aaValkeyHeld=YES
   touch "${_mark}"
   _out=$(_valkey_root_cli "${_psw}" SHUTDOWN SAVE)
   if [[ "${_out}" =~ ERR ]]; then
     rm -f "${_mark}"
+    _aaValkeyHeld=NO
     _msg "ALRT: Valkey refused to save and stop, it runs unconfined until its next restart"
     return 1
   fi
@@ -9278,6 +9340,7 @@ _valkey_back_under_profile() {
   done
   if kill -0 "${_pid}" 2> /dev/null; then
     rm -f "${_mark}"
+    _aaValkeyHeld=NO
     _msg "ALRT: Valkey did not stop within 15 minutes of its save, left as it is"
     return 1
   fi
@@ -9290,9 +9353,10 @@ _valkey_back_under_profile() {
     rm -f "${_dir}/${_dbf}"
   fi
   rm -f "${_mark}"
+  _aaValkeyHeld=NO
   _pid=$(pgrep -xo valkey-server)
   _lab=$(tr -d '\000' 2> /dev/null < "/proc/${_pid:-0}/attr/current")
-  if [ "${_lab}" = "/usr/bin/valkey-server (enforce)" ]; then
+  if [ "${_lab}" = "${_own}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "ARMR: Valkey runs under its profile again, its cache kept"
     fi
@@ -9302,35 +9366,115 @@ _valkey_back_under_profile() {
 }
 
 #
-# Enforce AppArmor profiles.
-_if_enforce_apparmor_profiles() {
-  if [ "${_DEBUG_MODE}" = "YES" ]; then
-    _msg "PROC: _if_enforce_apparmor_profiles"
-  fi
-  if [ "${_isAppArmOn}" = "Y" ] || [ -d "/etc/apparmor.d" ]; then
-    if [ -e "/root/.enforce.apparmor.cnf" ]; then
-      _AA_TEST_A=$(aa-status | grep "profiles are loaded" 2>&1)
-      _AA_TEST_B=$(aa-status | grep "0 processes are in complain mode" 2>&1)
-      _AA_TEST_C=$(aa-status | grep "0 profiles are in unconfined mode" 2>&1)
-      _AA_TEST_D=$(aa-status | grep "0 processes are unconfined" 2>&1)
-      _AA_TEST_E=$(aa-status | grep "processes are unconfined but have a profile defined" 2>&1)
-      if [ -z "${_AA_TEST_A}" ] \
-        || [ -z "${_AA_TEST_B}" ] \
-        || [ -z "${_AA_TEST_C}" ] \
-        || [ -z "${_AA_TEST_D}" ] \
-        || [ ! -z "${_AA_TEST_E}" ]; then
-        if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "ARMR: Restarting services to switch them to the enforced mode"
-        fi
-        _mrun "bash /var/xdrago/move_sql.sh"
-        wait
-        _valkey_back_under_profile
-        _mrun "pkill -u unbound -x unbound"
-        _mrun "killall pure-ftpd"
-        _mrun "killall rsyslogd"
-        _mrun "service rsyslog restart"
-      fi
+# Whether a running process of a program ($1, its path) is outside every profile
+# while the kernel holds one of that name. With $2 only the program's main
+# process counts, the one init adopted: the workers of a PHP-FPM that was
+# reloaded finish their requests as they were.
+_apparmor_outside() {
+  local _p _x _lab
+  grep -qE "^${1//./\\.} \((enforce|complain)\)$" \
+    /sys/kernel/security/apparmor/profiles 2> /dev/null || return 1
+  for _p in $(pgrep -x "$(basename "${1}" | cut -c1-15)"); do
+    _x=$(readlink "/proc/${_p}/exe" 2> /dev/null)
+    [ "${_x% (deleted)}" = "${1}" ] || continue
+    if [ -n "${2}" ] \
+      && [ "$(awk '/^PPid:/ { print $2 }' "/proc/${_p}/status" 2> /dev/null)" != "1" ]; then
+      continue
     fi
+    _lab=$(tr -d '\000' 2> /dev/null < "/proc/${_p}/attr/current")
+    [ "${_lab}" = "unconfined" ] && return 0
+  done
+  return 1
+}
+
+#
+# Bring back under its profile each daemon that runs outside it: one started
+# while nothing was loaded, before a first activation or in a run that unloaded
+# the profiles. Loading a profile takes in no running process, only a new one
+# enters it. A daemon already under its profile is not touched, nor is one that
+# does not run, so nothing a box holds stopped on purpose starts here. MySQL is
+# restarted in enforce mode alone, and never on a replication standby or a
+# proxy: where it is left, the report names it.
+_apparmor_daemons_back() {
+  local _md="${_aaMode:-enforce}" _e _i _svc _left=""
+  local _ftpI=/usr/local/sbin/pure-config.pl
+  local _ftpC=/usr/local/etc/pure-ftpd.conf
+  local _PHP_V="86 85 84 83 82 81 80 74 73 72 71 70 56"
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _apparmor_daemons_back"
+  fi
+  # First, since it takes the web tier down with it: Nginx and PHP-FPM then
+  # come back under their profiles by themselves.
+  if [ "${_md}" = "enforce" ] \
+    && [ ! -e "/root/.standby.cnf" ] \
+    && [ ! -e "/root/.proxy.cnf" ] \
+    && _apparmor_outside /usr/sbin/mysqld; then
+    _msg "ARMR: Restarting MySQL, it ran outside its AppArmor profile"
+    _mrun "bash /var/xdrago/move_sql.sh"
+    wait
+  fi
+  # A held web tier is the Nginx watchdog's to take down, never ours to restart.
+  if { [ ! -e "/root/.standby.cnf" ] \
+    || [ -e "/root/.standby.serve.cnf" ] \
+    || [ -e "/var/log/boa/.standby_promoted.pid" ]; } \
+    && _apparmor_outside /usr/sbin/nginx; then
+    _msg "ARMR: Restarting Nginx, it ran outside its AppArmor profile"
+    _mrun "service nginx restart"
+    _nginx_restart_report
+  fi
+  # A reload starts the master anew and gives a request BOA's
+  # process_control_timeout, five seconds, to finish.
+  for _e in ${_PHP_V}; do
+    if _apparmor_outside "/opt/php${_e}/sbin/php-fpm" main; then
+      _msg "ARMR: Reloading PHP-FPM ${_e}, it ran outside its AppArmor profile"
+      _php_fpm_reload_say "${_e}"
+    fi
+  done
+  _valkey_back_under_profile "${_md}"
+  if _apparmor_outside /usr/sbin/unbound; then
+    _msg "ARMR: Restarting Unbound, it ran outside its AppArmor profile"
+    _mrun "pkill -u unbound -x unbound"
+    _mrun "service unbound restart"
+  fi
+  if [ ! -e "/root/.standby.cnf" ] \
+    && [ -x "${_ftpI}" ] && [ -f "${_ftpC}" ] \
+    && _apparmor_outside /usr/local/sbin/pure-ftpd; then
+    _msg "ARMR: Restarting Pure-FTPd, it ran outside its AppArmor profile"
+    _mrun "killall -9 pure-ftpd"
+    ${_ftpI} ${_ftpC} &> /dev/null
+  fi
+  if _apparmor_outside /usr/sbin/rsyslogd; then
+    _msg "ARMR: Restarting rsyslog, it ran outside its AppArmor profile"
+    _mrun "killall rsyslogd"
+    _mrun "service rsyslog restart"
+  fi
+  for _svc in clamav-daemon:/usr/sbin/clamd \
+    clamav-freshclam:/usr/bin/freshclam \
+    newrelic-daemon:/usr/bin/newrelic-daemon; do
+    if [ -x "/etc/init.d/${_svc%%:*}" ] && _apparmor_outside "${_svc#*:}"; then
+      _msg "ARMR: Restarting ${_svc%%:*}, it ran outside its AppArmor profile"
+      _mrun "service ${_svc%%:*} restart"
+    fi
+  done
+  # A reloaded PHP-FPM master is the same process until it starts itself anew.
+  for _i in $(seq 1 15); do
+    _left=""
+    for _e in ${_PHP_V}; do
+      _apparmor_outside "/opt/php${_e}/sbin/php-fpm" main && _left="${_left} php${_e}-fpm"
+    done
+    [ -z "${_left}" ] && break
+    sleep 1
+  done
+  for _e in /usr/sbin/nginx /usr/bin/valkey-server /usr/sbin/unbound \
+    /usr/local/sbin/pure-ftpd /usr/sbin/rsyslogd /usr/sbin/clamd \
+    /usr/bin/freshclam /usr/bin/newrelic-daemon; do
+    _apparmor_outside "${_e}" && _left="${_left} $(basename "${_e}")"
+  done
+  if [ -n "${_left}" ]; then
+    _msg "ALRT: Outside their AppArmor profiles until their next restart:${_left}"
+  fi
+  if _apparmor_outside /usr/sbin/mysqld; then
+    _msg "NOTE: MySQL runs outside its AppArmor profile until its next restart"
   fi
 }
 
@@ -9366,11 +9510,38 @@ _apparmor_mysql_local() {
 }
 
 #
-# Sync AppArmor profiles.
+# Write down what this pass applied, once, as soon as it holds: a run that is ended
+# later must not leave a mode nobody knows of.
+_apparmor_applied() {
+  [ "${_aaWritten}" = "$$" ] && return 0
+  _aaWritten=$$
+  # Nobody wrote OFF, and yet a mode the setting had switched on goes: a lost
+  # line does the same, so it is said in the one pass that does it.
+  if [ "${_aaFrom}" = "markers" ] && [ "${_aaDoneFrom}" = "setting" ] && [ "${_aaWasOn}" = "YES" ]; then
+    case "${_aaDone}:${_aaAsked}" in
+      enforce:off|enforce:none|complain:off|complain:none)
+        _msg "ALRT: AppArmor was in ${_aaDone} mode by _APPARMOR_MODE, which ${_barCnf} has no value for now: this pass switched it off. Set the mode again, or OFF to keep it off"
+        ;;
+    esac
+  fi
+  case "${_aaDone}:${_aaDoneFrom}:${_aaAsked}:${_aaFrom}" in
+    off:setting:enforce:markers|off:setting:complain:markers)
+      _msg "NOTE: _APPARMOR_MODE was OFF and ${_barCnf} has no value for it now: the marker files switch AppArmor on"
+      ;;
+  esac
+  _apparmor_record "${_aaAsked}" "${_aaFrom}"
+}
+
+#
+# Sync AppArmor profiles, and put the mode asked for on. A run that is ended before
+# that mode is in force comes back in the applied one, so _aaMode changes here.
 _sync_apparmor_profiles() {
+  local _new=""
+  case "${_aaAsked}" in enforce|complain) _new="${_aaAsked}" ;; esac
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _sync_apparmor_profiles"
   fi
+  _apparmor_mysql_complain off
   if [ "${_isAppArmOn}" = "Y" ] || [ -d "/etc/apparmor.d" ]; then
     _msg "ARMR: All profiles will be updated now..."
     if [ -d "/etc/apparmor.d" ]; then
@@ -9433,11 +9604,12 @@ _sync_apparmor_profiles() {
       # Before the kernel has AppArmor no tool can set a mode, and the next boot
       # loads these files as they stand, so the chosen mode is written into them:
       # enforce takes the complain flag off, and for anything else BOA's FPM
-      # profiles, the only ones that ship with no mode, get it. The markers are read
-      # in the same order as below.
-      if [ "${_isAppArmOn}" != "Y" ]; then
-        if [ -e "/root/.enforce.apparmor.cnf" ] \
-          && [ ! -e "/root/.activate.apparmor.cnf" ]; then
+      # profiles, the only ones that ship with no mode, get it. With the kernel on
+      # it is done before they are loaded too: the daemons are under them, and a
+      # mode the file does not mean would hold until the tool below has gone
+      # through the whole set.
+      if [ "${_isAppArmOn}" != "Y" ] || [ -n "${_new}" ]; then
+        if [ "${_new}" = "enforce" ]; then
           find /etc/apparmor.d/ -maxdepth 1 -mindepth 1 -type f \
             -exec sed -i 's/ flags=(complain)//' {} + &> /dev/null
         else
@@ -9467,6 +9639,7 @@ _sync_apparmor_profiles() {
       fi
       chmod 644 ${_proFile}
     done
+    _auditdOld="$(cat /etc/audit/auditd.conf 2> /dev/null)"
     if [ -e "/etc/audit/auditd.conf" ]; then
       if [ "${_DISABLE_AUDITD_LOGS}" = "YES" ] \
         || [ -e "/root/.disable.auditd.logs.cnf" ]; then
@@ -9486,42 +9659,37 @@ _sync_apparmor_profiles() {
     # A pass with no mode chosen takes AppArmor and auditd out of the boot
     # order (the last arm below); a mode chosen later puts them back, or the
     # next boot loads no profile at all and nothing says so.
-    if _apparmor_mode_chosen; then
+    if [ -n "${_new}" ]; then
       _apparmor_boot_links
     fi
     if [ "${_isAppArmOn}" = "Y" ]; then
-      if [ -e "/root/.activate.apparmor.cnf" ]; then
+      if [ -n "${_new}" ]; then
         if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "ARMR: Activating AppArmor in the complain mode"
+          _msg "ARMR: Activating AppArmor in the ${_new} mode"
         fi
         rm -rf /var/cache/apparmor/* &> /dev/null
         if [ -x "/etc/init.d/apparmor" ]; then
           service apparmor restart &> /dev/null
         fi
+        # A restart loses what is logged meanwhile: only for a new setting, or
+        # when it does not run.
         if [ -x "/etc/init.d/auditd" ]; then
-          service auditd restart &> /dev/null
+          if ! pgrep -x auditd > /dev/null 2>&1 \
+            || [ "${_auditdOld}" != "$(cat /etc/audit/auditd.conf 2> /dev/null)" ]; then
+            service auditd restart &> /dev/null
+          fi
         fi
         apparmor_parser -r /etc/apparmor.d/* &> /dev/null
-        _apparmor_set_mode complain
-      elif [ -e "/root/.enforce.apparmor.cnf" ]; then
-        if [ "${_DEBUG_MODE}" = "YES" ]; then
-          _msg "ARMR: Activating AppArmor in the enforced mode"
-        fi
-        rm -rf /var/cache/apparmor/* &> /dev/null
-        if [ -x "/etc/init.d/apparmor" ]; then
-          service apparmor restart &> /dev/null
-        fi
-        if [ -x "/etc/init.d/auditd" ]; then
-          service auditd restart &> /dev/null
-        fi
-        apparmor_parser -r /etc/apparmor.d/* &> /dev/null
-        _apparmor_set_mode enforce
-        if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
-          _if_enforce_apparmor_profiles
-        fi
-      elif [ -e "/root/.disable.apparmor.cnf" ] \
-        || [ ! -e "/root/.activate.apparmor.cnf" ] \
-        || [ ! -e "/root/.enforce.apparmor.cnf" ]; then
+        _apparmor_set_mode "${_new}"
+        _aaMode="${_new}"
+        _apparmor_applied
+        # Nothing was unloaded, so what no file names any more is still loaded,
+        # and so are the children the run's complain mode made.
+        _apparmor_drop_unnamed
+        _apparmor_drop_learning_children
+        # The mode is back: what is logged from here on is not this run's.
+        _apparmor_window end
+      else
         if [ "${_DEBUG_MODE}" = "YES" ]; then
           _msg "ARMR: Deactivating AppArmor using aa-teardown"
         fi
@@ -9539,68 +9707,274 @@ _sync_apparmor_profiles() {
         if [ -x "/usr/sbin/aa-teardown" ]; then
           aa-teardown &> /dev/null
         fi
+        _aaMode=""
+        _apparmor_applied
       fi
+    else
+      # The coming boot loads the files in the mode they carry now.
+      _aaMode="${_new}"
+      _apparmor_applied
     fi
   fi
 }
 
 #
+# Say what failed: an ALRT the first time, and a NOTE for as long as it lasts, for
+# an ALRT has every upgrade reported as failed. What was said is kept under the
+# name in the first argument until _apparmor_alarm_over takes that name out.
+_apparmor_alarm() {
+  local _said=/etc/boa/control/apparmor.alarms
+  if grep -qxF "${1}" "${_said}" 2> /dev/null; then
+    _msg "NOTE: ${2}"
+    return 0
+  fi
+  mkdir -p /etc/boa/control 2> /dev/null
+  { echo "${1}" >> "${_said}"; } 2> /dev/null
+  _msg "ALRT: ${2}"
+}
+
+_apparmor_alarm_over() {
+  local _said=/etc/boa/control/apparmor.alarms
+  [ -e "${_said}" ] || return 0
+  sed -i "/^${1}$/d" "${_said}" &> /dev/null
+  [ -s "${_said}" ] || rm -f "${_said}"
+}
+
+#
+# The line for off that this pass wants, in _aaOffLine. With apparmor=0 alone
+# Debian's kernel starts SELinux and TOMOYO in AppArmor's place. No policy comes with
+# them, so they protect nothing and are asked at every look-up of a path all the same.
+# security=none keeps both out and leaves landlock, yama and lockdown where they
+# are. Not where an owner uses one of the two: the packages that set it up bring
+# /etc/selinux/config or /etc/tomoyo, and no stock system has either. Nor where a
+# file of his names the kernel's modules; _aaOffWhy says which it was. And only on
+# the systems whose kernels were seen to take it.
+_apparmor_off_line() {
+  local _f
+  _aaOffWhy=""
+  _aaOffLine='GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"'
+  case "${_OS_CODE}" in daedalus|excalibur) ;; *) return 0 ;; esac
+  for _f in /etc/selinux/config /etc/tomoyo; do
+    [ -e "${_f}" ] || continue
+    _aaOffWhy="${_f} is on this server"
+    return 0
+  done
+  for _f in /etc/default/grub /etc/default/grub.d/*.cfg; do
+    [ -f "${_f}" ] && [ "${_f##*/}" != "apparmor.cfg" ] || continue
+    grep -v '^[[:space:]]*#' "${_f}" 2> /dev/null \
+      | grep -qE "(^|[[:space:]\"'=])(security|lsm)=" || continue
+    _aaOffWhy="${_f} names security= or lsm="
+    return 0
+  done
+  _aaOffLine='GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0 security=none"'
+}
+
+#
+# Write BOA's kernel parameter, 1 or 0, in its own file and have the boot loader
+# take it over. That file says what was written last. What fails is said: without
+# the parameter in the boot loader's file no boot changes anything. A guest that
+# has no such file is not started by GRUB, which is a state and no failure.
+_apparmor_grub_write() {
+  local _cfg=/boot/grub/grub.cfg
+  local _set="apparmor=${1}" _line _out _rc
+  _apparmor_alarm_over "parameter$((1 - ${1}))"
+  if [ "${1}" = "1" ]; then
+    _set="apparmor=1 security=apparmor"
+    _line="GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT ${_set}\""
+  else
+    _apparmor_off_line
+    _line="${_aaOffLine}"
+  fi
+  # What the file held when this boot came up has to be known before it changes.
+  _apparmor_boot_owed
+  mkdir -p /etc/default/grub.d
+  echo "${_line}" > /etc/default/grub.d/apparmor.cfg
+  if ! command -v update-grub > /dev/null 2>&1; then
+    [ -e "${_cfg}" ] || return 0
+    _apparmor_alarm "parameter${1}" "update-grub is missing, ${_cfg} does not get ${_set}"
+    return 1
+  fi
+  _out=$(update-grub 2>&1)
+  _rc=$?
+  [ -n "${_LOG_INFO}" ] && echo "${_out}" >> "${_LOG_INFO}"
+  [ -e "${_cfg}" ] || return 0
+  if [ "${_rc}" != "0" ]; then
+    _apparmor_alarm "parameter${1}" "update-grub failed (exit ${_rc}), ${_cfg} does not get ${_set}: $(tail -n 1 <<< "${_out}" | cut -c1-120)"
+    return 1
+  fi
+  _apparmor_boot_owed
+  if [ "${_aaNext}" = "${1}" ]; then
+    _apparmor_alarm_over "parameter${1}"
+    return 0
+  fi
+  _apparmor_alarm "parameter${1}" "${_cfg} does not hold apparmor=${1} after update-grub, another file in /etc/default may set it"
+  return 1
+}
+
+#
 # Manage AppArmor.
 _if_install_apparmor() {
+  local _PKG _pkgs=NO _audit=NO _write=NO _miss=""
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_install_apparmor"
   fi
   ###--------------------###
-  _isAppArmorRevFile="/sys/kernel/security/apparmor/revision"
+  # An installer older than this library comes here by the marker files alone.
+  _apparmor_start
+  case "${_aaAsked}" in enforce|complain|none) ;; *) return 0 ;; esac
   _isAppArmorGrubFile="/etc/default/grub.d/apparmor.cfg"
   _isAppArmorComplain="$(which aa-complain)"
   _isAppArmorStatus="$(which aa-status)"
-  _isAppArmorGrub=NO
-  if [ -e "${_isAppArmorGrubFile}" ]; then
-    _GRUB_APPARMOR_TEST=$(grep "apparmor=1 security=apparmor" ${_isAppArmorGrubFile})
-    if [[ "${_GRUB_APPARMOR_TEST}" =~ "apparmor=1 security=apparmor" ]]; then
-      _isAppArmorGrub=YES
-    fi
+  _isAppArmOn=N
+  _apparmor_in_kernel && _isAppArmOn=Y
+  # Each part of the work goes by what is missing: a kernel that does not take
+  # the parameter would otherwise have it all done again by every pass.
+  [ -z "${_isAppArmorComplain}" ] && _pkgs=YES
+  [ -z "${_isAppArmorStatus}" ] && _pkgs=YES
+  grep -q "apparmor=1 security=apparmor" "${_isAppArmorGrubFile}" 2> /dev/null || _write=YES
+  if [ "${_isAppArmOn}" != "Y" ]; then
+    for _PKG in apparmor apparmor-utils apparmor-notify apparmor-profiles; do
+      _pkg_installed "${_PKG}" || _pkgs=YES
+    done
   fi
-  if [ ! -e "${_isAppArmorRevFile}" ] \
-    || [ ! -e "${_isAppArmorGrubFile}" ] \
-    || [ -z "${_isAppArmorComplain}" ] \
-    || [ -z "${_isAppArmorStatus}" ] \
-    || [ "${_isAppArmorGrub}" = "NO" ]; then
+  # A kernel that has AppArmor may have it by itself, so only a file that says no
+  # is written again there; the coming boot would come without it.
+  _apparmor_boot_owed
+  if [ -e "/boot/grub/grub.cfg" ]; then
+    case "${_isAppArmOn}:${_aaNext}" in Y:0|N:|N:0) _write=YES ;; esac
+  fi
+  if [ "${_pkgs}" = "YES" ] || [ "${_write}" = "YES" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
       _msg "ARMR: The system AppArmor and auditd will be installed now, however..."
       _msg "ARMR: ...it will become active only after you reboot this server"
       _msg "ARMR: Use 'boa reboot' command for optimized reboot"
       _msg "WAIT: This may take a while, please wait..."
     fi
-    for _PKG in auditd apparmor apparmor-utils apparmor-notify apparmor-profiles; do
+  fi
+  if [ "${_pkgs}" = "YES" ]; then
+    for _PKG in apparmor apparmor-utils apparmor-notify apparmor-profiles; do
       if ! _pkg_installed "${_PKG}"; then
         _mrun "${_INSTAPP} ${_PKG}"
       fi
     done
-    mkdir -p /etc/default/grub.d
-    echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=1 security=apparmor"' \
-      | tee ${_isAppArmorGrubFile} &> /dev/null
-    _mrun "update-grub"
+    for _PKG in apparmor apparmor-utils; do
+      _pkg_installed "${_PKG}" || _miss="${_miss} ${_PKG}"
+    done
+    # Without them a boot would start AppArmor with nothing to load: no mode is
+    # applied, and the run comes back in the one that was.
+    if [ -n "${_miss}" ]; then
+      _apparmor_alarm packages "AppArmor is not set up, these packages could not be installed:${_miss}. The next barracuda upgrade tries again"
+      return 1
+    fi
   fi
+  _apparmor_alarm_over packages
+  # auditd by itself, whatever the kernel has: AppArmor works without it, and what
+  # it refuses is then hardly recorded. No other package is looked at for its sake,
+  # and a server kept without a mode has no use for it once the kernel has AppArmor.
+  if ! _pkg_installed auditd && { [ "${_aaAsked}" != "none" ] || [ "${_isAppArmOn}" != "Y" ]; }; then
+    _mrun "${_INSTAPP} auditd"
+    if _pkg_installed auditd; then
+      _audit=YES
+    else
+      _apparmor_alarm auditd "The package auditd could not be installed, AppArmor goes without it. The next barracuda upgrade tries again"
+    fi
+  fi
+  _pkg_installed auditd && _apparmor_alarm_over auditd
   _isAppArmOn=N
-  if [ -e "/sys/module/apparmor/parameters/enabled" ]; then
-    _isAppArmOn="$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null | tr -d '\n')"
-  fi
+  _apparmor_in_kernel && _isAppArmOn=Y
   # Also before the kernel has AppArmor: the boot that turns it on loads what the
   # folder holds, and the packages' own profiles in enforce mode stop what BOA built
-  # differently (the unbound package's refuses BOA's unbound its OpenSSL).
-  _sync_apparmor_profiles
+  # differently (the unbound package's refuses BOA's unbound its OpenSSL). Where a
+  # boot has come and the kernel still has none, the files are left alone once
+  # they carry the mode asked for.
+  if [ "${_isAppArmOn}" = "Y" ] || [ "${_pkgs}" = "YES" ] || [ "${_write}" = "YES" ] \
+    || [ "${_audit}" = "YES" ] || [ "${_aaDone}" != "${_aaAsked}" ] || _apparmor_boot_owed; then
+    _sync_apparmor_profiles
+  fi
+  # Once BOA's profiles lie there in their mode and the record names it: a run ended
+  # before this leaves no boot that starts AppArmor with the packages' own.
+  if [ "${_write}" = "YES" ]; then
+    _apparmor_grub_write 1
+  fi
+  # Last, for a restart can take minutes, and a run ended in one leaves all that has
+  # to outlive it written.
+  if [ "${_isAppArmOn}" = "Y" ] && [ -n "${_aaMode}" ]; then
+    _apparmor_daemons_back
+  fi
   if [ "${_isAppArmOn}" = "Y" ]; then
     [ -e "/root/.turn_off_apparmor_in_octopus.cnf" ] && rm -f /root/.turn_off_apparmor_in_octopus.cnf
+    # The chosen mode is on: no later step of this run unloads it.
+    _apparmor_mode_chosen && _aaKeptInThisRun=DONE
   fi
   _aaOffInThisRun=NO
+  _aaStepDone=YES
+}
+
+#
+# Whether the boot loader's own file holds the line for off that is wanted.
+_apparmor_off_taken() {
+  local _first
+  _first=" $(awk '$1 ~ /^linux(16|efi)?$/ { print; exit }' /boot/grub/grub.cfg 2> /dev/null) "
+  if [[ "${_aaOffLine}" == *" security=none"* ]]; then
+    [[ "${_first}" == *" security=none "* ]]
+  else
+    [[ "${_first}" == *" apparmor=0 "* ]] && [[ "${_first}" != *" apparmor=0 security=none "* ]]
+  fi
+}
+
+#
+# Have BOA's file hold the line for off that is wanted now, where it holds the other
+# one of BOA's two. AppArmor is off before and after and nothing that was asked for is
+# missed, so whatever fails here is a NOTE. It is not tried again: every kernel
+# package runs update-grub by itself. Takes what the file held before the pass.
+_apparmor_off_follow() {
+  local _cfg=/boot/grub/grub.cfg
+  local _out _rc _wrote=NO
+  _apparmor_os_upgrade_on && return 0
+  case "${_OS_CODE}" in daedalus|excalibur) ;; *) return 0 ;; esac
+  _apparmor_off_ours || return 0
+  _apparmor_off_line
+  if [ "${_aaOffNow}" != "${_aaOffLine}" ]; then
+    echo "${_aaOffLine}" > /etc/default/grub.d/apparmor.cfg
+    _wrote=YES
+  elif [ "${1}" = "${_aaOffLine}" ] || { [ -e "${_cfg}" ] && ! _apparmor_off_taken; }; then
+    # It stood there before the pass, or the pass has switched off by itself and the
+    # boot loader has not taken the line over: no boot is promised for it.
+    return 0
+  fi
+  if [[ "${_aaOffLine}" == *" security=none"* ]]; then
+    _msg "NOTE: BOA's file for the boot loader now also keeps SELinux and TOMOYO out, which Debian's kernel starts without a policy where AppArmor is off. This holds from the next boot of a kernel that GRUB starts, use 'boa reboot' when it suits you"
+  elif [ "${_wrote}" = "YES" ]; then
+    _msg "NOTE: BOA's file for the boot loader no longer keeps SELinux and TOMOYO out, since ${_aaOffWhy}. This holds from the next boot of a kernel that GRUB starts, use 'boa reboot' when it suits you"
+  fi
+  [ "${_wrote}" = "YES" ] && command -v update-grub > /dev/null 2>&1 || return 0
+  _out=$(update-grub 2>&1)
+  _rc=$?
+  [ -n "${_LOG_INFO}" ] && echo "${_out}" >> "${_LOG_INFO}"
+  if [ "${_rc}" != "0" ]; then
+    # Never its own words: barracuda reads some of them as a failed upgrade.
+    _msg "NOTE: update-grub failed (exit ${_rc}) and has not taken that line over${_LOG_INFO:+, see ${_LOG_INFO}}"
+  elif [ -e "${_cfg}" ] && ! _apparmor_off_taken; then
+    _msg "NOTE: ${_cfg} does not hold that line after update-grub, another file in /etc/default may set it"
+  fi
 }
 
 #
 # Remove AppArmor.
 _if_remove_apparmor() {
-  _isAppArmorGrubFile="/etc/default/grub.d/apparmor.cfg"
+  local _was
+  # Here, and nowhere before, the mode that was applied goes: nothing is kept
+  # loaded for a mode to come back to. An installer older than this library comes
+  # here by the marker files alone, also where the setting asks for a mode.
+  _apparmor_start
+  [ "${_aaAsked}" = "off" ] || return 0
+  # Written down first: a run ended anywhere below unloads what is left, and
+  # autoupboa or the next pass goes on from there.
+  _aaMode=""
+  _apparmor_applied
+  _apparmor_boot_owed
+  _apparmor_off_ours
+  _was="${_aaOffNow}"
   _isApparmor="$(which aa-status)"
   if [ ! -z "${_isApparmor}" ]; then
     if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -9618,11 +9992,56 @@ _if_remove_apparmor() {
         fi
       fi
     done
-    mkdir -p /etc/default/grub.d
-    echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' \
-      | tee ${_isAppArmorGrubFile} &> /dev/null
-    _mrun "update-grub"
+    _apparmor_grub_write 0
+  elif grep -q "apparmor=1" /etc/default/grub.d/apparmor.cfg 2> /dev/null \
+    || { [ -e "/etc/default/grub.d/apparmor.cfg" ] && [ "${_aaNext}" = "1" ]; }; then
+    # The packages went before, and the coming boot would still start AppArmor.
+    _apparmor_grub_write 0
   fi
+  _apparmor_off_follow "${_was}"
+  _aaStepDone=YES
+}
+
+_apparmor_undecided_say() {
+  if [ -n "${_aaValue}" ]; then
+    _msg "ALRT: _APPARMOR_MODE=${_aaValue} in ${_barCnf} is no mode, use ENFORCE, COMPLAIN or OFF, or leave it empty: ${1}"
+  else
+    _msg "ALRT: ${_barCnf} cannot be read for _APPARMOR_MODE: ${1}"
+  fi
+}
+
+#
+# A setting that names no mode leaves AppArmor as it is, down to its packages and
+# files: only what this run eased for its own length goes back to the applied
+# mode, and stays there to the end of the run.
+_apparmor_undecided() {
+  local _stay="no mode is applied or taken off"
+  [ -n "${_aaMode}" ] && ! _apparmor_os_upgrade_on && _stay="AppArmor stays in ${_aaMode} mode"
+  _apparmor_undecided_say "${_stay}"
+  if ! _apparmor_os_upgrade_on; then
+    _turn_on_apparmor_after_octopus
+    [ -n "${_aaMode}" ] && _aaKeptInThisRun=DONE
+  fi
+}
+
+#
+# Close the AppArmor step: write down what this pass applied, and say what is
+# asked for, what is in force and what is left to do.
+_apparmor_step_end() {
+  local _l
+  [ "${_OS_CODE}" = "stretch" ] && return 0
+  [ "${_OS_CODE}" = "jessie" ] && return 0
+  if [ "${_aaStepDone}" = "YES" ]; then
+    _apparmor_applied
+    # A step that ends without a mode has none to put back, and with it no end of
+    # the time in which the profiles were eased.
+    _apparmor_window end
+  elif [ -n "${_aaMode}" ] && _apparmor_os_upgrade_on; then
+    _msg "NOTE: AppArmor stays off through a major OS upgrade, the first barracuda upgrade after it puts it back"
+  fi
+  while IFS= read -r _l; do
+    _msg "NOTE: ${_l}"
+  done < <(_apparmor_words)
 }
 
 # Whether this box finished installing lives in /etc/boa/control. A stamp an
@@ -11834,6 +12253,33 @@ _if_php_idle_on_off() {
   fi
 }
 
+#
+# Whether a major OS upgrade would make the first boot with AppArmor: that boot is
+# owed, or only BOA's own file holds the parameter so far, for the upgrade runs
+# update-grub right before it restarts the server.
+_apparmor_boot_waits() {
+  _apparmor_boot_owed && return 0
+  [ "$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)" = "Y" ] && return 1
+  [ -e "/boot/grub/grub.cfg" ] && [ "${_aaNext}" != "1" ] && [ "${_aaRan}" != "1" ] \
+    && grep -q "apparmor=1" /etc/default/grub.d/apparmor.cfg 2> /dev/null
+}
+
+#
+# Do here what an earlier update-grub did not manage, for a pass that finds the
+# marker file of a major OS upgrade leaves the AppArmor step out. Status 0 where
+# the parameter was taken back, so that nothing waits for a boot any more. A setting
+# that names no mode has nothing written for it.
+_apparmor_boot_settled() {
+  [ "${_aaAsked}" = "undecided" ] && return 1
+  if [ "${_aaAsked}" = "off" ]; then
+    _apparmor_grub_write 0 && ! _apparmor_boot_waits || return 1
+    _apparmor_applied
+    return 0
+  fi
+  [ "${_aaNext}" = "1" ] || _apparmor_grub_write 1
+  return 1
+}
+
 _if_major_os_upgrade() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _if_major_os_upgrade"
@@ -11859,13 +12305,41 @@ _if_major_os_upgrade() {
       _barracuda_cnf_cleanup
       _clean_pid_exit _if_major_os_upgrade_a
     fi
+    # The upgrade restarts the server by itself, more than once. Where that would
+    # be the first boot with AppArmor the operator's own reboot comes first.
+    if _apparmor_boot_waits && ! _apparmor_boot_settled; then
+      echo
+      _msg "NOTE: This server has not been started with AppArmor yet, and the"
+      _msg "NOTE: major OS upgrade would do that by itself in the middle of its work"
+      if [ "${_aaAsked}" = "off" ]; then
+        _msg "NOTE: AppArmor is off for BOA, but /boot/grub/grub.cfg still holds apparmor=1"
+        _msg "NOTE: Have update-grub work first, then run the major OS upgrade again"
+      elif [ "${_aaAsked}" = "undecided" ]; then
+        _apparmor_undecided_say "put that right first, then run the major OS upgrade again"
+      elif [ "${_aaNext}" != "1" ]; then
+        _msg "NOTE: /boot/grub/grub.cfg does not hold apparmor=1 yet: have update-grub work"
+        _msg "NOTE: first, or set _APPARMOR_MODE=OFF to go on without AppArmor"
+      else
+        _msg "NOTE: Use 'boa reboot' command first, then run the major OS upgrade again"
+        if [ -e "/root/.run-to-excalibur.cnf" ] \
+          || [ -e "/root/.run-to-daedalus.cnf" ] \
+          || [ -e "/root/.run-to-chimaera.cnf" ] \
+          || [ -e "/root/.run-to-beowulf.cnf" ]; then
+          _msg "NOTE: The one asked for by its marker file goes on by itself after it"
+        fi
+      fi
+      echo
+      sleep 3
+      echo "Bye"
+      _barracuda_cnf_cleanup
+      _clean_pid_exit _if_major_os_upgrade_f
+    fi
     if [ -e "/root/.run-to-excalibur.cnf" ] \
       || [ -e "/root/.run-to-daedalus.cnf" ] \
       || [ -e "/root/.run-to-chimaera.cnf" ] \
       || [ -e "/root/.run-to-beowulf.cnf" ]; then
       _AUTOPILOT=YES
     fi
-    _RUNNING_MAJOR_OS_UPGRADE=YES
     _msg "MODE: ${_MSG_LOC} upgrade"
     echo
     _msg "RLLY: Have you created a Fresh Backup Snapshot of this VM?"
@@ -11902,6 +12376,16 @@ _if_major_os_upgrade() {
     sleep 5
     _msg "ATTN: Ten seconds left to hit ctrl-c to stop..."
     sleep 10
+    # Only from here on is this an upgrade that keeps AppArmor off: a "no" and a
+    # stop at the question or in the countdown leave an ordinary run, whose exit
+    # puts the chosen mode back. Without a marker file the run started as one,
+    # with the profiles loaded.
+    _RUNNING_MAJOR_OS_UPGRADE=YES
+    if [ "${_aaKeptInThisRun}" = "YES" ]; then
+      _aaKeptInThisRun=NO
+      _apparmor_unload
+      _apparmor_window end
+    fi
     _msg "INFO: ${_MSG_LOC} upgrade in progress..."
     echo
     _msg "HINT: Commands to run in another terminal window to watch details"
