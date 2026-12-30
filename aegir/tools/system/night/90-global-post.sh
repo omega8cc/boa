@@ -2515,11 +2515,20 @@ _sdb_sites() {
 _SDB_CONF=/data/conf
 _SDB_STATE=/var/log/boa/shared-db
 _shared_dbs_note() {
-  local _h _all _mine _a _u _f _t _d _s _x _y _on _keep=" "
+  local _h _e _all _mine _a _u _f _t _d _s _x _y _on _keep=" "
   local _keys="" _body="" _sum _old="" _to _w
   local -a _xs
   _all="$(_sdb_dbs_in /var/aegir master
     for _h in /data/disk/*; do
+      # a folder that is no account names nothing: a copy of one made by
+      # hand is no user's home under its name and has no cnf of its name (an
+      # account that lost its user, or whose home is parked for a moment by
+      # a primary group's move, still has its cnf)
+      _e=$(getent passwd "${_h##*/}" 2> /dev/null)
+      _e="${_e#*:*:*:*:*:}"
+      _e="${_e%%:*}"
+      [ "${_e%/}" = "${_h}" ] || [ -e "/root/.${_h##*/}.octopus.cnf" ] \
+        || continue
       _sdb_dbs_in "${_h}" "${_h##*/}"
     done)"
   # "<database> <server> <account>" for each database of a server that more
