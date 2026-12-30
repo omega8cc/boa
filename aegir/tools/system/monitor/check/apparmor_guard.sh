@@ -786,7 +786,8 @@ sub count_line {
 
 # auditd's files, newest first. A rotation only moves a file to a higher
 # number, so opened in this order one can show twice and none can hide. A file
-# with a number missing before it is marked: that one was taken away.
+# with a number missing before it is marked: that one was taken away. Past a
+# missing number above 1 nothing is looked at.
 sub open_once {
   my ($log) = @_;
   my ($miss, @f, %seen) = (0);
@@ -907,7 +908,7 @@ sub daemon_gap {
   if (@b == 1) {
     my ($boot, $ran) = @{$b[0]};
     $over = $up - $boot <= $NEAR
-      && ($boot - $down <= $NEAR || ($ran >= $down - $NEAR - 60 && $ran <= $down + $QUIET));
+      && ($boot - $down <= $NEAR || ($ran >= $down - $NEAR - 60 && $ran <= $down + 90));
   }
   gap($down, $up, $why) if $up - $down > 5 && !$over;
   ($down, $up, $why) = ();
@@ -1200,7 +1201,7 @@ sub source_text {
 
 my %WHY = (
   rotated => 'the log had rotated away or was emptied before it was read',
-  removed => 'a file of the log was taken away',
+  removed => 'a file of the log was taken away or emptied',
   nolog   => 'auditd ran, but its log was not at ' . opt('log', 'its place'),
   dropped => 'the kernel dropped audit records before anyone could write them',
   away    => "auditd did not run, and the kernel's own log holds only some of the lines",
@@ -1323,11 +1324,14 @@ sub note_mode {
 }
 
 # The restarts of the server that are known: those the runs saw, and the last.
-# Beside each the time of the last run before it.
+# Beside each the time of the last run before it, also of one that could not
+# save anything: a full disk stops auditd and the store alike, not the server.
 sub note_boot {
   my $boot = opt('boot', 0);
-  my $ran = $AT{read} || 0;
-  push @BOOT, [$boot, $ran < $boot ? $ran : 0] if $boot && !grep { abs($_->[0] - $boot) <= 5 } @BOOT;
+  return if !$boot || grep { abs($_->[0] - $boot) <= 5 } @BOOT;
+  my ($ran, $start) = ($AT{read} || 0, opt('started', 0));
+  $ran = !$start || $start < $ran ? $ran : $start < $boot ? $start : 0;
+  push @BOOT, [$boot, $ran < $boot ? $ran : 0];
   shift @BOOT while @BOOT > 50;
 }
 
@@ -1671,10 +1675,13 @@ _aa_args() {
     "accounts=$(find -H /data/disk -mindepth 1 -maxdepth 1 -type d -printf '%f ' 2> /dev/null)"
     "boot=$(awk '/^btime /{print $2}' /proc/stat 2> /dev/null)"
     "bootid=$(cat /proc/sys/kernel/random/boot_id 2> /dev/null)"
-    "hz=$(getconf CLK_TCK 2> /dev/null)" "kernel=$(uname -r)"
+    "hz=$(getconf CLK_TCK 2> /dev/null)" "kernel=$(uname -r)" "started=${_STARTED}"
     "num_logs=$(sed -n 's/^[[:space:]]*num_logs[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "${_AUDIT_CNF}" 2> /dev/null | tail -n 1)"
     "lost=$(auditctl -s 2> /dev/null | sed -n 's/^lost[ =]*\([0-9]*\).*/\1/p')")
 }
+
+# When the last run began, whatever became of it.
+_STARTED="$(stat -c %Y "${_STAMP}" 2> /dev/null)"
 
 # The kernel's own log goes through a file, never through a shell's words:
 # its names are other people's. The reader's errors lie beside it, since a
