@@ -364,12 +364,22 @@ declare -F _master_db_broker_settle > /dev/null 2>&1 || _master_db_broker_settle
 # The master's web group arm: a lib tree without it converts nothing this
 # pass, and the next pass does.
 declare -F _instgrp_web_master_arm > /dev/null 2>&1 || _instgrp_web_master_arm() { return 0; }
+# The question what is asked of AppArmor: a lib tree without it gives no answer,
+# and the AppArmor step below then leaves everything as it is this pass.
+declare -F _apparmor_start > /dev/null 2>&1 || _apparmor_start() { return 0; }
+declare -F _apparmor_step_end > /dev/null 2>&1 || _apparmor_step_end() { return 0; }
 
 
 ###
 ### Make sure we are running as root
 ###
 _if_running_as_root_barracuda
+
+
+###
+### Ask once what is asked of AppArmor, for the whole run
+###
+_apparmor_start
 
 
 ###
@@ -775,30 +785,43 @@ _initd_update
 
 
 ###
-### Install or uninstall AppArmor after barracuda install and upgrade
+### Install or uninstall AppArmor after barracuda install and upgrade, as
+### _APPARMOR_MODE asks, or the marker files where it has no value. Only where
+### they decide are the two marker files below written.
 ###
 ### Not before this point: the pass keeps the profiles in complain mode while it
 ### runs, or unloaded where no mode is chosen, and the MySQL and DNS steps, the
 ### last of them inside _initd_update, see to that again; the chosen mode is
 ### loaded once they are done. Still before the Nginx step below, as it always was.
 ###
-if [ -e "/root/.keep_apparmor_on.cnf" ] && [ ! -e "/root/.deny.apparmor.cnf" ]; then
-  [ ! -e "/root/.allow.apparmor.cnf" ] && touch /root/.allow.apparmor.cnf
-  if [ ! -e "/root/.run-to-excalibur.cnf" ] \
-    && [ ! -e "/root/.run-to-daedalus.cnf" ] \
-    && [ ! -e "/root/.run-to-chimaera.cnf" ] \
-    && [ ! -e "/root/.run-to-beowulf.cnf" ]; then
-    if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
-      _if_install_apparmor
+case "${_aaAsked}" in
+  enforce|complain|none)
+    if [ "${_aaFrom}" = "markers" ]; then
+      [ ! -e "/root/.allow.apparmor.cnf" ] && touch /root/.allow.apparmor.cnf
     fi
-  fi
-else
-  [ -e "/root/.allow.apparmor.cnf" ] && rm -f /root/.allow.apparmor.cnf
-  [ ! -e "/root/.deny.apparmor.cnf" ] && touch /root/.deny.apparmor.cnf
-  if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
-    _if_remove_apparmor
-  fi
-fi
+    if [ ! -e "/root/.run-to-excalibur.cnf" ] \
+      && [ ! -e "/root/.run-to-daedalus.cnf" ] \
+      && [ ! -e "/root/.run-to-chimaera.cnf" ] \
+      && [ ! -e "/root/.run-to-beowulf.cnf" ]; then
+      if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
+        _if_install_apparmor
+      fi
+    fi
+    ;;
+  off)
+    if [ "${_aaFrom}" = "markers" ]; then
+      [ -e "/root/.allow.apparmor.cnf" ] && rm -f /root/.allow.apparmor.cnf
+      [ ! -e "/root/.deny.apparmor.cnf" ] && touch /root/.deny.apparmor.cnf
+    fi
+    if [ "${_OS_CODE}" != "stretch" ] && [ "${_OS_CODE}" != "jessie" ]; then
+      _if_remove_apparmor
+    fi
+    ;;
+  undecided)
+    _apparmor_undecided
+    ;;
+esac
+_apparmor_step_end
 _master_queue_release
 
 

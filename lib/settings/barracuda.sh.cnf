@@ -1353,6 +1353,25 @@ _USE_CONTAINER_GUARD=YES
 _USE_APPARMOR_GUARD=YES
 
 ###
+### AppArmor (kernel-level confinement of the server's own programs): ENFORCE
+### refuses what a profile does not allow, COMPLAIN lets it through and logs it,
+### OFF removes AppArmor. Read in any case of letters. Empty, the default, means
+### that no choice was made: the marker files /root/.keep_apparmor_on.cnf,
+### /root/.activate.apparmor.cnf and /root/.enforce.apparmor.cnf decide, as
+### before, and without them AppArmor is off. A value here wins over every one of
+### them. Another value changes nothing, and each upgrade names it.
+###
+### ENFORCE and COMPLAIN are applied by the coming barracuda upgrade. The first
+### one needs a reboot of your own ('boa reboot'), which the upgrade reports, and
+### kernel updates that reboot by themselves wait for it. OFF acts within minutes.
+###
+### BOA never writes OFF, nor any other value: OFF is your own word, and a server
+### that has it stays without AppArmor whatever a later release has as its default.
+### The setting belongs to this server: no migration and no mirror takes it along.
+###
+_APPARMOR_MODE=""
+
+###
 ### Permanent health/attack archive (XDR9000): a read-only harvester
 ### copies attack bans, auto-heal incidents, backup outcomes and metric
 ### samples into an append-only archive under /var/log/boa/xdr9000/

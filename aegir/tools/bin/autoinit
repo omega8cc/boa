@@ -1365,6 +1365,108 @@ _autoinit_dpkg_residue_gate() {
   return 1
 }
 
+#
+# What this server asks of AppArmor, and what the last pass applied. The setting
+# is read from the control file itself, where its last line wins: a tool may not
+# have loaded that file. With no value there the marker files decide. A value that
+# is no mode, or a control file that cannot be read, is "undecided": nothing of
+# AppArmor is installed, removed or changed then. A run asks once and keeps the
+# answer to its end. Sets:
+#   _aaAsked   enforce, complain, off, none (kept, no mode chosen) or undecided
+#   _aaFrom    setting or markers, empty when undecided
+#   _aaValue   the value that is no mode, to be named
+#   _aaLine    YES where the control file has a line for the setting
+#   _aaKeep    YES where the marker that keeps AppArmor on is there
+#   _aaMarks   what the marker files alone say, _aaMarksAt since when
+#   _aaDone    the mode the last pass applied, with _aaDoneFrom and _aaDoneAt
+# Copied whole into each tool that cannot source this library.
+_apparmor_resolve() {
+  local _cnf=/root/.barracuda.cnf
+  local _rec=/etc/boa/control/apparmor.applied
+  local _key='^[[:space:]]*(export[[:space:]]+)?_APPARMOR_MODE[[:space:]]*='
+  local _val=$'^[[:space:]"\']*(.*[^[:space:]"\'])?[[:space:]"\']*$'
+  local _ok='^(enforce|complain|off|none) (setting|markers) [0-9]+$'
+  local _v="" _rc=1
+  [ "${_aaResolved}" = "$$" ] && return 0
+  _aaResolved=$$
+  _aaFrom=markers
+  _aaValue=""
+  _aaLine=NO
+  _aaKeep=NO
+  _aaMarks=off
+  _aaMarksAt=""
+  if [ -e "/root/.keep_apparmor_on.cnf" ]; then
+    _aaKeep=YES
+    if [ ! -e "/root/.deny.apparmor.cnf" ]; then
+      _aaMarks=none
+      if [ -e "/root/.activate.apparmor.cnf" ]; then
+        _aaMarks=complain
+        _aaMarksAt=$(stat -c %Y /root/.activate.apparmor.cnf 2> /dev/null)
+      elif [ -e "/root/.enforce.apparmor.cnf" ]; then
+        _aaMarks=enforce
+        _aaMarksAt=$(stat -c %Y /root/.enforce.apparmor.cnf 2> /dev/null)
+      fi
+    fi
+  fi
+  _aaAsked="${_aaMarks}"
+  if [ -f "${_cnf}" ]; then
+    _v=$(LC_ALL=C grep -aE "${_key}" "${_cnf}" 2> /dev/null)
+    _rc=$?
+  elif [ -e "${_cnf}" ] || [ -L "${_cnf}" ]; then
+    _rc=2
+  fi
+  if [ "${_rc}" = "0" ]; then
+    _aaLine=YES
+    _v="${_v##*$'\n'}"
+    _v="${_v#*=}"
+    _v="${_v%%[[:space:]]#*}"
+    [[ "${_v}" =~ ${_val} ]] && _v="${BASH_REMATCH[1]}"
+    case "${_v^^}" in
+      ENFORCE|COMPLAIN|OFF)
+        _aaAsked="${_v,,}"
+        _aaFrom=setting
+        ;;
+      "") ;;
+      *)
+        _aaAsked=undecided
+        _aaFrom=""
+        _v="${_v//[^[:print:]]/?}"
+        _aaValue="${_v:0:40}"
+        ;;
+    esac
+  elif [ "${_rc}" != "1" ]; then
+    _aaAsked=undecided
+    _aaFrom=""
+  fi
+  _aaDone=""
+  _aaDoneFrom=""
+  _aaDoneAt=""
+  if [ -s "${_rec}" ]; then
+    read -r _aaDone _aaDoneFrom _aaDoneAt _v < "${_rec}"
+    if ! [[ "${_aaDone} ${_aaDoneFrom} ${_aaDoneAt}" =~ ${_ok} ]]; then
+      _aaDone=""
+      _aaDoneFrom=""
+      _aaDoneAt=""
+    fi
+  fi
+  return 0
+}
+
+#
+# Whether AppArmor may be taken off outside a barracuda upgrade: the setting says
+# OFF, or there is no value, nothing keeps AppArmor on, and what the last upgrade
+# applied did not come from the setting. A value that was lost or mistyped is no
+# reason: the next upgrade judges it, where its report is read.
+_apparmor_unwanted() {
+  _apparmor_resolve
+  [ "${_aaAsked}" = "off" ] && [ "${_aaFrom}" = "setting" ] && return 0
+  [ "${_aaFrom}" = "markers" ] && [ "${_aaKeep}" = "NO" ] || return 1
+  case "${_aaDone}:${_aaDoneFrom}" in
+    enforce:setting|complain:setting) return 1 ;;
+  esac
+  return 0
+}
+
 ###
 ### Turn off AppArmor
 ###
@@ -1418,14 +1520,18 @@ _turn_off_apparmor() {
   mkdir -p /etc/default/grub.d
   echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' | tee ${_isAppArmorGrubFile} >> "${_logSlt}"
   update-grub >> "${_logSlt}"
-  [ ! -e "/root/.disable.apparmor.cnf" ] && touch /root/.disable.apparmor.cnf
+  # A marker file never repeats what the setting says.
+  if [ "${_aaFrom}" = "markers" ]; then
+    [ ! -e "/root/.disable.apparmor.cnf" ] && touch /root/.disable.apparmor.cnf
+  fi
 }
 
 ###
-### Only disable AppArmor if it’s active (profiles currently loaded)
+### Only disable AppArmor if it’s active (profiles currently loaded), and never
+### where a control file made before the install asks for a mode
 ###
 _if_off_apparmor() {
-  if [ ! -e "/root/.keep_apparmor_on.cnf" ]; then
+  if _apparmor_unwanted; then
     _isAppArmOn=N
     if [ -e "/sys/module/apparmor/parameters/enabled" ]; then
       _isAppArmOn="$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null | tr -d '\n')"

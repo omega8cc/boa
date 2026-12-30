@@ -31,8 +31,9 @@
 #   armorreport --read <file>...      saved audit log files, on any machine
 #     --lines                         one kind a line, for a script, the same
 #                                     table each time; --since puts "#note"
-#                                     lines first: the mode, the profiles in
-#                                     each mode now, whether the period was
+#                                     lines first: the mode, one asked for and
+#                                     not applied yet, the profiles in each
+#                                     mode now, whether the period was
 #                                     read whole (window exact, or hours, or
 #                                     incomplete), the source, and what the
 #                                     kernel dropped since it started
@@ -1266,6 +1267,15 @@ sub modes {
   return %n;
 }
 
+# The mode in force, and one that is asked for and not applied yet.
+sub mode_text {
+  my $m = opt('mode', '-') . '. ';
+  my $a = opt('asked', '');
+  return $m unless length $a;
+  return $m . "The setting _APPARMOR_MODE does not hold a mode, so this one stays.\n" if $a eq 'undecided';
+  return $m . "Asked for and not applied yet: $a, by the coming barracuda upgrade.\n";
+}
+
 sub loaded {
   my %n = modes();
   return 'The kernel has no profile loaded.' unless %n;
@@ -1302,7 +1312,7 @@ sub gap_text {
 sub summary {
   my $out = "What AppArmor refused on this server, and what it would refuse\n\n";
   $out .= 'Written ' . when($now) . '. Every time here is by the clock of this server (' . clock() . ").\n";
-  $out .= 'Mode chosen: ' . opt('mode', '-') . '. ' . loaded() . "\n";
+  $out .= 'Mode chosen: ' . mode_text() . loaded() . "\n";
   $out .= source_text() . ' Counted since ' . when($AT{since}) . ".\n";
   $out .= "Lines the kernel printed while auditd was away, counted too: $AT{ring_lines}.\n" if $AT{ring_lines};
   $out .= 'Records the kernel dropped since it started, before anyone could write them: ' . opt('lost', 0) . ".\n" if opt('lost', 0);
@@ -1465,7 +1475,7 @@ sub cmd_digest {
   forget_kinds();
   for (@k) { @{$_}{qw(passcount class)} = (0, 'new'); note_kind($_) }
   print "AppArmor met something new on this server.\n\n",
-    'Mode chosen: ', opt('mode', '-'), '. Every time here is by the clock of this server (', clock(), ").\n",
+    'Mode chosen: ', mode_text(), 'Every time here is by the clock of this server (', clock(), ").\n",
     blocks('New', ', in the next mails'),
     "\nA kind is mailed when it is new, and again when it asks for another sort of access. The whole picture, with the expected ones: armorreport\n";
   return 0;
@@ -1622,8 +1632,9 @@ sub cmd_since {
     $r->{class} = 'known' if $r->{class} eq 'new' && $was && $was < $since;
   }
   return print_answer('AppArmor since ' . when($since) . ' by the clock of this server (' . clock() . ").\nMode chosen: "
-    . opt('mode', '-') . '. ' . loaded() . "\n$how" . (length $doubt ? " $doubt" : '') . "\n", 'New since then', $doubt,
-    '#note mode ' . opt('mode', '-') . "\n", '#note profiles ' . join(' ', map { "$_=$m{$_}" } sort keys %m) . "\n",
+    . mode_text() . loaded() . "\n$how" . (length $doubt ? " $doubt" : '') . "\n", 'New since then', $doubt,
+    '#note mode ' . opt('mode', '-') . "\n" . (length opt('asked', '') ? '#note asked ' . opt('asked', '') . "\n" : ''),
+    '#note profiles ' . join(' ', map { "$_=$m{$_}" } sort keys %m) . "\n",
     "#note window $window\n", "#note source $src\n", '#note dropped ' . opt('lost', 0) . "\n");
 }
 
@@ -1673,21 +1684,119 @@ _check_root() {
   fi
 }
 
-# The mode this box chose, by the same markers a pass goes by, or nothing.
-_aa_mode() {
-  [ "$(cat "${_AA_ON}" 2> /dev/null)" = "Y" ] || return 1
-  [ -e "/root/.keep_apparmor_on.cnf" ] || return 1
-  [ -e "/root/.deny.apparmor.cnf" ] && return 1
-  if [ -e "/root/.activate.apparmor.cnf" ]; then
-    _MODE=complain
-    _MODE_SINCE="$(stat -c %Y /root/.activate.apparmor.cnf 2> /dev/null)"
-  elif [ -e "/root/.enforce.apparmor.cnf" ]; then
-    _MODE=enforce
-    _MODE_SINCE="$(stat -c %Y /root/.enforce.apparmor.cnf 2> /dev/null)"
-  else
-    return 1
+#
+# What this server asks of AppArmor, and what the last pass applied. The setting
+# is read from the control file itself, where its last line wins: a tool may not
+# have loaded that file. With no value there the marker files decide. A value that
+# is no mode, or a control file that cannot be read, is "undecided": nothing of
+# AppArmor is installed, removed or changed then. A run asks once and keeps the
+# answer to its end. Sets:
+#   _aaAsked   enforce, complain, off, none (kept, no mode chosen) or undecided
+#   _aaFrom    setting or markers, empty when undecided
+#   _aaValue   the value that is no mode, to be named
+#   _aaLine    YES where the control file has a line for the setting
+#   _aaKeep    YES where the marker that keeps AppArmor on is there
+#   _aaMarks   what the marker files alone say, _aaMarksAt since when
+#   _aaDone    the mode the last pass applied, with _aaDoneFrom and _aaDoneAt
+# Copied whole into each tool that cannot source this library.
+_apparmor_resolve() {
+  local _cnf=/root/.barracuda.cnf
+  local _rec=/etc/boa/control/apparmor.applied
+  local _key='^[[:space:]]*(export[[:space:]]+)?_APPARMOR_MODE[[:space:]]*='
+  local _val=$'^[[:space:]"\']*(.*[^[:space:]"\'])?[[:space:]"\']*$'
+  local _ok='^(enforce|complain|off|none) (setting|markers) [0-9]+$'
+  local _v="" _rc=1
+  [ "${_aaResolved}" = "$$" ] && return 0
+  _aaResolved=$$
+  _aaFrom=markers
+  _aaValue=""
+  _aaLine=NO
+  _aaKeep=NO
+  _aaMarks=off
+  _aaMarksAt=""
+  if [ -e "/root/.keep_apparmor_on.cnf" ]; then
+    _aaKeep=YES
+    if [ ! -e "/root/.deny.apparmor.cnf" ]; then
+      _aaMarks=none
+      if [ -e "/root/.activate.apparmor.cnf" ]; then
+        _aaMarks=complain
+        _aaMarksAt=$(stat -c %Y /root/.activate.apparmor.cnf 2> /dev/null)
+      elif [ -e "/root/.enforce.apparmor.cnf" ]; then
+        _aaMarks=enforce
+        _aaMarksAt=$(stat -c %Y /root/.enforce.apparmor.cnf 2> /dev/null)
+      fi
+    fi
+  fi
+  _aaAsked="${_aaMarks}"
+  if [ -f "${_cnf}" ]; then
+    _v=$(LC_ALL=C grep -aE "${_key}" "${_cnf}" 2> /dev/null)
+    _rc=$?
+  elif [ -e "${_cnf}" ] || [ -L "${_cnf}" ]; then
+    _rc=2
+  fi
+  if [ "${_rc}" = "0" ]; then
+    _aaLine=YES
+    _v="${_v##*$'\n'}"
+    _v="${_v#*=}"
+    _v="${_v%%[[:space:]]#*}"
+    [[ "${_v}" =~ ${_val} ]] && _v="${BASH_REMATCH[1]}"
+    case "${_v^^}" in
+      ENFORCE|COMPLAIN|OFF)
+        _aaAsked="${_v,,}"
+        _aaFrom=setting
+        ;;
+      "") ;;
+      *)
+        _aaAsked=undecided
+        _aaFrom=""
+        _v="${_v//[^[:print:]]/?}"
+        _aaValue="${_v:0:40}"
+        ;;
+    esac
+  elif [ "${_rc}" != "1" ]; then
+    _aaAsked=undecided
+    _aaFrom=""
+  fi
+  _aaDone=""
+  _aaDoneFrom=""
+  _aaDoneAt=""
+  if [ -s "${_rec}" ]; then
+    read -r _aaDone _aaDoneFrom _aaDoneAt _v < "${_rec}"
+    if ! [[ "${_aaDone} ${_aaDoneFrom} ${_aaDoneAt}" =~ ${_ok} ]]; then
+      _aaDone=""
+      _aaDoneFrom=""
+      _aaDoneAt=""
+    fi
   fi
   return 0
+}
+
+# The mode this box is in, or nothing: what the last barracuda upgrade applied and
+# since when, since a mode asked for later is not in force yet. Where no upgrade
+# has written that down, the marker files say it. What is asked for goes beside it
+# where it differs. Reads the control file itself: --run asks before it is loaded.
+_aa_mode() {
+  _apparmor_resolve
+  _ASKED=""
+  if [ -n "${_aaDone}" ]; then
+    _MODE="${_aaDone}"
+    _MODE_SINCE="${_aaDoneAt}"
+  else
+    _MODE="${_aaMarks}"
+    _MODE_SINCE="${_aaMarksAt}"
+  fi
+  [ "${_aaAsked}" = "${_MODE}" ] || _ASKED="${_aaAsked}"
+  [ "$(cat "${_AA_ON}" 2> /dev/null)" = "Y" ] || return 1
+  case "${_MODE}" in enforce|complain) return 0 ;; esac
+  return 1
+}
+
+# What is asked for and not applied, for the answer that nothing is read.
+_aa_asked_text() {
+  case "${_ASKED}" in
+    enforce|complain) echo " The ${_ASKED} mode is asked for: the coming barracuda upgrade applies it, and it can need a reboot (boa info says so)." ;;
+    undecided) echo " _APPARMOR_MODE in /root/.barracuda.cnf does not hold a mode." ;;
+  esac
 }
 
 # Saved files are read on any machine, by any user, with nothing kept.
@@ -1708,7 +1817,7 @@ if [ "${_ACT}" = "run" ]; then
 else
   _check_root
   if ! _aa_mode; then
-    echo "AppArmor is off on this server, or no mode is chosen: nothing is refused and nothing is recorded." >&2
+    echo "AppArmor is off on this server, or no mode is chosen: nothing is refused and nothing is recorded.$(_aa_asked_text)" >&2
     exit 3
   fi
 fi
@@ -1763,7 +1872,7 @@ _aa_args() {
   _t="$(tr -dc '0-9' 2> /dev/null < "${_OCTNOTE}")"
   [ -n "${_t}" ] && _OCTOPUS="${_t}"
   _ARGS=("dir=${_pthDat}" "expected=${_EXPECTED}" "log=${_AUDIT_LOG}" "ring=${_RING}"
-    "profiles=${_AA_PROFILES}" "mode=${_MODE}" "mode_since=${_MODE_SINCE}" "source=${_SOURCE}"
+    "profiles=${_AA_PROFILES}" "mode=${_MODE}" "mode_since=${_MODE_SINCE}" "asked=${_ASKED}" "source=${_SOURCE}"
     "octopus=${_OCTOPUS}" "octopus_on=${_OCTOPUS_ON}"
     "accounts=$(find -H /data/disk -mindepth 1 -maxdepth 1 -type d -printf '%f ' 2> /dev/null)"
     "boot=$(awk '/^btime /{print $2}' /proc/stat 2> /dev/null)"
