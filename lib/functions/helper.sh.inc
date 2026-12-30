@@ -3352,7 +3352,7 @@ _apparmor_resolve() {
 #
 # Write down the mode a pass applied and where it came from. The time says since
 # when the mode holds, so it stays where only the source changes. The first
-# record of a mode the marker files chose begins with the marker's own time.
+# record of a mode the marker files name too begins with the marker's own time.
 # Copied whole into each tool that cannot source this library.
 _apparmor_record() {
   local _rec=/etc/boa/control/apparmor.applied
@@ -3360,7 +3360,7 @@ _apparmor_record() {
   _at=$(date +%s)
   if [ -n "${_aaDone}" ]; then
     [ "${1}" = "${_aaDone}" ] && _at="${_aaDoneAt}"
-  elif [ "${2}" = "markers" ] && [ "${1}" = "${_aaMarks}" ] && [ -n "${_aaMarksAt}" ]; then
+  elif [ "${1}" = "${_aaMarks}" ] && [ -n "${_aaMarksAt}" ]; then
     _at="${_aaMarksAt}"
   fi
   _aaDone="${1}"
@@ -3435,7 +3435,7 @@ _apparmor_boot_owed() {
 _apparmor_words() {
   local _aaFs=/sys/kernel/security/apparmor/profiles
   local _cfg=/boot/grub/grub.cfg
-  local _in=NO _late=NO _now _by _was _e _c
+  local _in=NO _late=NO _owed=NO _now _by _was _e _c
   case "${_aaAsked}:${_aaFrom}" in
     undecided:*) _by="undecided, _APPARMOR_MODE does not hold a mode" ;;
     *:setting) _by="${_aaAsked}, by _APPARMOR_MODE" ;;
@@ -3469,25 +3469,39 @@ _apparmor_words() {
     echo "AppArmor stays as it is until _APPARMOR_MODE is ENFORCE, COMPLAIN, OFF or empty"
   elif [ "${_aaAsked}" != "${_was}" ]; then
     _late=YES
-    if [ "${_aaAsked}" = "off" ]; then
+    # What is taken off between two upgrades is what _apparmor_unwanted allows.
+    if [ "${_aaAsked}" = "off" ] && { [ "${_aaFrom}" = "setting" ] \
+      || { [ "${_aaKeep}" = "NO" ] && [ "${_aaDoneFrom}" != "setting" ]; }; }; then
       echo "Not applied yet: BOA switches AppArmor off within minutes, or in the coming barracuda upgrade"
     else
       echo "Not applied yet: the coming barracuda upgrade goes from ${_was} to ${_aaAsked}"
     fi
+  elif [ "${_in}" = "YES" ]; then
+    case "${_aaAsked}:${_e}:${_c}" in
+      enforce:0:*|enforce:*:[1-9]*|complain:*:0)
+        echo "Not all of it is in ${_aaAsked} mode: a BOA run at work eases it, else the coming barracuda upgrade puts it back"
+        ;;
+    esac
   fi
+  _apparmor_boot_owed && _owed=YES
   case "${_aaAsked}" in
     enforce|complain|none) ;;
+    off)
+      [ "${_aaNext}" = "1" ] && echo "The coming boot starts AppArmor, ${_cfg} holds apparmor=1: BOA takes that back"
+      return 0
+      ;;
     *)
-      if _apparmor_boot_owed; then
-        echo "The coming boot starts AppArmor: ${_cfg} holds apparmor=1"
-      fi
+      [ "${_owed}" = "YES" ] && echo "The coming boot starts AppArmor: ${_cfg} holds apparmor=1"
       return 0
       ;;
   esac
-  [ "${_in}" = "YES" ] && return 0
+  if [ "${_in}" = "YES" ]; then
+    [ "${_aaNext}" = "0" ] && echo "The coming boot starts without AppArmor, ${_cfg} holds apparmor=0: the coming barracuda upgrade writes it"
+    return 0
+  fi
   if [ "$(cat /sys/module/apparmor/parameters/enabled 2> /dev/null)" = "Y" ]; then
     echo "The kernel has AppArmor and loads no profile, as in some containers: only the host can change that"
-  elif _apparmor_boot_owed; then
+  elif [ "${_owed}" = "YES" ]; then
     echo "AppArmor starts with a reboot that is owed, use 'boa reboot': kernel updates and a major OS upgrade wait for it"
   elif [ "${_late}" = "YES" ]; then
     return 0
@@ -3815,9 +3829,11 @@ _turn_off_apparmor_in_octopus() {
   _apparmor_start
   _isAppArmOn=N
   _apparmor_in_kernel && _isAppArmOn=Y
-  # A setting that names no mode changes nothing, so where none is applied there
-  # is nothing to come back to and nothing to take off.
-  [ "${_aaAsked}" = "undecided" ] && [ -z "${_aaMode}" ] && return 0
+  # A setting that names no mode changes nothing: with none applied and nothing
+  # loaded there is nothing to take off. Profiles BOA never put there, a package's
+  # own, are still unloaded for the run, as wherever no mode is applied.
+  [ "${_aaAsked}" = "undecided" ] && [ -z "${_aaMode}" ] \
+    && ! grep -q . /sys/kernel/security/apparmor/profiles 2> /dev/null && return 0
   # The marker says an earlier run switched it off. Where a mode is chosen that
   # run owed the switch back, so a marker still here means it was killed before
   # it could: this run takes that over instead of skipping both ends. On stretch

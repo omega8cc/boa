@@ -806,7 +806,7 @@ _apparmor_resolve() {
 #
 # Write down the mode a pass applied and where it came from. The time says since
 # when the mode holds, so it stays where only the source changes. The first
-# record of a mode the marker files chose begins with the marker's own time.
+# record of a mode the marker files name too begins with the marker's own time.
 # Copied whole into each tool that cannot source this library.
 _apparmor_record() {
   local _rec=/etc/boa/control/apparmor.applied
@@ -814,7 +814,7 @@ _apparmor_record() {
   _at=$(date +%s)
   if [ -n "${_aaDone}" ]; then
     [ "${1}" = "${_aaDone}" ] && _at="${_aaDoneAt}"
-  elif [ "${2}" = "markers" ] && [ "${1}" = "${_aaMarks}" ] && [ -n "${_aaMarksAt}" ]; then
+  elif [ "${1}" = "${_aaMarks}" ] && [ -n "${_aaMarksAt}" ]; then
     _at="${_aaMarksAt}"
   fi
   _aaDone="${1}"
@@ -910,12 +910,24 @@ _apparmor_left() {
 }
 
 #
-# Have the coming boot start without AppArmor.
+# Have the coming boot start without AppArmor. BOA's file says so at once; whether
+# the boot loader's took it over is asked of that file. One that did not, as with a
+# full /boot, is tried again after an hour, and said once.
 _apparmor_param_off() {
+  local _failed=/run/boa_apparmor_off_failed.info
+  [ -n "$(find "${_failed}" -mmin -60 2> /dev/null)" ] && return 1
   mkdir -p /etc/default/grub.d
   echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT apparmor=0"' \
     > /etc/default/grub.d/apparmor.cfg
   update-grub &> /dev/null
+  _apparmor_boot_owed
+  if [ "${_aaNext}" = "1" ]; then
+    [ -e "${_failed}" ] || _apparmor_log "update-grub did not take AppArmor's kernel parameter back: the coming boot still starts AppArmor. Tried again every hour"
+    touch "${_failed}"
+    return 1
+  fi
+  rm -f "${_failed}"
+  return 0
 }
 
 ###
@@ -991,21 +1003,32 @@ _if_off_apparmor() {
   if [ "${_isAppArmOn}" = "Y" ]; then
     if _apparmor_left; then
       _turn_off_apparmor
-      # A package that cannot be removed brings this round again: said once.
-      [ "${_aaDone}" = "off" ] || _apparmor_log "AppArmor taken off: ${_why}"
+      # A package or a profile that stays brings this round again: said once.
+      if [ "${_aaDone}" != "off" ]; then
+        if _apparmor_left; then
+          _apparmor_log "AppArmor is not off yet, a package or a profile stays, tried again every five minutes: ${_why}"
+        else
+          _apparmor_log "AppArmor taken off: ${_why}"
+        fi
+      fi
       _apparmor_record off "${_aaFrom}"
     elif { [ ! -e "/boot/grub/grub.cfg" ] \
       || [ "$(cat /run/boa_apparmor_boot.info 2> /dev/null)" = "0" ]; } \
       && ! grep -q "stays switched on in the kernel" "${_log}" 2> /dev/null; then
       _apparmor_log "AppArmor is off, no profile is loaded and no package is left. It stays switched on in the kernel, which does not take BOA's parameter, as in a container: that is left alone"
     fi
+    # Off now, and the coming boot would start it again.
+    if [ "${_aaNext}" = "1" ] && _apparmor_param_off; then
+      _apparmor_log "AppArmor's kernel parameter taken back: ${_why}"
+    fi
   elif [ "${_aaFrom}" = "setting" ] \
-    && grep -q "apparmor=1" /etc/default/grub.d/apparmor.cfg 2> /dev/null; then
+    && { [ "${_aaNext}" = "1" ] || grep -q "apparmor=1" /etc/default/grub.d/apparmor.cfg 2> /dev/null; }; then
     # Written by an upgrade and not booted yet: OFF holds for that boot too. The
     # packages do nothing meanwhile, and the next upgrade removes them.
-    _apparmor_param_off
-    _apparmor_record off "${_aaFrom}"
-    _apparmor_log "AppArmor's kernel parameter taken back before the boot that would have started it: ${_why}"
+    if _apparmor_param_off; then
+      _apparmor_record off "${_aaFrom}"
+      _apparmor_log "AppArmor's kernel parameter taken back before the boot that would have started it: ${_why}"
+    fi
   fi
 }
 # The look that tells a later boot apart comes first, whatever is asked for.

@@ -1364,6 +1364,7 @@ _USE_APPARMOR_GUARD=YES
 ### ENFORCE and COMPLAIN are applied by the coming barracuda upgrade. The first
 ### one needs a reboot of your own ('boa reboot'), which the upgrade reports, and
 ### kernel updates that reboot by themselves wait for it. OFF acts within minutes.
+### With _SKYNET_MODE=OFF no upgrade runs at all, and nothing here takes effect.
 ###
 ### BOA never writes OFF, nor any other value: OFF is your own word, and a server
 ### that has it stays without AppArmor whatever a later release has as its default.

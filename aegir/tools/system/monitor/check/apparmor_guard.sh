@@ -1273,7 +1273,7 @@ sub mode_text {
   my $a = opt('asked', '');
   return $m unless length $a;
   return $m . "The setting _APPARMOR_MODE does not hold a mode, so this one stays.\n" if $a eq 'undecided';
-  return $m . "Asked for and not applied yet: $a, by the coming barracuda upgrade.\n";
+  return $m . "Asked for and not applied yet: $a" . ($a eq 'off' ? '' : ', by the coming barracuda upgrade') . ".\n";
 }
 
 sub loaded {
