@@ -3853,8 +3853,9 @@ _proxy_owed() {
 }
 
 # A run that was cut off between an insert and nginx's test of it left the names
-# of its proxies in _PROXY_TRY. The test is made now, and where nginx does not
-# pass the block goes out of those proxies again (_proxy_list). False when that
+# of its proxies in _PROXY_TRY. The test is made now. Where nginx passes, its
+# reload is owed: a cut-off barracuda pass left no record of one. Where it does
+# not, the block goes out of those proxies again (_proxy_list). False when that
 # could not be recorded: the names stay for the next run.
 _proxy_cut_off() {
   local _why
@@ -3862,6 +3863,8 @@ _proxy_cut_off() {
   if ! _why=$(_proxy_nginx_test); then
     cat "${_PROXY_TRY}" >> "${_PROXY_BACK}" || return 1
     _fleet_note "NOTE: a run was cut off before nginx tested the crawler guard's refusal in BOA's own proxies, and nginx -t does not pass, so it goes out of any that has it: ${_why}"
+  elif [[ ! -f "${_PROXY_OWED}" ]]; then
+    date +%s > "${_PROXY_OWED}"
   fi
   rm -f "${_PROXY_TRY}"
 }
