@@ -244,12 +244,13 @@ _NGINX_HARVEST_UA_EXEMPT="Googlebot|Google-|GoogleOther|Google Favicon|Mediapart
 # fallback in the pattern validation below.
 _HRV_UA_EXEMPT_SHIPPED="${_NGINX_HARVEST_UA_EXEMPT}"
 # The crawler-fleet guard's own settings (nginx_fleet.sh), read here because a
-# name alone stops exempting once it refuses forged search engines: with the
-# action set to BAN there, a group or an address that names a crawler and is
-# not on the addresses its vendor publishes is judged here like any other.
-# Any other value, and an unset one, keeps the exemption by name.
+# name alone stops exempting once it refuses forged search engines: while the
+# action there is BAN, the default, a group or an address that names a crawler
+# and is not on the addresses its vendor publishes is judged here like any
+# other. An empty value is BAN there and here; any other value keeps the
+# exemption by name.
 _NGINX_FLEET_DETECT="YES"
-_NGINX_FLEET_SE_ACTION="REPORT"
+_NGINX_FLEET_SE_ACTION="BAN"
 _HRV_STAMP="/var/xdrago/monitor/log/.harvest.stamp"
 _HRV_LOG="/var/xdrago/monitor/log/harvest.log"
 
@@ -496,11 +497,11 @@ _NGINX_HTTP10_AUTH_CIDR_THRESHOLD=6
 # that whitelisting does NOT reach (Applebot, DuckDuckBot, Yandex, Baiduspider,
 # archive.org_bot, the social preview fetchers, the uptime probes, the
 # space-tokened Google Favicon fetcher), and the guarded URLs answer 404 so
-# crawlers de-index them. That list goes by name; with _NGINX_FLEET_SE_ACTION
-# set to BAN the names of Google's, Bing's and Apple's crawlers exempt only
-# from their published addresses. No /24 aggregation: unlike the HTTP/1.0 botnet's
-# tight CIDR, this class rides ISP-dispersed CGNAT space where a /24 holds
-# real users. Set to NO in /root/.barracuda.cnf to disable.
+# crawlers de-index them. That list goes by name; unless _NGINX_FLEET_SE_ACTION
+# is set to REPORT or OFF, the names of Google's, Bing's and Apple's crawlers
+# exempt only from their published addresses. No /24 aggregation: unlike the
+# HTTP/1.0 botnet's tight CIDR, this class rides ISP-dispersed CGNAT space
+# where a /24 holds real users. Set to NO in /root/.barracuda.cnf to disable.
 _NGINX_GUARD404_DETECT=YES
 
 # REPORT (default) logs GUARD404-WOULD-BAN lines to the Tier-B alert channel
@@ -781,9 +782,10 @@ fi
 [[ "${_NGINX_HARVEST_EXCL_PCT}" =~ ^[1-9][0-9]*$ ]]     || _NGINX_HARVEST_EXCL_PCT=90
 [[ "${_NGINX_HARVEST_MAX_BANS}" =~ ^[1-9][0-9]*$ ]]     || _NGINX_HARVEST_MAX_BANS=10
 # Forged search engines are held to their lists only where nginx_fleet.sh
-# refuses them; anything but BAN there keeps every exemption by name here.
+# refuses them; anything but BAN or an empty value, which is BAN there, keeps
+# every exemption by name here.
 _SE_BAN=0
-[[ "${_NGINX_FLEET_SE_ACTION^^}" == "BAN" && "${_NGINX_FLEET_DETECT}" != "NO" ]] && _SE_BAN=1
+[[ "${_NGINX_FLEET_SE_ACTION^^}" =~ ^(BAN)?$ && "${_NGINX_FLEET_DETECT}" != "NO" ]] && _SE_BAN=1
 ### Operator-supplied patterns are the only regexes here; log-derived text is
 ### never used as a pattern. Probe both so a malformed one cannot abort a scan.
 ### The probe must run as a bare statement (the _NGINX_GUARD404_PATHS shape
