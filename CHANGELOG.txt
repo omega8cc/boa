@@ -42,7 +42,7 @@
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 05:33:14 CET in Warsaw
-### Enjoy your control panel's second nature
+### Enjoy your new control panel
 ### 808 commits since BOA-5.88.911
 ###
 
@@ -50,20 +50,22 @@
 
   The hippogriff has an eagle's head and wings on the body of a horse, and
   Virgil used the pairing as his word for what cannot be. This release pairs
-  two panels on one address. The control panel that carries every site,
-  platform and task stays as it is, and a server can now show a second,
-  simpler panel in front of it, at /app/, switched on for one account at a
-  time and off by default. The classic panel changed with it: its forms and
-  task logs are full pages that fit a phone, it can ask for a code from an
-  app at sign-in, programs on the server can work through it, its Git tasks
-  say where the code stands, a pull no longer gets stuck on a commit made on
-  the server, and a new copy of a site starts with CiviCRM's scheduled jobs
-  off. Long cron runs of Drupal 9.5 and newer sites get a pool of their own.
-  The crawler guard learned to refuse a single heavy address, a fleet that
-  rotates its version and a crawler that hops addresses, and to tell a
-  search engine from a name borrowed from one, and its rules now reach a
-  server within the hour. PHP, OpenSSH and the Drupal 11 and 12 platforms
-  take upstream's security releases of December, and Drupal 7 its newest one.
+  a new control panel with the engine that has carried every site, platform
+  and task for years. The new panel is fundamentally new and better: it opens
+  on what needs you, it fits a phone as well as a desk, and it lives at /app/
+  on the address you know, switched on for one account at a time and off by
+  default in this release. The legacy panel stays within reach and changed
+  with it: its forms and task logs are full pages that fit a phone, it can
+  ask for a code from an app at sign-in, it has an interface for programs on
+  the server, its Git tasks say where the code stands, a pull no longer gets
+  stuck on a commit made on the server, and a new copy of a site starts with
+  CiviCRM's scheduled jobs off. Long cron runs of Drupal 9.5 and newer sites
+  get a pool of their own. The crawler guard learned to refuse a single heavy
+  address, a fleet that rotates its version and a crawler that hops
+  addresses, and to tell a search engine from a name borrowed from one, and
+  its rules now reach a server within the hour. PHP, OpenSSH and the Drupal
+  11 and 12 platforms take upstream's security releases of December, and
+  Drupal 7 its newest one.
 
 @=> Security
 
@@ -258,12 +260,13 @@
 
 @=> New Features
 
-    * An account can have a second, simpler panel at /app/ on the control
-      panel's own address, off by default (_PANEL_UI in the account's
-      Octopus settings, which needs _PANEL_API beside it). It runs in a PHP
-      pool of its own on PHP 8.5 or 8.6, which the server's own tools make,
-      test and heal, and when it does not answer, the control panel goes on
-      as it is.
+    * BOA has a new control panel, fundamentally new and better, at /app/ on
+      the same address as the legacy panel. It is switched on for one
+      account at a time and is off by default in this release (_PANEL_UI in
+      the account's Octopus settings, which needs _PANEL_API beside it). It
+      runs in a PHP pool of its own on PHP 8.5 or 8.6, which the server's
+      own tools make, test and heal, and when it does not answer, the legacy
+      panel goes on as it is.
 
     * The new panel is a program of its own, which the server's own update
       fetches from the mirror at the version and checksum BOA.sh.txt names,
