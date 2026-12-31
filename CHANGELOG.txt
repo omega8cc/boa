@@ -1,4 +1,34 @@
 ###
+### In development - changes since BOA-5.88.922
+###
+
+@=> New Features
+
+    * The crawler guard's refusals by the visitor's address now answer on
+      BOA's own proxies too, with a 429: an Octopus control panel's own
+      HTTPS address, and a site's proxy made by xoct ssl-gen or xcopy
+      ssl-gen, over HTTPS and, on a dedicated address, over plain HTTP. The
+      vhost behind such a proxy sees the server's own address, which the
+      guard never judges, so a crawler fleet's member, a heavy address and
+      a forged search engine name were not refused there. nginx_fleet.sh
+      keeps the proxies in step with the zones file every minute, outside a
+      barracuda or Octopus pass: it tests what it puts in with nginx -t,
+      takes it all back when that does not pass, and writes a PROXIES line
+      to fleet.log. A server with _SKYNET_MODE=OFF gets this with its next
+      barracuda pass.
+
+    * A proxy that answers every name (server_name _), and every plain HTTP
+      one, gets the crawler guard's check only where it hands requests to
+      an IPv4 address this server holds on an interface. One that hands
+      them to another server, as a moved account leaves behind, stays
+      without it, since the new server judges the visitor; so does one
+      whose target is this server written as a name, an IPv6 address or a
+      public address behind NAT. A plain HTTP proxy that only redirects to
+      HTTPS gets none, and a proxy changed by hand where BOA no longer
+      finds the place for the check is left as it is and named in fleet.log
+      once for each state of the file.
+
+###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 05:33:14 CET in Warsaw
 ### Enjoy your control panel's second nature
