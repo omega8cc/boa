@@ -11965,6 +11965,12 @@ _satellite_letsencrypt_vhost_sync() {
   if ! grep -q "Alt-Svc" ${_Ssl}; then
     sed -i "s/^\([[:space:]]*\)proxy_buffering[[:space:]].*off;/&\n\1proxy_hide_header          Alt-Svc;\n\1add_header                 Alt-Svc clear always;/" ${_Ssl}
   fi
+  ### The template's crawler guard check stays only while the installed zones
+  ### file declares the variable it reads; the generator takes it out by the
+  ### same test, and an older fetched copy of it does not.
+  if ! grep -qF 'map $boa_fleet_uaid $boa_fleet_block {' /etc/nginx/conf.d/limit-req-zones-boa.conf 2> /dev/null; then
+    sed -i '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' ${_Ssl}
+  fi
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "${_STATUS} A: Reloading Nginx..."
     _mrun "service nginx reload"
@@ -11982,8 +11988,8 @@ _satellite_ssl_proxy_template_refresh() {
   ### every older one.
   local _tpl="/var/xdrago/conf/ssl_proxy.conf"
   local _src="${_bldPth}/aegir/tools/system/conf/ssl_proxy.conf"
-  grep -q proxy_buffer_size "${_tpl}" 2>/dev/null && return 0
-  grep -q proxy_buffer_size "${_src}" 2>/dev/null || return 0
+  grep -q BOA-FLEET-GUARD-BEGIN "${_tpl}" 2>/dev/null && return 0
+  grep -q BOA-FLEET-GUARD-BEGIN "${_src}" 2>/dev/null || return 0
   mkdir -p /var/xdrago/conf
   cp -af "${_src}" "${_tpl}"
 }

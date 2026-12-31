@@ -1921,13 +1921,18 @@ _nginx_ssl_proxy_panel_lock() {
   ### (server_name _) gets the ban only, as ssl-gen writes it there. A file
   ### without its anchors or with an unexpected account or domain is left
   ### alone, and every insert is undone when the config no longer tests clean.
+  ### The template has the crawler guard's check among these lines; it stays
+  ### out here, or a zones file that does not declare its variable would undo
+  ### the lock with it: _nginx_ssl_proxy_fleet_guard, next, decides on that.
   local _src="${_bldPth}/aegir/tools/system/conf/ssl_proxy.conf"
   local _preD="/var/aegir/config/server_master/nginx/pre.d"
   local _bak _p _n _dom _oct _any=""
   grep -q boa_panel_lock "${_src}" 2>/dev/null || return 0
   _bak=$(mktemp -d /var/backups/.boa-ssl-lock.XXXXXX 2>/dev/null) || return 0
   awk '/### IDS bans and the IP lists of the site behind this proxy/ { p = 1; print "  ###" }
-    p && NF { print }
+    p && $0 == "  ### BOA-FLEET-GUARD-BEGIN" { s = 1 }
+    p && NF && !s { print }
+    $0 == "  ### BOA-FLEET-GUARD-END" { s = 0 }
     p && /includes\/user_admin_access\/_domain_name/ { exit }' "${_src}" > "${_bak}/.block"
   awk '/^### The variables of the \/user \+ \/admin list/ { p = 1 }
     p { print }
@@ -1987,6 +1992,20 @@ _nginx_ssl_proxy_panel_lock() {
     done
   fi
   rm -rf "${_bak}"
+}
+
+_nginx_ssl_proxy_fleet_guard() {
+  ### The vhost behind a proxy in pre.d, HTTPS or plain, judges the proxy's own
+  ### address, which the crawler guard never refuses, so the proxy itself has to
+  ### ask $boa_fleet_block. The templates have the check; the proxies that are
+  ### already there get it, or lose it, from this pass's own nginx_fleet.sh,
+  ### which says which of them do (_fleet_proxies). The delivered copy of that
+  ### script does the same every minute between passes.
+  local _src="${_bldPth}/aegir/tools/system/nginx_fleet.sh" _line
+  grep -q '^    --proxies)$' "${_src}" 2> /dev/null || return 0
+  while IFS= read -r _line; do
+    [ -n "${_line}" ] && _msg "${_line}"
+  done < <(bash "${_src}" --proxies 2> /dev/null)
 }
 
 _nginx_ssl_proxy_extra_names() {
@@ -2539,6 +2558,7 @@ _nginx_config_update_fix() {
       _nginx_proxy_access_log_fix
       _nginx_ssl_proxy_local_refusal
       _nginx_ssl_proxy_panel_lock
+      _nginx_ssl_proxy_fleet_guard
       _nginx_ssl_proxy_extra_names
       _nginx_ssl_proxy_backend_drop
       _nginx_pln_proxy_ban_guard
