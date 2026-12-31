@@ -28,6 +28,12 @@
       finds the place for the check is left as it is and named in fleet.log
       once for each state of the file.
 
+@=> Changes and Upgrades
+
+    * The new control panel is called that, and the previous one the legacy
+      panel, in the upgrade mail, the settings template, the README and on
+      the page that answers while the new panel does not.
+
 @=> Important Fixes
 
     * minute.sh's two firewall guards count runs, as its guard on second.sh
