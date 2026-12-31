@@ -1342,6 +1342,38 @@ _USE_CRON_GUARD=YES
 _USE_CONTAINER_GUARD=YES
 
 ###
+### AppArmor's refusals (apparmor_guard monitor): where an AppArmor mode is
+### chosen, every five minutes the monitor reads what enforce mode refused
+### and what complain mode let through, keeps one line for each kind in
+### /var/log/boa/apparmor/summary.txt (the command armorreport prints it)
+### and mails a kind when this server shows it for the first time, and again
+### when it asks for another sort of access. Read-only. It does nothing where
+### AppArmor is off. Set to NO to disable.
+###
+_USE_APPARMOR_GUARD=YES
+
+###
+### AppArmor (kernel-level confinement of the server's own programs): ENFORCE
+### refuses what a profile does not allow, COMPLAIN lets it through and logs it,
+### OFF removes AppArmor. Read in any case of letters. Empty, the default, means
+### that no choice was made: the marker files /root/.keep_apparmor_on.cnf,
+### /root/.activate.apparmor.cnf and /root/.enforce.apparmor.cnf decide, as
+### before, and without them AppArmor is off. A value here wins over every one of
+### them. Another value changes nothing, and each upgrade names it.
+###
+### ENFORCE and COMPLAIN are applied by the coming barracuda upgrade. The first
+### one needs a reboot of your own ('boa reboot'), which the upgrade reports, and
+### kernel updates that reboot by themselves wait for it. OFF acts within minutes.
+### With _SKYNET_MODE=OFF nothing here takes effect until an upgrade does run,
+### as the one that lifts PHP to its security floor.
+###
+### BOA never writes OFF, nor any other value: OFF is your own word, and a server
+### that has it stays without AppArmor whatever a later release has as its default.
+### The setting belongs to this server: no migration and no mirror takes it along.
+###
+_APPARMOR_MODE=""
+
+###
 ### Permanent health/attack archive (XDR9000): a read-only harvester
 ### copies attack bans, auto-heal incidents, backup outcomes and metric
 ### samples into an append-only archive under /var/log/boa/xdr9000/
@@ -2052,7 +2084,7 @@ _BRANCH_PRN=AUTO
 _X_VERSION=AUTO
 
 export _tRee=dev
-export _xSrl=588911devT01
+export _xSrl=588922devT01
 
 
 ###

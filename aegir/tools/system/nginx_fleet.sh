@@ -230,10 +230,10 @@
 # A crawler that calls itself Googlebot, Bingbot or Applebot passes every
 # scope above by its name, and any client can send that name. So each run also
 # reads the address ranges those engines publish (guest-water.sh keeps them in
-# /var/lib/boa/crawler-ranges) and, with _NGINX_FLEET_SE_ACTION set to BAN,
-# renders them for the zones file's search engine maps: nginx then answers 429
-# to a request that claims an engine from an address outside its ranges,
-# unless it carries a session cookie. As shipped (REPORT) nothing is refused
+# /var/lib/boa/crawler-ranges) and renders them for the zones file's search
+# engine maps: nginx then answers 429 to a request that claims an engine from
+# an address outside its ranges, unless it carries a session cookie
+# (SE-FORGED). With _NGINX_FLEET_SE_ACTION set to REPORT nothing is refused
 # and both fragments stay empty: the log says what would have been
 # (SE-WOULD-REFUSE). A 429 counts as a server error with Google, slows the
 # crawl of that host and, kept up, drops its pages, so every doubt lets a
@@ -294,7 +294,7 @@
 #                                one of those versions a member (default 10)
 #   _NGINX_FLEET_SE_ACTION       a search engine's name from an address that is
 #                                not that engine's (BAN, REPORT or OFF, default
-#                                REPORT)
+#                                BAN; an invalid value reports)
 #   _NGINX_FLEET_SE_RDNS         clear such an address when its reverse name
 #                                proves it the engine's own (YES or NO, default
 #                                YES)
@@ -404,7 +404,7 @@ _NGINX_FLEET_SHAPE="YES"
 _NGINX_FLEET_SHAPE_MIN_REQS=10
 _NGINX_FLEET_UA_EXEMPT=""
 # guest-water.sh looks for the next line to know the check is here.
-_NGINX_FLEET_SE_ACTION="REPORT"
+_NGINX_FLEET_SE_ACTION="BAN"
 _NGINX_FLEET_SE_RDNS="YES"
 
 if [[ -e "${_CONFIG_FILE}" ]]; then
@@ -634,12 +634,14 @@ _fleet_knobs() {
       _NGINX_FLEET_HEAVY_SESSION="REFUSE"
       ;;
   esac
-  # The search engine check ships as a report, so whatever is not a clear BAN
-  # refuses nothing.
+  # The search engine check ships on: empty is BAN. An invalid value reports,
+  # with a CONFIG line: whoever writes one wants something other than the
+  # default, and a 429 to a real search engine is the one mistake this check
+  # must not make. scan_nginx.sh reads the setting the same way.
   local _seact="${_NGINX_FLEET_SE_ACTION^^}" _serdns="${_NGINX_FLEET_SE_RDNS^^}"
   case "${_seact}" in
     BAN|REPORT|OFF) _NGINX_FLEET_SE_ACTION="${_seact}" ;;
-    "") _NGINX_FLEET_SE_ACTION="REPORT" ;;
+    "") _NGINX_FLEET_SE_ACTION="BAN" ;;
     *)
       _fleet_note "CONFIG: _NGINX_FLEET_SE_ACTION=$(_fleet_show "${_NGINX_FLEET_SE_ACTION}") must be BAN, REPORT or OFF, using REPORT"
       _NGINX_FLEET_SE_ACTION="REPORT"
