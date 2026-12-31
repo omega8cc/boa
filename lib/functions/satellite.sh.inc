@@ -1,6 +1,6 @@
 
-export _tRee=pro
-export _rLsn="BOA-5.88.911"
+export _tRee=dev
+export _rLsn="BOA-5.88.922"
 export _rlsE="${_rLsn}-${_tRee}"
 export _bRnh="5.x-${_tRee}"
 # A test, not ||: tr exits 0 on an empty /etc/hostname
@@ -9988,7 +9988,7 @@ _satellite_make() {
     _PHP_FPM_VERSION="${_PHP_CLI_VERSION}"
   fi
 
-  export _xSrl=588911proT01
+  export _xSrl=588922devT01
   export _X_VERSION="${_X_VERSION}"
 
   echo "export _AEGIR_VERSION=\"${_AEGIR_VERSION}\""         >> ${_writeTo}
