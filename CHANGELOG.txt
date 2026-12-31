@@ -1,55 +1,8 @@
 ###
-### In development - changes since BOA-5.88.922
-###
-
-@=> New Features
-
-    * The crawler guard's refusals by the visitor's address now answer on
-      BOA's own proxies too, with a 429: an Octopus control panel's own
-      HTTPS address, and a site's proxy made by xoct ssl-gen or xcopy
-      ssl-gen, over HTTPS and, on a dedicated address, over plain HTTP. The
-      vhost behind such a proxy sees the server's own address, which the
-      guard never judges, so a crawler fleet's member, a heavy address and
-      a forged search engine name were not refused there. nginx_fleet.sh
-      keeps the proxies in step with the zones file every minute, outside a
-      barracuda or Octopus pass: it tests what it puts in with nginx -t,
-      takes it all back when that does not pass, and writes a PROXIES line
-      to fleet.log. A server with _SKYNET_MODE=OFF gets this with its next
-      barracuda pass.
-
-    * A proxy that answers every name (server_name _), and every plain HTTP
-      one, gets the crawler guard's check only where it hands requests to
-      an IPv4 address this server holds on an interface. One that hands
-      them to another server, as a moved account leaves behind, stays
-      without it, since the new server judges the visitor; so does one
-      whose target is this server written as a name, an IPv6 address or a
-      public address behind NAT. A plain HTTP proxy that only redirects to
-      HTTPS gets none, and a proxy changed by hand where BOA no longer
-      finds the place for the check is left as it is and named in fleet.log
-      once for each state of the file.
-
-@=> Changes and Upgrades
-
-    * The new control panel is called that, and the previous one the legacy
-      panel, in the upgrade mail, the settings template, the README and on
-      the page that answers while the new panel does not.
-
-@=> Important Fixes
-
-    * minute.sh's two firewall guards count runs, as its guard on second.sh
-      does. They counted every process with the command line of csf or of
-      guest-fire.sh, and one healthy run of guest-fire.sh shows as six
-      processes in the second it starts, two short of the eight at which the
-      guard killed it and removed the firewall's temporary bans. They now act
-      on more than four runs of csf, and on more than three runs of
-      guest-fire.sh, more than four with the deny rules purged too, each
-      counted again a second later.
-
-###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
-### Date: Thu 31 Dec 2026 05:33:14 CET in Warsaw
+### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
 ### Enjoy your new control panel
-### 808 commits since BOA-5.88.911
+### 831 commits since BOA-5.88.911
 ###
 
 @=> Hippogriff Edition
@@ -398,6 +351,30 @@
       vendor's list is still passed over, and with _NGINX_FLEET_SE_ACTION
       set to REPORT or OFF all three pass crawlers over by name, as before.
 
+    * The crawler guard's refusals by the visitor's address now answer on
+      BOA's own proxies too, with a 429: an Octopus control panel's own
+      HTTPS address, and a site's proxy made by xoct ssl-gen or xcopy
+      ssl-gen, over HTTPS and, on a dedicated address, over plain HTTP. The
+      vhost behind such a proxy sees the server's own address, which the
+      guard never judges, so a crawler fleet's member, a heavy address and a
+      forged search engine name were not refused there. nginx_fleet.sh keeps
+      the proxies in step with the zones file every minute, outside a
+      barracuda or Octopus pass: it tests what it puts in with nginx -t,
+      takes it all back when that does not pass, and writes a PROXIES line
+      to fleet.log. A server with _SKYNET_MODE=OFF gets this with its next
+      barracuda pass.
+
+    * A proxy that answers every name (server_name _), and every plain HTTP
+      one, gets the crawler guard's check only where it hands requests to an
+      IPv4 address this server holds on an interface. One that hands them to
+      another server, as a moved account leaves behind, stays without it,
+      since the new server judges the visitor; so does one whose target is
+      this server written as a name, an IPv6 address or a public address
+      behind NAT. A plain HTTP proxy that only redirects to HTTPS gets none,
+      and a proxy changed by hand where BOA no longer finds the place for
+      the check is left as it is and named in fleet.log once for each state
+      of the file.
+
     * guest-water.sh downloads the address ranges AI vendors and search
       engines publish for their crawlers, into /var/lib/boa/crawler-ranges,
       every six hours from root's cron (guest-water.sh --crawl-ranges), and
@@ -665,6 +642,15 @@
       without its load control and the checks second.sh starts for the rest
       of that minute. The guard now counts runs and acts when more than two
       are alive.
+
+    * minute.sh's two firewall guards count runs, as its guard on second.sh
+      does. They counted every process with the command line of csf or of
+      guest-fire.sh, and one healthy run of guest-fire.sh shows as six
+      processes in the second it starts, two short of the eight at which the
+      guard killed it and removed the firewall's temporary bans. They now
+      act on more than four runs of csf, and on more than three runs of
+      guest-fire.sh, more than four with the deny rules purged too, each
+      counted again a second later.
 
     * A PHP-FPM reload no longer takes a PHP version down on a broken
       config: the init scripts run the config test before a reload, and
