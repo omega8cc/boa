@@ -1217,24 +1217,35 @@ _dh_files_retire() {
   return 0
 }
 
+### The nightly TLS and HTTP/2 lines of BOA's own HTTPS proxies in pre.d.
+### nginx_fleet.sh writes these files too, every minute: one at a time, under
+### the lock BOA's nginx config writers share. An edit lost between the last
+### two steps would leave a second http2 line, which nginx refuses. A lock
+### still busy after a minute does not hold the night.
+_nginx_https_proxies_tls_sync() (
+  { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
+  command -v flock > /dev/null 2>&1 && flock -w 60 9 2> /dev/null
+  sed -i "s/.*ssl_stapling .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
+  wait
+  sed -i "s/.*ssl_stapling_verify .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
+  wait
+  sed -i "s/.*resolver .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
+  wait
+  sed -i "s/.*resolver_timeout .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
+  wait
+  sed -i "s/.*http2.*on;//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
+  wait
+  sed -i "s/ssl_prefer_server_ciphers .*/ssl_prefer_server_ciphers on;\n  http2 on;/g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
+  wait
+  sed -i "s/ *$//g; /^$/d" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
+  wait
+)
+
 _fix_nginx_forward_secrecy() {
   _dh_files_retire
   if [ "${_NGINX_FORWARD_SECRECY}" = "YES" ]; then
     if [ -e "/var/aegir/config" ]; then
-      sed -i "s/.*ssl_stapling .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
-      wait
-      sed -i "s/.*ssl_stapling_verify .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
-      wait
-      sed -i "s/.*resolver .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
-      wait
-      sed -i "s/.*resolver_timeout .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
-      wait
-      sed -i "s/.*http2.*on;//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
-      wait
-      sed -i "s/ssl_prefer_server_ciphers .*/ssl_prefer_server_ciphers on;\n  http2 on;/g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
-      wait
-      sed -i "s/ *$//g; /^$/d" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
-      wait
+      _nginx_https_proxies_tls_sync
     fi
     ### sed -i rewrites every file it is handed, match or no match, so running
     ### it blind over the vhost tree refreshed the mtime of every vhost on the

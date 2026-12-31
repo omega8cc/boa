@@ -438,6 +438,8 @@ _OUT_DIR="/data/conf"
 _PRE_D="/var/aegir/config/server_master/nginx/pre.d"
 _PROXY_LEFT="${_LOG_DIR}/.fleet.proxy.left"
 _PROXY_HELD="${_LOG_DIR}/.fleet.proxy.held"
+_PROXY_OWED="${_LOG_DIR}/.fleet.proxy.reload"
+_NGX_ETC="/etc/nginx"
 _PROXY_HOLD=0
 _SELF_LOCK="/run/boa_nginx_fleet.lock"
 _NGX_LOCK="/run/boa_nginx_config.lock"
@@ -3477,10 +3479,15 @@ _proxy_apply_here() {
       sed '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' \
         "${_WORK}/prx.old" > "${_WORK}/prx.new"
     fi
-    if [[ "$?" -eq 0 && -s "${_WORK}/prx.new" ]] \
-      && perl -e "${_ACCT_PUT_PL}" "${_new}" "${_u}" "${_g}" "${_m}" < "${_WORK}/prx.new" \
-      && cmp -s "${_WORK}/prx.new" "${_new}" && cmp -s "${_WORK}/prx.old" "${_f}" \
-      && ln -f -- "${_f}" "./.fleet-proxy.${_i}" && mv -f -T -- "${_new}" "${_f}"; then
+    if [[ "$?" -ne 0 || ! -s "${_WORK}/prx.new" ]] \
+      || ! perl -e "${_ACCT_PUT_PL}" "${_new}" "${_u}" "${_g}" "${_m}" < "${_WORK}/prx.new" \
+      || ! cmp -s "${_WORK}/prx.new" "${_new}"; then
+      rm -f -- "${_new}"
+      echo "bad ${_i} ${_f}"
+    elif ! cmp -s "${_WORK}/prx.old" "${_f}"; then
+      # another writer was here in this moment: the next run judges it anew
+      rm -f -- "${_new}"
+    elif ln -f -- "${_f}" "./.fleet-proxy.${_i}" && mv -f -T -- "${_new}" "${_f}"; then
       echo "${_v} ${_i} ${_f}"
     else
       rm -f -- "${_new}"
@@ -3542,31 +3549,122 @@ _proxy_note_left() {
   fi
 }
 
+# The proxies that wait for the block, each with the sum of its text, in the
+# current (pinned) pre.d.
+_proxy_sums_here() {
+  local _v _at _f
+  while read -r _v _at _f; do
+    [[ "${_v}" = "put" ]] && md5sum -- "${_f}"
+  done < "${_WORK}/prx.list"
+}
+
+# All that can change the verdict on a refused insert, as one sum: the zones
+# file, what nginx loads first, nginx itself, and the proxies that wait.
+_proxy_state() {
+  {
+    md5sum < "${_ZONES_FILE}"
+    stat -L -c '%n %s %Y' "${_NGX_ETC}"/nginx.conf "${_NGX_ETC}"/conf.d/* "$(command -v nginx)"
+    _acct_in_real_dir "${_PRE_D}" _proxy_sums_here
+  } 2> /dev/null | md5sum | cut -c1-32
+}
+
+# Records why no block goes in: the state above, nginx's error without the
+# block ($1, empty when it passes without) and with it ($2). Said once for
+# each reason.
+_proxy_hold() {
+  if [[ ! -f "${_PROXY_HELD}" || "$(sed -n 2p "${_PROXY_HELD}")" != "$1" \
+    || "$(sed -n 3p "${_PROXY_HELD}")" != "$2" ]]; then
+    if [[ -n "$1" ]]; then
+      _fleet_note "NOTE: nginx -t does not pass as it is, so the crawler guard's refusal is not put into BOA's HTTPS proxies until it does: $1"
+    else
+      _fleet_note "ALERT: nginx -t does not pass with the crawler guard's refusal in BOA's HTTPS proxies, so they are as they were until they, the zones file or nginx change: $2"
+    fi
+  fi
+  printf '%s\n%s\n%s\n' "$(_proxy_state)" "$1" "$2" > "${_PROXY_HELD}"
+}
+
+# True when the minute's run may try an insert: nothing is on record, or what
+# the record was made for has changed. While the config fails for a reason of
+# its own nginx is asked again every ten minutes, and nothing is written.
+_proxy_may_try() {
+  local _own _why _age
+  [[ -f "${_PROXY_HELD}" ]] || return 0
+  [[ "$(sed -n 1p "${_PROXY_HELD}")" = "$(_proxy_state)" ]] || return 0
+  _own=$(sed -n 2p "${_PROXY_HELD}")
+  [[ -n "${_own}" ]] || return 1
+  _age=$(( $(date +%s) - $(stat -c %Y "${_PROXY_HELD}" 2> /dev/null || echo 0) ))
+  (( _age >= 0 && _age < 600 )) && return 1
+  _why=$(_proxy_nginx_test) && return 0
+  if [[ "${_why}" = "${_own}" ]]; then
+    touch "${_PROXY_HELD}"
+    return 1
+  fi
+  return 0
+}
+
+# Reloads nginx for proxies this script changed. One that cannot be made now
+# (another file fails nginx -t, or the reload itself fails) stays owed.
+_proxy_reload() {
+  if _proxy_nginx_test > /dev/null && service nginx reload > /dev/null 2>&1 8>&- 9>&-; then
+    rm -f "${_PROXY_OWED}"
+    return 0
+  fi
+  if [[ -f "${_PROXY_OWED}" ]]; then
+    touch "${_PROXY_OWED}"
+  else
+    date +%s > "${_PROXY_OWED}"
+    _fleet_note "NOTE: nginx could not be reloaded for its HTTPS proxies yet; tried again until it is"
+  fi
+  return 1
+}
+
+# Makes a reload that is owed: every minute in the first five, then every ten.
+# A later reload of the fleet maps has paid it.
+_proxy_owed() {
+  local _t0 _age _now
+  [[ "${_MODE}" = "pass" && -f "${_PROXY_OWED}" ]] || return 0
+  if [[ "${_RELOAD_STAMP}" -nt "${_PROXY_OWED}" ]]; then
+    rm -f "${_PROXY_OWED}"
+    return 0
+  fi
+  _now=$(date +%s)
+  _t0=$(tr -cd '0-9' < "${_PROXY_OWED}")
+  [[ "${_t0}" =~ ^[0-9]{1,12}$ ]] || _t0=0
+  _age=$(( _now - $(stat -c %Y "${_PROXY_OWED}" 2> /dev/null || echo 0) ))
+  (( _now - _t0 >= 300 && _age >= 0 && _age < 600 )) && return 0
+  exec 9> "${_NGX_LOCK}"
+  if flock -w 30 9 && _proxy_reload; then
+    _fleet_note "PROXIES: nginx reloaded for its HTTPS proxies"
+  fi
+  exec 9>&-
+}
+
 # Every proxy of BOA's own in pre.d has the guard's refusal while the installed
 # zones file declares the variable it reads, and none has it otherwise: nginx
 # takes no new configuration at all while one file names a variable no other
-# declares. Judged again under the lock BOA's nginx config writers share. A
-# block nginx -t does not accept comes out again, the proxies as they were; the
-# minute's run then waits an hour and says it again only for another reason.
-# Taking a block out is never undone. While a barracuda or an Octopus pass
-# runs, the minute's run leaves pre.d to it.
+# declares. Judged again under the lock BOA's nginx config writers share, the
+# nightly's rewrites of these files among them. No block goes into a config
+# that does not test clean without it, and one nginx -t does not accept comes
+# out again, the proxies as they were; the minute's run then waits for a
+# change (_proxy_may_try). Taking a block out is never undone. While a
+# barracuda or an Octopus pass runs, the minute's run leaves pre.d to it.
 _fleet_proxies() {
-  local _wait=120 _why="" _pass=0 _puts _cuts _age
+  local _wait=120 _why="" _own="" _puts _cuts
   if [[ "${_MODE}" = "pass" ]]; then
     [[ -e "/run/boa_run.pid" || -e "/run/octopus_install_run.pid" ]] && return 0
     _wait=30
-    if [[ -f "${_PROXY_HELD}" ]]; then
-      _age=$(( $(date +%s) - $(stat -c %Y "${_PROXY_HELD}" 2> /dev/null || echo 0) ))
-      (( _age >= 0 && _age < 3600 )) && _PROXY_HOLD=1
-    fi
   fi
   [[ -d "${_PRE_D}" ]] || return 0
   _acct_in_real_dir "${_PRE_D}" _proxy_judge_here > "${_WORK}/prx.list" 2> /dev/null
   _proxy_note_left
   if ! grep -q '^put ' "${_WORK}/prx.list"; then
     rm -f "${_PROXY_HELD}"
-    grep -q '^cut ' "${_WORK}/prx.list" || return 0
-  elif (( _PROXY_HOLD )) && ! grep -q '^cut ' "${_WORK}/prx.list"; then
+    _PROXY_HOLD=1
+  elif [[ "${_MODE}" = "pass" ]] && ! _proxy_may_try; then
+    _PROXY_HOLD=1
+  fi
+  if (( _PROXY_HOLD )) && ! grep -q '^cut ' "${_WORK}/prx.list"; then
+    _proxy_owed
     return 0
   fi
 
@@ -3582,22 +3680,22 @@ _fleet_proxies() {
     return 0
   fi
   _acct_in_real_dir "${_PRE_D}" _proxy_judge_here > "${_WORK}/prx.list" 2> /dev/null
-  _acct_in_real_dir "${_PRE_D}" _proxy_apply_here < "${_WORK}/prx.list" > "${_WORK}/prx.did"
-  if [[ ! -s "${_WORK}/prx.did" ]]; then
-    exec 9>&-
-    return 0
+  if (( ! _PROXY_HOLD )) && grep -q '^put ' "${_WORK}/prx.list" && ! _why=$(_proxy_nginx_test); then
+    _proxy_hold "${_why}" ""
+    _PROXY_HOLD=1
   fi
+  _acct_in_real_dir "${_PRE_D}" _proxy_apply_here < "${_WORK}/prx.list" > "${_WORK}/prx.did"
   _puts=$(grep -c '^put ' "${_WORK}/prx.did")
   _cuts=$(grep -c '^cut ' "${_WORK}/prx.did")
-  _why=$(_proxy_nginx_test) && _pass=1
-  if (( _puts && ! _pass )); then
+  if (( _puts )) && ! _why=$(_proxy_nginx_test); then
     _acct_in_real_dir "${_PRE_D}" _proxy_undo_here < "${_WORK}/prx.did"
-    if [[ "$(cat "${_PROXY_HELD}" 2> /dev/null)" != "${_why}" ]]; then
-      _fleet_note "ALERT: nginx -t does not pass with the crawler guard's refusal in ${_puts} of BOA's HTTPS proxies, so they are as they were; tried again in an hour: ${_why}"
+    # a fault another writer brought in meanwhile is not the block's
+    if _own=$(_proxy_nginx_test); then
+      _proxy_hold "" "${_why}"
+    else
+      _proxy_hold "${_own}" ""
     fi
-    printf '%s\n' "${_why}" > "${_PROXY_HELD}"
     _puts=0
-    _why=$(_proxy_nginx_test) && _pass=1
   elif (( _puts )); then
     rm -f "${_PROXY_HELD}"
   fi
@@ -3606,12 +3704,8 @@ _fleet_proxies() {
   (( _cuts )) && _fleet_note "PROXIES: the crawler guard's refusal taken out of BOA's HTTPS proxies (${_cuts}): $(_proxy_names cut)"
   grep -q '^bad ' "${_WORK}/prx.did" \
     && _fleet_note "ALERT: cannot write these HTTPS proxies, left as they are: $(_proxy_names bad)"
-  if (( _cuts && ! _pass )); then
-    _fleet_note "NOTE: nginx -t still does not pass: ${_why}"
-  fi
-  if [[ "${_MODE}" = "pass" ]] && (( _pass && (_puts || _cuts) )); then
-    service nginx reload > /dev/null 2>&1 8>&- 9>&- \
-      || _fleet_note "NOTE: nginx did not reload; it reads the HTTPS proxies at its next reload or start"
+  if [[ "${_MODE}" = "pass" ]] && (( _puts || _cuts )); then
+    _proxy_reload
   fi
   exec 9>&-
 }
