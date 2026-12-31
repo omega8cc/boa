@@ -1921,13 +1921,18 @@ _nginx_ssl_proxy_panel_lock() {
   ### (server_name _) gets the ban only, as ssl-gen writes it there. A file
   ### without its anchors or with an unexpected account or domain is left
   ### alone, and every insert is undone when the config no longer tests clean.
+  ### The template has the crawler guard's check among these lines; it stays
+  ### out here, or a zones file that does not declare its variable would undo
+  ### the lock with it: _nginx_ssl_proxy_fleet_guard, next, decides on that.
   local _src="${_bldPth}/aegir/tools/system/conf/ssl_proxy.conf"
   local _preD="/var/aegir/config/server_master/nginx/pre.d"
   local _bak _p _n _dom _oct _any=""
   grep -q boa_panel_lock "${_src}" 2>/dev/null || return 0
   _bak=$(mktemp -d /var/backups/.boa-ssl-lock.XXXXXX 2>/dev/null) || return 0
   awk '/### IDS bans and the IP lists of the site behind this proxy/ { p = 1; print "  ###" }
-    p && NF { print }
+    p && $0 == "  ### BOA-FLEET-GUARD-BEGIN" { s = 1 }
+    p && NF && !s { print }
+    $0 == "  ### BOA-FLEET-GUARD-END" { s = 0 }
     p && /includes\/user_admin_access\/_domain_name/ { exit }' "${_src}" > "${_bak}/.block"
   awk '/^### The variables of the \/user \+ \/admin list/ { p = 1 }
     p { print }

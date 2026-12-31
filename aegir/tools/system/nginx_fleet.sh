@@ -3396,7 +3396,7 @@ function verdict(  v, at) {
       else v = "noanchor"
     }
   } else if (refs) {
-    if (begins == 1 && ends == 1 && pairs == 1 && inner == refs) v = "cut"
+    if (pairs && begins == pairs && ends == pairs && inner == refs) v = "cut"
     else v = "own"
   }
   print v, at, f
@@ -3450,9 +3450,10 @@ _proxy_judge_here() {
 # it changed: "<put|cut|bad> <n> <./name>". A new file goes in by rename, with
 # the owner and mode of the old one, which stays beside it as .fleet-proxy.<n>
 # for _proxy_undo_here (nginx reads no dot name there). In the minute's run a
-# proxy whose text changed within the last minute waits for the next one: a
-# generator may still be writing it. The time of its text, never its change
-# time: BOA sets the modes in pre.d again every few minutes.
+# proxy whose text changed within the last minute waits for its block until the
+# next one: a generator may still be writing it. The time of its text, never
+# its change time: BOA sets the modes in pre.d again every few minutes. Taking
+# a block out never waits: until it is out, nginx takes no new configuration.
 _proxy_apply_here() {
   local _v _at _f _i=0 _s _u _g _m _c _age _new
   rm -f -- ./.fleet-proxy.*
@@ -3465,7 +3466,7 @@ _proxy_apply_here() {
     _s=$(stat -c '%u %g %a %Y' -- "${_f}" 2> /dev/null)
     read -r _u _g _m _c <<< "${_s}"
     [[ "${_c}" =~ ^[0-9]+$ ]] || continue
-    if [[ "${_MODE}" = "pass" ]]; then
+    if [[ "${_MODE}" = "pass" && "${_v}" = "put" ]]; then
       _age=$(( $(date +%s) - _c ))
       (( _age >= 0 && _age < 60 )) && continue
     fi
@@ -3476,7 +3477,7 @@ _proxy_apply_here() {
       sed '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' \
         "${_WORK}/prx.old" > "${_WORK}/prx.new"
     fi
-    if [[ -s "${_WORK}/prx.new" ]] \
+    if [[ "$?" -eq 0 && -s "${_WORK}/prx.new" ]] \
       && perl -e "${_ACCT_PUT_PL}" "${_new}" "${_u}" "${_g}" "${_m}" < "${_WORK}/prx.new" \
       && cmp -s "${_WORK}/prx.new" "${_new}" && cmp -s "${_WORK}/prx.old" "${_f}" \
       && ln -f -- "${_f}" "./.fleet-proxy.${_i}" && mv -f -T -- "${_new}" "${_f}"; then
@@ -3575,7 +3576,11 @@ _fleet_proxies() {
     exec 9>&-
     return 0
   fi
-  printf '%s' "${_PROXY_BLOCK}" > "${_WORK}/prx.block"
+  if ! printf '%s' "${_PROXY_BLOCK}" > "${_WORK}/prx.block"; then
+    _fleet_note "ALERT: cannot write in ${_WORK}; the HTTPS proxies wait for the next run"
+    exec 9>&-
+    return 0
+  fi
   _acct_in_real_dir "${_PRE_D}" _proxy_judge_here > "${_WORK}/prx.list" 2> /dev/null
   _acct_in_real_dir "${_PRE_D}" _proxy_apply_here < "${_WORK}/prx.list" > "${_WORK}/prx.did"
   if [[ ! -s "${_WORK}/prx.did" ]]; then
@@ -3597,8 +3602,8 @@ _fleet_proxies() {
     rm -f "${_PROXY_HELD}"
   fi
   _acct_in_real_dir "${_PRE_D}" _proxy_done_here
-  (( _puts )) && _fleet_note "PROXIES: the crawler guard's refusal is now in ${_puts} HTTPS proxies: $(_proxy_names put)"
-  (( _cuts )) && _fleet_note "PROXIES: the crawler guard's refusal is out of ${_cuts} HTTPS proxies: $(_proxy_names cut)"
+  (( _puts )) && _fleet_note "PROXIES: the crawler guard's refusal put into BOA's HTTPS proxies (${_puts}): $(_proxy_names put)"
+  (( _cuts )) && _fleet_note "PROXIES: the crawler guard's refusal taken out of BOA's HTTPS proxies (${_cuts}): $(_proxy_names cut)"
   grep -q '^bad ' "${_WORK}/prx.did" \
     && _fleet_note "ALERT: cannot write these HTTPS proxies, left as they are: $(_proxy_names bad)"
   if (( _cuts && ! _pass )); then
