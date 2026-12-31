@@ -2083,8 +2083,8 @@ _BRANCH_BOA=AUTO
 _BRANCH_PRN=AUTO
 _X_VERSION=AUTO
 
-export _tRee=dev
-export _xSrl=588922devT01
+export _tRee=lts
+export _xSrl=588922ltsT01
 
 
 ###
