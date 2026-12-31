@@ -2,18 +2,18 @@ Hello,
 
 We are pleased to inform you that your Ægir instance has been successfully upgraded to [boa.version]
 
-This is the Hippogriff release, named after the creature with an eagle's head and wings on the body of a horse. It is about your control panel: the one you know learned a good deal, and a second, simpler one now stands ready in front of it. Here is what changes in your daily work.
+This is the Hippogriff release, named after the creature with an eagle's head and wings on the body of a horse. It brings a new control panel, fundamentally new and better, on the engine that has carried your sites all along, and the legacy panel learned a good deal too. Here is what changes in your daily work.
 
 ----------------------------------------
-A SECOND PANEL, READY WHEN YOUR SERVER SAYS YES
+A NEW CONTROL PANEL, READY WHEN YOUR SERVER SAYS YES
 ----------------------------------------
 
-Your account can now have a new panel beside the classic one, at the address of your control panel with /app/ behind it. It takes the same user name and password. Its first page shows what needs you, a task that failed or sites for which a newer release stands ready, and from there your sites, platforms, backups, tasks, clients and people are a click away, on a phone as easily as on a desk.
+Your account can now have the new control panel, at the address you already use with /app/ behind it. It takes the same user name and password. Its first page shows what needs you, a task that failed or sites for which a newer release stands ready, and from there your sites, platforms, backups, tasks, clients and people are a click away, on a phone as easily as on a desk.
 
-Nothing is replaced: the classic panel stays, and both always show the same sites and tasks. Once the new panel is on, the front page of your control panel leads to it, and the classic sign-in stays at /user. It is off until whoever runs your server switches it on for your account. What that takes is at https://docs.boa.io/operating/security/new-panel
+The same engine does the work, so both always show the same sites and tasks, and the legacy panel stays within reach. Once the new panel is on, the address you already use leads to it, unless you are still signed in to the legacy panel, and the legacy sign-in stays at /user. It is off until whoever runs your server switches it on for your account. What that takes is at https://docs.boa.io/operating/security/new-panel
 
 ----------------------------------------
-THE PANEL YOU KNOW, WITHOUT THE POP-UPS
+THE LEGACY PANEL, WITHOUT THE POP-UPS
 ----------------------------------------
 
 Confirm forms and task logs now open as full pages. They fit a phone, the Back button of your browser works again, and each leads back to the site or platform it belongs to. A site's other names open in a new tab, so the panel stays where you left it. And if your server offers it, the panel can ask for a code from an app on your phone after the password: https://docs.boa.io/using/protecting-your-site/two-factor-sign-in

@@ -275,17 +275,17 @@ _PANEL_API=NO
 
 
 ###----------------------------------------###
-### NEW PANEL BESIDE THE CONTROL PANEL     ###
+### THE NEW CONTROL PANEL                  ###
 ###----------------------------------------###
 ###
-### A second, simpler panel for the people of
-### this account: their sites, tasks and
-### backups, at /app/ on the control panel's
-### own address, with the same accounts and
-### passwords. The control panel stays beside
-### it as it is; its front page then leads
-### whoever is not signed in to the new one,
-### and /user still opens the old one. It is
+### The new control panel for this account,
+### fundamentally new and better: its sites,
+### tasks and backups at /app/ on the same
+### address, with the same accounts and
+### passwords. The legacy panel stays within
+### reach; the front page then sends whoever
+### has not signed in on to the new one, and
+### /user still opens the legacy one. It is
 ### off by default on all systems, hosted
 ### ones too, and changes with the next full
 ### install or upgrade of this Octopus
