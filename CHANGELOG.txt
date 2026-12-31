@@ -57,21 +57,21 @@
   The hippogriff has an eagle's head and wings on the body of a horse, and
   Virgil used the pairing as his word for what cannot be. This release pairs
   a new control panel with the engine that has carried every site, platform
-  and task for years. The new panel is fundamentally new and better: it opens
-  on what needs you, it fits a phone as well as a desk, and it lives at /app/
-  on the address you know, switched on for one account at a time and off by
-  default in this release. The legacy panel stays within reach and changed
-  with it: its forms and task logs are full pages that fit a phone, it can
-  ask for a code from an app at sign-in, it has an interface for programs on
-  the server, its Git tasks say where the code stands, a pull no longer gets
-  stuck on a commit made on the server, and a new copy of a site starts with
-  CiviCRM's scheduled jobs off. Long cron runs of Drupal 9.5 and newer sites
-  get a pool of their own. The crawler guard learned to refuse a single heavy
-  address, a fleet that rotates its version and a crawler that hops
-  addresses, and to tell a search engine from a name borrowed from one, and
-  its rules now reach a server within the hour. PHP, OpenSSH and the Drupal
-  11 and 12 platforms take upstream's security releases of December, and
-  Drupal 7 its newest one.
+  and task for years. The new panel is fundamentally new and better: it
+  opens on what needs you, it fits a phone as well as a desk, and it lives
+  at /app/ on the address you know, switched on for one account at a time
+  and off by default in this release. The legacy panel stays within reach
+  and changed with it: its forms and task logs are full pages that fit a
+  phone, it can ask for a code from an app at sign-in, it has an interface
+  for programs on the server, its Git tasks say where the code stands, a
+  pull no longer gets stuck on a commit made on the server, and a new copy
+  of a site starts with CiviCRM's scheduled jobs off. Long cron runs of
+  Drupal 9.5 and newer sites get a pool of their own. The crawler guard
+  learned to refuse a single heavy address, a fleet that rotates its version
+  and a crawler that hops addresses, and to tell a search engine from a name
+  borrowed from one, and its rules now reach a server within the hour. PHP,
+  OpenSSH and the Drupal 11 and 12 platforms take upstream's security
+  releases of December, and Drupal 7 its newest one.
 
 @=> Security
 
