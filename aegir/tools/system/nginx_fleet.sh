@@ -3568,13 +3568,16 @@ _proxy_state() {
   } 2> /dev/null | md5sum | cut -c1-32
 }
 
-# Records why no block goes in: the state above, nginx's error without the
-# block ($1, empty when it passes without) and with it ($2). Said once for
-# each reason.
+# Records why no block goes in: the state above, what stops it without the
+# block (nginx's error, or a proxy that cannot be written: $1, empty when
+# there is no such thing) and nginx's error with it ($2). Said once for each
+# reason.
 _proxy_hold() {
   if [[ ! -f "${_PROXY_HELD}" || "$(sed -n 2p "${_PROXY_HELD}")" != "$1" \
     || "$(sed -n 3p "${_PROXY_HELD}")" != "$2" ]]; then
-    if [[ -n "$1" ]]; then
+    if [[ "$1" == "cannot write "* ]]; then
+      _fleet_note "ALERT: $1 in ${_PRE_D}; left as they are, tried again every ten minutes"
+    elif [[ -n "$1" ]]; then
       _fleet_note "NOTE: nginx -t does not pass as it is, so the crawler guard's refusal is not put into BOA's HTTPS proxies until it does: $1"
     else
       _fleet_note "ALERT: nginx -t does not pass with the crawler guard's refusal in BOA's HTTPS proxies, so they are as they were until they, the zones file or nginx change: $2"
@@ -3585,14 +3588,19 @@ _proxy_hold() {
 
 # True when the minute's run may try an insert: nothing is on record, or what
 # the record was made for has changed. While the config fails for a reason of
-# its own nginx is asked again every ten minutes, and nothing is written.
+# its own nginx is asked again every ten minutes, and nothing is written. A
+# block nginx itself refused gets one more try an hour: a fault that came and
+# went between two tests looks the same.
 _proxy_may_try() {
   local _own _why _age
   [[ -f "${_PROXY_HELD}" ]] || return 0
   [[ "$(sed -n 1p "${_PROXY_HELD}")" = "$(_proxy_state)" ]] || return 0
   _own=$(sed -n 2p "${_PROXY_HELD}")
-  [[ -n "${_own}" ]] || return 1
   _age=$(( $(date +%s) - $(stat -c %Y "${_PROXY_HELD}" 2> /dev/null || echo 0) ))
+  if [[ -z "${_own}" ]]; then
+    (( _age < 0 || _age >= 3600 ))
+    return
+  fi
   (( _age >= 0 && _age < 600 )) && return 1
   _why=$(_proxy_nginx_test) && return 0
   if [[ "${_why}" = "${_own}" ]]; then
@@ -3658,7 +3666,7 @@ _fleet_proxies() {
   _acct_in_real_dir "${_PRE_D}" _proxy_judge_here > "${_WORK}/prx.list" 2> /dev/null
   _proxy_note_left
   if ! grep -q '^put ' "${_WORK}/prx.list"; then
-    rm -f "${_PROXY_HELD}"
+    grep -q '^cut ' "${_WORK}/prx.list" || rm -f "${_PROXY_HELD}"
     _PROXY_HOLD=1
   elif [[ "${_MODE}" = "pass" ]] && ! _proxy_may_try; then
     _PROXY_HOLD=1
@@ -3702,8 +3710,9 @@ _fleet_proxies() {
   _acct_in_real_dir "${_PRE_D}" _proxy_done_here
   (( _puts )) && _fleet_note "PROXIES: the crawler guard's refusal put into BOA's HTTPS proxies (${_puts}): $(_proxy_names put)"
   (( _cuts )) && _fleet_note "PROXIES: the crawler guard's refusal taken out of BOA's HTTPS proxies (${_cuts}): $(_proxy_names cut)"
-  grep -q '^bad ' "${_WORK}/prx.did" \
-    && _fleet_note "ALERT: cannot write these HTTPS proxies, left as they are: $(_proxy_names bad)"
+  if grep -q '^bad ' "${_WORK}/prx.did"; then
+    _proxy_hold "cannot write $(_proxy_names bad)" ""
+  fi
   if [[ "${_MODE}" = "pass" ]] && (( _puts || _cuts )); then
     _proxy_reload
   fi
