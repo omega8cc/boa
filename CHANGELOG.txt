@@ -36,8 +36,8 @@
       processes in the second it starts, two short of the eight at which the
       guard killed it and removed the firewall's temporary bans. They now act
       on more than four runs of csf, and on more than three runs of
-      guest-fire.sh, more than four with the rules purged, each counted again
-      a second later.
+      guest-fire.sh, more than four with the deny rules purged too, each
+      counted again a second later.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
