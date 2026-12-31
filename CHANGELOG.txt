@@ -444,12 +444,13 @@
     * A search engine's name is checked against its own addresses. Any client
       can call itself Googlebot, Bingbot or Applebot, and the crawler rules
       let those names pass. nginx_fleet.sh now compares each such request
-      with the address ranges Google, Microsoft and Apple publish. It only
-      reports at first: fleet.log names each network that would have been
-      refused, as SE-WOULD-REFUSE, and nginx refuses nothing. With
-      _NGINX_FLEET_SE_ACTION=BAN in /root/.barracuda.cnf nginx answers 429
-      to a name sent from a foreign address, logged SE-FORGED, and OFF
-      switches the check off.
+      with the address ranges Google, Microsoft and Apple publish, and nginx
+      answers 429 to a name sent from a foreign address, logged SE-FORGED in
+      fleet.log. An SEO tool, or a test of your own, that sends Googlebot's
+      name is refused too, unless its address is in csf.allow. With
+      _NGINX_FLEET_SE_ACTION=REPORT in /root/.barracuda.cnf nginx refuses
+      nothing and fleet.log names each network that would have been refused,
+      as SE-WOULD-REFUSE; OFF switches the check off.
 
     * The search engine check lets every doubtful request pass. A list that
       is missing, more than three days old, cut short or half gone judges
@@ -465,11 +466,11 @@
       fleet.log). At most eight addresses are asked about in one run, all at
       once. _NGINX_FLEET_SE_RDNS=NO turns the lookups off.
 
-    * With _NGINX_FLEET_SE_ACTION=BAN a crawler's name sent from an address
-      that is not that crawler's no longer exempts its sender from the
-      heavy-address refusal, the document-harvest detector and the guard-404
-      count. An address on the vendor's list is still passed over. By
-      default all three pass crawlers over by name, as before.
+    * A crawler's name sent from an address that is not that crawler's no
+      longer exempts its sender from the heavy-address refusal, the
+      document-harvest detector and the guard-404 count. An address on the
+      vendor's list is still passed over. With _NGINX_FLEET_SE_ACTION set to
+      REPORT or OFF all three pass crawlers over by name, as before.
 
     * The crawler fleet guard exempts the search engines' names in any
       spelling, msnbot among them. Its roster is case-sensitive, but nginx
