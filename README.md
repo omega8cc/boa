@@ -35,7 +35,9 @@ We are unique within the hosting industry for many important reasons. Our 17 yea
 - **Open-Source**: Customize and extend Ægir to fit your needs.
 - **Integration with Drush**: Use powerful command-line tools for site administration.
 
-<img width="1215" height="1264" alt="Ægir-BOA" src="https://github.com/user-attachments/assets/b2417cc7-2fb8-422c-96f8-71d12c1c2fd7" />
+[![The first page of the new control panel on a large lit screen in an orbital dock, its left half in light and its right half in dark; an engineer and her AI companion of light look at it, and four ships lie below](https://docs.boa.io/welcome/panel-dock.webp)](https://docs.boa.io/operating/security/new-panel)
+
+**The new control panel**, in light and in dark. It stands beside the classic one, with the same accounts and passwords, and you [switch it on](https://docs.boa.io/operating/security/new-panel) for one account at a time.
 
 ## Why Barracuda?
 
@@ -140,8 +142,6 @@ Check out what the stack adds on top of Ægir in [**Ægir vs BOA**](https://docs
 - Xen paravirtualized guest domain
 
 ## Supported Operating Systems
-
-<img width="906" height="672" alt="boa-on-excalibur" src="https://github.com/user-attachments/assets/cdf4f72b-6d7d-4712-895b-46f612be333f" />
 
 ### Devuan (recommended)
 
