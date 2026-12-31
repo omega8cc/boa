@@ -611,6 +611,14 @@
       seconds when MySQL does not answer. They used to hold the load control
       and the web checks of a standby server until it did.
 
+    * minute.sh no longer kills a healthy run of second.sh. Its guard against
+      piled-up runs counted every process with the script's command line and
+      killed above four, and a run's own children carry that line for an
+      instant, so one run could read as five. The server then went without
+      its load control and the checks second.sh starts for the rest of that
+      minute. The guard now counts runs and acts when more than two are
+      alive.
+
     * An Octopus upgrade says when a module of the control panel could not be
       switched on or off. It asks the panel once for all of them, tries again
       what is not as wanted, and names in its log what is left. Until now
