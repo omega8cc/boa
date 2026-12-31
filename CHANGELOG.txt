@@ -1,210 +1,189 @@
 ###
-### In development - changes since BOA-5.88.911
+### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
+### Date: Thu 31 Dec 2026 05:33:14 CET in Warsaw
+### Enjoy your control panel's second nature
+### 808 commits since BOA-5.88.911
 ###
+
+@=> Hippogriff Edition
+
+  The hippogriff has an eagle's head and wings on the body of a horse, and
+  Virgil used the pairing as his word for what cannot be. This release pairs
+  two panels on one address. The control panel that carries every site,
+  platform and task stays as it is, and a server can now show a second,
+  simpler panel in front of it, at /app/, switched on for one account at a
+  time and off by default. The classic panel changed with it: its forms and
+  task logs are full pages that fit a phone, it can ask for a code from an
+  app at sign-in, programs on the server can work through it, its Git tasks
+  say where the code stands, a pull no longer gets stuck on a commit made on
+  the server, and a new copy of a site starts with CiviCRM's scheduled jobs
+  off. Long cron runs of Drupal 9.5 and newer sites get a pool of their own.
+  The crawler guard learned to refuse a single heavy address, a fleet that
+  rotates its version and a crawler that hops addresses, and to tell a
+  search engine from a name borrowed from one, and its rules now reach a
+  server within the hour. PHP, OpenSSH and the Drupal 11 and 12 platforms
+  take upstream's security releases of December, and Drupal 7 its newest one.
 
 @=> Security
 
-    * The account nginx store (ngxstore) refuses an account's nginx file
-      that names a cron-only pool, its socket, the variables of its route or
-      the panel's cron header, and keeps a FastCGI timeout in such a file
-      only as BOA's own cron locations write it.
-
-    * ngxstore keeps $user_socket only from a plain set naming one of the
-      account's own pools, in any letter case, and refuses every other
-      directive or named capture that would set it.
-
     * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, upstream's security
       releases of 17 December 2026, replace 8.2.36, 8.3.37, 8.4.28, 8.5.13
-      and 8.6.0 wherever those versions are installed. A box takes them
-      with its next barracuda upgrade.
+      and 8.6.0 wherever those versions are installed.
 
-    * PHP 8.1.34 builds with backports of four fixes from those releases:
-      mysqlnd no longer reads past the end of a packet sent by the server
-      (CVE-2026-151083); OPcache publishes a new entry in its shared cache
-      only once it is complete, so a concurrent request never reads a
-      half-written one (CVE-2026-150690); a request that ends abnormally, on
-      running out of memory while its body is read, a client abort or the
-      hard timeout, no longer leaves its uploaded files and buffered body in
-      the temporary directory (CVE-2024-8928); and the files session handler
-      no longer looks up or deletes a file outside save_path for a session
-      ID that carries a path (CVE-2026-150728). A box rebuilds 8.1.34 with
-      them at its next barracuda upgrade.
+    * The PHP security floor brings those releases, and the patched builds
+      of the older versions below, to every server: one running an older
+      build of an installed version starts the barracuda system pass that
+      installs them, also with _SKYNET_MODE=OFF.
 
-    * PHP 8.1.34 also builds with upstream's fix that keeps the built-in web
-      server (php -S) from freeing a request's list of uploaded files twice
-      when the request fails to start after a file was uploaded. A box
-      rebuilds 8.1.34 with it at its next barracuda upgrade.
+    * PHP 8.1.34 builds with backports of four fixes from those releases: an
+      out-of-bounds read in mysqlnd (CVE-2026-151083), a half-written
+      OPcache entry a concurrent request could read (CVE-2026-150690),
+      uploaded files left in the temporary directory by a request that ends
+      abnormally (CVE-2024-8928) and a session file looked up outside
+      save_path (CVE-2026-150728).
 
-    * PHP 5.6 to 8.0 build with backports of the same four fixes, and PHP 5.6
-      to 8.1 with the other fixes of those releases that concern them:
-      escapeshellarg() and escapeshellcmd() keep their quoting in every
-      multibyte locale (CVE-2026-128988, CVE-2026-150185); MySQL string
-      escaping holds on a gb18030 connection (CVE-2026-151070); a SOAP
-      schema whose attribute, group or attributeGroup refers to itself is
-      refused (CVE-2026-151055, CVE-2026-151056); PHP-FPM's sample status
-      page shows every value as text (CVE-2026-150387); and on 8.1.34
-      DateTimeZone::getTransitions() ends whatever bounds it is given
-      (CVE-2026-150739). PHP 5.6 to 7.2 also check every length in a packet
-      sent by the MySQL server (CVE-2025-1218). A box rebuilds these
-      versions with them at its next barracuda upgrade. The PHP security
-      floor brings every box running one of them to the patched build.
+    * PHP 5.6 to 8.0 build with backports of the same four fixes, and PHP
+      5.6 to 8.1 with the other fixes of those releases that concern them:
+      shell argument quoting in multibyte locales (CVE-2026-128988,
+      CVE-2026-150185), MySQL string escaping on a gb18030 connection
+      (CVE-2026-151070), a SOAP schema that refers to itself
+      (CVE-2026-151055, CVE-2026-151056) and PHP-FPM's sample status page
+      (CVE-2026-150387).
+
+    * PHP 8.1.34 ends DateTimeZone::getTransitions() whatever bounds it is
+      given (CVE-2026-150739), and PHP 5.6 to 7.2 check every length in a
+      packet sent by the MySQL server (CVE-2025-1218).
+
+    * PHP 8.1.34 builds with upstream's fix that keeps the built-in web
+      server (php -S) from freeing a request's list of uploaded files twice.
 
     * On PHP 5.6 to 8.0 built with OpenSSL 3, openssl_csr_get_public_key()
-      returns the public key only. It returned the key pair, so code that
-      exported the result could write out the private key.
+      returns the public key only, where it returned the key pair, so code
+      that exported the result could write out the private key.
 
-    * PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1, and 8.1.34 with the four
-      backports above, are brought to every box through the PHP security
-      floor: a box running an older build of an installed version starts
-      the barracuda system pass that installs them, also with
-      _SKYNET_MODE=OFF, under the floor's usual rules.
-
-    * OpenSSH 10.7p1, upstream's security release of 28 December 2026,
-      replaces 10.6p2. A server takes it with its next barracuda upgrade,
-      which keeps its host keys and adds one of the new type ML-DSA-87.
-      Upstream's 10.7p1 archive calls itself 10.7p2; BOA builds it so that
-      ssh -V says 10.7p1.
-
-    * Varbase is built on Drupal core 11.4.15, with the JSON:API fix of
-      SA-CORE-2026-020 (core 11.4.14 leaked restricted data through it).
-
-    * farmOS (FOS) moves from 4.0.13 on Drupal core 11.3.23 to 4.1.1 on
-      11.4.15, with the JSON:API fix of SA-CORE-2026-020, which Drupal 11.3
-      does not get; farmOS's API module requires JSON:API. A site gets the
-      fix with a Migrate to the new platform.
+    * OpenSSH 10.7p1, upstream's security release of 28 December 2026: a
+      server takes it with its next barracuda upgrade, which keeps its host
+      keys and adds one of the new type ML-DSA-87.
 
     * New Drupal platforms are built on Drupal 11.4.15, 11.5.1 and 12.0.1,
-      with the JSON:API fix of SA-CORE-2026-020, and so are Drupal CMS 2.3.2,
-      LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas 3.1.14 and
-      Thunder 8.4.8 on 11.4.15. A site gets the fix with a Migrate to the
-      new platform.
+      with the JSON:API fix of SA-CORE-2026-020, and so are Drupal CMS
+      2.3.2, LocalGov and CiviCRM for Drupal on 11.5.1, and OpenCulturas
+      3.1.14, Thunder 8.4.8 and Varbase on 11.4.15. A site gets the fix with
+      a Migrate to the new platform.
+
+    * farmOS (FOS) is 4.1.1 on Drupal core 11.4.15, with the same fix, where
+      its release before stood on 11.3.23, which does not get it; farmOS's
+      API module requires JSON:API.
 
     * Commerce v.3 goes back from Drupal core 11.5.0 to 11.4.15, with the
-      JSON:API fix of SA-CORE-2026-020: Commerce Kickstart 5.1.0 cannot
-      install on Drupal 11.5, whose installer reads the profile's recipes
-      list in a form the profile does not use. A site on an 11.4 platform
-      gets the fix with a Migrate to the new one; a site already on the
-      11.5.0 platform cannot move down to it.
-
-    * The new distribution platforms carry composer/installers 2.4.0, which
-      fixes a path traversal through a package's install name.
-
-    * staticbuild's advisory fix step takes a fixed release of an older
-      line when its updates reach no newer one. A library that still
-      carries an advisory after them steps down to the newest older release
-      outside every advisory, as symfony/cache 8.0.15 does to 7.4.27 in
-      Drupal CMS on Drupal 11.5. Drupal core and its companion packages,
-      the packages a build holds, and Drupal modules, themes and profiles
-      never step down. The platform's row and its .advisories file name
-      the move.
-
-    * staticbuild builds LocalGov and Varbase again. LocalGov asks for any
-      Drush from 10 up and gets Drush 13, as Drush 15 has no drush.php,
-      which a server needs below Drupal 12. Varbase's Gin theme moves to
-      5.0.16, which has the fix of SA-CONTRIB-2026-219, and no further, as
-      the Gin patch Varbase ships no longer applies from 5.0.17 on.
-
-    * New Grav platforms are built on Grav 2.2.49. Since 2.2.46 Twig in page
-      content no longer prints an unpublished page, or one with access rules,
-      through yaml_encode, json_encode and the other serializing filters, and
-      theme_var(), header_var() and body_class() skip such a page. In 2.2.47
-      Flex collections can keep their content and their labels in several
-      languages, and the permission editor offers every action for a Flex
-      collection group, not List alone. In 2.2.48 an HTML page summary
-      reaches its configured length and gains no ellipsis when nothing was
-      cut. Grav 2.2.49 carries the bundled DOM sanitizer 1.0.24, which closes
-      two ways an uploaded SVG shown inline in a page could gain attributes
-      or, on a server with an older libxml2, run script, and the bundled
-      Composer libraries at their security releases, Symfony 7.4.28,
-      guzzlehttp/psr7 2.13.9 and league/html-to-markdown 5.2.11 among them.
-      An existing site gets all four releases with Upgrade Grav.
-
-    * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
-      PHP version. From PHP 8.4 the setting off still sets up the JIT's
-      64 MB buffer and lets a request switch the JIT on, and with the
-      ionCube loader the master printed a JIT warning at every start;
-      disable sets up nothing and refuses the switch. The system agent
-      changes an existing ini on its next run and reloads the master after
-      its config test.
-
-    * A hosted account can no longer take a domain name another account on
-      the same server serves, as a site name, an alias or a redirect, nor
-      one the server's own config serves: its host name, the www. of its
-      own names, another account's control panel. The control panel
-      refuses such a name when a site is created, an alias added, a site
-      renamed or cloned; a request that reaches the task queue past the
-      form fails before any vhost is written, through a root broker,
-      ngxname, that answers each name free or held and nothing more. A
-      name an account already serves stays its own. ngxstore conflicts
-      lists every name more than one holder serves on a server and which
-      of them nginx answers it with.
+      same fix, because Commerce Kickstart 5.1.0 cannot install on Drupal
+      11.5. A site already on the 11.5.0 platform cannot move down to it.
 
     * Drupal 7 core 7.110.1 (D7ES) for the panel and the Drupal 7 platforms,
       with Drupal 7.109's security release: install.php is gone from the
-      core, and BOA no longer links it on new Drupal 7 platforms. A page
-      right after a module was enabled or disabled no longer answers 500 on
-      PHP 8.4 to 8.6 on a site that reports deprecations.
+      core, and BOA no longer links it on new Drupal 7 platforms.
 
-    * The Aegir panel holds a site's client and certificate, the backup a
+    * The new distribution platforms carry a composer/installers release
+      that fixes a path traversal through a package's install name.
+
+    * staticbuild's advisory fix step takes a fixed release of an older line
+      when a library's updates reach no newer one, as it does for
+      symfony/cache in Drupal CMS on Drupal 11.5. Drupal core, the packages
+      a build holds, and Drupal modules, themes and profiles never step down.
+
+    * staticbuild builds LocalGov and Varbase again. LocalGov asks for any
+      Drush from 10 up and gets Drush 13, as Drush 15 has no drush.php,
+      which a server needs below Drupal 12, and Varbase's Gin theme moves to
+      5.0.16, which has the fix of SA-CONTRIB-2026-219, and no further, as
+      the Gin patch Varbase ships no longer applies from 5.0.17 on.
+
+    * New Grav platforms are built on Grav 2.2.49, in which Twig in page
+      content no longer prints an unpublished page, or one with access
+      rules, through yaml_encode, json_encode and the other serializing
+      filters. An existing site gets it with Upgrade Grav.
+
+    * Grav 2.2.49 carries a newer bundled DOM sanitizer, which closes two
+      ways an uploaded SVG shown inline in a page could gain attributes or,
+      on a server with an older libxml2, run script, and the bundled
+      Composer libraries at their security releases, Symfony,
+      guzzlehttp/psr7 and league/html-to-markdown among them.
+
+    * OPcache's JIT is disabled, not only off, in the PHP-FPM ini of every
+      PHP version. From PHP 8.4 the setting off still set up the JIT's 64 MB
+      buffer and let a request switch the JIT on.
+
+    * A hosted account can no longer take a domain name another account on
+      the same server serves, as a site name, an alias or a redirect, nor
+      one the server's own config serves. The control panel refuses such a
+      name in its forms, and a request that reaches the task queue past the
+      form fails before any vhost is written, through a root broker, ngxname.
+
+    * ngxstore conflicts lists every name more than one holder serves on a
+      server, and which of them nginx answers it with.
+
+    * The account nginx store (ngxstore) refuses an account's nginx file
+      that names a cron-only pool, its socket, the variables of its route or
+      the panel's cron header, and keeps $user_socket only from a plain set
+      naming one of the account's own pools.
+
+    * The Ægir panel holds a site's client and certificate, the backup a
       task names, the target of Migrate and Clone and the values of Git
       tasks to what the account and the site may use, for every role.
+
+    * A cutover of a Backdrop, Grav or Textpattern upgrade, or of a static
+      copy, replaces only a site of the same client, and the upgrade dialogs
+      offer only the platforms the person may put a site on.
+
+    * An address below a domain (example.com/blog) is free only to people
+      who may see the site that has the domain, and the reverse, between the
+      clients of one control panel. The packages page of a site or a
+      platform opens only to people who may open that site or platform.
 
     * A hosted control panel keeps its closed pages closed, and no page of a
       control panel is kept for the next visitor.
 
-    * A hosted control panel's servers, its own platform and its own site are
-      changed by the host alone, on their pages, by their tasks and from the
-      lists, and its settings open to who administers hosting. Cancelling a
-      person there leaves the person's sites, platforms and clients in the
-      panel. A panel on a name of its own is as it was.
+    * On a hosted control panel the servers, the panel's own platform and
+      its own site are changed by the host alone, its settings open to who
+      administers hosting, and cancelling a person leaves the person's
+      sites, platforms and clients in the panel. A panel on a name of its
+      own is as it was.
 
-    * The control panel's role root no longer changes permissions and roles, on
-      any panel: a person with it opens neither page and gives no roles to
-      people. The panel's first account (user 1) does both, in the panel or by
-      Drush. A permission given back by hand lasts until the next night.
+    * The control panel's role root no longer changes permissions and roles,
+      on any panel: the panel's first account (user 1) does both, in the
+      panel or by Drush. A permission given back by hand lasts until the
+      next night.
 
-    * The address a Git service calls to start a Pull has a random code in it
-      for each site and platform. The address in use today goes on working
-      until the new one, shown on the edit form, gets its first push.
+    * The address a Git service calls to start a Pull has a random code in
+      it for each site and platform. The address in use today goes on
+      working until the new one, shown on the edit form, gets its first push.
+
+    * The CiviCRM site key is no longer written to task logs, nor to the
+      site's alias and drushrc.php.
+
+    * One setting, _APPARMOR_MODE in /root/.barracuda.cnf, switches AppArmor
+      (ENFORCE, COMPLAIN or OFF), and every barracuda upgrade and boa info
+      say which mode is asked for, what is in force and what is left to do.
+      BOA writes the empty line and never a value, so a server with neither
+      a value there nor marker files stays without AppArmor, as before,
+      where marker files chose a mode they go on deciding, and a value that
+      is no mode changes nothing and is named.
 
     * With an AppArmor mode chosen, a barracuda upgrade keeps the profiles
       loaded, in complain mode while it works, and every daemon stays under
-      its own. It no longer restarts MySQL, Nginx, PHP-FPM, Valkey, Unbound,
-      Pure-FTPd and rsyslog in enforce mode at every upgrade only to bring
-      them back, which stopped sites for about half a minute, and in
-      complain mode it no longer leaves most daemons outside their profiles,
-      nor ClamAV's two in either mode. A daemon found outside is brought back
-      alone; in complain mode MySQL is left running and named in the
+      its own. Until now it restarted MySQL, Nginx, PHP-FPM, Valkey,
+      Unbound, Pure-FTPd and rsyslog in enforce mode at every upgrade, which
+      stopped sites for about half a minute, and in complain mode it left
+      most daemons outside their profiles. A daemon found outside is brought
+      back alone; in complain mode MySQL is left running and named in the
       upgrade's report. A server with no mode chosen is as it was.
-
-    * An upgrade puts the chosen AppArmor mode back also after a stop at the
-      question or in the countdown of a major OS upgrade.
-
-    * An upgrade puts BOA's AppArmor profile for Unbound back where the
-      package laid its own.
-
-    * An upgrade names a file in /etc/apparmor.d that does not parse.
-
-    * An upgrade notes in /var/log/boa/apparmor/passes.d/ when it left the
-      chosen AppArmor mode and when it put it back.
 
     * A server with an AppArmor mode chosen keeps a standing summary of what
       AppArmor refused, and of what complain mode let through although
-      enforce mode would refuse it. The new command armorreport prints it,
-      or answers for a period with an exit status for scripts, and does not
-      say clean where it knows that lines of the period may be missing. A
-      kind of refusal the server had not shown before is mailed to
-      _MY_EMAIL. Until now the only record was a line in the audit log, gone
-      within hours. _USE_APPARMOR_GUARD=NO switches it off. A server with no
-      mode chosen is as it was.
-
-    * One setting, _APPARMOR_MODE in /root/.barracuda.cnf, switches
-      AppArmor: ENFORCE, COMPLAIN or OFF. BOA writes the empty line and
-      never a value. A server with neither a value there nor marker files
-      stays without AppArmor, as before, and where marker files chose a
-      mode they go on deciding. Every barracuda upgrade and boa info say
-      which mode is asked for, what is in force and what is left to do. A
-      value that is no mode changes nothing and is named.
+      enforce mode would refuse it. Until now the only record was a line in
+      the audit log, gone within hours. The new command armorreport prints
+      it, or answers for a period with an exit status for scripts, a kind of
+      refusal the server had not shown before is mailed to _MY_EMAIL, and
+      _USE_APPARMOR_GUARD=NO switches it off.
 
     * The first boot with AppArmor is the operator's own boa reboot, also on
       a server its marker files switch on: the night reboot for a new kernel
@@ -214,10 +193,13 @@
       marker files or by the setting: it comes back in the one the last
       barracuda upgrade applied and names the other in its report.
 
-    * Where the kernel never takes BOA's AppArmor parameter, as in a
-      container, a barracuda upgrade no longer installs and writes all of it
-      again each time, and autoupboa no longer goes through its removal
-      every five minutes.
+    * An upgrade puts the chosen AppArmor mode back also after a stop at the
+      question or in the countdown of a major OS upgrade.
+
+    * An upgrade puts BOA's AppArmor profile for Unbound back where the
+      package laid its own.
+
+    * An upgrade names a file in /etc/apparmor.d that does not parse.
 
     * A barracuda upgrade with an AppArmor mode chosen tries again to
       install an auditd that is missing. It says when AppArmor's packages do
@@ -225,1383 +207,481 @@
       does not get the parameter: once with an ALRT line, then with a NOTE
       while it lasts.
 
+    * Where the kernel never takes BOA's AppArmor parameter, as in a
+      container, a barracuda upgrade no longer installs and writes all of it
+      again each time, and autoupboa no longer goes through its removal
+      every five minutes.
+
+    * An upgrade notes in /var/log/boa/apparmor/passes.d/ when it left the
+      chosen AppArmor mode and when it put it back.
+
 @=> New Features
 
-    * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
-      seconds, so a queued item that needs a few minutes can finish. Each
-      PHP-FPM pool of an Octopus account (PHP 7.3 and newer) gets a
-      cron-only twin, oN.c<ver>, with two workers and the pool's own
-      identity and settings. Only the control panel's own cron call to such
-      a site's cron route reaches it, through a route root writes while the
-      twin answers. Visitor requests, Drupal 7, Drupal 8 to 9.4 and Backdrop
-      keep 180 seconds. _PHP_CRON_POOL=NO in /root/.barracuda.cnf removes
-      the twins.
+    * An account can have a second, simpler panel at /app/ on the control
+      panel's own address, off by default (_PANEL_UI in the account's
+      Octopus settings, which needs _PANEL_API beside it). It runs in a PHP
+      pool of its own on PHP 8.5 or 8.6, which the server's own tools make,
+      test and heal, and when it does not answer, the control panel goes on
+      as it is.
 
-    * A Migrate, Clone, Restore or Delete of a Drupal 9.5+ site waits up to
-      ten minutes for a long scheduled cron run of that site to end, and
-      says so in its task log.
-
-    * The monitors leave the cron-only pools out of their judgements: the
-      PHP worker-count notice and the FPM saturation check do not count
-      their two workers, and after a database start container_guard ends
-      their running requests instead of waiting 540 seconds, so its sweep
-      still waits 190 seconds.
-
-    * Static copies of retired sites, off by default on every system. With
-      _STATIC_COPIES=YES beside _GRAV_SUPPORT=YES in an account's
-      /root/.oN.octopus.cnf, its next upgrade adds two tasks to its control
-      panel. "Make static copy" saves the public pages of a site, with their
-      images, stylesheets and scripts, as plain files that nginx serves at a
-      name of their own. "Replace with static copy" takes a last full backup
-      of the site, deletes the site and gives its name, aliases and
-      certificate to the copy, which needs no database and runs no PHP. The
-      panel marks the copies and their platform with a badge. The nightly
-      maintenance, an account move, a host rename, a mirror and the off-site
-      backups all know the copies. NO set later leaves the copies, their
-      tasks and their platform as they are.
-
-    * multiback keeps an account's static copies whole, whatever the patterns
-      of its exclude list say about stylesheets, scripts or media of working
-      sites. A line of that list with the plain path of the account, of its
-      static-copies folder or of something below it holds for the copies too.
-
-    * An account import by xoct names a static copy that came over with the
-      account's files while the control panel has no such site. It stays on
-      the disk as it is, and neither the import nor the host rename inside it
-      queues a Verify for it any more.
-
-    * guest-water.sh downloads, once a day, the address ranges AI vendors and
-      search engines publish for their crawlers, into
-      /var/lib/boa/crawler-ranges, readable by root alone. It fetches only
-      what something on the server reads: the AI vendors' lists while
-      _ENABLE_GOACCESS=YES and _GOACCESS_AI_REPORT=YES, and the lists of the
-      vendors whose crawlers _NGINX_HARVEST_UA_EXEMPT passes over while the
-      document-harvest detector is on. A server that uses neither contacts
-      nobody. Every list is tried once, all at once, after the firewall
-      refresh, so the step ends in about a minute when a vendor does not
-      answer. A download that is not a list of ranges, or holds one wider
-      than a /8 or a /19, never replaces the last good copy. The firewall
-      never reads these lists.
-
-    * The AI agents report has a new block, Agents by address, right after
-      Agents. It splits each agent's requests four ways: Confirmed, from an
-      address its vendor publishes; Claimed, the vendor's list is fresh and
-      the address is not on it; No list, the vendor publishes none; Not
-      checked, the list is missing or more than a week old, the request came
-      through a proxy, a Google fetcher that people start came from the
-      addresses Google's cloud lends to such fetchers, or the request is one
-      of the probes the server runs on itself. Only the address that
-      connected can confirm, never a forwarded header. The block shows no
-      visitor's address, and every other block of the report is as before.
-
-    * The document-harvest detector's EXEMPT line says how many of the
-      group's addresses are on the list of the vendor whose name the group
-      gives, as "M/N in <vendor> list", with CLAIMED when fewer than half
-      are, or "no list" or "<vendor> list unchecked". The addresses Google
-      lends to the fetchers people start, and the server's own probes, are
-      counted apart. The group is passed over as before.
-
-    * The crawler fleet guard also refuses one address that keeps a PHP
-      worker busy on one site on its own. When, over its five-minute window,
-      a single address sent at least 60 requests to a site's PHP, kept PHP
-      busy for at least 180 seconds in all, asked for a different URL with at
-      least 80% of them and kept at it for three minutes or more,
-      nginx_fleet.sh lists that site and address, and nginx answers 429 to
-      its requests that carry no session cookie, whatever agent or Referer
-      they send. A logged-in visitor behind the same address passes. An
-      address in csf.allow or csf.ignore, the server's own addresses, and
-      the search and monitoring agents the guard exempts are never listed.
-      Nor is an address that sent the site more than four different user
-      agents in the window: an office, a campus or a carrier NAT, whose
-      people browse with many browsers and phones, is left to the other
-      guards (_NGINX_FLEET_HEAVY_MAX_UAS, 0 turns this off). A managed fleet
-      of desktops that all send one browser string behind one address is
-      still listed: put its address in csf.allow or csf.ignore. A request
-      counts as PHP only when its log line carries an upstream time. The
-      listing lasts while the address keeps coming and ends an hour after
-      it slows down, or at the next run once its address is added to
-      csf.allow or csf.ignore. _NGINX_FLEET_HEAVY_ACTION=REPORT logs the
-      address without refusing it. nginx refuses it once the server has the
-      zones file of its next barracuda upgrade; until then the guard lists
-      and logs it only. The fleet scopes now also leave out addresses in
-      csf.ignore and every address of the server, not only its main one.
-
-    * An address listed for keeping PHP busy on one vhost is refused
-      whatever its cookie once its listing has not stopped it. The first
-      listing still lets a request with a session cookie through, so a
-      logged-in visitor who trips the heavy gates once is not locked out.
-      A listed address whose requests still reach PHP once its listing is
-      live can only be sending a session cookie, and one observed crawler
-      kept the anonymous session a Drupal site hands every visitor, so it
-      was never refused. When those requests alone pass the request,
-      PHP-second and distinct-URL gates again, the address is listed a
-      second time, logged HEAVY-SESSION in fleet.log and refused on that
-      vhost with 429 whatever its cookie. Every exemption of the first
-      listing holds for it, and it is renewed and ends as the first
-      listing is. _NGINX_FLEET_HEAVY_SESSION=PASS keeps the cookie pass
-      for good. A server whose zones file is older refuses such an address
-      only without a session cookie, with a NOTE, until the script update
-      or its next barracuda upgrade installs the new zones file.
-
-    * A large crawler fleet stays refused while it keeps coming. One fleet
-      of thousands of addresses came back the minute its one-hour
-      declaration lapsed; it walked paged listings that its other
-      addresses fetched again, so only 72-75% of its URLs were distinct,
-      under the 80% gate, and it went undeclared for ten minutes. A
-      fingerprint of an outdated browser (the stale scope in BAN) or of a
-      self-declared crawler, declared or held from at least 200 addresses
-      in the window, is now kept for 30 days with its route classes
-      (_NGINX_FLEET_LARGE_IPS, _NGINX_FLEET_LARGE_TTL, at most 90 days); a
-      current browser string keeps the hour, since real visitors send it
-      too. A stored fingerprint whose refused requests alone still pass
-      the gates is renewed with the stored route classes they reach,
-      logged HOLD in fleet.log, while its requests on the vhost as a whole
-      still come without a Referer. A declaration never shortens an expiry
-      already stored, so a longer entry put in by hand stands; an agent
-      added to _NGINX_FLEET_UA_EXEMPT is released within a minute of its
-      next request, logged RELEASE.
-
-    * For an outdated browser the fleet guard's distinct-URL gate also
-      passes at 200 distinct URLs, whatever their share
-      (_NGINX_FLEET_UNIQ_MIN): the visitors one mail or one post sends share
-      a handful, and the users of one app send its one current agent string,
-      so a current agent keeps the share alone.
-
-    * A full store of crawler fleets (_NGINX_FLEET_MAX_FP) no longer lets
-      any new fleet push out a stored one. A new fleet takes a free slot,
-      else that of the stored fleet no longer seen, the one gone longest
-      first, else that of the smallest one still coming if it has at least
-      one and a half times the addresses its refusal covers, logged CAP ...
-      replaced; otherwise it stays out, logged CAP ... not stored, and is
-      tried again on the next run. Fleets of about one size so never trade
-      slots from minute to minute, which would reload nginx each time. An
-      entry put in by hand that refuses nothing can lose its slot at a full cap.
-
-    * The crawler fleet guard judges Firefox by its age. A desktop Firefox
-      whose version came out more than a year ago now counts as an outdated
-      browser, as an old Chrome does, so a fleet that sends it is refused by
-      its agent on the whole site; before, only versions below 100 did. The
-      dates are Mozilla's. The extended-support releases (102, 115, 128, 140,
-      153) and the last ones old systems can run (52, 78 and, on Linux, 144)
-      never count as outdated.
-
-    * A crawler that takes one address after another is refused by its
-      outdated browser. No minute holds the addresses of a fleet, and each
-      address was gone before its own refusal went live. When one address
-      keeps PHP busy on a site with an outdated browser string, that exact
-      string is now refused there from any address, without a Referer and a
-      session cookie, for an hour (_NGINX_FLEET_TTL), logged DECLARE ...
-      via=heavy in fleet.log, and for as long as its refused requests keep
-      coming, logged HOLD ... via=heavy. A current browser string is never
-      refused this way, and _NGINX_FLEET_STALE_ACTION=REPORT only logs it.
-
-    * An agent that names itself a crawler is refused on a site it crawls
-      over many kinds of page at once. The guard judged such an agent one
-      route class at a time, and one observed crawl of about 160 addresses
-      kept each class under the share gate while it held PHP busy for
-      minutes. Its requests to a site are now also judged together, and it
-      is refused when they pass the other gates and kept PHP busy for at
-      least 180 seconds in the five-minute window
-      (_NGINX_FLEET_HEAVY_PHP_S), logged DECLARE ... scope=N class=* ...
-      php= in fleet.log. One request counts for 18 of them at most, so a
-      crawler nginx answers from its cache is not refused for a few requests
-      that ran into the time limit. The networks it comes from get 429 on
-      that site with that agent, with or without a Referer or a cookie;
-      other agents from there pass. It stays refused while it keeps coming,
-      whatever share of its requests carry a Referer or ask again for a
-      refused page. One that sends a single address from each /16 has no
-      network to refuse and is only logged (UNBANNABLE), unless a kind of
-      page it was declared on refuses it. At a full store it counts with the
-      addresses its refusal covers, so one that is hardly refused does not
-      take the place of a fleet that is. The agents the guard exempts stay
-      exempt, an agent known only by a URL in it is not judged so, and
-      _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it. An entry put in by
-      hand that refuses a crawler from any address is no longer narrowed to
-      single addresses.
-
-    * A crawler fleet that rotates its browser version is judged as one
-      fleet. One observed fleet sent about a dozen version numbers of the
-      same browser string, 10 to 80 requests with each in ten minutes, so no
-      exact string passed the guard's gates. The browser strings that differ
-      only in their version numbers, on the same system, are now also tested
-      together on each route class, the refused requests included. When they
-      pass, each version with at least 10 requests there in the five-minute
-      window (_NGINX_FLEET_SHAPE_MIN_REQS), nearly all without a Referer and
-      from many addresses, is refused by its exact string for an hour, and
-      for as long as the fleet keeps sending it (once a day it has to pass
-      as new again): an outdated version on the whole site, a current one on
-      the kinds of page it walked. A group is refused only when an outdated
-      version is among its members, because the visitors of a site whose
-      pages send no Referer look alike too; one without is logged and left
-      alone. Visitors who come with a Referer or a session pass, and the
-      browser strings of search engines and of any exempt agent are never
-      grouped. One group gets no new version while it holds half of the
-      guard's slots (_NGINX_FLEET_MAX_FP), unless one of its own gives way.
-      fleet.log has a SHAPE line with the figures of the group and its
-      versions, and DECLARE ... via=shape for each. _NGINX_FLEET_SHAPE=NO
-      switches it off.
-
-    * A search engine's name is checked against its own addresses. Any client
-      can call itself Googlebot, Bingbot or Applebot, and the crawler rules
-      let those names pass. nginx_fleet.sh now compares each such request
-      with the address ranges Google, Microsoft and Apple publish, and nginx
-      answers 429 to a name sent from a foreign address, logged SE-FORGED in
-      fleet.log. An SEO tool, or a test of your own, that sends Googlebot's
-      name is refused too, unless its address is in csf.allow. With
-      _NGINX_FLEET_SE_ACTION=REPORT in /root/.barracuda.cnf nginx refuses
-      nothing and fleet.log names each network that would have been refused,
-      as SE-WOULD-REFUSE; OFF switches the check off.
-
-    * The search engine check lets every doubtful request pass. A list that
-      is missing, more than three days old, cut short or half gone judges
-      nobody, and the ranges carry the dates they may be used on, so nginx
-      stops refusing by itself when nothing refreshes them. Addresses in
-      csf.allow, csf.ignore and the IPv6 allow store, the server's own,
-      private and reserved networks, trusted proxies, requests with a
-      session cookie and requests through an unknown proxy pass too.
-
-    * A crawler's new address that a published list does not have yet is
-      cleared by its reverse DNS name, when the name is one the engine gives
-      its crawlers and leads back to the address (SE-RDNS-VERIFIED in
-      fleet.log). At most eight addresses are asked about in one run, all at
-      once. _NGINX_FLEET_SE_RDNS=NO turns the lookups off.
-
-    * A crawler's name sent from an address that is not that crawler's no
-      longer exempts its sender from the heavy-address refusal, the
-      document-harvest detector and the guard-404 count. An address on the
-      vendor's list is still passed over. With _NGINX_FLEET_SE_ACTION set to
-      REPORT or OFF all three pass crawlers over by name, as before.
-
-    * The crawler fleet guard exempts the search engines' names in any
-      spelling, msnbot among them. Its roster is case-sensitive, but nginx
-      compares an agent without case, so a fleet that sent Googlebot's string
-      in lower case was declared, and the real Googlebot refused with it.
-      That needs the search engine check on, as a report or a refusal.
-
-    * guest-water.sh --crawl-ranges downloads the crawler address lists and
-      does nothing else. Root's cron runs it every six hours, beside the
-      daily firewall refresh, and it fetches Google's, Bing's and Apple's
-      lists wherever the search engine check is on. An argument
-      guest-water.sh does not know now ends it with a usage line, before it
-      touches the firewall.
-
-    * The script update keeps the installed nginx zones file on a server
-      whose nginx is older than 1.29.8, when the new file includes a file
-      inside a geo block that may be absent, which such an nginx refuses. It
-      logs one NOTE to /var/log/boa/nginx-zones.log and installs the file
-      once nginx is upgraded.
-
-    * The script update installs the nginx zones file
-      (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of
-      a release and reloads nginx, so a new zone or map, such as the
-      heavy-address refusal, no longer waits for the server's next
-      barracuda upgrade. It travels with nginx_fleet.sh: a server with
-      _SKYNET_MODE=OFF gets neither from the script update, and its next
-      barracuda upgrade installs both. The barracuda upgrade and the script
-      update install the file the same way, under the nginx config lock the
-      other nginx writers take: the new file is tested with nginx -t, and
-      when nginx rejects it the previous file is put back and one ALERT
-      names nginx's first error. The script update logs to
-      /var/log/boa/nginx-zones.log and tries a rejected file again only
-      when a different one is published. When nginx -t fails with the
-      previous file back too, the file is not judged. Such a file, like one
-      that could not be put in place, is tried again an hour later at the
-      earliest, and only once nginx -t passes without it or fails there on
-      another first error, so a server broken elsewhere sees it put in
-      place once for each first error it shows. A file that itself changes
-      the first error nginx -t names, where the error without it is a
-      variable or zone the file declares and the error with it is not the
-      file's own, is tried every hour while that stays so, until it goes
-      in, is refused or another file is published; a file whose own lines
-      nginx names, or one using a variable or zone the server lacks, waits
-      like any held file. When the reload fails, because nginx is stopped
-      or held down on a replication standby, the tested file stays in place
-      for nginx's next start.
-
-    * A site's anonymous searches in flight are capped, by default at a
-      quarter of the server's CPU cores and at least 2. A search is uncached
-      PHP, and an observed search crawl that sent each request from a new
-      address under a new agent stayed under every rate limit and filled
-      every core. The cap counts a request with no session cookie and no
-      Authorization header to a search path (/search, /de/search,
-      /zh-hans/search and the subdirectory forms) and refuses the next one
-      before it reaches PHP: with 429 on a site whose vhost was rendered by
-      this release's Provision, with 503 until then. It lives in the nginx
-      zones file and one line the script update writes from the cores it
-      counts at each run, /data/conf/nginx_search_anon_conn.conf, so a
-      server gets it within about an hour of the release, without a render;
-      on a server with _SKYNET_MODE=OFF the script update skips this step,
-      and nothing writes the line there, so it has no cap.
-      _NGINX_SEARCH_ANON_CONN in /root/.barracuda.cnf sets the cap: 0 turns
-      it off, a whole number 1 to 65535 is used as it is, and anything else
-      gives the default. A value is refused only on an nginx -t error in
-      that line itself; any other failure, such as another writer changing
-      the config at the same moment, is held and tried again an hour later.
-      A site with heavy legitimate search shows 429 or 503 answers to
-      ordinary visitors on search paths in its access log. On a server a
-      site has moved from, the site proxies xoct and xcopy write from this
-      release's templates leave the count to the new host, which runs the
-      PHP; a proxy written earlier counts the search there too, under that
-      server's cap, until that server's next barracuda upgrade adds the
-      template's line to it. Raising _NGINX_SEARCH_ANON_CONN there lifts that
-      cap meanwhile. The upgrade leaves alone a proxy edited so that it no
-      longer has the template's shape; an xoct proxy run with --repair after
-      that upgrade writes it again, with the line.
-
-    * The control panel has an optional interface for programs on the same
-      server, off by default (_PANEL_API in the account's Octopus settings).
-
-    * The control panel can ask for a code from an app after the password, off
-      by default (_PANEL_TWO_FACTOR in the account's Octopus settings,
-      _MASTER_TWO_FACTOR in /root/.barracuda.cnf for the Master panel).
-
-    * A server is ready for a second, simpler panel at /app/ on the control
-      panel's own address, off by default (_PANEL_UI in the account's Octopus
-      settings). It runs in a PHP pool of its own on PHP 8.5 or 8.6, which
-      the server's own tools make, test and heal; when it does not answer,
-      the control panel goes on as it is. Its program is not published yet:
-      until then YES shows nobody more than a page that says so.
-
-    * boasign panel-ui brings a version of the new panel's program to the
-      mirror, signed. getboa publishes a tree that names a version only when
-      the mirror serves it with the checksum named beside it and the signed
-      list names it too, so no server is told to fetch what is not there.
+    * The new panel is a program of its own, which the server's own update
+      fetches from the mirror at the version and checksum BOA.sh.txt names,
+      and removes when no account has the panel on. It never travels with an
+      account or a server: each server fetches its own.
 
     * When a server cannot fetch the new panel's program, the line in
       /var/log/boa/mirror.incident.log says why: the download failed, the
       file is not the one named, or it is not the signed copy.
 
+    * boasign panel-ui brings a version of the new panel's program to the
+      mirror, signed. getboa publishes a tree that names a version only when
+      the mirror serves it with the checksum named beside it and the signed
+      list names it too.
+
+    * The control panel has an optional interface for programs on the same
+      server, off by default (_PANEL_API in the account's Octopus settings).
+
+    * The control panel can ask for a code from an app after the password,
+      off by default (_PANEL_TWO_FACTOR in the account's Octopus settings,
+      _MASTER_TWO_FACTOR in /root/.barracuda.cnf for the Master panel).
+
+    * Scheduled cron of a Drupal 9.5 or newer site may run for up to 540
+      seconds, so a queued item that needs a few minutes can finish. Each
+      PHP-FPM pool of an Octopus account (PHP 7.3 and newer) gets a
+      cron-only twin with two workers, which only the control panel's own
+      cron call reaches, and _PHP_CRON_POOL=NO in /root/.barracuda.cnf
+      removes the twins.
+
+    * A Migrate, Clone, Restore or Delete of a Drupal 9.5+ site waits up to
+      ten minutes for a long scheduled cron run of that site to end, and
+      says so in its task log.
+
+    * The monitors leave the cron-only pools out of their judgements, and
+      fpmreport reports a full one as one informational CRONFULL line, not
+      as a starving pool.
+
+    * Static copies of retired sites, off by default (_STATIC_COPIES=YES
+      beside _GRAV_SUPPORT=YES in an account's Octopus settings). "Make
+      static copy" saves the public pages of a Drupal or Backdrop site as
+      plain files nginx serves at a name of their own, and "Replace with
+      static copy" takes a last full backup, deletes the site and gives its
+      name, aliases and certificate to the copy, which needs no database and
+      runs no PHP.
+
+    * Only the control panel's first account sees the two static copy tasks
+      until their permissions are given to a role.
+
+    * The nightly maintenance, an account move, a host rename, a mirror and
+      the off-site backups all know the static copies, and multiback keeps
+      them whole whatever its exclude list says about stylesheets, scripts
+      or media.
+
+    * The crawler fleet guard also refuses one address that keeps a PHP
+      worker busy on one site on its own: at least 60 requests and 180
+      seconds of PHP in five minutes, at least 80% of them to different
+      URLs. nginx answers 429 to its requests without a session cookie, and
+      whatever its cookie once the first listing has not stopped it
+      (_NGINX_FLEET_HEAVY_ACTION=REPORT only logs it).
+
+    * An address that sent a site more than four different user agents in
+      the window, such as an office or a carrier NAT, is never listed as a
+      heavy address, and neither is one in csf.allow or csf.ignore.
+
+    * A large crawler fleet stays refused while it keeps coming: a
+      fingerprint of an outdated browser or of a self-declared crawler, seen
+      from at least 200 addresses, is kept for 30 days where it lapsed after
+      an hour (_NGINX_FLEET_LARGE_IPS, _NGINX_FLEET_LARGE_TTL).
+
+    * A crawler fleet that rotates its browser version is judged as one
+      fleet: browser strings that differ only in their version numbers are
+      tested together, and each version with at least 10 requests in the
+      window is then refused by its exact string (_NGINX_FLEET_SHAPE=NO
+      switches it off). A group is refused only when an outdated version is
+      among its members.
+
+    * A crawler that takes one address after another is refused by its
+      outdated browser string: when one address keeps PHP busy on a site
+      with such a string, the string is refused there from any address,
+      without a Referer and a session cookie, while its requests keep
+      coming. A current browser string is never refused this way.
+
+    * An agent that names itself a crawler is refused on a site it crawls
+      over many kinds of page at once: its requests to the site are judged
+      together, and it is refused when they pass the guard's other gates and
+      kept PHP busy for at least 180 seconds in five minutes
+      (_NGINX_FLEET_HEAVY_PHP_S). The agents the guard exempts stay exempt,
+      and _NGINX_FLEET_CRAWLER_ACTION=REPORT only logs it.
+
+    * The crawler fleet guard judges Firefox by its age: a desktop Firefox
+      more than a year old counts as an outdated browser, as an old Chrome
+      does. The extended-support releases, and the last versions old systems
+      can run, never count as outdated.
+
+    * For an outdated browser the fleet guard's distinct-URL gate also
+      passes at 200 distinct URLs, whatever their share
+      (_NGINX_FLEET_UNIQ_MIN).
+
+    * A full store of crawler fleets (_NGINX_FLEET_MAX_FP) no longer lets
+      any new fleet push out a stored one: a new fleet takes a free slot,
+      else that of a fleet no longer seen, else that of the smallest one
+      still coming when the new fleet is at least one and a half times its
+      size. Fleets of about one size so never trade slots from minute to minute.
+
+    * A search engine's name is checked against its own addresses:
+      nginx_fleet.sh compares each request that calls itself Googlebot,
+      Bingbot or Applebot with the address ranges Google, Microsoft and
+      Apple publish, and nginx answers 429 to a name sent from a foreign
+      address (SE-FORGED in fleet.log), an SEO tool's or a test of your own
+      included, unless its address is in csf.allow. With
+      _NGINX_FLEET_SE_ACTION=REPORT in /root/.barracuda.cnf nginx refuses
+      nothing and fleet.log names each network that would have been refused
+      (SE-WOULD-REFUSE), and OFF switches the check off.
+
+    * The search engine check lets every doubtful request pass: a list that
+      is missing, stale or cut short judges nobody, and a crawler's new
+      address that a list does not have yet is cleared by its reverse DNS
+      name (_NGINX_FLEET_SE_RDNS=NO turns the lookups off).
+
+    * A crawler's name sent from an address that is not that crawler's no
+      longer exempts its sender from the heavy-address refusal, the
+      document-harvest detector and the guard-404 count. An address on the
+      vendor's list is still passed over, and with _NGINX_FLEET_SE_ACTION
+      set to REPORT or OFF all three pass crawlers over by name, as before.
+
+    * guest-water.sh downloads the address ranges AI vendors and search
+      engines publish for their crawlers, into /var/lib/boa/crawler-ranges,
+      every six hours from root's cron (guest-water.sh --crawl-ranges), and
+      only the lists something on the server reads. A download that is not a
+      list of ranges never replaces the last good copy, and the firewall
+      never reads these lists.
+
+    * The AI agents report has a new block, Agents by address, which splits
+      each agent's requests into Confirmed, Claimed, No list and Not checked
+      by the address ranges its vendor publishes. The block shows no
+      visitor's address.
+
+    * The document-harvest detector's EXEMPT line says how many of a group's
+      addresses are on the list of the vendor whose name the group gives.
+
+    * A site's anonymous searches in flight are capped, by default at a
+      quarter of the server's CPU cores and at least 2, and the next one is
+      refused before it reaches PHP. _NGINX_SEARCH_ANON_CONN in
+      /root/.barracuda.cnf sets the cap, and 0 turns it off.
+
+    * The search cap reaches a server with the script update, within about
+      an hour, and answers 429 on a site whose vhost was rendered by this
+      release's Provision and 503 until then. A server with _SKYNET_MODE=OFF
+      has no cap.
+
+    * The script update installs the nginx zones file
+      (/etc/nginx/conf.d/limit-req-zones-boa.conf) within about an hour of a
+      publish and reloads nginx, so a new zone or map no longer waits for
+      the server's next barracuda upgrade; a server with _SKYNET_MODE=OFF
+      takes it with that upgrade, as before.
+
+    * The barracuda upgrade and the script update install the zones file the
+      same way: the new file is tested with nginx -t under the nginx config
+      lock, and when nginx rejects it the previous file is put back and one
+      ALERT names nginx's first error.
+
+    * The script update keeps the installed zones file on a server whose
+      nginx is older than 1.29.8, when the new file needs what such an nginx
+      refuses, and installs it once nginx is upgraded.
+
+    * Provision has a new hook, provision_nginx_subdir_config, through which
+      a module adds Nginx lines to a subdirectory site's own locations.
+
     * BOA mails _MY_EMAIL when a disk of the server has become slow while it
       is not under heavy load, a fault most often in the storage under a
-      virtual server that shows in no log: once about two hours after it
-      starts, once a week while it lasts and once when it is over, with the
-      figures by day for a ticket to the hosting provider. The new monitor,
-      disk_wait.sh, reads sysstat's history every ten minutes, on a standby
-      and a proxy too, and reports a disk that has been slow for weeks when
-      it arrives, which is with the script update. _DISK_WAIT_ALERT=NO in
-      /root/.barracuda.cnf switches it off; _DISK_WAIT_MS (10) is the limit
-      in milliseconds.
+      virtual server that shows in no log. The new monitor, disk_wait.sh,
+      arrives with the script update and reads sysstat's history every ten
+      minutes, and _DISK_WAIT_ALERT=NO switches it off.
+
+@=> Improvements
+
+    * The control panel opens its confirm forms and task logs as full pages
+      instead of in a pop-up, so they fit a phone, keep the browser's Back
+      button and lead back to the site or platform of the task. Drupal's
+      Overlay module goes off with the panel's next upgrade, and on an
+      account's panel with the one after when a module still in use needs it.
+
+    * The control panel shows whether the code of a site or a platform
+      stands on a branch, on a tag or on a commit without a tag, from the
+      end of the Git task or the Install that put it there.
+
+    * The control panel shows the site key a CiviCRM site uses, read from
+      the site's own civicrm.settings.php at each Verify. Until its next
+      Verify, and after a Restore or a Go back, the site's page says that
+      the key was not read yet.
+
+    * The site form of a control panel with many platforms opens with a
+      fraction of the database queries it took.
+
+    * The control panel opens a site's domain aliases, on its page and its
+      edit form, in a new browser tab, so the panel's own tab stays open.
+
+    * The control panel's icon in a browser tab is BOA's logo, drawn for the
+      sizes a tab shows and visible on light and dark tabs.
+
+    * An Octopus upgrade says when a module of the control panel could not
+      be switched on or off: it asks the panel once for all of them, tries
+      again what is not as wanted, and names in its log what is left.
+
+    * The task guard writes down how long a task ran that it marks as
+      failed, as the control panel does for a task it gives up.
+
+    * The welcome mail names My Account as the way to the control panel's
+      password, and the mail about broken leftover site records sends its
+      reader straight to Delete Site.
+
+    * A csf restart leaves the server without firewall rules for two to
+      three seconds instead of most of a minute: csf's FASTSTART, which
+      loads each list in one batch, is now on. A server whose lists a batch
+      refuses goes back to the old load for good, with an alert, and
+      _CUSTOM_CONFIG_CSF=YES keeps csf.conf as it is.
+
+    * Escalated bans and lfd's permanent blocks survive an ordinary reboot:
+      they are set aside before the shutdown's purge of the deny list and
+      put back within seconds of boot, with no csf restart.
+
+    * An escalation of the abuse guard lasts while its address keeps 12 or
+      more archived bans in the last 90 days, lfd's permanent blocks last 90
+      days, and the ban archives keep those 90 days where they grew for good.
+
+    * A move names the server's own root cron lines it leaves behind: xmass
+      prints a NOTE with the lines of /var/xdrago/cron/custom.txt the other
+      server does not have, and a transfer by xoct or xcopy names the lines
+      that name the account's directory. Nothing is copied.
+
+    * codebasecheck reads the core version of the Drupal 6 and 7 platforms
+      BOA builds in an account again, through their links into the shared
+      code store, and reads a Grav 2 platform's version.
+
+    * codebasecheck --deep searches the whole modules directory of a Drupal
+      8 or newer platform or a Backdrop one, the modules of a platform's
+      install profiles, and a platform whose path holds a space. It names in
+      a REVIEW line any code it did not read, which then counts in the verdict.
+
+    * codebasecheck calls a core older than Drupal 6, or newer than it
+      knows, UNKNOWN, and codebasecheck --deep knows the four words Percona
+      8.4 reserves beyond its list (qualify, tablesample, clustering and
+      percona_sequence_table).
+
+    * edgetest checks hosted sites again, tells nginx's own 403 from a
+      site's own, and --full proves the realip rewrite and the web ban
+      through the trust file nginx loads, removing what it made in the
+      account under test.
+
+    * staticbuild no longer fails a build over a declared patch that does
+      not apply when another package declares a different patch under the
+      same description, and gives a good patch a second try when one failed
+      download kept it out.
+
+    * staticbuild's advisories check lists BOA's own contrib outside
+      Composer for the Drupal 12 bundle too, and the Redis module of every
+      bundle again.
+
+    * pkgbuild leaves a folder out of make_local.tar.gz when the panel's
+      makefiles no longer name it, and stops when one they name is missing.
+
+@=> Changes and Upgrades
+
+    * Where AppArmor is off, a full or system barracuda upgrade on Daedalus
+      and Excalibur now also keeps SELinux and TOMOYO out of the kernel:
+      Debian's kernel starts both in AppArmor's place, without a policy, so
+      they protected nothing and were still asked at every look-up of a
+      path, and two test servers with every processor busy built one plain
+      Drupal 11 page for a signed-in user 26 to 38 % more often per second
+      without them. The upgrade writes security=none beside apparmor=0 for
+      GRUB and says so once in its report; it holds from the server's next
+      boot, and BOA makes no boot for it, so use boa reboot when it suits
+      you, and until then the server runs as before. Nothing changes for an
+      owner who uses one of the two: where /etc/selinux/config or
+      /etc/tomoyo is there, or a file of GRUB's other than BOA's own names
+      security= or lsm=.
+
+    * MySQL starts on jemalloc by default (_SQL_MALLOC=jemalloc), preloaded
+      for mysqld alone: on a busy server glibc can keep several GB of freed
+      memory that MySQL's own figures do not show.
+
+    * The next barracuda upgrade changes, once, the _SQL_MALLOC=glibc line
+      earlier upgrades wrote and restarts nothing, so a server moves to
+      jemalloc at its next MySQL start. A line written as _SQL_MALLOC=glibc
+      # keep before that upgrade stays, and so does a Percona 5.7 server
+      started by the package's own init script.
+
+    * AI search crawlers (the search class, such as OAI-SearchBot and
+      PerplexityBot) are paced at 10 requests a minute per vendor across the
+      server, with a burst of 5, where they had one request a second with a
+      burst of 20. The script update sets both values in the nginx files of
+      the Ægir master and of each account, and a rate or a burst an operator
+      set to another value stays as it is.
+
+    * The script update's crawler-access fixes write nothing while nginx
+      already fails its configuration test, and log that at most once an
+      hour. They now test the way an nginx reload does, so on a server with
+      the account nginx store armed the changed account files are judged too.
+
+    * A site backup that carries files holds the content of the site's own
+      files and private folders, as before, and no longer packs what any
+      other symlink in the site leads to: such a link is kept as a link. The
+      task log names the first 20 symlinks whose target is not in the
+      archive (BACKUP/LINKS, a warning), and the backup succeeds.
+
+    * Clone, and the upgrades that make an upgraded copy of a site, refuse a
+      site whose files or private folder is a symlink to a place outside the
+      account's own files store, because the copy would work in the same
+      folder as its original. The task stops before it changes anything and
+      says what to do.
+
+    * The upgrades of a Drupal 6 or 7 site towards Backdrop start from a
+      backup that holds the site's files and its database, as a Clone does.
+      The upgraded copy has files of its own from the start, and the
+      Pre-upgrade backup listed on the site restores it whole.
+
+    * The disk space check of an upgrade towards Backdrop, and of a Grav or
+      Textpattern upgrade into another platform, asks for the room of a
+      Clone, and an upgrade towards Backdrop that fails removes the archive
+      it made.
+
+    * Classic Drush 8.5.27 (Ægir's Drush 8): every list of command files
+      is whole, each platform has its own, and none is read while it is
+      half written. A sign-in link (uli) as the first command after "drush
+      cc drush" left a short list, and the panel's queue stood until the
+      next clear.
+
+    * Drupal 12 (DT0) is a supported platform, no longer one for testing: it
+      is built where platforms.info names it, never through ALL, and only on
+      PHP 8.5 or newer.
+
+    * The CiviCRM platforms for Drupal 11 and for Backdrop are built on
+      CiviCRM 6.21.3, a bug-fix release.
+
+    * New Relic 12.15.0.45, on a server that runs the agent, with its next
+      barracuda upgrade.
+
+    * Pressflow 6 core 6.60.6 for the Drupal 6 platforms: its SimpleTest
+      module stores test results on Percona 8.4, and runs on PHP 8.
+
+    * redis_edge 7.x-3.19.5 (Drupal 6 and 7): a lock is never given to two
+      processes at once, links go to the newest address of a page again on
+      Drupal 7, and the module's own test files no longer end a Drupal 7
+      test run in a fatal error.
+
+    * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8,
+      whose update hook updates number components safely and warns of a
+      component already corrupted.
+
+    * The Grav releases up to 2.2.49 also load a plugin or theme whose YAML
+      fails the strict check again, let Flex collections keep their content
+      and their labels in several languages, and bring an HTML page summary
+      to its configured length. An existing site gets them with Upgrade Grav.
+
+    * The usage report and its notices follow the published Ultra and
+      Monster plans: Ultra allows 50 GB of live databases, 100 GB of
+      development databases and 400 GB of files, Monster 100 GB, 200 GB and
+      400 GB, per engine.
+
+    * The OpenVZ memory profile gives OPcache 256 MB, as the smallest tier
+      gets, instead of 64 MB, which is less than the interned strings buffer
+      of PHP 8.1 and newer.
+
+    * The list of Drupal core lines that still get security fixes, which the
+      catalogue build publishes for the servers, leaves out a line once its
+      announced end of life has come. drupal.org kept 10.6 listed after
+      Drupal 10 ended, so the control panel told Drupal 10.6 sites they
+      still get security fixes.
 
 @=> Important Fixes
 
     * The database watchdog heals a MySQL that hangs in the middle of a
-      watchdog pass. Its own calls had no time limit, so a server that took
-      the connection and never answered held the pass for good, and no later
-      pass could run. Every call now ends within seconds, a call left
-      unanswered never reads as an empty answer, and for a minute after one
-      only the health check's ping is asked.
-
-    * The database watchdog leaves a clean MySQL stop alone while the server
-      works on it. A large server stops answering at once on service mysql
-      stop or restart and then flushes for a minute or more, and the watchdog
-      used to kill it in the middle of that. A stopping server that does no
-      work is still healed at once.
+      watchdog pass: every one of its calls now ends within seconds, where a
+      server that took the connection and never answered held the pass for
+      good. It leaves a clean MySQL stop alone while the server works on it,
+      and its restart signals only the server it found hung.
 
     * move_sql.sh restart no longer keeps Nginx and PHP-FPM down behind a
-      MySQL that does not answer: it ends such a server the way the database
-      watchdog does. A server without its pid file, in crash recovery for
-      example, is left alone and the sites stay up. restart ends with a
-      non-zero status when the running server was not ended, as stop does,
-      or when the new one did not come up; stop never kills.
-
-    * The database watchdog's restart signals only the MySQL server it found
-      hung, never a new one that is just starting in its place.
+      MySQL that does not answer, and ends with a non-zero status when the
+      running server was not ended or the new one did not come up.
 
     * The standby checks of second.sh and of the Nginx watchdog end within
-      seconds when MySQL does not answer. They used to hold the load control
+      seconds when MySQL does not answer, where they held the load control
       and the web checks of a standby server until it did.
 
-    * minute.sh no longer kills a healthy run of second.sh. Its guard against
-      piled-up runs counted every process with the script's command line and
-      killed above four, and a run's own children carry that line for an
-      instant, so one run could read as five. The server then went without
-      its load control and the checks second.sh starts for the rest of that
-      minute. The guard now counts runs and acts when more than two are
-      alive.
-
-    * An Octopus upgrade says when a module of the control panel could not be
-      switched on or off. It asks the panel once for all of them, tries again
-      what is not as wanted, and names in its log what is left. Until now
-      such a module stayed off without a word.
-
-    * Classic Drush 8.5.27 (Ægir's Drush 8): a command no longer hides others
-      from those that follow it. Drush keeps a list of the files its commands
-      are in. When the first command after "drush cc drush" was a sign-in
-      link (uli), the list it left was short, and the panel's queue stood
-      until the next clear, since its own command was unknown. Two platforms
-      with the same modules shared one list as well, though one could lack a
-      command the other has. Every list is whole now, each platform has its
-      own, and none is read while it is half written.
-
-    * A Verify of the control panel's own site no longer fails with a
-      "Duplicate entry" while an Octopus upgrade enables a module of the
-      panel. Both wrote what is new in the code into the panel's list of
-      modules. The panel's list of features only reads it now, a Drupal 7
-      site's Verify tries once more when another process was first, and so
-      does the upgrade before it says that a module could not be enabled.
-
-    * With AppArmor enforced, long cron calls of Drupal 9.5 and newer sites
-      run in the account's cron-only PHP pool, as they do elsewhere. Nginx's
-      profile did not let it read the maps that send them there, so they
-      took the pool of the site's visitors, without a word in any log of BOA.
-
-    * With AppArmor enforced, the control panel makes sites and platforms
-      from Git. Until now every clone ended as failed, most of them at Git's
-      own submodule command, also for a repository without submodules. A
-      server takes this with its next full or system barracuda upgrade; an
-      aegir one does not bring it.
-
-    * With AppArmor enforced, the panel's Git tasks work with a
-      repository in the account's own folder on the server, given by its
-      path. A pull and a push failed there, and a checkout went by what
-      the server had already. A server takes this with its next full or
-      system barracuda upgrade.
-
-    * With AppArmor enforced, the control panel sends the account's key with
-      its scheduled cron calls, by which the cron watchdog knows them. The
-      file for the key could be neither made nor read there, and where a
-      key was there from before, the watchdog judged none of the account's
-      scheduled cron. A server takes this with its next full or system
-      barracuda upgrade.
-
-    * The container check (container_guard.sh) reads the containers of Drupal
-      8 and newer sites also where AppArmor is enforced. Until now it read
-      none there, so this check did not find a site whose saved container had
-      no modules.
-
-    * The container check says once a day in its incident log when it could
-      not read new containers, and how many where it can tell. It used to
-      pass over them without a word.
-
-    * The task guard writes down how long a task ran that it marks as failed,
-      as the control panel does for a task it gives up. Until now nobody
-      could tell when such a task had ended.
-
-    * An nginx include written for the control panel's own PHP pool that
-      nginx refuses is taken back. It stayed on disk, and every later test
-      of the server's nginx config failed with it.
-
-    * The last line of an account's access.txt, user_admin.txt and policy.txt
-      counts when the file does not end with a line end. The site on such a
-      line was passed over without a word, so its addresses, its login lock
-      or its AI policy never applied, and a file of one such line did
-      nothing. Each file is read again once after this update: a site that
-      was passed over gets its lock or its policy then, over HTTP and HTTPS,
-      with no change to the file. The server's own access.txt is read the
-      same way.
-
-    * A line in /etc/hosts that names the server at a private address the
-      server does not have is removed. Such a line, left by the system's
-      installer when the server later moved to another address, wins over
-      DNS, so the server reached another machine under its own name. The file
-      before the change is kept as /etc/.was.hosts. A server with no public
-      address of its own, or in local network mode, keeps its lines. BOA's
-      older removal of a line with the server's public address now matches
-      that address alone, not a longer one that begins with it.
-
-    * boa-dbctl logs in to the database by the server's own name only while
-      that name leads to the server itself. Otherwise it leaves that way out
-      and says so, and no longer offers a site's password to another machine
-      or waits for it to answer.
-
-    * fpmreport no longer reports a full cron-only pool as a starving pool.
-      Such a pool has two workers by design and fills whenever two sites'
-      crons overlap; it is now one informational CRONFULL line, with the
-      times it was full and its queue peak, and in --json a finding of kind
-      cron_pool_full. An ordinary pool's report is as before.
-
-    * An Octopus upgrade no longer writes the account's PHP-FPM pool over the
-      line its nginx cron location for Drupal 8 and newer sites takes the
-      pool from. After an upgrade of 22 or 23 December 2026 every scheduled
-      cron call of such a site was answered 502; no other request was
-      affected. The Barracuda upgrade had the same loose replacement for the
-      control panel's own nginx files.
-
-    * An account whose nginx files lost that line to an earlier upgrade gets
-      it back without another upgrade: once the script update has brought the
-      new user manager, its next run, within minutes, repairs the account's
-      nginx include, the two Provision templates it is written from and the
-      nginx files of its subdirectory sites, tests the nginx config and
-      reloads nginx once. Where nothing is missing it changes nothing.
-
-    * "Migrate Sites" in the control panel offers the only other platform
-      there is when the one the sites stand on is locked. The panel's own
-      platform is no longer offered there.
-
-    * "Upgrade all sites" no longer says that sites on the locked platform
-      cannot be moved or cloned. They can, to another platform.
-
-    * A deleted client no longer stays on the lists of platforms other
-      clients are on, in the control panel. The account's next Octopus
-      upgrade takes off those deleted before.
-
-    * The control panel's pages do not delete a client that is the only one
-      on a platform's list. They name the platform: the client is taken off
-      its list first, which opens the platform to every client, or another
-      client is put there. Where the record of such a client goes another
-      way, its line stays, and the platform is offered to no client until
-      the line is taken off on its Clients tab, which opens it as well.
-
-    * The Clients tab of a platform changes nothing when the list is another
-      one than the page showed. It shows the list as it is and says so.
-
-    * The control panel's content list deletes a record only where the
-      record's own page would, and neither deletes a package that a platform
-      or a site uses: a site whose install profile it was could be neither
-      moved nor cloned any more. The list unpublishes no such package, no
-      client, and no platform or site that is not deleted.
-
-    * A task that is waiting or running is not deleted in the control panel,
-      nor is the record of a site or a platform that has such a task: the
-      task would go along without a word.
-
-    * A person is cancelled with the content deleted or unpublished only
-      where that may be done with each of that person's records, and not with
-      tasks that are waiting or running or belong to a site, a platform or a
-      server that stays: their logs, and the way back after an Upgrade, are
-      that site's. The page says how many have to stay as they are, and why.
-
-    * A package that was unpublished while nothing used it is published again
-      by the Verify that finds it in use.
-
-    * A copy of a site starts with CiviCRM's scheduled jobs off, as it starts
-      with its own cron off: a Clone, the copy an upgrade makes, a site the
-      Verify of a platform finds, an imported one. The control panel ran the
-      original's jobs on such a copy within a minute or two, the mailings and
-      reminders scheduled in it included. Whoever clones a site to relaunch
-      it, or has one found by a platform's Verify, switches the jobs on in
-      the site's form (CiviCRM cron interval). A copy of a site without
-      CiviCRM starts the same way, unseen, and shows "Disabled" once it
-      stands on a platform with CiviCRM. A new site keeps the default.
-
-    * Go back after an Upgrade leaves CiviCRM's scheduled jobs off on the
-      site it puts back, and ends in Warning with the reason: that site has
-      the database of the time of the upgrade, so a mailing sent since then
-      may still be scheduled in it and would be sent again. The line names
-      the interval the jobs had. The owner looks at the scheduled mailings
-      first, then switches the jobs on in the site's form.
-
-    * A site keeps its CiviCRM keys through an Upgrade and a Go back. The
-      copy an Upgrade makes to go back to had four new keys, so after a Go
-      back other systems that call CiviCRM with the site key were refused,
-      and passwords CiviCRM stores encrypted could not be read. Go back from
-      a copy an earlier Upgrade made puts the keys of the site right as
-      well; where it cannot, the result says so and where the old keys are.
-      A site that went back with an earlier version has had other keys since
-      then: those it had before are in civicrm.settings.php of the site that
-      was set aside, so look there before you delete that site. A Clone goes
-      on getting keys of its own.
-
-    * The control panel starts none of a site's CiviCRM jobs while a task on
-      that site is running. Those that ran during a Migrate, a rename or an
-      Upgrade wrote into the database that was left behind, so a mailing
-      sent in that time was sent once more by the moved site.
-
-    * The log of a Backdrop cutover says when CiviCRM's scheduled jobs are off
-      on the site that took the live name, and where to switch them on.
-
-    * A site moved from a classic Aegir site by site (aegir2boa) keeps the
-      interval of its CiviCRM scheduled jobs. An interval that could not be
-      read or written is reported.
-
-    * CiviCRM's scheduled jobs run for the sites of a locked platform too. The
-      control panel left those sites out without a word, and Upgrade all sites
-      locks a platform by itself. The site's form and page show the interval
-      and the last run there as well. A site whose jobs waited runs them once
-      on the day of the upgrade, as after an unlock, then at its interval.
-
-    * The CiviCRM sites whose scheduled jobs are due take their turn over all
-      platforms, the one that has waited longest first. Before, a platform
-      with more than five sites at a short interval could keep the jobs of
-      other platforms waiting.
-
-    * The copies that stand on a locked platform have CiviCRM's scheduled jobs
-      set to Disabled by this upgrade, as their jobs would start again with
-      it. A copy is known by its own cron, which is off. A living site there
-      whose cron is run from outside the control panel looks the same: switch
-      its CiviCRM jobs on again in the site's form.
-
-    * A copy of a CiviCRM site made before this version, on a platform that is
-      not locked, goes on running the scheduled jobs of its original. Look at
-      such copies, and set the CiviCRM cron interval to Disabled where a copy
-      is not meant to act. The upgrade changes none of them. It names the
-      sites that may be copies in its log, and drush8 @hostmaster vget
-      hosting_civicrm_cron_copies shows them later.
-
-    * The control panel shows the site key a CiviCRM site uses. Until now it
-      could show another one. Each Verify of a site reads the key in the
-      site's own civicrm.settings.php. After this upgrade the site's page
-      says that the key was not read yet: the site still uses the key it had,
-      and its next Verify shows it. The page says it after a Restore, which
-      brings the key of the backup, and after a Go back as well.
-
-    * The form of a site takes no other CiviCRM site key, and no empty one for
-      a new key. For years such a change reached the panel's record alone and
-      never the site. The key is changed where the site has it, as
-      CIVICRM_SITE_KEY in its civicrm.settings.php. A Verify that cannot read
-      the key there ends in a warning that says why.
-
-    * The CiviCRM site key is no longer written to task logs, nor to the
-      site's alias and drushrc.php.
-
-    * A hosted control panel keeps the first records of its install, and the
-      packages it is made of, to its host.
-
-    * A push to GitHub or Bitbucket starts the automatic Git pull of a
-      site or a platform from every address the two services publish for
-      their webhooks, IPv6 included. The control panel's list of allowed
-      addresses was old and refused many of them. The account's next
-      Octopus upgrade also completes a list that was changed by hand and
-      keeps what was added to it; an empty list stays empty. The addresses
-      Bitbucket names for its build machines are not on the list.
-
-    * The control panel shows whether the code of a site or a platform
-      stands on a branch, on a tag or on a commit without a tag, from the
-      end of the Git task or the Install that put it there. After Git tag
-      with "Checkout Tag" it went on showing the branch, and a Verify
-      could name another tag of the same commit.
-
-    * Automatic Git pull, by the webhook or by time, leaves a site or a
-      platform alone while its code stands on no branch, and "Last
-      request" and the page say so. It queued a pull each time, which
-      could only fail.
-
-    * Git commit in the control panel stops before it stages anything
-      while the code stands on no branch, as on a tag or in an open
-      rebase, and says what to do. The commit was made, could not be
-      pushed, and was gone from the site after the next Git checkout.
-      Whoever commits on a tag to tag that commit starts a branch first now.
-
-    * Git checkout stops when it would leave commits behind that are on no
-      branch, on no tag and not in the repository, and says how many. A
-      new branch takes them along. It does so in an open rebase or merge
-      as well, and starts no new branch from there: that brought Git's
-      conflict marks into the repository.
-
-    * Git checkout looks for the name before "Run git reset --hard before
-      checkout?" throws anything away: a name typed wrong, or one a new
-      branch cannot have, changes nothing any more. A repository that does
-      not answer no longer stops a checkout of what is on the server.
-
-    * A branch started with Git checkout and not pushed is made in the
-      repository by the next Git commit with "Push to Remote", also when
-      there is nothing to commit. The control panel could never push it. A
-      branch of that name that is in the repository already, on another
-      commit, is not moved, neither by this push nor by the one of Git checkout.
-
-    * Git pull finds out that it cannot work before "Force" resets the
-      files: on a tag, on a branch the repository does not have or has no
-      more, and when the repository does not answer. Uncommitted changes
-      were lost for a pull that then failed.
-
-    * Git checkout ends on a branch of the repository also when a tag has
-      the same name. Its form opens with "Run git reset --hard before
-      checkout?" unchecked, as it opens for a new branch, which needs no
-      reset. The box is checked when "Create a new branch." is not.
-
-    * Queued and automatic Git pulls say where they are chosen that each
-      pull reverts uncommitted changes.
-
-    * Git pull puts a commit that was made on the server and not pushed on
-      top of the new code. It stopped half way as soon as somebody else had
-      pushed, and every later pull of the site failed, as Git had no name
-      for who commits there. Several such commits come out one after the
-      other, also where the server had a merge, and a tag on one of them
-      stays on the old commit.
-
-    * Git pull puts the code back when it stops because a commit of the
-      server and the pushed code changed the same place. Git's conflict
-      marks stayed in the site's files, and every later pull failed. The
-      task says which files and which commit met, and how the two are
-      brought together, and the next pull does not begin while nothing new
-      has come. A rebase that somebody has open in a shell is left alone,
-      with "Force" as well.
-
-    * Git pull with "Force", started by a person, frees a site that an
-      older pull had left stuck. What was not committed there is lost, as
-      with every pull with "Force". Where Git has recorded work since that
-      pull stopped, such as a commit or a checkout, nothing is changed, and
-      the log names the command.
-
-    * Git pull with "Force", which every queued and automatic one is, works
-      on a codebase that is in Git whole and whose own Drush is locked. Git
-      stopped at the first folder the lock has closed, and the pull failed.
-
-    * An automatic Git pull that has failed, with no conflict, tries the
-      same commits again after an hour, and sooner when something new is
-      pushed. It tried each time it was due, and reset the site's files each
-      time. A Git pull you run yourself always tries.
-
-    * The control panel's own site and platform are kept from destructive
-      tasks also where the setting that names the site is empty. "Build
-      newer version" is offered there for platforms built in the shell,
-      as elsewhere.
-
-    * A site's password (HTTP Basic Authentication in the control panel) is
-      asked for at every address of the site, its .nodns. aliases and its
-      address in a subdirectory of a domain included. A site in a
-      subdirectory that has a password of its own asks for that one only,
-      also where the domain has one, whose password then stops working
-      there; without one it asks for the domain's. The account's next
-      Octopus upgrade verifies the sites this concerns, and a Verify that
-      finds an address without the password ends in a warning naming it.
-
-    * The cron addresses of a site in a subdirectory take the server's own
-      scheduled call only, as those of other sites do, from the site's next
-      Verify on.
-
-    * The control panel no longer sends a scheduled cron call again when
-      the first one was cut or answered an error page: a run that may have
-      started is never repeated, by name or by address, so a queue item is
-      never worked twice at once. A call is tried again only when no
-      connection opened.
-
-    * Two control panel cron runners at the same moment no longer call the
-      same site twice: each claims the site in the database before calling
-      it, and a site whose run is still going is not due again meanwhile.
-
-    * Removing the record of a deleted platform from the control panel no
-      longer takes along the record of a site that has moved to another
-      platform since. It could where an older revision of the site's record
-      still named the deleted one.
-
-    * The control panel keeps the record of a deleted platform while a site
-      that stands on it is still on the server. It names the site and says
-      whether its Delete task can still run there.
-
-    * The list of Drupal core lines that still get security fixes, which
-      the catalogue build publishes for the servers, leaves out a line once
-      its announced end of life has come, even while drupal.org still names
-      it. drupal.org kept 10.6 listed after Drupal 10 ended, so the control
-      panel told Drupal 10.6 sites they still get security fixes, the
-      nightly upgrade report sent their owners no notice, and eolreport
-      counted them as supported. Servers take the corrected list with their
-      daily tools refresh once the core files are next published.
-
-    * staticbuild's advisories check lists BOA's own contrib outside
-      Composer for the Drupal 12 bundle too, and lists the Redis module of
-      every bundle again, with the version its pin sets, so each can be
-      checked against drupal.org's advisories.
-
-    * The web abuse scorer scores BOA's built-in pattern of blind-timing
-      and encoded SQL-injection probes on every box. The pattern became the
-      default of _NGINX_DOS_STOP in April 2026, but a box whose one-time
-      reset of these keys had run before then kept its old value, foobar or
-      a token of its own, and scored no such probe. _NGINX_DOS_STOP now
-      adds to the built-in pattern instead of replacing it: empty, foobar
-      or the pattern itself add nothing, and a regex that is invalid or
-      matches every line is ignored. Like _NGINX_DOS_LOG, it is written
-      into /root/.barracuda.cnf only when missing, so a value set there is kept.
-      An ignored value is reported in /var/log/scan_nginx_debug.log whatever
-      _NGINX_DOS_LOG says, once per value and once in each new file after a
-      rotation, so the current log shows it until the value is fixed.
-
-    * The web abuse scorer reports a harvest setting it cannot use in
-      /var/log/scan_nginx_debug.log the same way: an _NGINX_HARVEST_UA_EXEMPT
-      that is no valid regex (the shipped list is used), an
-      _NGINX_HARVEST_BAN_UA that is no valid regex (named bans are off), and
-      _NGINX_HARVEST_ACTION=BAN_NAMED without _NGINX_HARVEST_BAN_UA (the
-      action falls back to REPORT). These notices reached only the scorer's
-      own output, which nobody reads, so a bad value could switch a
-      protection off unseen.
-
-    * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
-      every box at its next autoupboa run. The one-time reset that writes
-      them into /root/.barracuda.cnf now runs once for each set of default
-      values, not once per serial set by hand, and its marker in /root
-      holds the values it wrote. A box whose keys were last reset to the
-      current defaults keeps its own values: no default of these keys has
-      changed since that reset, so a box that ran it does not reset them
-      again with this change.
-
-    * The crawler fleet refusal stops a fleet that never uses an address
-      twice. Its agent is refused from any address on each route class it
-      was declared on, with no Referer and no session cookie, from the next
-      map reload; before, only the addresses already seen were refused, so
-      most of such a fleet reached PHP. The front page, in any language,
-      stays refused per member address, so a visitor typing the address
-      never loses a first page view to a current browser string.
-
-    * Internet Explorer of any version, and any agent on Windows XP or
-      Server 2003, counts as a stale browser: a fleet using one is refused
-      by its agent on the whole vhost, as an outdated Chrome is.
-      Self-declared crawlers keep their own scope.
-
-    * The crawler fleet refusal no longer misses a fleet while the localized
-      in-flight cap sheds part of it. A fleet was not declared when more
-      than 5% of its requests were answered 444 or 5xx, so a fleet that
-      filled the cap, or pushed its site into 502s, stayed undeclared for as
-      long as it did the most harm. _NGINX_FLEET_BAD_PCT now defaults to 90:
-      only a cohort almost all refused already, such as banned members or a
-      scanner the bad-path rules answer, is left undeclared.
-
-    * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
-      imagettfbbox() and the other functions that draw text with a font
-      file. Their configure looks for FreeType with the freetype-config
-      program only, which current systems no longer have, so these versions
-      were built without it. A box gets it when it next rebuilds them.
-
-    * PHP 5.6 to 8.1 read a WSDL or an XML schema whose DOCTYPE has the name
-      of its root element again, the W3C XMLDSIG schema among them. Since
-      the backports of November such a WSDL ended the PHP process, and
-      importing such a schema failed with "can't import schema".
-
-    * PHP 5.6 to 7.4 remove a request's uploaded files also when the
-      visitor leaves before the script ends. On 7.4.33 a DatePeriod call
-      with wrong arguments no longer turns every later warning of the
-      request into an exception.
-
-    * A site backup that was cut short no longer makes later backups hold
-      some folders empty. A backup marks each folder it leaves out with a
-      small file, exclude.tag, and each backup mode leaves out folders of
-      its own, so a later backup of another mode met the leftovers and
-      reported success without those folders' content. Every backup now
-      clears the old ones of every mode first, for Drupal, Backdrop, Grav
-      and Textpattern sites, and names one it cannot remove in a warning.
-
-    * edgetest checks hosted sites again: it looked for a site's bare name
-      in the running nginx configuration, where a hosted account's names
-      are printed in double quotes, so it skipped the AI bot checks of every
-      hosted site as one this server does not serve.
-
-    * edgetest tells nginx's own 403 from a site's own: a 403 that is
-      nginx's error page (an ip_access or other deny) is still inconclusive,
-      while a site's own 403, which a new Drupal 11.5 or 12 site gives at
-      its front page until it has a public one, counts as a served answer,
-      so the AI bot and rate-limit checks run for such a site too.
-
-    * edgetest --full proves the realip rewrite and the web ban again. It
-      wrote its localhost trust to a file nginx no longer includes, so the
-      banned address it sends in a CF-Connecting-IP header reached the site
-      and the proof failed on a healthy server. It now trusts localhost for
-      the run through the migration proxy trust file and its writer, checks
-      that nginx loaded that trust, skips the proof where the file holds a
-      migration proxy's entries, and takes its own line back afterwards.
-
-    * edgetest --full removes the control files and folders, the generator
-      markers and the request stamps it made in the account under test,
-      where it used to leave empty root-owned control files behind.
-
-    * Core's dr on a platform whose local Drush is locked no longer ends
-      without a word. It cannot load the Symfony Console that a locked
-      platform keeps for the control panel's Drush 8, and exited with
-      status 255 and no message. The shell of an account's logins now
-      stops it, says it runs only while the platform is unlocked and how
-      to unlock it (the platform's Unlock Local Drush task, or the Drush
-      window of a platform developer account), and exits with status 1.
+    * minute.sh no longer kills a healthy run of second.sh. Its guard
+      against piled-up runs counted every process with the script's command
+      line and killed above four, and a run's own children carry that line
+      for an instant, so one run could read as five. The server then went
+      without its load control and the checks second.sh starts for the rest
+      of that minute. The guard now counts runs and acts when more than two
+      are alive.
 
     * A PHP-FPM reload no longer takes a PHP version down on a broken
-      config: a reload makes the master read every config file again, and
-      a config that failed its test ended it, so every site on that version
-      answered 502 until the file was repaired; a pool naming a group that
-      no longer exists was enough. The init scripts now run the config test
-      before a reload, and before a restart of a running master, and refuse
-      with status 1 and the test's output when it fails, also when a pool's
-      user, group, or socket owner or group does not exist (PHP-FPM's own
-      test checks those only from PHP 8.3 on); the running master keeps the
-      config it read, and configtest runs the same test. The ltd worker and
-      the php monitor test the config before they reload: the worker keeps
-      the reload due to its next pass, logs the version once a pass with
-      the test's first error line and mails that notice at most once a day,
-      and the monitor logs the refusal in php.incident.log. The PHP 5.6 init
-      script gains the configtest action. A barracuda pass prints a version
-      it could not reload in one ALRT line, once a pass, with the version and
-      the test's error line.
-      Where the monitor finds a version's error log missing and its reload
-      is refused, the running master reopens its logs, so the log is there
-      to read.
+      config: the init scripts run the config test before a reload, and
+      before a restart of a running master, and refuse with status 1 and the
+      test's output when it fails. A pool naming a group that no longer
+      exists was enough to end the master, and every site on that version
+      answered 502.
 
-    * A PHP version no longer goes down when an account's pool moves to it.
-      The pool of an account in single-FPM mode and the pool of a control
-      panel keep one socket on every PHP version, and PHP-FPM ends on a
-      reload while another version still serves a socket of its pools: every
-      site on the version the pool moved to then answered 502 until it was
-      started again. A healthy old version, busy with a request that took a
-      few seconds to finish, was enough, in earlier releases too; so was an
-      old version whose reload is refused for a failing config. The ltd
-      worker and the octopus upgrade now reload the version that loses the
-      pool first, wait until it lets the socket go, and only then reload the
-      one that takes it. A version that cannot let go keeps the pool, with
-      its sites served as before, and a later worker pass makes the move.
-      The PHP-FPM init scripts wait up to 10 seconds for such a socket, then
-      refuse the reload, or the restart of a running master, and name the
-      pool, the socket and the version that serves it; the worker's notice
-      and php.incident.log give that reason too.
+    * A PHP version no longer goes down when an account's pool moves to it:
+      the ltd worker and the octopus upgrade reload the version that loses
+      the pool first, wait until it lets the socket go, and only then reload
+      the one that takes it.
 
-    * The OpenVZ memory profile gives OPcache 256 MB, as the smallest tier
-      gets, instead of 64 MB, which is less than the interned strings buffer
-      of PHP 8.1 and newer. BOA's OpenVZ test matches no known guest, so no
-      server is tuned differently.
-
-    * Adminer answers again on a server whose control panel was converted
-      to its own web group (the web group conversion, off by default): the
-      tools under /var/www took the master pool's own group, so nginx could
-      no longer read Adminer's index.php, and both the Adminer vhost and
-      the /sqladmin alias answered 404. A tool the master pool owns now
-      keeps www-data as its group, and Chive, SQL Buddy and Collectd Graph
-      Panel follow the same rule.
-
-    * The web group conversion (instgrp, off by default) waits for a task
-      dispatch already under way before it changes an account's groups:
-      its queue hold saw only running tasks, so a dispatch started just
-      before the pause (the master's cron line, an account's own dispatch
-      and the queue runner it starts) could start a task inside the hold.
-      The hold now waits for the dispatch too, and logs once when it waits.
-
-    * The database broker's account switch (boa-dbctl scope on and off)
-      waits for a task dispatch already under way too: its queue hold saw
-      only running tasks, so a dispatch started just before the pause could
-      start a task while the switch changed the account's database grants.
-
-    * PHP-FPM starts after the database and Valkey at boot: it started
+    * PHP-FPM starts after the database and Valkey at boot. It started
       first, and a Drupal 10 or 11 request served before the database
       answered could compile a service container with no modules and leave
       it in Valkey, so the site answered 500 until its caches were cleared.
-      The mysql init script now returns once the server answers, at most
-      120 seconds after the start, and the PHP-FPM init scripts start after
-      mysql and valkey-server and stop before them. A barracuda upgrade
-      brings the new order to a running server.
-
-    * A server with ClamAV off no longer recomputes its boot order every
-      five minutes: autoupboa removed ClamAV's boot links on each run, also
-      when none was there, and each removal makes insserv work out the order
-      of every service again and rewrite its files in /etc/init.d. It
-      removes them now only while one is there, as after an update of the
-      ClamAV packages.
-
-    * php-idle enable brings back only a PHP version that is not installed:
-      it tested the php binary of no version at all, so every version
-      passed, and a parked init script that an older pass had left beside
-      an installed version was moved over the live one and the service
-      started again.
-
-    * Folders Drupal makes in a site's files keep the files' web group:
-      Drupal sets each folder it makes to 0775, which clears the group bit
-      the files folder hands down, so the folders made below that one, by a
-      task, a Drush command or a shell login, took the maker's own group,
-      the web server could not write in them, and a module that writes
-      there failed. BOA's global settings now give Drupal 7 and later, and
-      Backdrop, 02775 as the folder mode: the same access, with the group
-      bit kept. A value set in a site's local.settings.php still wins. A
-      server takes it with its next barracuda upgrade.
-
-    * The Verify that ends a Migrate, Clone or Restore sets the
-      ownership and permissions of the site's files again, also when the
-      site was verified earlier that day: the two fixers walk a site's
-      files only on the day's first Verify, so folders the task made
-      there as the account's backend user stayed closed to the web
-      server until the next day. The task now removes both day markers
-      from the site's files before its Verify. An account takes it with
-      its next Octopus upgrade.
-
-    * The nightly hands to the web group what an account's own users made
-      in a site's files under the account's own group or the users group:
-      its walk of the files set their modes only, so such a folder stayed
-      closed to the web server until a Verify walked the files again. Only
-      what the account's users own is handed over, never root's or another
-      account's, nothing outside the files is followed, and on an account
-      with its own web group the private folders keep their modes.
-
-    * AppArmor in enforce mode no longer stops the sites of a server whose
-      shared code store is kept at /data/disk/all, behind the /data/all
-      link: AppArmor judges the path a link leads to, and the PHP-FPM and
-      nginx profiles allowed only /data/all, so every site on a platform
-      that links its core into the store failed on the web, while Drush and
-      the panel's tasks still worked. Both now read the store at
-      /data/disk/all too, read-only. A server takes it with its next
-      barracuda upgrade.
-
-    * AppArmor no longer fills the audit log with rsyslog's own reads: for
-      every local line rsyslog reads the sender's name, program and command
-      line, because BOA has it take the sender's uid from the kernel, and
-      its profile refused that thousands of times an hour in enforce mode
-      and logged it as allowed in complain mode, so a refusal that matters
-      was lost among them. The profile now lets it read those three and
-      nothing else of a process. Logging itself worked before and is
-      unchanged. A server takes it with its next barracuda upgrade.
-
-    * codebasecheck reads the core version of the Drupal 6 and 7 platforms
-      BOA builds in an account again: their core files and profiles are
-      links into the shared store, which the check would not read through,
-      so every such platform read UNKNOWN and the box BLOCKED. A version
-      file is now read in the account's own real directory, as before, or
-      in the store BOA keeps (root's real /data/all, or /data/disk/all
-      behind root's link at /data/all) when a link's absolute target leads
-      there and the store and every directory down to the file are root's
-      and writable by no one else; a relative link, a link leading anywhere
-      else, a link on the way that is not root's and any further link past
-      the first one's target in the store still read UNKNOWN.
-
-    * codebasecheck reads a Grav 2 platform's version, which Grav 2 writes
-      in double quotes; it printed an empty one.
-
-    * codebasecheck --deep also searches the modules of a platform's install
-      profiles, where a distribution keeps its contrib, behind the profiles
-      link into the store on a platform BOA builds; a tree many platforms
-      share is searched once and named by its path in the store.
-
-    * codebasecheck --deep names the code it did not read: a modules folder,
-      a sites or profiles directory, or module folders inside one, linked in
-      from outside the shared store, was passed over without a word, so a
-      box could read READY over it. Each now prints a REVIEW line with its
-      path and counts in the verdict. What root follows is unchanged, and
-      BOA's own links into the store are not named.
-
-    * codebasecheck --deep searches the whole modules directory of a Drupal 8
-      or newer platform, or a Backdrop one: a module put straight into it,
-      beside contrib and custom, was never searched and nothing said so.
-
-    * codebasecheck --deep also scans a platform whose path holds a space;
-      it was passed over.
-
-    * codebasecheck calls a core older than Drupal 6, or newer than it
-      knows, UNKNOWN, as its documentation says; it printed OK.
-
-    * codebasecheck --deep knows the four words Percona 8.4 reserves beyond
-      its list: qualify, tablesample, clustering and percona_sequence_table.
-
-    * redis_edge 7.x-3.19.4 (Drupal 7): the module's own test files no longer
-      end a Drupal 7 test run (run-tests.sh) in a fatal error.
-
-    * redis_edge 7.x-3.19.5 (Drupal 7): links go to the newest address of a
-      page again, also after a visit to an old one, and a full cache clear
-      empties the kept path lookups.
-
-    * redis_edge 7.x-3.19.5 (Drupal 6 and 7): a lock is never given to two
-      processes at once; two requests that asked for a free lock at the same
-      moment could both get it and do the same work twice.
 
     * A Drupal 8 or newer site never saves a service container with no
-      modules: a request whose kernel read its module list while the
-      database did not answer compiles one, and when the database answered
-      again before the compile ended, the container was saved and every
-      later request of the site failed. Such a container is now not saved,
-      in Valkey or in the database, and where the site keeps its caches in
-      Valkey its next request clears them, so nothing that request cached
-      under the empty container stays. The system log names the site
-      through the container check (below): a PHP-FPM pool can write neither
-      the system log nor a log file of its own on a BOA server.
-
-    * A Drupal 8 or newer request that started before the database was
-      ready and ended after it clears its site's cache in Valkey as it
-      ends: it may have cached a page or a route built from what was cached
-      while the database did not answer (a page kept as 404 for an hour).
-      The mysql init script stamps the moment the server was ready in
-      /var/tmp/fpm/mysql.ready, and each request reads that stamp once as
-      it ends; a request that started later never clears anything. Such a
-      request, like one that refused an empty container, leaves a one-line
-      note beside its site's cache window for the container check to relay.
-      One that finds its site's cache still being cleared 30 s after it
-      ended leaves the site to the next clearing instead, which the one
-      under way starts as it finishes.
+      modules, and a request that started before the database was ready and
+      ended after it clears its site's cache in Valkey as it ends.
 
     * The container check (container_guard.sh) heals a site whose saved
-      service container has no modules: it reads each newly written
-      container once, opens the site's own cache window so its next request
-      clears its keys in Valkey, writes an incident line and mails at the
-      MINI and ALL levels. After each database start it also clears, once,
-      every Drupal 8+ site whose container or entity types were written in
-      the ten seconds after the database was ready, and runs within the
-      minute after the start. Once every request that was running at the
-      start has ended (the longest request the site's pools allow, plus ten
-      seconds), each site whose cache was cleared since the start is
-      cleared once more, once. It stamps a start that the mysql init
-      script did not make. A site found empty again within the hour of its
-      heal is reported, not healed again. A heal joins a cache window
-      already pending, and waits for one whose clearing is under way;
-      it opens none where the site's requests could not clear it, and it
-      writes no file through a link. Each check heals at most fifty empty
-      containers, fifty sites due again and five hundred sites written
-      after a start, taken by account in turn, so no account's sites hold
-      back another's; the rest are counted by account in its incident log,
-      and the sites written after a start past the first check's five
-      hundred are named there and healed by the next checks, within the
-      minute. All of a check's waits for a cache window being cleared take
-      at most 30 s together. A server whose Valkey it cannot read keeps to
-      one check every ten minutes after a database start too, once ten
-      minutes of checks have failed to read it.
+      service container has no modules, and after each database start clears
+      once every Drupal 8+ site whose container was written in the ten
+      seconds after the database was ready. It writes an incident line,
+      mails at the MINI and ALL levels, and relays the notes the sites'
+      requests leave to the system log under the ident boa-container.
 
-    * The container check relays the notes the sites' requests leave
-      beside their cache windows (a container with no modules not saved, a
-      request that ran across a database start) to the system log, at
-      user.warning under the ident boa-container, and to its incident log:
-      within a minute after a database start, within ten minutes otherwise,
-      each window's note once. A site's PHP can write its folder, so only a
-      note of the exact shape a request writes, naming a site by the name
-      nginx gives its requests (a redirected site's redirect target), the
-      name its file is for, written by root or a user of an account that
-      serves the site, is relayed; any other is said once in the incident
-      log and relayed nowhere.
-
-      A note is looked up at its site's own name, so nothing else in a
-      folder can hide it. While a check runs it relays every 20 s, at most
-      fifty notes of one account each time, the oldest first. The accounts'
-      vhosts are read without following a link or waiting on a pipe they
-      put there, files of up to 1 MB, here and in the access log scanner.
-
-    * The access log scanner (scan_nginx.sh) heals a site that answered
-      only 500 within half a second, at least five times over five
-      minutes on all the names its vhost serves together, while the
-      database and Valkey answered: once, by opening the cache window
-      of the site its requests name, or joining one already pending
-      there, so its next request clears its cache in Valkey, with an
-      incident line and a mail at the MINI and ALL levels. A site whose
-      cache BOA's window cannot clear (its INI sets
-      redis_cache_disable, its requests cannot use Valkey, its pool
-      having no login or no phpredis or its own connection failing, it
-      runs on Backdrop, whose cache keys the window does not name, or
-      it is not a Drupal site of the panel) gets no window: it is
-      reported with the cache rebuild it needs, the panel's Flush all
-      caches task or drush cr on Drupal 8 and later, drush cc all on
-      Drupal 6, 7 and Backdrop. A healed site still answering only 500
-      ten minutes later is reported at the ALERT level, saying whether
-      its cache was cleared, and is not healed again within the hour.
-      Requests that reach a site through Cloudflare and the server's
-      SSL front are counted once. No service is restarted and no other
-      site's cache is touched.
-
-    * xoct and xcopy send the shared code store into the store the target
-      keeps: their shared run copied /data/all into the target's /data/,
-      so on a target that keeps its store behind root's link /data/all to
-      /data/disk/all the copy replaced that link with a directory, the
-      target's own Drupal 6 and 7 platforms lost the core they link to,
-      and the run still said complete. The run now reads where each box
-      keeps the store, by the rule the Octopus store check uses, as xmass
-      does, and adds the source's store to the target's where it is; the
-      target's link is never replaced or followed. A link at /data/all
-      that does not lead to /data/disk/all, or a real /data/disk/all that
-      is not the store, on either box, is refused before anything is
-      sent, in the dry run too, and a store copy that fails stops the run
-      with an error. For a wrong link on the target, xmass no longer says
-      to re-point it by hand, which would leave the platforms there on an
-      empty store: Octopus stops on it there too and names the repair.
-
-    * staticbuild no longer fails a build over a declared patch that does
-      not apply when another package declares a different patch under the
-      same description. The failed one is dropped and the other takes its
-      place, kept only when it applies whole; the .advisories file names
-      both. Thunder's build on Drupal 11.4.15 failed that way over two
-      patches for one Inline Entity Form issue.
-
-    * staticbuild gives a good patch a second try when one failed download
-      kept it out while it reinstalled the package for another patch. Such
-      a patch was left out of the platform, named in its row as skipped.
-
-    * A setting or a plugin's translation changed on a Grav site takes
-      effect within two seconds, Grav's own check interval. For up to a
-      minute after the change most requests could still get the old one,
-      also after bin/grav cache: Grav keeps saved lists of its settings
-      and language files next to the compiled ones, and OPcache went on
-      serving the old lists. These lists are now in the OPcache blacklist
-      file, with Drupal's sites.php and settings.php.
+    * The access log scanner (scan_nginx.sh) heals a site that answered only
+      500 within half a second, at least five times over five minutes, while
+      the database and Valkey answered: once, by having its next request
+      clear its cache in Valkey. A site whose cache BOA cannot clear this
+      way is reported with the cache rebuild it needs.
 
     * A task no longer drops or copies a site's database when the login the
-      site records cannot open it. The tasks work with the account's login,
-      which opens every database of the server, so deleting a site that an
-      account's move had brought without its database, because the name was
-      taken by another site, dropped that other site's database. Delete,
-      Migrate, Restore and a forced reinstall now keep it and say so; a
-      Backup holds the files alone and says so; a Clone, a Migrate and a
-      Restore, which need the database, stop before they change anything
-      and say how to go on when the database is the site's own.
-
-    * An account moved or copied to a server never loads a site over the
-      database of another account there. BOA names a database after the
-      first 16 letters of the domain, and a copy carries the original's
-      login, so an account that came back to the server it was copied from
-      overwrote the original's live sites. xoct and xcopy ask the target
-      first, at create, pretransfer and transfer, while the sites still
-      serve on the sending server; the import asks again and refuses the
-      whole account before it changes anything. Each clash is named, with
-      the commands of the way out. The name is read from the site's vhost
-      when its drushrc.php is gone.
+      site records cannot open it: Delete, Migrate, Restore and a forced
+      reinstall keep it and say so, and a Clone, a Migrate and a Restore,
+      which need the database, stop before they change anything. Deleting a
+      site that an account's move had brought without its database could
+      drop another site's database of the same name.
 
     * A task no longer drops a database that sites of two accounts of the
-      server name, when the login each site records opens it. Such a pair
-      can stay from a move made before xoct and xcopy refused it, and a
-      Delete or a Migrate of either site dropped the other's live data. The
-      nightly finds each database two accounts name on one database server,
-      tells the operator once with the accounts and their sites, and leaves
-      each such account the list of its own, /data/conf/<user>_shared_dbs.txt,
-      which the account can read and cannot change. Its tasks keep a listed
-      database with its login: a Delete, a forced reinstall and a deploy
-      keep it and say so; a Backup holds the files alone; a Clone, a Migrate
-      and a Restore stop before they change anything.
+      server name. The nightly finds each such database, tells the operator
+      once, and leaves each account the list of its own in
+      /data/conf/<user>_shared_dbs.txt, which its tasks then keep.
 
-    * xtrim shrink refuses to drop the databases of an account while a site
-      of another account on the server uses one of them, and names both.
+    * Folders Drupal makes in a site's files keep the files' web group:
+      BOA's global settings give Drupal 7 and later, and Backdrop, 02775 as
+      the folder mode, where 0775 cleared the group bit and the web server
+      could not write below such a folder. A value set in a site's
+      local.settings.php still wins.
 
-    * pre-mig of xoct, xcopy and xmass lets a running pass of the limited
-      shell worker finish, for up to three minutes. It used to kill the
-      pass, whose lock then kept the worker off for up to an hour after
-      the move, and a login the pass was making could stay without its
-      groups and password. A pass that overruns is stopped, with the logins
-      it left unfinished named, and the worker now takes over the lock of a
-      pass that is gone.
+    * The Verify that ends a Migrate, Clone or Restore sets the ownership
+      and permissions of the site's files again, also when the site was
+      verified earlier that day, and the nightly hands to the web group what
+      an account's own users made in a site's files.
 
-    * An account moved or copied to a server is refused while another
-      account there, or the server's own nginx config, serves one of its
-      site names or aliases. nginx gives a name to the first vhost it
-      loads, so such a move left two sites under one name, could take a
-      live site of the target offline before the import, and still called
-      the name confirmed. xoct and xcopy ask before a vhost reaches the
-      target and again before the import changes anything, for the names
-      the import would make too, and print the commands that free a name.
-      After a transfer those commands ask for a new export, and an import
-      names the two files a site deleted on the sending server has left.
-      renameaegirhost makes no such name, and confirms none.
+    * A site backup that was cut short no longer makes later backups hold
+      some folders empty: every backup now clears the leftover exclude.tag
+      files of every mode first, for Drupal, Backdrop, Grav and
+      Textpattern sites.
 
-    * An account that came to a server by a move can be moved on with xoct
-      as it is. Its export kept the control panel's dump of the earlier
-      move, and the transfer then refused, after the sites had gone to
-      503. The export now takes a new dump once the earlier import has
-      finished here, and refuses before it closes the account when it has
-      not. The next server no longer takes the account for one it imported
-      already, and the moved control panel never arrives in maintenance mode.
-
-    * An account that arrives by xoct under another name keeps its
-      platforms built from Git or Composer working: renameaegirhost
-      renames the account's folder in the build folder the control panel
-      has on record for them too, and in the address of a repository or
-      makefile inside the account's own folder. Their next Verify looked
-      for the old account's folder and failed, and saving the platform's
-      form put the old path back.
-
-    * An import by xoct no longer takes the record of an account's earlier
-      move for leave to load the dumps of that move over the live account,
-      which an account that then came along with its whole server still
-      has: such a record counts only beside a dump made after the account's
-      folder on this server. An import by xoct or xcopy that stops part way
-      says that it is not finished until one ends well: a later export
-      keeps the dump it needs, and the sending server's proxy step waits.
-      An import that meets a database a purged account left says how to
-      drop it. When another site of the same account has that database, it
-      names both sites instead, and the files of the one that is gone from
-      the sending server; a site no dump came for gets the same. An account
-      moved again to a server it had been on before tells its owner again.
-
-    * After an account has moved, its old server relays a domain that only
-      carries subdirectory sites (example.com/shop) too. It served them
-      from its old copy again once the proxy step had lifted the 503, and
-      wrote into databases that had moved. xoct proxy with --repair
-      converts it for an account that moved before. The 503 is lifted only
-      when every vhost of the account relays, is the control panel's or is
-      held back on purpose; any other is named, with what to do about it.
-      xmass uses the same step.
-
-    * A move names the server's own root cron lines it leaves behind.
-      /var/xdrago/cron/custom.txt goes with no migration tool: xmass now
-      prints a NOTE with the lines the other server does not have, in
-      prep-target, sync, status and verify and again at the end of a
-      cutover, and an autosync pass logs their number once a day. A
-      transfer by xoct or xcopy names the lines that name the account's
-      directory. Nothing is copied: put the lines in the same file there
-      by hand.
-
-    * create, pretransfer and transfer of xoct and xcopy ask the target
-      for databases a purged account left there under the name of a site
-      that moves, and refuse with the way to delete them. Only the import
-      refused them, when the sites were on 503 already.
-
-    * An import by xoct or xcopy cut while it loads the databases, by
-      Ctrl-C, a TERM or a dropped ssh login, ends at once, keeps the
-      account's sites on 503 and says how to run it again. It could hang,
-      or end without a word while a half-loaded database served, and the
-      next run refused on what the cut load had left. The import run again
-      loads every database from the start.
-
-    * An xoct export that follows a failed xcopy export takes a new control
-      panel dump, so the sites added in the panel since then move with
-      their own records. An export run again after its own failure keeps
-      the dump it took, as the account has been on 503 since.
-
-    * A control panel whose platform changed name in a cutover or in a
-      promotion by hand keeps working. The platform alias xmass made under
-      the new name still declared the old one inside, so drush found no
-      such alias and every drush @hostmaster call there failed. xmass now
-      declares the new name in it, and its panel rewire renames the key of
-      an alias an earlier run left this way.
-
-    * boa cleanup purge removes the account's two folders of upgrade
-      markers under /opt/tmp/state, which kept its user and group numbers
-      for the next account given them.
-
-    * Escalated bans and lfd's permanent blocks survive an ordinary
-      reboot. The shutdown empties the firewall's deny list to keep the
-      next boot fast, and that took the abuse guard's repeat offenders
-      with it until its next daily run, and lfd's permanent blocks for
-      good. They are now set aside before the purge and put back in the
-      background within seconds of boot, straight into csf's live deny
-      sets: no csf restart, which opens the firewall while the list
-      loads. The reboots of an automated OS upgrade are left as they were.
-
-    * An escalation of the abuse guard lasts while its address keeps 12
-      or more archived bans in the last 90 days, and lfd's permanent
-      blocks last 90 days. The ban archives are never trimmed, so every
-      address that ever reached 12 bans stayed on the deny list until a
-      reboot purged it; the daily guest-water run now removes the ones
-      the window no longer supports, which bounds the list without the
-      purge. Lines marked "do not delete" and operators' lines stay.
-
-    * A csf restart leaves the server without firewall rules for two to
-      three seconds instead of most of a minute. csf loaded csf.allow and
-      csf.deny one line at a time and kept the INPUT policy at ACCEPT until
-      the last line was in, 45 to 60 seconds with the provider ranges
-      allowed, and the daily guest-water run restarts it twice. csf's
-      FASTSTART, which loads each list in one batch with the same rules in
-      the same order, is now on: a server is switched once, outside a BOA
-      pass, with a restart whose result is checked. A server whose lists a
-      batch refuses goes back to the old load for good, with an alert in
-      the incident log and by mail. Where a refused batch has stopped csf,
-      the minute monitor does this within a minute, during a BOA pass or
-      the nightly SQL backup too. _CUSTOM_CONFIG_CSF=YES keeps csf.conf as
-      it is.
-
-    * The abuse guard's ban archives keep the 90 days its escalations
-      count, where they grew by thousands of lines a month for good. The
-      daily guest-water run drops the older lines under the locks of the
-      monitors that write and read them, and moves the XDR9000 harvest's
-      place in each file with them, so no line is lost or read twice. The
-      escalations stay the same, and lines without a date stay, as the
-      count reads them too.
-
-    * The search guards of a vhost, the bot and facet checks and the search
-      rate limits, cover a language prefix with a script or region suffix,
-      such as /zh-hans/search and /pt-br/search. Such a search went to the
-      general location without them. A site gets it when its vhost is
-      rendered again by this release's Provision.
-
-    * Nginx serves .mjs files as application/javascript. They went out as
-      application/octet-stream, which browsers refuse to load as JavaScript
-      modules, PDF.js on Drupal 11 among them.
-
-    * Discord shows link previews of hosted sites again. The nginx list of
-      refused crawlers held DBot without word boundaries, so it also
-      matched Discordbot, FeedBot and GravGuardBot and every site answered
-      them with 444. It now matches DBot as a whole word only; the rest of
-      the list is unchanged. The script update sets this on every server,
-      in the templates of the Aegir master and of each account and in the
-      files rendered from them, so no upgrade is needed. In a list edited
-      by hand only that token changes. A replication standby takes it once
-      it is promoted.
-
-    * BOA gives the server root's home folder back to root by itself when
-      its owner or mode would lock root out.
-
-    * The control panel's client, platform, server, alias and build forms
-      refuse a wrong entry with a message, where some ended in an error page
-      or saved something else. Delete Server asks first, Retry and Cancel act
-      only on a task that still allows it, and a site's tasks follow the site
-      to another client.
-
-    * The control panel opens the form that edits a client nobody belongs
-      to. On PHP 8 it ended in an error page, so such a client could not be
-      renamed and nobody could be added to it.
-
-    * A task cancelled as the queue takes it no longer runs all the same.
-
-    * Migrate and Clone offer a client every platform open to it for a site
-      with HTTPS on too, where only the site's own platform was listed.
+    * A restore of one path into an account's own folder completes:
+      multiback took the set-group-ID stage folder such a restore makes
+      there for a foreign one, and backboa and duobackboa now give the
+      restored files their owner there.
 
     * An edit of a site or platform that is saved in the control panel while
       a task of it runs stays, and its own Verify brings it onto the server.
@@ -1609,128 +689,422 @@
       turned on right after a site was made was lost to the Verify that
       follows its Install.
 
-    * Deleting a platform leaves the folder of its Git repository in place
-      while another platform or a site uses it, when it is no Git repository,
-      and when it is a folder of the account itself.
+    * A site's password (HTTP Basic Authentication in the control panel) is
+      asked for at every address of the site, its .nodns. aliases and its
+      address in a subdirectory of a domain included. A site in a
+      subdirectory that has a password of its own asks for that one only,
+      and the account's next Octopus upgrade verifies the sites this concerns.
 
-    * The welcome mail names My Account as the way to the control panel's
-      password, and says that nothing mails a new SSH password when the old
-      one expires.
+    * HTTP Basic Authentication no longer takes "0" or "null" as a user name
+      or a password, which left the site open.
 
-    * The mail about broken leftover site records sends its reader straight
-      to Delete Site, with no Disable first.
+    * A copy of a site starts with CiviCRM's scheduled jobs off, as it
+      starts with its own cron off: a Clone, the copy an upgrade makes, a
+      site the Verify of a platform finds, an imported one. The control
+      panel ran the original's jobs on such a copy within a minute or two,
+      the mailings and reminders scheduled in it included.
+
+    * A copy of a CiviCRM site made before this version, on a platform that
+      is not locked, goes on running the scheduled jobs of its original:
+      look at such copies, and set the CiviCRM cron interval to Disabled
+      where a copy is not meant to act. The upgrade names the sites that may
+      be copies in its log, and drush8 @hostmaster vget
+      hosting_civicrm_cron_copies shows them later.
+
+    * Go back after an Upgrade leaves CiviCRM's scheduled jobs off on the
+      site it puts back, and ends in Warning with the reason: that site has
+      the database of the time of the upgrade, so a mailing sent since then
+      would be sent again.
+
+    * The control panel starts none of a site's CiviCRM jobs while a task on
+      that site is running. Those that ran during a Migrate, a rename or an
+      Upgrade wrote into the database that was left behind, so a mailing
+      sent in that time was sent once more by the moved site.
+
+    * CiviCRM's scheduled jobs run for the sites of a locked platform too,
+      where the control panel left those sites out without a word, and the
+      sites whose jobs are due take their turn over all platforms, the one
+      that has waited longest first.
+
+    * The copies that stand on a locked platform have CiviCRM's scheduled
+      jobs set to Disabled by this upgrade, as their jobs would start again
+      with it. A living site there whose cron is run from outside the
+      control panel looks the same: switch its CiviCRM jobs on again in the
+      site's form.
+
+    * A site keeps its CiviCRM keys through an Upgrade and a Go back. The
+      copy an Upgrade makes to go back to had four new keys, so after a Go
+      back other systems that call CiviCRM with the site key were refused,
+      and passwords CiviCRM stores encrypted could not be read.
+
+    * The form of a site takes no other CiviCRM site key, and no empty one
+      for a new key: for years such a change reached the panel's record
+      alone and never the site. The key is changed where the site has it, as
+      CIVICRM_SITE_KEY in its civicrm.settings.php.
+
+    * A site moved from a classic Ægir site by site (aegir2boa) keeps the
+      interval of its CiviCRM scheduled jobs, and saving a site no longer
+      writes the default interval in as the site's own.
+
+    * Git pull puts a commit that was made on the server and not pushed on
+      top of the new code. It stopped half way as soon as somebody else had
+      pushed, and every later pull of the site failed.
+
+    * Git pull puts the code back when it stops because a commit of the
+      server and the pushed code changed the same place, where Git's
+      conflict marks stayed in the site's files. The task says which files
+      and which commit met, and how the two are brought together.
+
+    * Git pull with "Force", started by a person, frees a site that an older
+      pull had left stuck, and works on a codebase that is in Git whole and
+      whose own Drush is locked.
+
+    * Git pull finds out that it cannot work before "Force" resets the
+      files: on a tag, on a branch the repository does not have or has no
+      more, and when the repository does not answer. Uncommitted changes
+      were lost for a pull that then failed.
+
+    * An automatic Git pull that has failed, with no conflict, tries the
+      same commits again after an hour, and sooner when something new is
+      pushed, where it tried, and reset the site's files, each time it was
+      due. Automatic pull leaves a site or a platform alone while its code
+      stands on no branch.
+
+    * Git commit in the control panel stops before it stages anything while
+      the code stands on no branch, as on a tag or in an open rebase, and
+      says what to do. The commit was made, could not be pushed, and was
+      gone from the site after the next Git checkout.
+
+    * Git commit in the control panel leaves out what Ægir and BOA write
+      into a site or a platform: settings.php, local.settings.php,
+      civicrm.settings.php, drushrc.php, the files and private folders,
+      sites.php, BOA's INI files and its links to shared modules. The task
+      log says what was left out, and the commit form, which had stopped
+      opening, opens again.
+
+    * Git checkout stops when it would leave commits behind that are on no
+      branch, on no tag and not in the repository, and says how many. A new
+      branch takes them along.
+
+    * Git checkout looks for the name before "Run git reset --hard before
+      checkout?" throws anything away, and ends on a branch of the
+      repository also when a tag has the same name. Its form opens with the
+      reset box unchecked for a new branch.
+
+    * A branch started with Git checkout and not pushed is made in the
+      repository by the next Git commit with "Push to Remote", also when
+      there is nothing to commit. The control panel could never push it.
+
+    * A push to GitHub or Bitbucket starts the automatic Git pull of a site
+      or a platform from every address the two services publish for their
+      webhooks, IPv6 included, where the control panel's old list refused
+      many of them. The account's next Octopus upgrade completes the list
+      and keeps what was added by hand.
+
+    * "Migrate Sites" in the control panel offers the only other platform
+      there is when the one the sites stand on is locked, and no longer the
+      panel's own platform. It leaves a site that is busy with another task
+      or has moved since the list was made, and says why.
+
+    * A deleted client no longer stays on the lists of platforms other
+      clients are on, and the control panel's pages do not delete a client
+      that is the only one on a platform's list: they name the platform. The
+      Clients tab of a platform changes nothing when the list is another one
+      than the page showed.
+
+    * The control panel's content list deletes a record only where the
+      record's own page would, and neither deletes nor unpublishes a package
+      that a platform or a site uses. A site whose install profile it was
+      could be neither moved nor cloned any more.
+
+    * A task that is waiting or running is not deleted in the control panel,
+      nor is the record of a site or a platform that has such a task.
+
+    * A person is cancelled with the content deleted or unpublished only
+      where that may be done with each of that person's records, and not
+      with tasks that belong to a site, a platform or a server that stays.
+      The page says how many have to stay as they are, and why.
+
+    * Removing the record of a deleted platform from the control panel no
+      longer takes along the record of a site that has moved to another
+      platform since. The panel keeps the record of a deleted platform while
+      a site that stands on it is still on the server, and names the site.
+
+    * The control panel's own site and platform are kept from destructive
+      tasks also where the setting that names the site is empty, and a
+      hosted control panel keeps the first records of its install, and the
+      packages it is made of, to its host.
+
+    * The control panel's client, platform, server, alias and build forms
+      refuse a wrong entry with a message, where some ended in an error page
+      or saved something else. Delete Server asks first, Retry and Cancel
+      act only on a task that still allows it, and a site's tasks follow the
+      site to another client.
+
+    * The control panel opens the form that edits a client nobody belongs
+      to, where on PHP 8 it ended in an error page.
+
+    * A task cancelled as the queue takes it no longer runs all the same.
+
+    * Migrate and Clone offer a client every platform open to it for a site
+      with HTTPS on too, where only the site's own platform was listed.
+
+    * Deleting a platform leaves the folder of its Git repository or
+      Composer project in place while another platform or a site uses it,
+      when it is no Git repository, and when it is a folder of the
+      account itself.
+
+    * Saving the control panel's Features form no longer enables again the
+      features that were on already, which gave back permissions an owner
+      had taken from roles.
+
+    * The control panel no longer sends a scheduled cron call again when the
+      first one was cut or answered an error page, so a queue item is never
+      worked twice at once. Two cron runners at the same moment no longer
+      call the same site twice.
+
+    * The cron addresses of a site in a subdirectory take the server's own
+      scheduled call only, as those of other sites do, from the site's next
+      Verify on.
+
+    * A Verify of the control panel's own site no longer fails with a
+      "Duplicate entry" while an Octopus upgrade enables a module of the panel.
+
+    * An account moved or copied to a server never loads a site over the
+      database of another account there. xoct and xcopy ask the target
+      first, while the sites still serve on the sending server, and the
+      import asks again and refuses the whole account before it changes
+      anything, with each clash named and the commands of the way out.
+
+    * An account moved or copied to a server is refused while another
+      account there, or the server's own nginx config, serves one of its
+      site names or aliases. Such a move left two sites under one name and
+      could take a live site of the target offline before the import.
+
+    * xoct and xcopy send the shared code store into the store the target
+      keeps. On a target that keeps its store behind root's link /data/all
+      to /data/disk/all the copy replaced that link with a directory, the
+      target's own Drupal 6 and 7 platforms lost the core they link to, and
+      the run still said complete.
+
+    * An account that came to a server by a move can be moved on with xoct
+      as it is: the export takes a new control panel dump once the earlier
+      import has finished, and the next server no longer takes the account
+      for one it imported already.
+
+    * An account that arrives by xoct under another name keeps its platforms
+      built from Git or Composer working: renameaegirhost renames the
+      account's folder in the build folder the control panel has on record
+      for them too.
+
+    * An import by xoct no longer takes the record of an account's earlier
+      move for leave to load the dumps of that move over the live account.
+      An import by xoct or xcopy that stops part way says that it is not
+      finished until one ends well.
+
+    * An import by xoct or xcopy cut while it loads the databases, by
+      Ctrl-C, a TERM or a dropped ssh login, ends at once, keeps the
+      account's sites on 503 and says how to run it again. It could hang, or
+      end without a word while a half-loaded database served.
+
+    * create, pretransfer and transfer of xoct and xcopy ask the target for
+      databases a purged account left there under the name of a site that
+      moves, and refuse with the way to delete them, where only the import
+      refused them, with the sites on 503 already.
+
+    * After an account has moved, its old server relays a domain that only
+      carries subdirectory sites (example.com/shop) too, where it served
+      them from its old copy again once the proxy step had lifted the 503.
+      xoct proxy with --repair converts it for an account that moved before.
+
+    * An xoct export that follows a failed xcopy export takes a new control
+      panel dump, so the sites added in the panel since then move with their
+      own records.
+
+    * A control panel whose platform changed name in a cutover or in a
+      promotion by hand keeps working: xmass declares the new name in the
+      platform alias it makes, where every drush @hostmaster call there failed.
+
+    * pre-mig of xoct, xcopy and xmass lets a running pass of the limited
+      shell worker finish, for up to three minutes, where it killed the
+      pass, whose lock then kept the worker off for up to an hour after
+      the move.
+
+    * xtrim shrink refuses to drop the databases of an account while a site
+      of another account on the server uses one of them, and names both.
+
+    * boa cleanup purge removes the account's two folders of upgrade markers
+      under /opt/tmp/state, which kept its user and group numbers for the
+      next account given them.
+
+    * AppArmor in enforce mode no longer stops the sites of a server
+      whose shared code store is kept at /data/disk/all, behind the
+      /data/all link: the PHP-FPM and nginx profiles now read the store
+      there too, read-only.
+
+    * AppArmor no longer fills the audit log with rsyslog's own reads of a
+      local line's sender, thousands of times an hour, so a refusal that
+      matters is no longer lost among them.
+
+    * With AppArmor enforced, the control panel makes sites and platforms
+      from Git, where every clone ended as failed, most of them at Git's own
+      submodule command, also for a repository without submodules. A server
+      takes this with its next full or system barracuda upgrade, not with an
+      aegir one.
+
+    * With AppArmor enforced, the panel's Git tasks work with a
+      repository in the account's own folder on the server, given by its
+      path: a pull and a push failed there, and a checkout went by what
+      the server had already. A server takes this with its next full or
+      system barracuda upgrade.
+
+    * With AppArmor enforced, the control panel sends the account's key with
+      its scheduled cron calls, by which the cron watchdog knows them: the
+      file for the key could be neither made nor read there, and where a key
+      was there from before, the watchdog judged none of the account's
+      scheduled cron. A server takes this with its next full or system
+      barracuda upgrade.
+
+    * The container check (container_guard.sh) reads the containers of
+      Drupal 8 and newer sites also where AppArmor is enforced, where it
+      read none and so did not find a site whose saved container had no
+      modules. It says once a day in its incident log when it could not read
+      new containers.
+
+    * PHP 5.6 to 7.3 have FreeType again, and with it imagettftext(),
+      imagettfbbox() and the other functions that draw text with a font file.
+
+    * PHP 5.6 to 8.1 read a WSDL or an XML schema whose DOCTYPE has the name
+      of its root element again, the W3C XMLDSIG schema among them, where
+      such a WSDL ended the PHP process.
+
+    * PHP 5.6 to 7.4 remove a request's uploaded files also when the visitor
+      leaves before the script ends, and on 7.4.33 a DatePeriod call with
+      wrong arguments no longer turns every later warning of the request
+      into an exception.
+
+    * A setting or a plugin's translation changed on a Grav site takes
+      effect within two seconds, Grav's own check interval, where OPcache
+      went on serving the old saved lists for up to a minute.
+
+    * Nginx serves .mjs files as application/javascript, where they went out
+      as application/octet-stream, which browsers refuse to load as
+      JavaScript modules, PDF.js on Drupal 11 among them.
+
+    * Discord shows link previews of hosted sites again: the nginx list of
+      refused crawlers held DBot without word boundaries, so it also matched
+      Discordbot, FeedBot and GravGuardBot. The script update corrects it in
+      the nginx files of the Ægir master and of each account.
+
+    * The search guards of a vhost, the bot and facet checks and the search
+      rate limits, cover a language prefix with a script or region suffix,
+      such as /zh-hans/search and /pt-br/search. A site gets it when its
+      vhost is rendered again by this release's Provision.
+
+    * The crawler fleet refusal stops a fleet that never uses an address
+      twice: its agent is refused from any address on each route class it
+      was declared on, with no Referer and no session cookie. The front page
+      stays refused per member address, so a visitor typing the address
+      never loses a first page view to a current browser string.
+
+    * Internet Explorer of any version, and any agent on Windows XP or
+      Server 2003, counts as a stale browser: a fleet using one is refused
+      by its agent on the whole vhost, as an outdated Chrome is.
+
+    * The crawler fleet refusal no longer misses a fleet while the localized
+      in-flight cap sheds part of it: _NGINX_FLEET_BAD_PCT now defaults to
+      90, where a fleet was not declared when more than 5% of its requests
+      were answered 444 or 5xx.
+
+    * The crawler fleet guard exempts the search engines' names in any
+      spelling, msnbot among them, while the search engine check is on, as a
+      report or a refusal. A fleet that sent Googlebot's string in lower
+      case was declared, and the real Googlebot refused with it.
+
+    * The web abuse scorer scores BOA's built-in pattern of blind-timing and
+      encoded SQL-injection probes on every server: _NGINX_DOS_STOP now adds
+      to the built-in pattern instead of replacing it. A server whose
+      one-time reset of these keys had run before April 2026 kept its old
+      value and scored no such probe.
+
+    * The web abuse scorer reports a setting it cannot use in
+      /var/log/scan_nginx_debug.log, whatever _NGINX_DOS_LOG says: an
+      ignored _NGINX_DOS_STOP, an _NGINX_HARVEST_UA_EXEMPT or
+      _NGINX_HARVEST_BAN_UA that is no valid regex, and
+      _NGINX_HARVEST_ACTION=BAN_NAMED without its list.
+
+    * A changed default of the _NGINX_DOS_* or _CPU_*_RATIO keys reaches
+      every server at its next autoupboa run: the one-time reset that
+      writes them into /root/.barracuda.cnf now runs once for each set of
+      default values.
+
+    * The last line of an account's access.txt, user_admin.txt and
+      policy.txt counts when the file does not end with a line end. The site
+      on such a line was passed over without a word, so its addresses, its
+      login lock or its AI policy never applied, and each file is read again
+      once after this update.
+
+    * A line in /etc/hosts that names the server at a private address the
+      server does not have is removed, since such a line wins over DNS and
+      the server reached another machine under its own name. The file before
+      the change is kept as /etc/.was.hosts, and a server with no public
+      address of its own, or in local network mode, keeps its lines.
+
+    * boa-dbctl logs in to the database by the server's own name only while
+      that name leads to the server itself, and no longer offers a site's
+      password to another machine.
+
+    * BOA gives the server root's home folder back to root by itself when
+      its owner or mode would lock root out.
 
     * Two BOA runs that read the list of signed downloads at the same moment
       no longer disturb each other.
 
-    * With _BOA_SIGN_CHECK=YES the log names each file used while a server
-      has nothing to check it with.
+    * With _BOA_SIGN_CHECK=YES a server that has accepted a signed list
+      before refuses a file when its pinned key list cannot be read, and an
+      unpacked tree that could not be compared counts as not the signed one.
+      The log names each file used while a server has nothing to check it
+      with, and a state that lasts reaches the incident log and the
+      operator's mail.
 
-@=> Changes and Upgrades
+    * An nginx include written for the control panel's own PHP pool that
+      nginx refuses is taken back, where it stayed on disk and every later
+      test of the server's nginx config failed with it.
 
-    * MySQL starts on jemalloc by default (_SQL_MALLOC=jemalloc), preloaded
-      for mysqld alone. On a busy server glibc can keep several GB of freed
-      memory that MySQL's own figures do not show, more of it each day until
-      the next restart; jemalloc keeps it level. A new install starts on it.
-      On an existing server the next barracuda upgrade changes, once, the
-      _SQL_MALLOC=glibc line earlier upgrades wrote, and installs
-      libjemalloc2 where it is missing. Nothing restarts MySQL for it: the
-      server moves to jemalloc at its next MySQL start, whether that is a
-      reboot, an SQL upgrade or a restart of your own. To go back, set
-      _SQL_MALLOC=glibc in /root/.barracuda.cnf after that upgrade: it is
-      never changed again. To keep glibc throughout, write the line as
-      _SQL_MALLOC=glibc # keep before it. A Percona 5.7 server started by
-      the package's own init script stays as it is.
+    * Core's dr on a platform whose local Drush is locked no longer ends
+      without a word: the shell of an account's logins stops it, says it
+      runs only while the platform is unlocked and how to unlock it, and
+      exits with status 1.
 
-    * A site backup that carries files holds the content of the site's own
-      files and private folders, as before, and keeps every other symlink
-      in the site as a symlink. The task log names each symlink whose
-      target is not in the archive (BACKUP/LINKS, a warning), the first 20
-      by name, and the backup succeeds. The disk space check of Clone,
-      Migrate and Restore counts the same folders.
+    * An Octopus upgrade ends the last line of an account's settings file
+      before it appends a setting, where a file without a closing line end
+      lost both.
 
-    * Clone refuses a site whose files or private folder is a symlink to a
-      place outside the account's own files store, or to none, because the
-      copy would work in the same folder as its original. The upgrades that
-      make an upgraded copy of a site refuse it too, and for Grav and
-      Textpattern their own content folders are looked at. The task stops
-      before it changes anything and says what to do. A Backup of such
-      a site succeeds and names the folder in its log (BACKUP/FOLDER).
+    * The disk space check of a copying task counts a site's size as unknown
+      when measuring it runs out of time, where it took the last folder's
+      figure for the whole.
 
-    * The upgrades of a Drupal 6 or 7 site towards Backdrop start from a
-      backup that holds the site's files and its database, as a Clone
-      does. The upgraded copy has files of its own from the start, the
-      Pre-upgrade backup listed on the site restores it whole, and the
-      disk space check asks for the room of a Clone.
+    * A server with ClamAV off no longer recomputes its boot order every
+      five minutes: autoupboa removes ClamAV's boot links only while one
+      is there.
 
-    * The CiviCRM platforms for Drupal 11 and for Backdrop are built on
-      CiviCRM 6.21.3, a bug-fix release.
+    * php-idle enable brings back only a PHP version that is not installed,
+      where a parked init script an older pass had left could be moved over
+      the live one.
 
-    * The usage report and its notices follow the published Ultra and
-      Monster plans: Ultra allows 50 GB of live databases, 100 GB of
-      development databases and 400 GB of files, Monster 100 GB, 200 GB and
-      400 GB, per engine. An account is no longer told it is over its limits
-      at half of what its plan includes.
+    * Adminer answers again on a server whose control panel was converted to
+      its own web group (the web group conversion, off by default): a tool
+      the master pool owns under /var/www now keeps www-data as its group.
 
-    * Pressflow 6 core 6.60.6 for the Drupal 6 platforms: its SimpleTest
-      module stores test results on Percona 8.4, and runs on PHP 8 with test
-      classes written for SimpleTest 6.x-1.x.
+    * The web group conversion keeps a Textpattern site's private folder,
+      which holds its config.php, on its closed modes, also on the way back,
+      and keeps a site's .env readable by the site's PHP.
 
-    * The Backdrop webform every Backdrop bundle carries is 1.x-4.26.8, whose
-      update hook updates number components safely, where 4.26.7's could
-      corrupt their configuration, and warns of a component already corrupted.
+    * The web group conversion (instgrp, off by default) and the database
+      broker's account switch (boa-dbctl scope on and off) wait for a task
+      dispatch already under way before they change an account, where their
+      queue holds saw only running tasks.
 
-    * The control panel opens its confirm forms and task logs as full pages
-      instead of in a pop-up, so they fit a phone, keep the browser's Back
-      button and lead back to the site or platform of the task. Drupal's
-      Overlay module goes off with the account's next Octopus upgrade; it
-      stays on until the one after when a module still in use needs it.
-
-    * The control panel opens a site's domain aliases, on its page and its
-      edit form, in a new browser tab, so the panel's own tab stays open, as
-      the site's Go to link already did.
-
-    * The control panel's icon in a browser tab is BOA's logo, drawn for the
-      sizes a tab shows and visible on light and dark tabs. An account's
-      panel has it from its next Octopus upgrade, the Aegir master's from
-      the next Barracuda upgrade. Hosted sites keep their own icons.
-
-    * AI search crawlers (the search class, such as OAI-SearchBot,
-      PerplexityBot and ShapBot) are paced at 10 requests a minute per
-      vendor across the server, with a burst of 5, where they had one
-      request a second with a burst of 20. One such crawler held a whole PHP
-      worker on a site with costly uncached pages, three times that site's
-      Googlebot crawl. Requests over the pace are refused with 444, as
-      before. The script update sets both values on every server, in the
-      templates of the Aegir master and of each account and in the files
-      rendered from them, so no upgrade is needed. A rate or a burst an
-      operator set to another value stays as it is. A replication standby
-      takes them once it is promoted.
-
-    * The script update's crawler-access fixes write nothing while nginx
-      already fails its configuration test, and log that at most once an
-      hour. Until now each run patched its files, failed on the unrelated
-      fault and put them back, every five minutes. After a change of their
-      own fails the test they wait an hour before the next attempt. They
-      now test the way an nginx reload does, so on a server with the
-      account nginx store armed the changed account files are judged too; a
-      file the store refuses holds up only its own account.
-
-    * pkgbuild leaves a folder out of make_local.tar.gz when the panel's
-      makefiles no longer name it, and stops when one they name is missing.
-
-    * Where AppArmor is off, a barracuda upgrade on Daedalus and Excalibur
-      now also keeps SELinux and TOMOYO out of the kernel. Debian's kernel
-      starts both in AppArmor's place, without a policy, so they protected
-      nothing and were still asked at every look-up of a path. Two test
-      servers with every processor busy built one plain Drupal 11 page for a
-      signed-in user 26 to 38 % more often per second without them. The
-      upgrade writes security=none beside apparmor=0 for GRUB and says so
-      once in its report. It holds from the server's next boot, and BOA
-      makes no boot for it: use boa reboot when it suits you. Until then the
-      server runs as before. Nothing changes for an owner who uses one of
-      the two: where /etc/selinux/config or /etc/tomoyo is there, or a file
-      of GRUB's other than BOA's own names security= or lsm=.
 
 ###
 ### Stable BOA-5.88.911 PRO/LTS - PEGASUS EDITION

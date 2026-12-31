@@ -2,53 +2,59 @@ Hello,
 
 We are pleased to inform you that your Ægir instance has been successfully upgraded to [boa.version]
 
-This is the Pegasus release. The winged horse carried a rider and no baggage, and this upgrade travels the same way: the system under your sites now spends less of every minute on its own housekeeping, the platform list in your control panel is shorter and more current, and a handful of things that got in your way are gone. Here is what you will notice.
+This is the Hippogriff release, named after the creature with an eagle's head and wings on the body of a horse. It is about your control panel: the one you know learned a good deal, and a second, simpler one now stands ready in front of it. Here is what changes in your daily work.
 
 ----------------------------------------
-DRUPAL 10 HAS REACHED ITS END OF LIFE
+A SECOND PANEL, READY WHEN YOUR SERVER SAYS YES
 ----------------------------------------
 
-Drupal 10 stopped receiving security fixes on 9 December 2026. Your Drupal 10 sites and their platforms stay exactly where they are, and nothing is switched off. What changes is what can be built from now on: no new plain Drupal 10.6 or 11.3 platform is made, and neither are the five distributions that stayed on Drupal 10 (Commerce v.2, EzContent, OpenFed, Opigno LMS and Social). If your platforms.info still names one of them, the upgrade simply leaves a note in its log.
+Your account can now have a new panel beside the classic one, at the address of your control panel with /app/ behind it. It takes the same user name and password. Its first page shows what needs you, a task that failed or sites for which a newer release stands ready, and from there your sites, platforms, backups, tasks, clients and people are a click away, on a phone as easily as on a desk.
 
-The way forward is already in your control panel. The Upgrade task moves a Drupal 10 site onto a Drupal 11 platform of your own, keeps a full copy to go back to, and returns the site to its old platform by itself if the move does not work. Building that platform is the first step, and the guide shows it. Drupal 11 needs Percona 8.4, so the move is open only to an account whose server already runs Percona 8.4. The guide is at https://docs.boa.io/using/deploying-code/upgrading-a-site
-
-----------------------------------------
-DRUPAL 11.5 IS HERE, AND SO IS DRUPAL 12
-----------------------------------------
-
-Drupal 11.5.0 is now the current Drupal 11 platform, and Drupal CMS, Commerce v.3, LocalGov and the CiviCRM platform for Drupal 11 are built on it. Drupal 12 arrives as a platform too: add DT0 to your platforms.info, with PHP 8.5 or 8.6 set for both the command line and the web. Drupal 11 and Drupal 12 both require Percona 8.4: these platforms, and the distributions built on them, are available only in an account whose server was already upgraded to Percona 8.4 or runs it from the start. More at https://docs.boa.io/self-hosting/drupal-12-readiness
+Nothing is replaced: the classic panel stays, and both always show the same sites and tasks. Once the new panel is on, the front page of your control panel leads to it, and the classic sign-in stays at /user. It is off until whoever runs your server switches it on for your account. What that takes is at https://docs.boa.io/operating/security/new-panel
 
 ----------------------------------------
-FRESH BUILDS WITH SECURITY FIXES
+THE PANEL YOU KNOW, WITHOUT THE POP-UPS
 ----------------------------------------
 
-The platforms you can add from the catalogue were built again on 11 December. Drupal CMS 2.3.0 leaves behind a Webform release with 23 security advisories, OpenCulturas 3.1.11 an old PHPMailer, and LocalGov 4.0.6 and Commerce v.3 5.1.0 an old Guzzle. A site on an older catalogue platform gets the fixes with a Migrate to the new one. New Grav platforms are built on Grav 2.2.44, and the Upgrade Grav task brings an existing site to it.
+Confirm forms and task logs now open as full pages. They fit a phone, the Back button of your browser works again, and each leads back to the site or platform it belongs to. A site's other names open in a new tab, so the panel stays where you left it. And if your server offers it, the panel can ask for a code from an app on your phone after the password: https://docs.boa.io/using/protecting-your-site/two-factor-sign-in
+
+Several things you could lose by accident are now kept. A change you save while a task is running stays, where the end of the task used to undo it without a word: HTTPS switched on right after a new site was made, for one. A task you cancel at the very moment the queue takes it no longer runs all the same. And the panel no longer lets you delete a client, a package or a platform's record from under the sites that still need it; it says what to do first.
 
 ----------------------------------------
-COMPOSER IN YOUR SHELL
+GIT PULLS THAT NO LONGER GET STUCK
 ----------------------------------------
 
-Drupal CMS 2.3 runs a small tool of its own during every install and update, and until now your shell did not let a Composer script find the tools its own project had installed, so the install stopped. It works now, for Drupal CMS and for any project whose Composer scripts call a tool from its vendor/bin folder. Composer itself is 2.11.4.
-
-One more thing for those who deploy with Composer: when an update in place replaced files without changing their times, PHP could keep running the old compiled code, and a site answered "Cannot redeclare" errors until somebody restarted PHP. The system now notices such an update and drops exactly the compiled files it replaced, with no restart.
+The panel now shows whether a site's code stands on a branch, on a tag or on a single commit. A Git pull puts a commit you made on the server on top of the new code, where it used to stop half way and make every later pull fail. When your commit and the pushed code changed the same place, the pull puts the code back and names the files. Checkout and pull ask first whether the branch or tag is there and the repository answers, before anything is reset. One thing is as it was: a pull with Force, which every automatic pull is, throws away what is not committed. A commit made from the panel holds your code alone, without settings files and files folders. And pushes from GitHub and Bitbucket start a pull from every address those services publish for their webhooks. More at https://docs.boa.io/using/deploying-code/git-on-a-site
 
 ----------------------------------------
-A CACHE FLUSH THAT NO LONGER HOLDS EVERYBODY UP
+IF YOU RUN CIVICRM
 ----------------------------------------
 
-On Drupal 7, Drupal 6 and Backdrop sites, clearing a cache used to search the whole cache store for the entries to delete, and the store answered nobody else while it searched. On a large site that clears caches often, visitors felt it. A flush now only notes the time, and anything older is ignored and expires by itself. You do nothing for it, and "Clear all caches" feels the same, only quicker.
+A copy of a CiviCRM site now starts with CiviCRM's scheduled jobs switched off, so a clone no longer sends the mailings and reminders of its original. A copy you made before this upgrade may still be doing so: please open your copies and set "CiviCRM cron interval" to Disabled on those that are not meant to act. Copies that stand on a locked platform were set to Disabled by the upgrade; a living site on a locked platform whose cron you run from outside the panel looks like a copy to it, so check that its CiviCRM jobs are still on. A site you bring back with Go back after an Upgrade keeps its jobs off until you have looked at its scheduled mailings and switched them on. The site key shown in the panel is now the one your site really uses, after the site's next Verify.
 
 ----------------------------------------
-THREE SMALL THINGS TO KNOW
+CRON THAT MAY TAKE NINE MINUTES
 ----------------------------------------
 
-A database dump left inside a site is no longer downloadable when it is compressed, as .sql.gz or .sql.zip and the like, just as a plain .sql never was. If a module of yours exports such files into the site's files folder, fetch them over SFTP.
+Scheduled cron of a Drupal 9.5 or newer site may now run for up to nine minutes instead of three, in workers of its own that never take a place from your visitors. Long imports and queued jobs can finish, and a run that was cut is never started twice. A Migrate, Clone, Restore or Delete of such a site waits up to ten minutes for a running cron to end.
 
-If your own tooling starts a headless Chrome of its own, as Puppeteer does, it must now be started with its --no-sandbox option. The Chromium your server offers for printing pages to PDF already is: https://docs.boa.io/using/extra-services/print-pdf-tools
+----------------------------------------
+NEW PLATFORMS, WITH DRUPAL'S SECURITY FIX
+----------------------------------------
 
-And if a site of yours used Solr 9 to read the text inside attached PDFs and office files, pick another extractor in its search module, because Solr 9.11 no longer does that by itself: https://docs.boa.io/using/extra-services/search
+New Drupal platforms are built on Drupal 11.4.15, 11.5.1 and 12.0.1, which close a leak of restricted data through core's JSON:API module (SA-CORE-2026-020). Drupal CMS 2.3.2, LocalGov, CiviCRM for Drupal, OpenCulturas 3.1.14, Thunder, Varbase, Commerce v.3 and farmOS 4.1.1 are built on them. A site on an older platform gets the fix with a Migrate to the new one. Drupal 12 needs PHP 8.5 or 8.6. Drupal 11 and Drupal 12 both require Percona 8.4: these platforms, and the distributions built on them, are available only in an account whose server was already upgraded to Percona 8.4 or runs it from the start. More at https://docs.boa.io/using/deploying-code/security-releases
 
-Everything else this release changed, with the versions and the reasons, is at https://docs.boa.io/releases/boa-5-88-911
+New Grav platforms are built on Grav 2.2.49, and the Upgrade Grav task brings an existing site to it.
+
+----------------------------------------
+TWO SMALL THINGS TO KNOW
+----------------------------------------
+
+A backup that carries files holds your site's own files and private folders, as before. A symlink of your own that points anywhere else is now saved as a link, without what it leads to, and the task log names such links, the first twenty of them. If you keep site content behind such a link, move it into the site's files folder. A Clone now refuses a site whose files folder itself is a link to another place, and says what to do: https://docs.boa.io/using/backups/backup-and-restore
+
+If your site has a busy public search, a visitor who is not signed in may now and then be asked to try again: searches in flight are limited for each site, since a search crawl can otherwise keep every processor core busy. Whoever runs your server can raise the limit.
+
+Everything else this release changed, with the versions and the reasons, is at https://docs.boa.io/releases/boa-5-88-922
 
 ----------------------------------------
 YOU CAN ACCESS YOUR UPGRADED ÆGIR INSTANCE AT THE FOLLOWING URL
