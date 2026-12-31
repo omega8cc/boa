@@ -28,6 +28,17 @@
       finds the place for the check is left as it is and named in fleet.log
       once for each state of the file.
 
+@=> Important Fixes
+
+    * minute.sh's two firewall guards count runs, as its guard on second.sh
+      does. They counted every process with the command line of csf or of
+      guest-fire.sh, and one healthy run of guest-fire.sh shows as six
+      processes in the second it starts, two short of the eight at which the
+      guard killed it and removed the firewall's temporary bans. They now act
+      on more than four runs of csf, and on more than three runs of
+      guest-fire.sh, more than four with the rules purged, each counted again
+      a second later.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 05:33:14 CET in Warsaw
