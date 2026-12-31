@@ -49,13 +49,43 @@ if [ -e "${_pthOml}" ] && [ ! -e "${_oldOml}" ]; then
   mv -f "${_pthOml}" "${_oldOml}"
 fi
 
+# How many runs of second.sh are alive. A process counts when its command
+# line is an execution form of the script (the cron wrapper or its child)
+# and its parent's is not: a bash script's children carry its command line
+# until each becomes its own command, so a count of processes could read
+# one healthy run as five in the instant it forks its helpers, and such a
+# run was killed.
+_second_runs() {
+  ps -eww -o pid=,ppid=,euid=,ruid=,args= 2> /dev/null | awk '
+    $3 == 0 && $4 == 0 {
+      a = $0
+      sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ +/, "", a)
+      if (a ~ /^(\/bin\/)?bash (-c bash )?\/var\/xdrago\/second\.sh( |$)/) {
+        m[$1] = 1
+        p[$1] = $2
+      }
+    }
+    END {
+      for (i in m) if (!(p[i] in m)) n++
+      print n + 0
+    }'
+}
+
 _second_flood_guard() {
   # Execution forms only (the cron wrapper and its child), never a command
   # line that merely names the script: the count is the trigger and the kill
   # follows it (a substring guard once -9'd an operator's shell mid-command).
-  _thisCountSec=$(pgrep -u root -U root -fc '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)')
-  if [ "${_thisCountSec}" -gt 4 ]; then
-    echo "$(date) Too many ${_thisCountSec} second.sh processes killed" >> \
+  # Runs are counted, at two processes a run: more than two runs is what
+  # more than four processes stood for. A count above two is taken again a
+  # second later: a helper a run forked as it ended carries the script's
+  # command line for an instant with no parent of that name left.
+  _thisCountSec=$(_second_runs)
+  if [ "${_thisCountSec}" -gt 2 ]; then
+    sleep 1
+    _thisCountSec=$(_second_runs)
+  fi
+  if [ "${_thisCountSec}" -gt 2 ]; then
+    echo "$(date) Too many ${_thisCountSec} second.sh runs killed" >> \
       /var/log/boa/sec-count.kill.log
     pkill -9 -u root -U root -f '^(/bin/)?bash (-c bash )?/var/xdrago/second\.sh( |$)'
   fi
