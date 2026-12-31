@@ -439,6 +439,8 @@ _PRE_D="/var/aegir/config/server_master/nginx/pre.d"
 _PROXY_LEFT="${_LOG_DIR}/.fleet.proxy.left"
 _PROXY_HELD="${_LOG_DIR}/.fleet.proxy.held"
 _PROXY_OWED="${_LOG_DIR}/.fleet.proxy.reload"
+_PROXY_STUCK="${_LOG_DIR}/.fleet.proxy.stuck"
+_PROXY_BACK="${_LOG_DIR}/.fleet.proxy.back"
 _NGX_ETC="/etc/nginx"
 _PROXY_HOLD=0
 _SELF_LOCK="/run/boa_nginx_fleet.lock"
@@ -3360,10 +3362,11 @@ IFS= read -r -d '' _PROXY_BLOCK <<'_PROXY_BLOCK_EOF'
   ### Refuse here what the crawler guard refuses by the visitor's address: a
   ### crawler fleet's member, a heavy address, a forged search engine name.
   ### The vhost behind this proxy sees this proxy's own address, which the
-  ### guard never judges. Only while the installed zones file declares the
-  ### variable, and never in a proxy for a moved account, whose new host
-  ### judges the visitor: the generators take this block out there, and
-  ### nginx_fleet.sh keeps every proxy in step.
+  ### guard never judges. The block is in a proxy only while the installed
+  ### zones file declares the variable, and not in one that answers every name
+  ### for another server, which judges the visitor itself. nginx_fleet.sh puts
+  ### it in and takes it out, but for a proxy changed by hand where BOA writes
+  ### these lines and one it cannot replace: those stay as they are.
   if ($boa_fleet_block) {
     return 429;
   }
@@ -3372,9 +3375,12 @@ _PROXY_BLOCK_EOF
 
 # What each proxy named on the command line needs, a line for each: a verdict,
 # a line number and the name. want=1 while the zones file declares the
-# variable. A proxy with server_name _ belongs to a moved account and answers
-# every name for a new host that judges the visitor itself: it never keeps the
-# block.
+# variable, own=this server's own addresses. A proxy with server_name _ answers
+# every name of a dedicated address and hands it on: to this server, when that
+# is an address one of its interfaces holds, and it gets the block, or else to
+# another one, a moved account's, which judges the visitor itself, and it never
+# keeps the block. A proxy with a name of its own gets the block whatever its
+# target: behind NAT a panel's own address is on no interface.
 #   put      the block goes in after that line: the end of the ban as the
 #            template writes it, or the log_not_found line of a proxy written
 #            before the template had a ban
@@ -3382,16 +3388,20 @@ _PROXY_BLOCK_EOF
 #   noanchor no such line, or more than one
 #   changed  the marker lines are there and the check between them is not
 #   own      it names the variable outside the marker lines, where it may not
-#   ok       nothing to do, or a generator is still filling the template in
+#   in       the block is in, as it should be
+#   ok       no block, as it should be, or nothing that can be told now: a
+#            generator is still filling the template in, or the server's
+#            addresses could not be read
 # No POSIX class in here: the oldest mawk BOA runs on has none.
 _PROXY_AWK='
 function verdict(  v, at) {
   if (f == "") return
   v = "ok"
   at = 0
-  if (half) v = "ok"
-  else if (want && !moved) {
-    if (!refs) {
+  if (half || (want && all && own == "")) v = "ok"
+  else if (want && !(all && !(goes && goes == home))) {
+    if (refs) v = "in"
+    else {
       if (begins || ends) v = "changed"
       else if (bans == 1 && banat) { v = "put"; at = banat }
       else if (!bans && logs == 1) { v = "put"; at = logat }
@@ -3407,7 +3417,7 @@ FILENAME != f {
   verdict()
   f = FILENAME
   n = begins = ends = pairs = inside = refs = inner = 0
-  bans = ban = banat = logs = logat = named = moved = half = 0
+  bans = ban = banat = logs = logat = named = all = half = goes = home = 0
 }
 {
   n++
@@ -3423,11 +3433,26 @@ FILENAME != f {
   if ($0 ~ /^  log_not_found /) { logs++; logat = n }
   if (!named && $1 == "server_name") {
     named = 1
-    if ($2 == "_;") moved = 1
+    if ($2 == "_;") all = 1
     if ($2 == "_dedicated_sn;") half = 1
+  }
+  if ($1 == "proxy_pass") {
+    goes++
+    x = $2
+    sub(/;.*/, "", x)
+    sub(/^https?:\/\//, "", x)
+    sub(/[:\/].*/, "", x)
+    if (x != "" && index(own, " " x " ")) home++
   }
 }
 END { verdict() }'
+
+# Every address an interface of this server holds, a blank on each side of
+# each; nothing when they cannot be read.
+_proxy_own_addrs() {
+  ip -o addr show 2> /dev/null \
+    | awk '{ sub(/\/.*/, "", $4); a = a " " $4 } END { if (a != "") print a " " }'
+}
 
 # The verdicts for every proxy in the current (pinned) pre.d. A zones file
 # that is there and cannot be read says nothing, so nothing is judged then.
@@ -3445,67 +3470,115 @@ _proxy_judge_here() {
     [[ -f "${_f}" && ! -L "${_f}" ]] && _files+=("${_f}")
   done
   (( ${#_files[@]} )) || return 0
-  awk -v want="${_want}" "${_PROXY_AWK}" "${_files[@]}"
+  awk -v want="${_want}" -v own="$(_proxy_own_addrs)" "${_PROXY_AWK}" "${_files[@]}"
+}
+
+# Writes proxy $4 of the current (pinned) pre.d with the block put in after
+# line $3 ($2 put) or taken out ($2 cut), by rename, with the owner and mode of
+# the old file, which stays beside it as .fleet-proxy.<pid>.<$1> (nginx reads
+# no dot name there); the sum of the new text goes to prx.sum.<$1>. Status 1
+# when it cannot be written, 2 when it is not for this run: another writer was
+# here in this moment, or, for a put in the minute's run, its text changed
+# within the last minute, so a generator may still be writing it. The time of
+# its text, never its change time: BOA sets the modes in pre.d again every few
+# minutes. Taking a block out never waits: until it is out, nginx takes no new
+# configuration.
+_proxy_one_here() {
+  local _i="$1" _v="$2" _at="$3" _f="$4" _s _u _g _m _c _age _new
+  _new="./.fleet-proxy.$$.${_i}.new"
+  _conf_get_file_here "${_f#./}" "${_WORK}/prx.old" || return 2
+  _s=$(stat -c '%u %g %a %Y' -- "${_f}" 2> /dev/null)
+  read -r _u _g _m _c <<< "${_s}"
+  [[ "${_c}" =~ ^[0-9]+$ ]] || return 2
+  if [[ "${_MODE}" = "pass" && "${_v}" = "put" ]]; then
+    _age=$(( $(date +%s) - _c ))
+    (( _age >= 0 && _age < 60 )) && return 2
+  fi
+  if [[ "${_v}" = "put" ]]; then
+    awk -v at="${_at}" -v blk="${_WORK}/prx.block" '{ print }
+      NR == at { while ((getline _l < blk) > 0) print _l }' "${_WORK}/prx.old" > "${_WORK}/prx.new"
+  else
+    sed '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' \
+      "${_WORK}/prx.old" > "${_WORK}/prx.new"
+  fi
+  if [[ "$?" -ne 0 || ! -s "${_WORK}/prx.new" ]] \
+    || ! perl -e "${_ACCT_PUT_PL}" "${_new}" "${_u}" "${_g}" "${_m}" < "${_WORK}/prx.new" \
+    || ! cmp -s "${_WORK}/prx.new" "${_new}"; then
+    rm -f -- "${_new}"
+    return 1
+  fi
+  if ! cmp -s "${_WORK}/prx.old" "${_f}"; then
+    rm -f -- "${_new}"
+    return 2
+  fi
+  if ln -f -- "${_f}" "./.fleet-proxy.$$.${_i}" && mv -f -T -- "${_new}" "${_f}"; then
+    md5sum < "${_WORK}/prx.new" | cut -c1-32 > "${_WORK}/prx.sum.${_i}"
+    return 0
+  fi
+  rm -f -- "${_new}"
+  return 1
+}
+
+# The old files kept beside the proxies go, but for one that could not be put
+# back (_PROXY_BACK).
+_proxy_done_here() {
+  local _k
+  for _k in ./.fleet-proxy.*; do
+    [[ -e "${_k}" ]] || continue
+    grep -qF -- "${_k} " "${_PROXY_BACK}" 2> /dev/null || rm -f -- "${_k}"
+  done
 }
 
 # Applies the verdicts on stdin in the current (pinned) pre.d and prints what
-# it changed: "<put|cut|bad> <n> <./name>". A new file goes in by rename, with
-# the owner and mode of the old one, which stays beside it as .fleet-proxy.<n>
-# for _proxy_undo_here (nginx reads no dot name there). In the minute's run a
-# proxy whose text changed within the last minute waits for its block until the
-# next one: a generator may still be writing it. The time of its text, never
-# its change time: BOA sets the modes in pre.d again every few minutes. Taking
-# a block out never waits: until it is out, nginx takes no new configuration.
+# came of it: "<put|cut|bad> <n> <./name>", bad for one it cannot replace.
 _proxy_apply_here() {
-  local _v _at _f _i=0 _s _u _g _m _c _age _new
-  rm -f -- ./.fleet-proxy.*
+  local _v _at _f _i=0
+  _proxy_done_here
   while read -r _v _at _f; do
-    [[ "${_v}" = "put" || "${_v}" = "cut" ]] || continue
-    [[ "${_v}" = "put" ]] && (( _PROXY_HOLD )) && continue
+    case "${_v}" in
+      put|again)
+        (( _PROXY_HOLD )) && continue
+        _v=put
+        ;;
+      cut) : ;;
+      *) continue ;;
+    esac
     _i=$(( _i + 1 ))
-    _new="./.fleet-proxy.${_i}.new"
-    _conf_get_file_here "${_f#./}" "${_WORK}/prx.old" || continue
-    _s=$(stat -c '%u %g %a %Y' -- "${_f}" 2> /dev/null)
-    read -r _u _g _m _c <<< "${_s}"
-    [[ "${_c}" =~ ^[0-9]+$ ]] || continue
-    if [[ "${_MODE}" = "pass" && "${_v}" = "put" ]]; then
-      _age=$(( $(date +%s) - _c ))
-      (( _age >= 0 && _age < 60 )) && continue
-    fi
-    if [[ "${_v}" = "put" ]]; then
-      awk -v at="${_at}" -v blk="${_WORK}/prx.block" '{ print }
-        NR == at { while ((getline _l < blk) > 0) print _l }' "${_WORK}/prx.old" > "${_WORK}/prx.new"
-    else
-      sed '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' \
-        "${_WORK}/prx.old" > "${_WORK}/prx.new"
-    fi
-    if [[ "$?" -ne 0 || ! -s "${_WORK}/prx.new" ]] \
-      || ! perl -e "${_ACCT_PUT_PL}" "${_new}" "${_u}" "${_g}" "${_m}" < "${_WORK}/prx.new" \
-      || ! cmp -s "${_WORK}/prx.new" "${_new}"; then
-      rm -f -- "${_new}"
-      echo "bad ${_i} ${_f}"
-    elif ! cmp -s "${_WORK}/prx.old" "${_f}"; then
-      # another writer was here in this moment: the next run judges it anew
-      rm -f -- "${_new}"
-    elif ln -f -- "${_f}" "./.fleet-proxy.${_i}" && mv -f -T -- "${_new}" "${_f}"; then
-      echo "${_v} ${_i} ${_f}"
-    else
-      rm -f -- "${_new}"
-      echo "bad ${_i} ${_f}"
-    fi
+    _proxy_one_here "${_i}" "${_v}" "${_at}" "${_f}"
+    case "$?" in
+      0) echo "${_v} ${_i} ${_f}" ;;
+      1) echo "bad ${_i} ${_f}" ;;
+    esac
   done
 }
 
-# Puts back what the "put" lines on stdin changed: the old file itself.
+# Takes back what the "put" lines on stdin changed, and prints for each what
+# came of it, with the old file kept:
+#   back    the old file is there again: the text was still the one this run
+#           wrote
+#   theirs  another writer changed, removed or parked it meanwhile: that stands,
+#           and only the block goes out of a text that still has it
+#   kept    neither could be done: the block is still in it
 _proxy_undo_here() {
-  local _v _i _f
+  local _v _i _f _k
   while read -r _v _i _f; do
-    [[ "${_v}" = "put" ]] && mv -f -T -- "./.fleet-proxy.${_i}" "${_f}"
+    [[ "${_v}" = "put" ]] || continue
+    _k="./.fleet-proxy.$$.${_i}"
+    if [[ ! -f "${_f}" || -L "${_f}" ]]; then
+      echo "theirs ${_k} ${_f}"
+    elif [[ "$(md5sum < "${_f}" | cut -c1-32)" = "$(cat "${_WORK}/prx.sum.${_i}" 2> /dev/null)" ]]; then
+      if mv -f -T -- "${_k}" "${_f}" 2> /dev/null; then
+        echo "back ${_k} ${_f}"
+      else
+        echo "kept ${_k} ${_f}"
+      fi
+    elif sed 's/#.*//' "${_f}" | grep -qF '$boa_fleet_block' \
+      && ! _proxy_one_here "${_i}.out" cut 0 "${_f}"; then
+      echo "kept ${_k} ${_f}"
+    else
+      echo "theirs ${_k} ${_f}"
+    fi
   done
-}
-
-_proxy_done_here() {
-  rm -f -- ./.fleet-proxy.*
 }
 
 # nginx's verdict on its configuration as it is on disk: silent when it
@@ -3519,7 +3592,7 @@ _proxy_nginx_test() {
   return 1
 }
 
-# The names of the lines $1 (put, cut or bad) of the changes made, short.
+# The names of the lines $1 (put or cut) of the changes made, short.
 _proxy_names() {
   awk -v v="$1" '$1 == v { print $3 }' "${_WORK}/prx.did" \
     | sed -e 's#^\./##' -e 's/^z_//' -e 's/_ssl_proxy\.conf$//' | paste -sd ' ' - | cut -c1-300
@@ -3554,8 +3627,80 @@ _proxy_note_left() {
 _proxy_sums_here() {
   local _v _at _f
   while read -r _v _at _f; do
-    [[ "${_v}" = "put" ]] && md5sum -- "${_f}"
+    [[ "${_v}" = "put" || "${_v}" = "again" ]] && md5sum -- "${_f}"
   done < "${_WORK}/prx.list"
+}
+
+_proxy_sum() {
+  _acct_in_real_dir "${_PRE_D}" md5sum -- "$1" 2> /dev/null | cut -c1-32
+}
+
+# The list $1 as the remembered file $2: none when it is empty.
+_proxy_keep() {
+  if [[ ! -s "$1" ]]; then
+    rm -f "$2"
+  elif ! cmp -s "$1" "$2"; then
+    cat "$1" > "$2"
+  fi
+}
+
+# The verdicts into prx.list, with two things this script remembers. A proxy it
+# could not replace ("<time> <sum> <./name>" in _PROXY_STUCK) is stuck while its
+# text is the same, and tried again after an hour: what stopped it, a full disk
+# or a flag on the file, does not show in the text. One whose block could not be
+# taken back ("<kept file> <./name>" in _PROXY_BACK) has it taken out now.
+_proxy_list() {
+  local _v _at _f _t _now _x
+  _acct_in_real_dir "${_PRE_D}" _proxy_judge_here > "${_WORK}/prx.raw" 2> /dev/null
+  : > "${_WORK}/prx.list"
+  : > "${_WORK}/prx.stuck"
+  : > "${_WORK}/prx.back"
+  _now=$(date +%s)
+  while read -r _v _at _f; do
+    if [[ -s "${_PROXY_BACK}" && "${_v}" = "in" ]]; then
+      _x=$(awk -v f="${_f}" '{ k = $1; sub(/^[^ ]* /, "") } $0 == f { print k; exit }' "${_PROXY_BACK}")
+      if [[ -n "${_x}" ]]; then
+        echo "${_x} ${_f}" >> "${_WORK}/prx.back"
+        _v=cut
+      fi
+    fi
+    if [[ -s "${_PROXY_STUCK}" && ( "${_v}" = "put" || "${_v}" = "cut" ) ]]; then
+      _x=$(grep -F -- " $(_proxy_sum "${_f}") ${_f}" "${_PROXY_STUCK}" | head -n 1)
+      if [[ -n "${_x}" ]]; then
+        echo "${_x}" >> "${_WORK}/prx.stuck"
+        _t="${_x%% *}"
+        [[ "${_t}" =~ ^[0-9]{1,12}$ ]] || _t=0
+        if [[ "${_v}" = "put" ]]; then
+          _v=stuck
+          (( _now - _t < 0 || _now - _t >= 3600 )) && _v=again
+        fi
+      fi
+    fi
+    echo "${_v} ${_at} ${_f}" >> "${_WORK}/prx.list"
+  done < "${_WORK}/prx.raw"
+  _proxy_keep "${_WORK}/prx.stuck" "${_PROXY_STUCK}"
+  if [[ -e "${_PROXY_BACK}" ]] && ! cmp -s "${_WORK}/prx.back" "${_PROXY_BACK}"; then
+    _proxy_keep "${_WORK}/prx.back" "${_PROXY_BACK}"
+    _acct_in_real_dir "${_PRE_D}" _proxy_done_here
+  fi
+}
+
+# Remembers each proxy this run could not replace, and names it once for each
+# text it has.
+_proxy_note_stuck() {
+  local _v _i _f _sum
+  while read -r _v _i _f; do
+    [[ "${_v}" = "bad" ]] || continue
+    _sum=$(_proxy_sum "${_f}")
+    if grep -qF -- " ${_sum} ${_f}" "${_WORK}/prx.stuck"; then
+      grep -vF -- " ${_sum} ${_f}" "${_WORK}/prx.stuck" > "${_WORK}/prx.stuck2"
+      cat "${_WORK}/prx.stuck2" > "${_WORK}/prx.stuck"
+    else
+      _fleet_note "ALERT: the HTTPS proxy ${_PRE_D}/${_f#./} cannot be replaced (a flag on the file, a read-only or a full disk), so it stays as it is, out of step with the crawler guard"
+    fi
+    echo "$(date +%s) ${_sum} ${_f}" >> "${_WORK}/prx.stuck"
+  done < "${_WORK}/prx.did"
+  _proxy_keep "${_WORK}/prx.stuck" "${_PROXY_STUCK}"
 }
 
 # All that can change the verdict on a refused insert, as one sum: the zones
@@ -3568,19 +3713,16 @@ _proxy_state() {
   } 2> /dev/null | md5sum | cut -c1-32
 }
 
-# Records why no block goes in: the state above, what stops it without the
-# block (nginx's error, or a proxy that cannot be written: $1, empty when
-# there is no such thing) and nginx's error with it ($2). Said once for each
-# reason.
+# Records why no block goes in: the state above, nginx's error without the
+# block ($1, empty when it passes without) and with it ($2). Said once for
+# each reason.
 _proxy_hold() {
   if [[ ! -f "${_PROXY_HELD}" || "$(sed -n 2p "${_PROXY_HELD}")" != "$1" \
     || "$(sed -n 3p "${_PROXY_HELD}")" != "$2" ]]; then
-    if [[ "$1" == "cannot write "* ]]; then
-      _fleet_note "ALERT: $1 in ${_PRE_D}; left as they are, tried again every ten minutes"
-    elif [[ -n "$1" ]]; then
+    if [[ -n "$1" ]]; then
       _fleet_note "NOTE: nginx -t does not pass as it is, so the crawler guard's refusal is not put into BOA's HTTPS proxies until it does: $1"
     else
-      _fleet_note "ALERT: nginx -t does not pass with the crawler guard's refusal in BOA's HTTPS proxies, so they are as they were until they, the zones file or nginx change: $2"
+      _fleet_note "ALERT: nginx -t does not pass with the crawler guard's refusal in BOA's HTTPS proxies, so it is taken back until they, the zones file or nginx change: $2"
     fi
   fi
   printf '%s\n%s\n%s\n' "$(_proxy_state)" "$1" "$2" > "${_PROXY_HELD}"
@@ -3611,16 +3753,18 @@ _proxy_may_try() {
 }
 
 # Reloads nginx for proxies this script changed. One that cannot be made now
-# (another file fails nginx -t, or the reload itself fails) stays owed.
+# (another file fails nginx -t, or the reload itself fails) stays owed, as does
+# one a run that was cut off never came to: the record is there before the
+# first proxy changes.
 _proxy_reload() {
   if _proxy_nginx_test > /dev/null && service nginx reload > /dev/null 2>&1 8>&- 9>&-; then
     rm -f "${_PROXY_OWED}"
     return 0
   fi
-  if [[ -f "${_PROXY_OWED}" ]]; then
+  if grep -q said "${_PROXY_OWED}" 2> /dev/null; then
     touch "${_PROXY_OWED}"
   else
-    date +%s > "${_PROXY_OWED}"
+    echo "$(date +%s) said" > "${_PROXY_OWED}"
     _fleet_note "NOTE: nginx could not be reloaded for its HTTPS proxies yet; tried again until it is"
   fi
   return 1
@@ -3647,26 +3791,32 @@ _proxy_owed() {
   exec 9>&-
 }
 
-# Every proxy of BOA's own in pre.d has the guard's refusal while the installed
-# zones file declares the variable it reads, and none has it otherwise: nginx
-# takes no new configuration at all while one file names a variable no other
-# declares. Judged again under the lock BOA's nginx config writers share, the
-# nightly's rewrites of these files among them. No block goes into a config
-# that does not test clean without it, and one nginx -t does not accept comes
-# out again, the proxies as they were; the minute's run then waits for a
-# change (_proxy_may_try). Taking a block out is never undone. While a
-# barracuda or an Octopus pass runs, the minute's run leaves pre.d to it.
+# Brings BOA's own HTTPS proxies in pre.d in step with the installed zones file:
+# the guard's refusal goes into them while that file declares the variable it
+# reads, and out while it does not, since nginx takes no new configuration at
+# all while one file names a variable no other declares. Not into all of them:
+# a proxy that answers every name for another server never has it, and one
+# changed by hand where BOA writes these lines (_proxy_note_left), or one that
+# cannot be replaced (_proxy_note_stuck), stays as it is, named in the log.
+#
+# Judged again under the lock BOA's nginx config writers share, the nightly's
+# rewrites of these files among them. No block goes into a config that does
+# not test clean without it. One nginx -t does not accept is taken back, and
+# only over the text this run wrote (_proxy_undo_here); the minute's run then
+# waits for a change (_proxy_may_try). Taking a block out is never undone.
+# While a barracuda or an Octopus pass runs, the minute's run leaves pre.d to
+# it.
 _fleet_proxies() {
-  local _wait=120 _why="" _own="" _puts _cuts
+  local _wait=120 _why="" _own="" _mark=0 _puts _cuts _v _k _f
   if [[ "${_MODE}" = "pass" ]]; then
     [[ -e "/run/boa_run.pid" || -e "/run/octopus_install_run.pid" ]] && return 0
     _wait=30
   fi
   [[ -d "${_PRE_D}" ]] || return 0
-  _acct_in_real_dir "${_PRE_D}" _proxy_judge_here > "${_WORK}/prx.list" 2> /dev/null
+  _proxy_list
   _proxy_note_left
-  if ! grep -q '^put ' "${_WORK}/prx.list"; then
-    grep -q '^cut ' "${_WORK}/prx.list" || rm -f "${_PROXY_HELD}"
+  if ! grep -qE '^(put|again) ' "${_WORK}/prx.list"; then
+    rm -f "${_PROXY_HELD}"
     _PROXY_HOLD=1
   elif [[ "${_MODE}" = "pass" ]] && ! _proxy_may_try; then
     _PROXY_HOLD=1
@@ -3687,36 +3837,53 @@ _fleet_proxies() {
     exec 9>&-
     return 0
   fi
-  _acct_in_real_dir "${_PRE_D}" _proxy_judge_here > "${_WORK}/prx.list" 2> /dev/null
-  if (( ! _PROXY_HOLD )) && grep -q '^put ' "${_WORK}/prx.list" && ! _why=$(_proxy_nginx_test); then
+  _proxy_list
+  if (( ! _PROXY_HOLD )) && grep -qE '^(put|again) ' "${_WORK}/prx.list" && ! _why=$(_proxy_nginx_test); then
     _proxy_hold "${_why}" ""
     _PROXY_HOLD=1
+  fi
+  if [[ "${_MODE}" = "pass" && ! -f "${_PROXY_OWED}" ]]; then
+    date +%s > "${_PROXY_OWED}"
+    _mark=1
   fi
   _acct_in_real_dir "${_PRE_D}" _proxy_apply_here < "${_WORK}/prx.list" > "${_WORK}/prx.did"
   _puts=$(grep -c '^put ' "${_WORK}/prx.did")
   _cuts=$(grep -c '^cut ' "${_WORK}/prx.did")
   if (( _puts )) && ! _why=$(_proxy_nginx_test); then
-    _acct_in_real_dir "${_PRE_D}" _proxy_undo_here < "${_WORK}/prx.did"
+    _acct_in_real_dir "${_PRE_D}" _proxy_undo_here < "${_WORK}/prx.did" > "${_WORK}/prx.undone"
+    _puts=0
+    while read -r _v _k _f; do
+      case "${_v}" in
+        theirs)
+          _fleet_note "NOTE: the HTTPS proxy ${_PRE_D}/${_f#./} was changed or taken away while nginx tested it: that stands, without the crawler guard's refusal"
+          ;;
+        kept)
+          echo "${_k} ${_f}" >> "${_PROXY_BACK}"
+          _fleet_note "ALERT: the crawler guard's refusal could not be taken back out of the HTTPS proxy ${_PRE_D}/${_f#./}, and nginx -t does not pass with it; its old text is kept as ${_PRE_D}/${_k#./}, and it is tried again every minute"
+          ;;
+      esac
+    done < "${_WORK}/prx.undone"
     # a fault another writer brought in meanwhile is not the block's
-    if _own=$(_proxy_nginx_test); then
+    if _own=$(_proxy_nginx_test) || grep -q '^kept ' "${_WORK}/prx.undone"; then
       _proxy_hold "" "${_why}"
     else
       _proxy_hold "${_own}" ""
     fi
-    _puts=0
   elif (( _puts )); then
     rm -f "${_PROXY_HELD}"
   fi
   _acct_in_real_dir "${_PRE_D}" _proxy_done_here
   (( _puts )) && _fleet_note "PROXIES: the crawler guard's refusal put into BOA's HTTPS proxies (${_puts}): $(_proxy_names put)"
   (( _cuts )) && _fleet_note "PROXIES: the crawler guard's refusal taken out of BOA's HTTPS proxies (${_cuts}): $(_proxy_names cut)"
-  if grep -q '^bad ' "${_WORK}/prx.did"; then
-    _proxy_hold "cannot write $(_proxy_names bad)" ""
-  fi
+  _proxy_note_stuck
   if [[ "${_MODE}" = "pass" ]] && (( _puts || _cuts )); then
     _proxy_reload
+    exec 9>&-
+    return 0
   fi
   exec 9>&-
+  (( _mark )) && rm -f "${_PROXY_OWED}"
+  _proxy_owed
 }
 
 _WORK="$(mktemp -d /run/.nginx_fleet.XXXXXX 2> /dev/null)" || {

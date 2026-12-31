@@ -9633,10 +9633,13 @@ _sub_ssl_gen() {
         wait
       fi
       ### The crawler guard's refusal goes out again where this proxy hands
-      ### every name to a new host, which judges the real visitor by its own
-      ### lists, and while the installed zones file does not declare the
-      ### variable: nginx takes no new configuration at all with an unknown one.
-      if [ "${_single}" != "YES" ] \
+      ### every name to another server, which judges the real visitor by its own
+      ### lists (a target none of this server's interfaces holds), and while the
+      ### installed zones file does not declare the variable: nginx takes no new
+      ### configuration at all with an unknown one.
+      if { [ "${_single}" != "YES" ] \
+        && ! ip -o addr show 2> /dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }' \
+          | grep -qxF -- "${_target_ip}"; } \
         || ! grep -qF 'map $boa_fleet_uaid $boa_fleet_block {' \
           /etc/nginx/conf.d/limit-req-zones-boa.conf 2> /dev/null; then
         sed -i '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' ${_Ssl}
