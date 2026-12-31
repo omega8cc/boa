@@ -362,7 +362,7 @@
 #       their age, as --se-action says (default BAN); without it no such name
 #       is judged. The reverse name of an address is never looked up.
 #   nginx_fleet.sh --proxies
-#       only brings BOA's own HTTPS proxies in step with the installed zones
+#       only brings BOA's own proxies in pre.d in step with the installed zones
 #       file (see _fleet_proxies), without a reload: a barracuda pass runs it
 #       and reloads by itself. A plain run does the same first, every minute.
 #   nginx_fleet.sh -h | --help
@@ -3352,11 +3352,13 @@ _conf_get_file_here() {
   dd if="./${1}" of="${2}" iflag=nofollow,nonblock status=none 2> /dev/null
 }
 
-# BOA's own HTTPS proxies in pre.d (a control panel's, or a site's made by
-# xoct ssl-gen) hand each request to a port 80 vhost, which sees the proxy's
-# address and never the visitor's, so what $boa_fleet_block refuses by the
-# visitor's address is refused at the proxy or nowhere. These lines are the
-# template's own (conf/ssl_proxy.conf beside this script), byte for byte.
+# BOA's own proxies in pre.d (the HTTPS one of a control panel, or of a site
+# made by xoct ssl-gen, and the plain HTTP one it makes beside that for a
+# dedicated address) hand each request to a port 80 vhost, which sees the
+# proxy's address and never the visitor's, so what $boa_fleet_block refuses by
+# the visitor's address is refused at the proxy or nowhere. These lines are the
+# templates' own (conf/ssl_proxy.conf and conf/pln_proxy.conf beside this
+# script), byte for byte.
 IFS= read -r -d '' _PROXY_BLOCK <<'_PROXY_BLOCK_EOF'
   ### BOA-FLEET-GUARD-BEGIN
   ### Refuse here what the crawler guard refuses by the visitor's address: a
@@ -3379,8 +3381,11 @@ _PROXY_BLOCK_EOF
 # every name of a dedicated address and hands it on: to this server, when that
 # is an address one of its interfaces holds, and it gets the block, or else to
 # another one, a moved account's, which judges the visitor itself, and it never
-# keeps the block. A proxy with a name of its own gets the block whatever its
-# target: behind NAT a panel's own address is on no interface.
+# keeps the block. An HTTPS proxy with a name of its own gets the block whatever
+# its target: behind NAT a panel's own address is on no interface. A plain one
+# is a dedicated address's always, so its target decides whatever its name. One
+# that hands nothing on needs no block: it has no proxy_pass, or a return of
+# the server's own sends every visitor to HTTPS, where the other proxy judges.
 #   put      the block goes in after that line: the end of the ban as the
 #            template writes it, or the log_not_found line of a proxy written
 #            before the template had a ban
@@ -3395,13 +3400,14 @@ _PROXY_BLOCK_EOF
 #            addresses could not be read
 # No POSIX class in here: the oldest mawk BOA runs on has none.
 _PROXY_AWK='
-function verdict(  v, at, whole) {
+function verdict(  v, at, whole, here) {
   if (f == "") return
   v = "ok"
   at = 0
   whole = (pairs && begins == pairs && ends == pairs && inner == refs)
+  here = (goes && goes == home && !sends)
   if (half || (want && all && own == "")) v = "ok"
-  else if (want && !(all && !(goes && goes == home))) {
+  else if (want && (here || !all)) {
     if (refs) v = whole ? "in" : "hand"
     else {
       if (begins || ends) v = "changed"
@@ -3419,7 +3425,8 @@ FILENAME != f {
   verdict()
   f = FILENAME
   n = begins = ends = pairs = inside = refs = inner = 0
-  bans = ban = banat = logs = logat = named = all = half = goes = home = 0
+  bans = ban = banat = logs = logat = named = half = goes = home = sends = 0
+  all = (f ~ /pln_proxy[.]conf$/)
 }
 {
   n++
@@ -3438,6 +3445,7 @@ FILENAME != f {
     if ($2 == "_;") all = 1
     if ($2 == "_dedicated_sn;") half = 1
   }
+  if ($0 ~ /^  return /) sends = 1
   if ($1 == "proxy_pass") {
     goes++
     x = $2
@@ -3467,7 +3475,7 @@ _proxy_judge_here() {
     1) : ;;
     *) [[ -e "${_ZONES_FILE}" ]] && return 0 ;;
   esac
-  for _f in ./*ssl_proxy.conf; do
+  for _f in ./*ssl_proxy.conf ./*pln_proxy.conf; do
     [[ "${_f}" == *[[:cntrl:]]* ]] && continue
     [[ -f "${_f}" && ! -L "${_f}" ]] && _files+=("${_f}")
   done
@@ -3609,7 +3617,8 @@ _proxy_nginx_test() {
 # The names of the lines $1 (put or cut) of the changes made, short.
 _proxy_names() {
   awk -v v="$1" '$1 == v { print $3 }' "${_WORK}/prx.did" \
-    | sed -e 's#^\./##' -e 's/^z_//' -e 's/_ssl_proxy\.conf$//' | paste -sd ' ' - | cut -c1-300
+    | sed -e 's#^\./##' -e 's/^z_//' -e 's/_ssl_proxy\.conf$//' -e 's/_pln_proxy\.conf$/ (plain HTTP)/' \
+    | paste -sd ' ' - | cut -c1-300
 }
 
 # A proxy left as it is gets one line in the log, and another only after it has
@@ -3627,7 +3636,7 @@ _proxy_note_left() {
     _sum=$(_acct_in_real_dir "${_PRE_D}" md5sum -- "${_f}" 2> /dev/null | cut -c1-32)
     echo "${_sum:-unread} ${_v} ${_f}" >> "${_WORK}/prx.left"
     grep -qxF -- "${_sum:-unread} ${_v} ${_f}" "${_PROXY_LEFT}" 2> /dev/null && continue
-    _fleet_note "NOTE: the HTTPS proxy ${_PRE_D}/${_f#./} is left as it is, out of step with the crawler guard: ${_why}"
+    _fleet_note "NOTE: the proxy ${_PRE_D}/${_f#./} is left as it is, out of step with the crawler guard: ${_why}"
   done < "${_WORK}/prx.list"
   if [[ ! -s "${_WORK}/prx.left" ]]; then
     rm -f "${_PROXY_LEFT}"
@@ -3710,7 +3719,7 @@ _proxy_note_stuck() {
       grep -vF -- " ${_sum} ${_f}" "${_WORK}/prx.stuck" > "${_WORK}/prx.stuck2"
       cat "${_WORK}/prx.stuck2" > "${_WORK}/prx.stuck"
     else
-      _fleet_note "ALERT: the HTTPS proxy ${_PRE_D}/${_f#./} cannot be replaced (a flag on the file, a read-only or a full disk), so it stays as it is, out of step with the crawler guard"
+      _fleet_note "ALERT: the proxy ${_PRE_D}/${_f#./} cannot be replaced (a flag on the file, a read-only or a full disk), so it stays as it is, out of step with the crawler guard"
     fi
     echo "$(date +%s) ${_sum} ${_f}" >> "${_WORK}/prx.stuck"
   done < "${_WORK}/prx.did"
@@ -3734,9 +3743,9 @@ _proxy_hold() {
   if [[ ! -f "${_PROXY_HELD}" || "$(sed -n 2p "${_PROXY_HELD}")" != "$1" \
     || "$(sed -n 3p "${_PROXY_HELD}")" != "$2" ]]; then
     if [[ -n "$1" ]]; then
-      _fleet_note "NOTE: nginx -t does not pass as it is, so the crawler guard's refusal is not put into BOA's HTTPS proxies until it does: $1"
+      _fleet_note "NOTE: nginx -t does not pass as it is, so the crawler guard's refusal is not put into BOA's own proxies until it does: $1"
     else
-      _fleet_note "ALERT: nginx -t does not pass with the crawler guard's refusal in BOA's HTTPS proxies, so it is taken back until they, the zones file or nginx change: $2"
+      _fleet_note "ALERT: nginx -t does not pass with the crawler guard's refusal in BOA's own proxies, so it is taken back until they, the zones file or nginx change: $2"
     fi
   fi
   printf '%s\n%s\n%s\n' "$(_proxy_state)" "$1" "$2" > "${_PROXY_HELD}"
@@ -3779,7 +3788,7 @@ _proxy_reload() {
     touch "${_PROXY_OWED}"
   else
     echo "$(date +%s) said" > "${_PROXY_OWED}"
-    _fleet_note "NOTE: nginx could not be reloaded for its HTTPS proxies yet; tried again until it is"
+    _fleet_note "NOTE: nginx could not be reloaded for its proxies yet; tried again until it is"
   fi
   return 1
 }
@@ -3800,12 +3809,12 @@ _proxy_owed() {
   (( _now - _t0 >= 300 && _age >= 0 && _age < 600 )) && return 0
   exec 9> "${_NGX_LOCK}"
   if flock -w 30 9 && _proxy_reload; then
-    _fleet_note "PROXIES: nginx reloaded for its HTTPS proxies"
+    _fleet_note "PROXIES: nginx reloaded for its proxies"
   fi
   exec 9>&-
 }
 
-# Brings BOA's own HTTPS proxies in pre.d in step with the installed zones file:
+# Brings BOA's own proxies in pre.d in step with the installed zones file:
 # the guard's refusal goes into them while that file declares the variable it
 # reads, and out while it does not, since nginx takes no new configuration at
 # all while one file names a variable no other declares. Not into all of them:
@@ -3842,12 +3851,12 @@ _fleet_proxies() {
 
   exec 9> "${_NGX_LOCK}"
   if ! flock -w "${_wait}" 9; then
-    _fleet_note "NOTE: shared nginx-config lock busy; the HTTPS proxies wait for the next run"
+    _fleet_note "NOTE: shared nginx-config lock busy; BOA's own proxies wait for the next run"
     exec 9>&-
     return 0
   fi
   if ! printf '%s' "${_PROXY_BLOCK}" > "${_WORK}/prx.block"; then
-    _fleet_note "ALERT: cannot write in ${_WORK}; the HTTPS proxies wait for the next run"
+    _fleet_note "ALERT: cannot write in ${_WORK}; BOA's own proxies wait for the next run"
     exec 9>&-
     return 0
   fi
@@ -3869,14 +3878,14 @@ _fleet_proxies() {
     while read -r _v _k _f; do
       case "${_v}" in
         theirs)
-          _fleet_note "NOTE: the HTTPS proxy ${_PRE_D}/${_f#./} was changed or taken away while nginx tested it: that stands, without the crawler guard's refusal"
+          _fleet_note "NOTE: the proxy ${_PRE_D}/${_f#./} was changed or taken away while nginx tested it: that stands, without the crawler guard's refusal"
           ;;
         hand)
-          _fleet_note "ALERT: the HTTPS proxy ${_PRE_D}/${_f#./} was changed while nginx tested it, and it names \$boa_fleet_block in lines BOA did not write: it is left as it is"
+          _fleet_note "ALERT: the proxy ${_PRE_D}/${_f#./} was changed while nginx tested it, and it names \$boa_fleet_block in lines BOA did not write: it is left as it is"
           ;;
         kept)
           echo "${_k} ${_f}" >> "${_PROXY_BACK}"
-          _fleet_note "ALERT: the crawler guard's refusal could not be taken back out of the HTTPS proxy ${_PRE_D}/${_f#./}, and nginx -t does not pass with it; its old text is kept as ${_PRE_D}/${_k#./}, and it is tried again every minute"
+          _fleet_note "ALERT: the crawler guard's refusal could not be taken back out of the proxy ${_PRE_D}/${_f#./}, and nginx -t does not pass with it; its old text is kept as ${_PRE_D}/${_k#./}, and it is tried again every minute"
           ;;
       esac
     done < "${_WORK}/prx.undone"
@@ -3890,8 +3899,8 @@ _fleet_proxies() {
     rm -f "${_PROXY_HELD}"
   fi
   _acct_in_real_dir "${_PRE_D}" _proxy_done_here
-  (( _puts )) && _fleet_note "PROXIES: the crawler guard's refusal put into BOA's HTTPS proxies (${_puts}): $(_proxy_names put)"
-  (( _cuts )) && _fleet_note "PROXIES: the crawler guard's refusal taken out of BOA's HTTPS proxies (${_cuts}): $(_proxy_names cut)"
+  (( _puts )) && _fleet_note "PROXIES: the crawler guard's refusal put into BOA's own proxies (${_puts}): $(_proxy_names put)"
+  (( _cuts )) && _fleet_note "PROXIES: the crawler guard's refusal taken out of BOA's own proxies (${_cuts}): $(_proxy_names cut)"
   _proxy_note_stuck
   if [[ "${_MODE}" = "pass" ]] && (( _puts || _cuts )); then
     _proxy_reload

@@ -15817,10 +15817,27 @@ _sub_ssl_gen() {
       _Pln="${_PreD}/z_${_domain_name}_pln_proxy.conf"
       _Ssl="${_PreD}/z_${_domain_name}_ssl_proxy.conf"
       ###
+      ### The crawler guard's refusal goes out of both files again where they
+      ### hand every name to another server, which judges the real visitor by its
+      ### own lists (a target none of this server's interfaces holds), and while
+      ### the installed zones file does not declare the variable: nginx takes no
+      ### new configuration at all with an unknown one.
+      _fleetCut=NO
+      if { [ "${_single}" != "YES" ] \
+        && ! ip -o addr show up 2> /dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }' \
+          | grep -qxF -- "${_target_ip}"; } \
+        || ! grep -qF 'map $boa_fleet_uaid $boa_fleet_block {' \
+          /etc/nginx/conf.d/limit-req-zones-boa.conf 2> /dev/null; then
+        _fleetCut=YES
+      fi
+      ###
       if [ "${_single}" = "YES" ]; then
         rm -f ${_Pln}
       else
         cp -af /var/xdrago/conf/pln_proxy.conf      ${_Pln}
+        [ "${_fleetCut}" = "YES" ] \
+          && sed -i '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' ${_Pln}
+        wait
         sed -i "s/_domain_name/${_domain_name}/g"   ${_Pln}
         wait
         sed -i "s/_target_ip/${_target_ip}/g"       ${_Pln}
@@ -15878,19 +15895,9 @@ _sub_ssl_gen() {
         sed -i "/^[[:space:]]*include \/data\/disk\/.*\/includes\/\(ip_access\|user_admin_access\|user_admin_access_map\)\//d" ${_Ssl}
         wait
       fi
-      ### The crawler guard's refusal goes out again where this proxy hands
-      ### every name to another server, which judges the real visitor by its own
-      ### lists (a target none of this server's interfaces holds), and while the
-      ### installed zones file does not declare the variable: nginx takes no new
-      ### configuration at all with an unknown one.
-      if { [ "${_single}" != "YES" ] \
-        && ! ip -o addr show up 2> /dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }' \
-          | grep -qxF -- "${_target_ip}"; } \
-        || ! grep -qF 'map $boa_fleet_uaid $boa_fleet_block {' \
-          /etc/nginx/conf.d/limit-req-zones-boa.conf 2> /dev/null; then
-        sed -i '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' ${_Ssl}
-        wait
-      fi
+      [ "${_fleetCut}" = "YES" ] \
+        && sed -i '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' ${_Ssl}
+      wait
       ### The satellite pass rewrites the template's fastcgi target to the
       ### fpm socket after calling this generator; a standalone run left
       ### 127.0.0.1:9000 behind -- nothing listens there, so /sqladmin

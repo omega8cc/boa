@@ -1995,9 +1995,9 @@ _nginx_ssl_proxy_panel_lock() {
 }
 
 _nginx_ssl_proxy_fleet_guard() {
-  ### The vhost behind an HTTPS proxy in pre.d judges the proxy's own address,
-  ### which the crawler guard never refuses, so the proxy itself has to ask
-  ### $boa_fleet_block. The template has the check; the proxies that are
+  ### The vhost behind a proxy in pre.d, HTTPS or plain, judges the proxy's own
+  ### address, which the crawler guard never refuses, so the proxy itself has to
+  ### ask $boa_fleet_block. The templates have the check; the proxies that are
   ### already there get it, or lose it, from this pass's own nginx_fleet.sh,
   ### which says which of them do (_fleet_proxies). The delivered copy of that
   ### script does the same every minute between passes.
