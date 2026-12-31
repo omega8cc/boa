@@ -8386,7 +8386,7 @@ location @boa_panel_ui_off {
   add_header X-Content-Type-Options "nosniff" always;
   add_header X-Frame-Options "SAMEORIGIN" always;
   add_header Cache-Control "no-store" always;
-  return 503 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not available</title></head><body><p>The control panel is not available at the moment. Please try again in a few minutes.</p><p><a href="/user">Open the classic panel</a></p></body></html>';
+  return 503 '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Not available</title></head><body><p>The new control panel is not available at the moment. Please try again in a few minutes.</p><p><a href="/user">Open the legacy panel</a></p></body></html>';
 }
 location ^~ /app/ {
   uninitialized_variable_warn off;

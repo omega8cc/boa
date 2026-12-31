@@ -37,7 +37,7 @@ We are unique within the hosting industry for many important reasons. Our 17 yea
 
 [![The first page of the new control panel on a large lit screen in an orbital dock, its left half in light and its right half in dark; an engineer and her AI companion of light look at it, and four ships lie below](https://docs.boa.io/welcome/panel-dock.webp)](https://docs.boa.io/operating/security/new-panel)
 
-**The new control panel**, in light and in dark. It stands beside the classic one, with the same accounts and passwords, and you [switch it on](https://docs.boa.io/operating/security/new-panel) for one account at a time.
+**The new control panel**, in light and in dark. It is fundamentally new and better, it takes the same accounts and passwords as the legacy panel, and you [switch it on](https://docs.boa.io/operating/security/new-panel) for one account at a time.
 
 ## Why Barracuda?
 

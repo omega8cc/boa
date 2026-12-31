@@ -91,11 +91,58 @@ _second_flood_guard() {
   fi
 }
 
+# How many runs of csf are alive, counted as _second_runs counts: a process
+# with csf's command line whose parent's is not. csf is one process a run, and
+# a child it forks carries its command line until it becomes its own command.
+_csf_runs() {
+  ps -eww -o pid=,ppid=,euid=,ruid=,args= 2> /dev/null | awk '
+    $3 == 0 && $4 == 0 {
+      a = $0
+      sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ +/, "", a)
+      if (a ~ /^(\/usr\/bin\/perl )?\/usr\/sbin\/csf( |$)/) {
+        m[$1] = 1
+        p[$1] = $2
+      }
+    }
+    END {
+      for (i in m) if (!(p[i] in m)) n++
+      print n + 0
+    }'
+}
+
+# How many runs of guest-fire.sh are alive, counted the same way. A run is the
+# cron wrapper and its child; one healthy run showed as six processes in the
+# second it starts, where eight were taken for a pile of runs.
+_fire_runs() {
+  ps -eww -o pid=,ppid=,euid=,ruid=,args= 2> /dev/null | awk '
+    $3 == 0 && $4 == 0 {
+      a = $0
+      sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ +/, "", a)
+      if (a ~ /^(\/bin\/)?bash (-c bash )?\/var\/xdrago\/guest-fire\.sh( |$)/) {
+        m[$1] = 1
+        p[$1] = $2
+      }
+    }
+    END {
+      for (i in m) if (!(p[i] in m)) n++
+      print n + 0
+    }'
+}
+
 # Protect from high load due to csf loop/flood
 _csf_flood_guard() {
-  _thisCountCsf=$(pgrep -u root -U root -fc '^(/usr/bin/perl )?/usr/sbin/csf( |$)')
+  # Runs are counted, not processes. csf is one process a run, so more than
+  # four runs is what more than four processes stood for; guest-fire.sh is two
+  # a run, so more than three and more than four runs are what more than seven
+  # and more than nine processes stood for. A count above its limit is taken
+  # again a second later, as for second.sh.
+  _thisCountCsf=$(_csf_runs)
   if [ ! -e "/run/boa_run.pid" ] && [ "${_thisCountCsf}" -gt 4 ]; then
-    echo "$(date) Too many ${_thisCountCsf} csf processes killed" >> \
+    sleep 1
+    _thisCountCsf=$(_csf_runs)
+  fi
+  if [ ! -e "/run/boa_run.pid" ] && [ "${_thisCountCsf}" -gt 4 ]; then
+    echo "$(date) Too many ${_thisCountCsf} csf runs killed" >> \
       /var/log/boa/csf-count.kill.log
     pkill -9 -u root -U root -f '^(/usr/bin/perl )?/usr/sbin/csf( |$)'
     csf -tf
@@ -103,17 +150,21 @@ _csf_flood_guard() {
     csf -df
     wait
   fi
-  _thisCountFire=$(pgrep -u root -U root -fc '^(/bin/)?bash (-c bash )?/var/xdrago/guest-fire\.sh( |$)')
-  if [ ! -e "/run/boa_run.pid" ] && [ "${_thisCountFire}" -gt 9 ]; then
-    echo "$(date) Too many ${_thisCountFire} fire.sh processes killed and rules purged" >> \
+  _thisCountFire=$(_fire_runs)
+  if [ ! -e "/run/boa_run.pid" ] && [ "${_thisCountFire}" -gt 3 ]; then
+    sleep 1
+    _thisCountFire=$(_fire_runs)
+  fi
+  if [ ! -e "/run/boa_run.pid" ] && [ "${_thisCountFire}" -gt 4 ]; then
+    echo "$(date) Too many ${_thisCountFire} fire.sh runs killed and rules purged" >> \
       /var/log/boa/fire-purge.kill.log
     csf -tf
     wait
     csf -df
     wait
     pkill -9 -u root -U root -f '^(/bin/)?bash (-c bash )?/var/xdrago/guest-fire\.sh( |$)'
-  elif [ ! -e "/run/boa_run.pid" ] && [ "${_thisCountFire}" -gt 7 ]; then
-    echo "$(date) Too many ${_thisCountFire} fire.sh processes killed" >> \
+  elif [ ! -e "/run/boa_run.pid" ] && [ "${_thisCountFire}" -gt 3 ]; then
+    echo "$(date) Too many ${_thisCountFire} fire.sh runs killed" >> \
       /var/log/boa/fire-count.kill.log
     csf -tf
     wait
