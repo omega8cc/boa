@@ -1989,6 +1989,20 @@ _nginx_ssl_proxy_panel_lock() {
   rm -rf "${_bak}"
 }
 
+_nginx_ssl_proxy_fleet_guard() {
+  ### The vhost behind every HTTPS proxy in pre.d judges the proxy's own
+  ### address, which the crawler guard never refuses, so the proxy itself has
+  ### to ask $boa_fleet_block. The template has the check; the proxies that
+  ### are already there get it from this pass's own nginx_fleet.sh, and lose
+  ### it while the installed zones file does not declare the variable. The
+  ### delivered copy of that script does the same every minute between passes.
+  local _src="${_bldPth}/aegir/tools/system/nginx_fleet.sh" _line
+  grep -q '^    --proxies)$' "${_src}" 2> /dev/null || return 0
+  while IFS= read -r _line; do
+    [ -n "${_line}" ] && _msg "${_line}"
+  done < <(bash "${_src}" --proxies 2> /dev/null)
+}
+
 _nginx_ssl_proxy_extra_names() {
   ### A control panel's extra names (log/extra_domain.txt) belong to its own
   ### HTTPS proxy. An older ssl-gen gave them to every per-site proxy of a
@@ -2539,6 +2553,7 @@ _nginx_config_update_fix() {
       _nginx_proxy_access_log_fix
       _nginx_ssl_proxy_local_refusal
       _nginx_ssl_proxy_panel_lock
+      _nginx_ssl_proxy_fleet_guard
       _nginx_ssl_proxy_extra_names
       _nginx_ssl_proxy_backend_drop
       _nginx_pln_proxy_ban_guard
