@@ -1221,11 +1221,12 @@ _dh_files_retire() {
 ### nginx_fleet.sh writes these files too, every minute: one at a time, under
 ### the lock BOA's nginx config writers share. An edit lost between the last
 ### two steps would leave a second http2 line, which nginx refuses. A lock
-### still busy after a minute does not hold the night, and the log says so.
+### still busy after a minute does not hold the night, and the daily log says
+### so (owl.sh calls this outside its redirect).
 _nginx_https_proxies_tls_sync() (
   { exec 9> /run/boa_nginx_config.lock; } 2> /dev/null
   if command -v flock > /dev/null 2>&1 && ! flock -w 60 9 2> /dev/null; then
-    echo "NOTE: no lock from BOA's other nginx config writers within a minute; the nightly lines of BOA's HTTPS proxies are written without it"
+    echo "NOTE: no lock from BOA's other nginx config writers within a minute; the nightly lines of BOA's HTTPS proxies are written without it" >> "${_thisLog:-/dev/null}"
   fi
   sed -i "s/.*ssl_stapling .*//g" /var/aegir/config/server_*/nginx/pre.d/*ssl_proxy.conf &> /dev/null
   wait

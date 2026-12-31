@@ -3385,8 +3385,9 @@ _PROXY_BLOCK_EOF
 # keeps the block. An HTTPS proxy with a name of its own gets the block whatever
 # its target: behind NAT a panel's own address is on no interface. A plain one
 # is a dedicated address's always, so its target decides whatever its name. One
-# that hands nothing on needs no block: it has no proxy_pass, or a return of
-# the server's own sends every visitor to HTTPS, where the other proxy judges.
+# that hands nothing on needs no block: it has no proxy_pass, or none in a
+# server whose own return does not send every visitor elsewhere first (to
+# HTTPS, where the other proxy judges).
 #   put      the block goes in after that line: the end of the ban as the
 #            template writes it, or the log_not_found line of a proxy written
 #            before the template had a ban
@@ -3406,7 +3407,8 @@ function verdict(  v, at, whole, here) {
   v = "ok"
   at = 0
   whole = (pairs && begins == pairs && ends == pairs && inner == refs)
-  here = (goes && goes == home && !sends)
+  if (!sends) { goes += goes1; home += home1 }
+  here = (goes && goes == home)
   if (half || (want && all && own == "")) v = "ok"
   else if (want && (here || !all)) {
     if (refs) v = whole ? "in" : "hand"
@@ -3426,7 +3428,8 @@ FILENAME != f {
   verdict()
   f = FILENAME
   n = begins = ends = pairs = inside = refs = inner = 0
-  bans = ban = banat = logs = logat = named = half = goes = home = sends = 0
+  bans = ban = banat = logs = logat = named = half = goes = home = 0
+  depth = goes1 = home1 = sends = 0
   all = (f ~ /pln_proxy[.]conf$/)
 }
 {
@@ -3446,14 +3449,19 @@ FILENAME != f {
     if ($2 == "_;") all = 1
     if ($2 == "_dedicated_sn;") half = 1
   }
-  if ($0 ~ /^  return /) sends = 1
+  if (depth == 1 && $1 == "return") sends = 1
   if ($1 == "proxy_pass") {
-    goes++
+    goes1++
     x = $2
     sub(/;.*/, "", x)
     sub(/^https?:\/\//, "", x)
     sub(/[:\/].*/, "", x)
-    if (x != "" && index(own, " " x " ")) home++
+    if (x != "" && index(own, " " x " ")) home1++
+  }
+  depth += gsub(/[{]/, "", t) - gsub(/[}]/, "", t)
+  if (depth == 0) {
+    if (!sends) { goes += goes1; home += home1 }
+    goes1 = home1 = sends = 0
   }
 }
 END { verdict() }'
@@ -3853,7 +3861,7 @@ _proxy_cut_off() {
   [[ -f "${_PROXY_TRY}" ]] || return 0
   if ! _why=$(_proxy_nginx_test); then
     cat "${_PROXY_TRY}" >> "${_PROXY_BACK}" || return 1
-    _fleet_note "NOTE: a run was cut off before nginx tested the crawler guard's refusal in BOA's own proxies, and nginx -t does not pass, so it goes out of those again: ${_why}"
+    _fleet_note "NOTE: a run was cut off before nginx tested the crawler guard's refusal in BOA's own proxies, and nginx -t does not pass, so it goes out of any that has it: ${_why}"
   fi
   rm -f "${_PROXY_TRY}"
 }
@@ -3938,7 +3946,7 @@ _fleet_proxies() {
           _fleet_note "ALERT: the proxy ${_PRE_D}/${_f#./} was changed while nginx tested it, and it names \$boa_fleet_block in lines BOA did not write: it is left as it is"
           ;;
         kept)
-          echo "${_k} ${_f}" >> "${_PROXY_BACK}"
+          echo "${_k} ${_f}" >> "${_PROXY_BACK}" || _tried=0
           _fleet_note "ALERT: the crawler guard's refusal could not be taken back out of the proxy ${_PRE_D}/${_f#./}, and nginx -t does not pass with it; its old text is kept as ${_PRE_D}/${_k#./}, and it is tried again every minute"
           ;;
       esac
