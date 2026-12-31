@@ -3389,18 +3389,20 @@ _PROXY_BLOCK_EOF
 #   changed  the marker lines are there and the check between them is not
 #   own      it names the variable outside the marker lines, where it may not
 #   in       the block is in, as it should be
+#   hand     the variable is named, not in a block of BOA's alone: an owner's
 #   ok       no block, as it should be, or nothing that can be told now: a
 #            generator is still filling the template in, or the server's
 #            addresses could not be read
 # No POSIX class in here: the oldest mawk BOA runs on has none.
 _PROXY_AWK='
-function verdict(  v, at) {
+function verdict(  v, at, whole) {
   if (f == "") return
   v = "ok"
   at = 0
+  whole = (pairs && begins == pairs && ends == pairs && inner == refs)
   if (half || (want && all && own == "")) v = "ok"
   else if (want && !(all && !(goes && goes == home))) {
-    if (refs) v = "in"
+    if (refs) v = whole ? "in" : "hand"
     else {
       if (begins || ends) v = "changed"
       else if (bans == 1 && banat) { v = "put"; at = banat }
@@ -3408,7 +3410,7 @@ function verdict(  v, at) {
       else v = "noanchor"
     }
   } else if (refs) {
-    if (pairs && begins == pairs && ends == pairs && inner == refs) v = "cut"
+    if (whole) v = "cut"
     else v = "own"
   }
   print v, at, f
@@ -3447,10 +3449,10 @@ FILENAME != f {
 }
 END { verdict() }'
 
-# Every address an interface of this server holds, a blank on each side of
-# each; nothing when they cannot be read.
+# Every address an interface of this server that is up holds, a blank on each
+# side of each; nothing when they cannot be read.
 _proxy_own_addrs() {
-  ip -o addr show 2> /dev/null \
+  ip -o addr show up 2> /dev/null \
     | awk '{ sub(/\/.*/, "", $4); a = a " " $4 } END { if (a != "") print a " " }'
 }
 
@@ -3477,14 +3479,15 @@ _proxy_judge_here() {
 # line $3 ($2 put) or taken out ($2 cut), by rename, with the owner and mode of
 # the old file, which stays beside it as .fleet-proxy.<pid>.<$1> (nginx reads
 # no dot name there); the sum of the new text goes to prx.sum.<$1>. Status 1
-# when it cannot be written, 2 when it is not for this run: another writer was
+# when it cannot be written, 3 when what is to go out is not a whole block of
+# BOA's own, 2 when it is not for this run: another writer was
 # here in this moment, or, for a put in the minute's run, its text changed
 # within the last minute, so a generator may still be writing it. The time of
 # its text, never its change time: BOA sets the modes in pre.d again every few
 # minutes. Taking a block out never waits: until it is out, nginx takes no new
 # configuration.
 _proxy_one_here() {
-  local _i="$1" _v="$2" _at="$3" _f="$4" _s _u _g _m _c _age _new
+  local _i="$1" _v="$2" _at="$3" _f="$4" _s _u _g _m _c _age _new _rc
   _new="./.fleet-proxy.$$.${_i}.new"
   _conf_get_file_here "${_f#./}" "${_WORK}/prx.old" || return 2
   _s=$(stat -c '%u %g %a %Y' -- "${_f}" 2> /dev/null)
@@ -3498,10 +3501,15 @@ _proxy_one_here() {
     awk -v at="${_at}" -v blk="${_WORK}/prx.block" '{ print }
       NR == at { while ((getline _l < blk) > 0) print _l }' "${_WORK}/prx.old" > "${_WORK}/prx.new"
   else
-    sed '/^  ### BOA-FLEET-GUARD-BEGIN$/,/^  ### BOA-FLEET-GUARD-END$/d' \
-      "${_WORK}/prx.old" > "${_WORK}/prx.new"
+    awk '$0 == "  ### BOA-FLEET-GUARD-BEGIN" { if (s) exit 3; s = c = 1; next }
+      $0 == "  ### BOA-FLEET-GUARD-END" { if (!s) exit 3; s = 0; next }
+      s { next }
+      { t = $0; sub(/#.*/, "", t); if (index(t, "$boa_fleet_block")) exit 3; print }
+      END { if (s || !c) exit 3 }' "${_WORK}/prx.old" > "${_WORK}/prx.new"
   fi
-  if [[ "$?" -ne 0 || ! -s "${_WORK}/prx.new" ]] \
+  _rc=$?
+  [[ "${_rc}" -eq 3 ]] && return 3
+  if [[ "${_rc}" -ne 0 || ! -s "${_WORK}/prx.new" ]] \
     || ! perl -e "${_ACCT_PUT_PL}" "${_new}" "${_u}" "${_g}" "${_m}" < "${_WORK}/prx.new" \
     || ! cmp -s "${_WORK}/prx.new" "${_new}"; then
     rm -f -- "${_new}"
@@ -3558,6 +3566,8 @@ _proxy_apply_here() {
 #           wrote
 #   theirs  another writer changed, removed or parked it meanwhile: that stands,
 #           and only the block goes out of a text that still has it
+#   hand    the same, but it names the variable outside a whole block of BOA's:
+#           not a line of it is touched
 #   kept    neither could be done: the block is still in it
 _proxy_undo_here() {
   local _v _i _f _k
@@ -3572,9 +3582,13 @@ _proxy_undo_here() {
       else
         echo "kept ${_k} ${_f}"
       fi
-    elif sed 's/#.*//' "${_f}" | grep -qF '$boa_fleet_block' \
-      && ! _proxy_one_here "${_i}.out" cut 0 "${_f}"; then
-      echo "kept ${_k} ${_f}"
+    elif sed 's/#.*//' "${_f}" | grep -qF '$boa_fleet_block'; then
+      _proxy_one_here "${_i}.out" cut 0 "${_f}"
+      case "$?" in
+        0) echo "theirs ${_k} ${_f}" ;;
+        3) echo "hand ${_k} ${_f}" ;;
+        *) echo "kept ${_k} ${_f}" ;;
+      esac
     else
       echo "theirs ${_k} ${_f}"
     fi
@@ -3856,6 +3870,9 @@ _fleet_proxies() {
       case "${_v}" in
         theirs)
           _fleet_note "NOTE: the HTTPS proxy ${_PRE_D}/${_f#./} was changed or taken away while nginx tested it: that stands, without the crawler guard's refusal"
+          ;;
+        hand)
+          _fleet_note "ALERT: the HTTPS proxy ${_PRE_D}/${_f#./} was changed while nginx tested it, and it names \$boa_fleet_block in lines BOA did not write: it is left as it is"
           ;;
         kept)
           echo "${_k} ${_f}" >> "${_PROXY_BACK}"

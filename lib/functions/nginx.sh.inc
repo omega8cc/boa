@@ -1995,12 +1995,12 @@ _nginx_ssl_proxy_panel_lock() {
 }
 
 _nginx_ssl_proxy_fleet_guard() {
-  ### The vhost behind every HTTPS proxy in pre.d judges the proxy's own
-  ### address, which the crawler guard never refuses, so the proxy itself has
-  ### to ask $boa_fleet_block. The template has the check; the proxies that
-  ### are already there get it from this pass's own nginx_fleet.sh, and lose
-  ### it while the installed zones file does not declare the variable. The
-  ### delivered copy of that script does the same every minute between passes.
+  ### The vhost behind an HTTPS proxy in pre.d judges the proxy's own address,
+  ### which the crawler guard never refuses, so the proxy itself has to ask
+  ### $boa_fleet_block. The template has the check; the proxies that are
+  ### already there get it, or lose it, from this pass's own nginx_fleet.sh,
+  ### which says which of them do (_fleet_proxies). The delivered copy of that
+  ### script does the same every minute between passes.
   local _src="${_bldPth}/aegir/tools/system/nginx_fleet.sh" _line
   grep -q '^    --proxies)$' "${_src}" 2> /dev/null || return 0
   while IFS= read -r _line; do
