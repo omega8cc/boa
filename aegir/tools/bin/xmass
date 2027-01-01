@@ -14,8 +14,8 @@
 ###   xmass init    <target-ip> [--proxy-mode=temporary|permanent|ha-switch]
 ###                             [--proxy-deadline=YYYY-MM-DD|+Nd]   (run on SOURCE)
 ###   xmass sync    <target-ip> [--live]             (run on SOURCE, repeat as needed)
-###   xmass autosync <target-ip> [--every=N] | --off | --status | --run
-###                                                  (run on SOURCE; standing-mirror
+###   xmass autosync <target-ip> [--every=N] | --off | --status | --run | --look
+###                                                (run on SOURCE; standing-mirror
 ###                                                   file cadence — see below)
 ###   xmass status  <target-ip>                      (run on SOURCE)
 ###   xmass cutover <target-ip> [--proxy-mode=...] [--proxy-deadline=...] [--live]
@@ -3627,7 +3627,9 @@ _xmass_autosync_disarm() {
     "${_XMASS_AUTOSYNC_STATUS}" \
     /var/log/boa/xmass_autosync/.last_duration \
     /var/log/boa/xmass_autosync/.last_run \
+    /var/log/boa/xmass_autosync/.last_look \
     /var/log/boa/xmass_autosync/.warned_* \
+    /var/log/boa/xmass_autosync/.replica_bad \
     /var/log/boa/xmass_autosync/.asked_static_*
   _info "autosync disarmed: ${1:-marker removed}"
 }
@@ -6490,6 +6492,19 @@ _xmass_detect_percona_version() {
   _xmass_replica_dialect "${_XMASS_PERCONA_V}"
 }
 
+# The server on target $1 is of series $2: its words from here on, said once
+# where they are not this box's own.
+_xmass_take_dialect() {
+  case "$2" in
+    5.7|8.0|8.4) ;;
+    *) return 0 ;;
+  esac
+  [ "$2" = "${_XM_DIALECT_V}" ] && return 0
+  [ "$2" = "${_XMASS_PERCONA_V}" ] \
+    || _info "Percona MySQL on ${1} is ${2}: its replica is read and steered in the words of ${2}"
+  _xmass_replica_dialect "$2"
+}
+
 # A pair upgraded in place, its standby first, runs two series for a while,
 # and the replica on target $1 answers only in the words of its own server:
 # 8.4 refuses SHOW SLAVE STATUS, which read as a credential fault. Called
@@ -6504,13 +6519,7 @@ _xmass_target_dialect() {
     | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
     | head -1 \
     | cut -d"." -f1,2)
-  case "${_v}" in
-    5.7|8.0|8.4) ;;
-    *) return 0 ;;
-  esac
-  [ "${_v}" = "${_XMASS_PERCONA_V}" ] && return 0
-  _info "Percona MySQL on ${1} is ${_v}: its replica is read and steered in the words of ${_v}"
-  _xmass_replica_dialect "${_v}"
+  _xmass_take_dialect "$1" "${_v}"
 }
 
 _xmass_xtrabackup_pkg() {
@@ -8557,9 +8566,11 @@ SQLEOF
 # (the shipped 5.7 my.cnf), so the session view reads 'none' for a stream
 # that IS encrypted -- then the grant testifies instead: the replication
 # user carries REQUIRE SSL (ssl_type=ANY) and its IO thread is connected,
-# and the server refuses that account in the clear; PLAIN: a readable
-# session that is not TLS, or a grant without REQUIRE SSL; NONE: nothing
-# readable. The raw readings stay in _XM_TLS_* for the messages. With
+# and the server refuses that account in the clear; PLAIN: a replica told to
+# go without TLS, a readable session that is not TLS, or an IO thread
+# connected under a grant without REQUIRE SSL; NONE: a reading that is needed
+# to tell is missing (the replica's own side unread, no session to look at).
+# The raw readings stay in _XM_TLS_* for the messages. With
 # performance_schema ON the session view remains the proof and a plain
 # session still fails closed -- the grant reading is used only where the
 # session view cannot testify.
@@ -8581,7 +8592,7 @@ _xmass_repl_tls_witness() {   # 1 = target ip; verdict in _XM_TLS_VERDICT, readi
   _XM_TLS_PS=$(mysql --defaults-file=/root/.my.cnf -sNe "SELECT @@performance_schema" 2>/dev/null)
   if [ "${_XM_TLS_ALLOWED}" = "Yes" ] && [ "${_XM_TLS_PS}" = "0" ]; then
     _XM_TLS_GRANT=$(mysql --defaults-file=/root/.my.cnf -sNe \
-      "SELECT ssl_type FROM mysql.user WHERE user='${_REPL_USER}' AND host='${_gh}'" 2>/dev/null)
+      "SELECT IF(ssl_type='','none',ssl_type) FROM mysql.user WHERE user='${_REPL_USER}' AND host='${_gh}'" 2>/dev/null)
     _XM_TLS_IO=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" \
       "mysql --defaults-file=/root/.my.cnf -e \"${_XM_SHOW_STATUS}\G\" 2>/dev/null \
        | grep '${_XM_IO_FIELD}:' | awk '{print \$2}'" 2>/dev/null)
@@ -8590,7 +8601,10 @@ _xmass_repl_tls_witness() {   # 1 = target ip; verdict in _XM_TLS_VERDICT, readi
       return 0
     fi
   fi
-  if [ -z "${_XM_TLS_ALLOWED}" ] && [ -z "${_XM_TLS_CT}" ]; then _XM_TLS_VERDICT=NONE; else _XM_TLS_VERDICT=PLAIN; fi
+  _XM_TLS_VERDICT=NONE
+  case "${_XM_TLS_ALLOWED}" in ''|Yes) ;; *) _XM_TLS_VERDICT=PLAIN ;; esac
+  case "${_XM_TLS_CT}" in ''|SSL/TLS) ;; *) _XM_TLS_VERDICT=PLAIN ;; esac
+  [ "${_XM_TLS_IO}" = "Yes" ] && [ "${_XM_TLS_GRANT}" = "none" ] && _XM_TLS_VERDICT=PLAIN
   return 0
 }
 
@@ -8628,6 +8642,43 @@ _xmass_drop_repl_user() {
 
 ###-------------XTRABACKUP TRANSFER------###
 
+# The Percona series of the server that last ran on the data folder $1: 5.7,
+# 8.0 or 8.4; status 1 and nothing said when the folder does not tell. From
+# 8.0 on the first page of mysql.ibd holds that server's number at byte 8,
+# 80046 for 8.0.46; 5.7 has no such file and keeps its own tables in .frm.
+_xmass_dd_series() {
+  local _d="$1" _b _n
+  if [ -f "${_d}/mysql.ibd" ]; then
+    read -r -a _b <<< "$(od -An -tu1 -j8 -N4 "${_d}/mysql.ibd" 2> /dev/null)"
+    [ "${#_b[@]}" = "4" ] || return 1
+    _n=$(( _b[0] * 16777216 + _b[1] * 65536 + _b[2] * 256 + _b[3] ))
+    case "$(( _n / 100 ))" in
+      800) echo 8.0; return 0 ;;
+      804) echo 8.4; return 0 ;;
+    esac
+    return 1
+  fi
+  [ -f "${_d}/mysql/user.frm" ] && [ -f "${_d}/ibdata1" ] || return 1
+  echo 5.7
+}
+
+# The series of the server installed on this box, nothing when unread.
+_xmass_srv_series() {
+  /usr/sbin/mysqld --no-defaults -V 2> /dev/null \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 | cut -d. -f1,2
+}
+
+# 0 when a server of series $1 opens a data folder of series $2: its own, or
+# the one right before it, which it converts at its start. 8.4 refuses 5.7's
+# (and names an encryption key that has nothing to do with it), and no server
+# opens a later one's.
+_xmass_dd_opens() {
+  case "$1:$2" in
+    5.7:5.7|8.0:5.7|8.0:8.0|8.4:8.0|8.4:8.4) return 0 ;;
+  esac
+  return 1
+}
+
 # The database folder is /var/lib/mysql, a real folder on the root disk
 # wherever the seed below was first written for. One more layout is
 # supported: that path as a symbolic link onto a folder of the attached
@@ -8650,6 +8701,7 @@ _xmass_drop_repl_user() {
 # two are one filesystem; DD_STALE_KB the size of a target stage an earlier
 # seed left at DD_BASE, which the next seed clears before it writes its own.
 _xmass_dd_probe_sh() {
+  declare -f _xmass_dd_series _xmass_srv_series _xmass_dd_opens
   cat <<'PROBE'
 _p=/var/lib/mysql
 _shape=plain
@@ -8736,14 +8788,27 @@ echo "DD_STANDBY=${_sb}"
 _pk=NO
 { compgen -G "/var/lib/mysql.xmass_pre_*" > /dev/null || compgen -G "${_real}.xmass_pre_*" > /dev/null; } && _pk=YES
 echo "DD_PARKED=${_pk}"
+# the one restore-target would put back, when the server of a replica cannot
+# open it: its size, both series and its path
+_old=""
+_pp="$(ls -1d "${_real}".xmass_pre_* 2>/dev/null | sort | tail -n 1)"
+if [ -n "${_sb}" ] && [ -n "${_pp}" ]; then
+  _sv="$(_xmass_srv_series)"
+  _ps="$(_xmass_dd_series "$(readlink -f "${_pp}")")"
+  _xmass_dd_opens "${_sv}" "${_ps}" \
+    || _old="$(du -skH "${_pp}" 2>/dev/null | awk '{ print $1 }') ${_ps:-unknown} ${_sv:-unknown} ${_pp}"
+fi
+echo "DD_PARKED_OLD=${_old}"
 PROBE
 }
 
 # The layout of the database folder on this box, or on the box $1, read
 # into _XM_DD_SHAPE, _XM_DD_REAL, _XM_DD_WHY, _XM_DD_BASE, _XM_DD_FREE_KB,
 # _XM_DD_BASE_FREE_KB, _XM_DD_SAME_FS, _XM_DD_STALE_KB, _XM_DD_KB (the
-# folder's own size) and _XM_DD_STANDBY (the standby marker's first line,
-# empty on a box no committed init made a replica). Every value is
+# folder's own size), _XM_DD_STANDBY (the standby marker's first line,
+# empty on a box no committed init made a replica) and _XM_DD_PARKED_OLD
+# ("<K> <its series> <the server's series> <path>" of a replica's parked
+# folder its own server cannot open, else empty). Every value is
 # judged here: a probe that did not answer, or answered with a path or a
 # number that is not one, leaves the shape "unread" and the figures empty,
 # never a guess.
@@ -8767,6 +8832,7 @@ _xmass_dd_read() {
   [[ "${_XM_DD_KB}" =~ ^[0-9]+$ ]] || _XM_DD_KB=""
   _XM_DD_STANDBY="$(_xmass_kv "${_o}" DD_STANDBY)"
   _XM_DD_PARKED="$(_xmass_kv "${_o}" DD_PARKED)"
+  _XM_DD_PARKED_OLD="$(_xmass_kv "${_o}" DD_PARKED_OLD | tr -cd 'A-Za-z0-9 ._/-')"
   case "${_XM_DD_SHAPE}" in
     plain|link|mount|badlink|absent) : ;;
     *) _XM_DD_SHAPE=unread ;;
@@ -8949,7 +9015,7 @@ _xmass_decide_transfer_method() {
 # nothing; warn: every finding as a warning and nothing set. Override for
 # the room alone: _XMASS_SKIP_DISK_GATE=YES.
 _xmass_target_dd_gate() {
-  local _how="$1" _src_dd_kb _need_kb _bad="" _free_dd _free_base _move
+  local _how="$1" _src_dd_kb _need_kb _bad="" _free_dd _free_base _move _ok _os _ov _op
   _xmass_dd_read "${_tgt}"
   case "${_XM_DD_SHAPE}" in
     plain|link) : ;;
@@ -9054,8 +9120,22 @@ _xmass_target_dd_gate() {
   fi
   # A box that is a replica already: a new seed parks its whole folder, which
   # is no room. The route that fits is to return it to its pre-init folder
-  # first and remove the replica copy that keeps aside.
-  if [ -n "${_XM_DD_STANDBY}" ] && [ "${_XM_DD_PARKED}" = "NO" ]; then
+  # first and remove the replica copy that keeps aside. Where the server there
+  # has moved on since that folder was parked, restore-target refuses it: then
+  # the folder can go by hand, and its size says whether that is enough (a
+  # first init parks the small database of a new install).
+  if [ -n "${_XM_DD_STANDBY}" ] && [ -n "${_XM_DD_PARKED_OLD}" ]; then
+    read -r _ok _os _ov _op <<< "${_XM_DD_PARKED_OLD}"
+    _bad="${_bad} Target ${_tgt} is a standing replica (${_XM_DD_STANDBY}): a new seed parks its folder (${_XM_DD_KB:-?}K) whole, which counts as no room. restore-target refuses the folder an earlier init parked there, ${_op} (${_ok}K):"
+    if [ "${_os}" = "unknown" ] || [ "${_ov}" = "unknown" ]; then
+      _bad="${_bad} whether the server there (Percona ${_ov}) can open it (Percona ${_os}) cannot be told. Read both by hand before anything is removed."
+    elif [ $(( _free_dd + ${_ok//[!0-9]/} + 0 )) -ge "${_need_kb}" ] \
+      && { [ "${_XM_DD_SAME_FS}" = "YES" ] || [ "${_free_base}" -ge "${_need_kb}" ]; }; then
+      _bad="${_bad} it is of Percona ${_os}, and the ${_ov} there cannot open it. Nothing else reads it: removed there by hand it gives room enough, then init again."
+    else
+      _bad="${_bad} it is of Percona ${_os}, and the ${_ov} there cannot open it. Nothing else reads it and it can be removed there by hand, but that alone is not room enough: free more on the target, or build the mirror on a fresh box."
+    fi
+  elif [ -n "${_XM_DD_STANDBY}" ] && [ "${_XM_DD_PARKED}" = "NO" ]; then
     _bad="${_bad} Target ${_tgt} is a standing replica (${_XM_DD_STANDBY}) whose pre-init folder is no longer parked beside it, so restore-target cannot return it: a new seed parks the replica's folder (${_XM_DD_KB:-?}K) whole, which counts as no room. Free room on the target, or rebuild it as a plain box, then init again."
   elif [ -n "${_XM_DD_STANDBY}" ]; then
     _bad="${_bad} Target ${_tgt} is a standing replica (${_XM_DD_STANDBY}): a new seed parks its folder (${_XM_DD_KB:-?}K) whole, which counts as no room. What fits: on the target 'xmass restore-target --live', then remove the replica copy it keeps aside (${_XM_DD_REAL}.xmass_standby_<stamp>) once it is no longer needed, then init again."
@@ -9501,7 +9581,7 @@ _xmass_parked_note() {
   read -r _w _n _k _p <<< "${_o}"
   [ "${_w}" = "XMPARK" ] && [ -n "${_p}" ] || return 0
   _info "  Parked on the target: ${_p} (${_k}K), its database folder before this seed. 'xmass restore-target'"
-  _info "  puts it back while the target is a standby; once the cutover is verified nothing reads it: remove it by hand."
+  _info "  puts it back while the target is a standby whose server can open it; once the cutover is verified nothing reads it: remove it by hand."
   [[ "${_n}" =~ ^[0-9]+$ ]] && [ "${_n}" -gt 1 ] \
     && _info "  $(( _n - 1 )) older parked folder(s) wait beside it the same way."
   return 0
@@ -9526,9 +9606,12 @@ _xmass_setup_slave() {
 
   local _XM_SSL_LINE="" _XM_ADDR_LINE
   [ "$(_xmass_tls_mode)" = "TLS" ] && _XM_SSL_LINE="  ${_XM_SSL}=1,"
-  _XM_ADDR_LINE="  ${_XM_HOST}='${_XMASS_SRC_IP}',"
+  # The retry pair is given for every series: 8.4 would start the replica with
+  # 10 tries, about ten minutes of a source out of reach, where 5.7 and 8.0
+  # start it with 86400.
+  _XM_ADDR_LINE="  ${_XM_HOST}='${_XMASS_SRC_IP}', ${_XM_CRETRY}=60, ${_XM_RCOUNT}=86400,"
   # Through the PQ tunnel the source is the target's own loopback port, and
-  # the replica retries every 10 s with no end while the forward is rebuilt.
+  # the replica retries every 10 s while the forward is rebuilt.
   [ "${_XMASS_PQ_ON}" = "YES" ] \
     && _XM_ADDR_LINE="  ${_XM_HOST}='127.0.0.1', ${_XM_PORT}=${_XMASS_PQ_PORT}, ${_XM_CRETRY}=10, ${_XM_RCOUNT}=86400,"
   _info "Configuring replication slave on target ${_tgt} ($(_xmass_tls_mode)$([ "${_XMASS_PQ_ON}" = "YES" ] && echo ', PQ tunnel')) ..."
@@ -14712,16 +14795,43 @@ _xmass_get_repl_lag() {
 # refused: the root-rotation shape), UNREACHABLE (no ssh), UNKNOWN (threads
 # Yes, no figure). Read-only; the cutover keeps _xmass_get_repl_lag and its
 # fail-closed aborts.
+# The same call names the series of the server there, which picks the words it
+# is asked in and the fields read here: a pass on the target changes both, so
+# no reading rests on words learned before it. _XM_REPL_PASS is YES while a
+# barracuda or octopus run is live there.
 _xmass_repl_probe() {   # 1 = target ip
-  local _t="$1" _out _rc
+  local _t="$1" _out _rc _new _old _ask
   _XM_REPL_VERDICT=""; _XM_REPL_LAG=""; _XM_REPL_IO=""; _XM_REPL_SQL=""
-  _XM_REPL_ERRNO=""; _XM_REPL_ERR=""; _XM_REPL_CLIENT=""
-  _out=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" \
-    "mysql --defaults-file=/root/.my.cnf -e \"${_XM_SHOW_STATUS}\G\" 2>&1" 2>&1)
+  _XM_REPL_ERRNO=""; _XM_REPL_ERR=""; _XM_REPL_CLIENT=""; _XM_REPL_PASS=""
+  # both forms come from the one map, each read in a subshell
+  _new=$(_xmass_replica_dialect 8.4; echo "${_XM_SHOW_STATUS}")
+  _old=$(_xmass_replica_dialect 8.0; echo "${_XM_SHOW_STATUS}")
+  _ask="$(declare -f _xmass_boa_run_live)
+_v=\$(/usr/sbin/mysqld --no-defaults -V 2> /dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 | cut -d. -f1,2)
+echo \"XMSERIES \${_v}\"
+_xmass_boa_run_live && echo 'XMPASS live'
+case \"\${_v}\" in
+  8.4) _q='${_new}' ;;
+  5.7|8.0) _q='${_old}' ;;
+  *) _q='${_XM_SHOW_STATUS}' ;;
+esac
+# bounded where it runs: a caller that gives up ends only its own side, and
+# the reading can wait for hours behind a STOP of the replica
+timeout -k 2 45 mysql --defaults-file=/root/.my.cnf --connect-timeout=10 -e \"\${_q}\\G\" 2>&1"
+  _out=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${_t}" "${_ask}" 2>&1)
   _rc=$?
+  _xmass_take_dialect "${_t}" "$(printf '%s\n' "${_out}" | sed -n 's/^XMSERIES //p' | head -n1)"
+  printf '%s\n' "${_out}" | grep -q '^XMPASS live$' && _XM_REPL_PASS=YES
+  _out=$(printf '%s\n' "${_out}" | grep -vE '^XM(SERIES|PASS)( |$)')
   if [ "${_rc}" = "255" ]; then
-    _XM_REPL_CLIENT=$(printf '%s\n' "${_out}" | head -n1)
+    # its last line: a changed host key opens with a banner
+    _XM_REPL_CLIENT=$(_xmass_last_words "${_out}")
     _XM_REPL_VERDICT=UNREACHABLE
+    return 0
+  fi
+  if [ "${_rc}" = "124" ] || [ "${_rc}" = "137" ]; then
+    _XM_REPL_CLIENT="the server there gave it no answer within 45 seconds"
+    _XM_REPL_VERDICT=DENIED
     return 0
   fi
   if [ "${_rc}" != "0" ]; then
@@ -18079,7 +18189,7 @@ _xmass_restore_target_swap() {
 }
 
 _xmass_restore_target() {
-  local _live="$1" _pre _ts _stamp _mk _ver _stop _reset _cnf _d _resume=NO _act="" _dd
+  local _live="$1" _pre _ts _stamp _mk _ver _was _stop _reset _cnf _d _resume=NO _act="" _dd
   local _cut=NO _keep="" _a
   # before any reading of what is parked: with the volume away every parked
   # name is away with it, and "nothing to restore" would be the wrong answer
@@ -18221,7 +18331,20 @@ _xmass_restore_target() {
       || _die "${_cnf} is neither parked beside ${_pre} nor in place: the data directory put back cannot be opened" \
               " without it -- write it again for that directory's root user, then run this again -- nothing changed"
   done
-  _ver=$(mysql -V 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 | cut -d"." -f1,2)
+  # A mirror upgraded in place still holds the folder its init parked, of the
+  # series the pair was built on. Put under a server that cannot open it, the
+  # replica would be forgotten and no MySQL would start.
+  _ver="$(_xmass_srv_series)"
+  _was="$(_xmass_dd_series "$(readlink -f "${_pre}" 2> /dev/null)")"
+  if ! _xmass_dd_opens "${_ver}" "${_was}"; then
+    if [ -n "${_ver}" ] && [ -n "${_was}" ]; then
+      _a="the parked data directory ${_pre} is of Percona ${_was}, and the Percona ${_ver} of this box cannot open it"
+    else
+      _a="whether the server of this box (Percona ${_ver:-unread}) can open the parked data directory ${_pre} (Percona ${_was:-unread}) cannot be told"
+    fi
+    _die "${_a} -- nothing changed. To build this mirror again, run on the active 'xmass reset-phase init', then" \
+         "'xmass init <address of this box>': it takes a standing mirror as it is, and says what room it needs here"
+  fi
   if [ "${_ver}" = "8.4" ]; then
     _stop="STOP REPLICA"; _reset="RESET REPLICA ALL"
   else
@@ -18258,6 +18381,8 @@ _xmass_restore_target() {
     _info "  the current replica data directory is kept aside as ${_dd}.xmass_standby_${_stamp}"
     _info "  the database broker switches the passes carried go; the ones parked with it come back"
   fi
+  [ "${_was}" = "${_ver}" ] \
+    || _info "  it is of Percona ${_was}: the ${_ver} of this box converts it at its first start"
   if [ "${_dd}" != "/var/lib/mysql" ] && ls -1d /var/lib/mysql.xmass_pre_* > /dev/null 2>&1; then
     _info "  older parked data directories on the root disk stay as they are: $(ls -1d /var/lib/mysql.xmass_pre_* 2> /dev/null | tr '\n' ' ')"
   fi
@@ -23697,7 +23822,13 @@ _xmass_status_transport() {
   case "${_XM_TLS_VERDICT}" in
     SESSION) echo "TLS (${_XM_SSL_FIELD}=Yes, session SSL/TLS)" ;;
     GRANT)   echo "TLS (${_XM_SSL_FIELD}=Yes, grant REQUIRE SSL enforced; performance_schema is OFF on the source)" ;;
-    NONE)    echo "unknown (no replica session readable)" ;;
+    NONE)
+      if [ -z "${_XM_TLS_ALLOWED}${_XM_TLS_CT}" ]; then
+        echo "unknown (no replica session readable)"
+      else
+        echo "unknown (${_XM_SSL_FIELD}=${_XM_TLS_ALLOWED:-unread}, session ${_XM_TLS_CT:-none})"
+      fi
+    ;;
     *)       echo "PLAIN (${_XM_SSL_FIELD}=${_XM_TLS_ALLOWED:-?}, session ${_XM_TLS_CT:-none})" ;;
   esac
   [ "${_XMASS_PQ_ON}" = "YES" ] \
@@ -23760,7 +23891,7 @@ _xmass_pq_tls_ok() {
 # _XMASS_PQ_TUNNEL=YES and phase syncing; any step that fails puts the
 # replica back as it was. 'off' runs whatever the switch says.
 _xmass_cmd_pq_tunnel() {
-  local _act="$1" _myp _dflt
+  local _act="$1" _myp
   _xmass_load_state
   _xmass_detect_percona_version
   [ -n "${_XMASS_TARGET_IP}" ] && [ "${_XMASS_TARGET_IP}" = "${_tgt}" ] \
@@ -23768,9 +23899,6 @@ _xmass_cmd_pq_tunnel() {
   _myp=$(mysql --defaults-file=/root/.my.cnf -sNe "SELECT @@port" 2> /dev/null)
   [[ "${_myp}" =~ ^[0-9]+$ ]] || _die "pq-tunnel: this box's MySQL port could not be read"
   _xmass_target_dialect "${_tgt}"
-  # the retry count MySQL starts a replica with: 10 on 8.4, 86400 before it
-  _dflt=86400
-  [ "${_XM_DIALECT_V}" = "8.4" ] && _dflt=10
   case "${_act}" in
     status)
       echo "PQ tunnel for ${_tgt}: ${_XMASS_PQ_ON:-NO} (switch _XMASS_PQ_TUNNEL=${_XMASS_PQ_TUNNEL:-NO}); $(_xmass_pq_tunnel_state "${_tgt}")"
@@ -23792,7 +23920,7 @@ _xmass_cmd_pq_tunnel() {
         return 0
       fi
       _XMASS_PQ_ON=""
-      _xmass_pq_point "${_tgt}" "${_XMASS_SRC_IP}" "${_myp}" 60 "${_dflt}" \
+      _xmass_pq_point "${_tgt}" "${_XMASS_SRC_IP}" "${_myp}" 60 86400 \
         || _alrt "pq-tunnel on: the replica did not come back direct either: read 'xmass status'"
       _xmass_pq_drop_account 127.0.0.1
       _xmass_pq_tunnel_down "${_tgt}"
@@ -23807,7 +23935,7 @@ _xmass_cmd_pq_tunnel() {
       fi
       _xmass_pq_repl_account "${_tgt}" || _die "pq-tunnel off: the account for ${_tgt} could not be made; nothing else was changed"
       _XMASS_PQ_ON=""
-      if _xmass_pq_point "${_tgt}" "${_XMASS_SRC_IP}" "${_myp}" 60 "${_dflt}" && _xmass_pq_tls_ok; then
+      if _xmass_pq_point "${_tgt}" "${_XMASS_SRC_IP}" "${_myp}" 60 86400 && _xmass_pq_tls_ok; then
         _xmass_pq_drop_account 127.0.0.1
         _xmass_pq_tunnel_down "${_tgt}"
         _xmass_save_state
@@ -23828,6 +23956,8 @@ _xmass_cmd_status() {
   _xmass_load_state
   _xmass_detect_percona_version   # set _XM_* replication dialect (init-only otherwise)
   local _lag="N/A" _nocopy="" _lostusr=""
+  # a replica can run in other phases too, and the Transport line reads it
+  [ "${_XMASS_PHASE}" = "syncing" ] || _xmass_target_dialect "${_XMASS_TARGET_IP}"
   if [ "${_XMASS_PHASE}" = "syncing" ] && [ -n "${_XMASS_TARGET_IP}" ]; then
     _tgt="${_XMASS_TARGET_IP}"
     # A non-numeric lag is three faults wearing one face -- a refused root
@@ -23836,7 +23966,6 @@ _xmass_cmd_status() {
     # sends the operator after a password while the standby falls behind.
     # Probe once, in this shell, and let each fault speak for itself; the
     # credential hint stays on the branch that holds the client's refusal.
-    _xmass_target_dialect "${_tgt}"
     _xmass_repl_probe "${_tgt}"
     # The accounts the mirror holds no copy of: said here, as nothing else
     # names them while the database replicates and the lag reads 0s.
@@ -24978,10 +25107,23 @@ REMOTE
   _info "======================================================"
 }
 
+# The cutover works on the pair this box's state names, whatever was typed.
+# Anything else, the same mirror's name or another address of it too, is
+# refused before it is asked a thing: a server this box holds no key for
+# reads as silent, and the gates below would pass it by.
+_xmass_cutover_own_pair() {
+  local _own
+  _own=$(grep -m1 '^_XMASS_TARGET_IP=' "${_XMASS_STATE_FILE}" 2> /dev/null | cut -d= -f2- | tr -d "\"' ")
+  [ -z "${_own}" ] || [ "${_own}" = "${_tgt}" ] \
+    || _die "cutover: ${_tgt} is not this box's pair (the state names '${_own}'); nothing was changed." \
+            "Run 'xmass cutover ${_own}'"
+  return 0
+}
+
 _xmass_cmd_cutover() {
   _xmass_load_state
   _xmass_detect_percona_version   # set _XM_* replication dialect (init-only otherwise)
-  _xmass_target_dialect "${_tgt:-${_XMASS_TARGET_IP}}"
+  _xmass_target_dialect "${_XMASS_TARGET_IP}"
 
   # Cutover flags override whatever was set at init (--permanent-proxy is the
   # deprecated alias, already mapped to _proxy_mode=permanent by the parser).
@@ -25325,6 +25467,8 @@ _xmass_cmd_cutover() {
   # Last wait before the first source mutation: the standby must hold no run
   # lock and run no installer or dispatch when the promotion lands on it.
   _xmass_wait_target_silent "${_tgt}" "cutover promotes the target" die locks
+  # a pass this waited for may have changed the words of the server there
+  _xmass_target_dialect "${_tgt}"
 
   # All gates passed: park cron + runners HERE instead of refusing -- the
   # box's own cron restores a pre-mig-time park within minutes, so demanding
@@ -27087,6 +27231,57 @@ _xmass_cmd_carry_credentials() {
   exit 0
 }
 
+# The mirror's database, read once for the driver of the cadence, which keeps
+# the clock and sends the mail (monitor/check/autosync.sh): the reading status
+# makes, in one ssh call, as XMLOOK_ lines. No lock is taken and nothing is
+# changed, so it can run beside a pass.
+#   XMLOOK_TARGET=<the pair's mirror>, said before the call
+#   XMLOOK_STATE=OK    both threads run, however far behind
+#                BAD   anything else
+#                PASS  not both, while a BOA run is live on the mirror
+#                NONE  no standing pair is driven from here now
+#   XMLOOK_SAID=<what was read, with MySQL's own error>
+_xmass_autosync_look() {
+  local _mk _st=BAD _said=""
+  _xmass_load_state
+  for _mk in /root/.standby.cnf /root/.proxy.cnf /run/boa_xmass_init.pid /root/.standby.init.pid; do
+    [ -e "${_mk}" ] && { echo "XMLOOK_STATE=NONE"; return 0; }
+  done
+  if [ "${_XMASS_PHASE}" != "syncing" ] || [ -z "${_XMASS_TARGET_IP}" ]; then
+    echo "XMLOOK_STATE=NONE"
+    return 0
+  fi
+  echo "XMLOOK_TARGET=${_XMASS_TARGET_IP}"
+  _xmass_detect_percona_version > /dev/null
+  _xmass_repl_probe "${_XMASS_TARGET_IP}" > /dev/null
+  case "${_XM_REPL_VERDICT}" in
+    RUNNING|UNKNOWN)
+      _st=OK
+    ;;
+    STOPPED)
+      _said="${_XM_IO_FIELD}=${_XM_REPL_IO:-?}, ${_XM_SQL_FIELD}=${_XM_REPL_SQL:-?}"
+      if [ -n "${_XM_REPL_ERRNO}" ] && [ "${_XM_REPL_ERRNO}" != "0" ]; then
+        _said="${_said}; MySQL's error ${_XM_REPL_ERRNO}: ${_XM_REPL_ERR}"
+      else
+        _said="${_said}; MySQL names no error"
+      fi
+    ;;
+    ABSENT)
+      _said="no replica is configured there"
+    ;;
+    DENIED)
+      _said="its own root client could not read the replica: ${_XM_REPL_CLIENT:-no error text}"
+    ;;
+    *)
+      _said="the mirror cannot be reached over ssh: ${_XM_REPL_CLIENT:-no error text}"
+    ;;
+  esac
+  [ "${_st}" = "BAD" ] && [ "${_XM_REPL_PASS}" = "YES" ] && _st=PASS
+  echo "XMLOOK_SAID=$(printf '%s' "${_said}" | tr '\n\t' '  ' | LC_ALL=C tr -cd '[:print:]' | cut -c1-600)"
+  echo "XMLOOK_STATE=${_st}"
+  return 0
+}
+
 _xmass_autosync_run() {
   # No marker, no work (the driver pre-gates on the same file; this covers a
   # by-hand invocation).
@@ -27488,6 +27683,7 @@ case "${_cmd}" in
     done
     [ -z "${_tgt}" ] && _die "Usage: xmass cutover <target-ip> [--proxy-mode=...] [--proxy-deadline=...] [--live] [admail=<address>]"
     _check_root
+    _xmass_cutover_own_pair
     _xmass_admail_gate
     _xmass_hold_gate cutover
     _xmass_xoct_admail_ok
@@ -27523,8 +27719,8 @@ case "${_cmd}" in
   ;;
   autosync)
     # Forms: autosync <target-ip> [--every=N]  (arm)
-    #        autosync --off | --status | --run
-    # Deliberately NOT in the _take_verb_lock list above: arm/off/status
+    #        autosync --off | --status | --run | --look
+    # Deliberately NOT in the _take_verb_lock list above: arm/off/status/look
     # never mutate migration state, and --run takes the same lock itself
     # with defer semantics (a held lock is a normal cadence tick, not an
     # error worth a non-zero exit that would mail every collision).
@@ -27535,6 +27731,10 @@ case "${_cmd}" in
         _check_root
         _xmass_autosync_run
       ;;
+      --look)
+        _check_root
+        _xmass_autosync_look
+      ;;
       --off)
         _check_root
         _xmass_autosync_off
@@ -27544,10 +27744,10 @@ case "${_cmd}" in
         _xmass_autosync_show_status
       ;;
       "")
-        _die "Usage: xmass autosync <target-ip> [--every=N] | --off | --status | --run"
+        _die "Usage: xmass autosync <target-ip> [--every=N] | --off | --status | --run | --look"
       ;;
       --*)
-        _die "Unknown autosync form '${_sub}' (use <target-ip> [--every=N], --off, --status or --run)"
+        _die "Unknown autosync form '${_sub}' (use <target-ip> [--every=N], --off, --status, --run or --look)"
       ;;
       *)
         _AS_EVERY_ARG=""

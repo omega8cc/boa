@@ -18,6 +18,9 @@
     * The new control panel writes a day of the last ten months without its
       year, in January as well, so that no row cuts it short.
 
+    * The New panel tab of the legacy panel takes a signed-in person straight
+      into the new control panel, without a second sign-in.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
@@ -46,6 +49,26 @@
       on 8.4 and the active server still on 8.0. Until now status called
       such a replica unreadable and pointed at the password, and cutover
       gave up.
+
+    * When the database of a standing mirror has not replicated for half an
+      hour, the active server mails its operator, and again once a day while
+      that lasts. Until now only xmass status showed it.
+
+    * A mirror built by xmass on Percona 8.4 goes on trying to reach its
+      source, as on 5.7 and 8.0. It used to give up after ten tries, which
+      is about ten minutes.
+
+    * xmass restore-target refuses a parked data folder that the server's
+      Percona series can not open, and names the way to build the mirror again.
+
+    * xmass cutover reads the mirror's Percona series again after it has
+      waited for an upgrade there, and always asks the paired server.
+
+    * A platform build of Drupal CMS from Packagist, or of a Git repository
+      without a composer.lock, no longer stops because a library that Drupal
+      core pins has open security advisories. A platform added from
+      Packagist, or from Git with Composer, names the packages that have one
+      in the log of its first Verify.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
