@@ -1,8 +1,8 @@
 #!/bin/bash
 #
-# BOA standing-mirror file cadence — autosync v1.0.
+# BOA standing-mirror file cadence — autosync v1.1.
 #
-# The database half of a replication mirror is continuously current (GTID
+# The database half of a replication mirror travels by itself (GTID
 # replication); this driver closes the file half. While an operator has armed
 # `xmass autosync <target-ip>` on the ACTIVE box (marker
 # /root/.xmass.autosync.cnf), it repeats the exact leg set of
@@ -32,6 +32,16 @@
 # still surface eventually, the driver alarms — daily, latched — whenever the
 # last COMPLETED pass is older than six cadences: a silently parked file sync
 # is exactly the de-sync this feature exists to close.
+#
+# Nothing else on either box tells anybody when the database half stops, so
+# this driver looks at the mirror's replica too (`xmass autosync --look`, one
+# ssh call), at the armed cadence and every 15 minutes at least. The look has
+# a stamp of its own and takes no lock: a long file pass, and the long rest
+# after one, neither delay it nor wait for it. Anything but both of the
+# replica's threads running, at every look for half an hour, is mailed once
+# and then once a day; one good look ends it. A mirror that makes a barracuda
+# or octopus pass is not judged, and the half hour starts again after that
+# pass. How far the replica is behind is not judged either.
 #
 # Opt-outs / knobs (all overridable in /root/.barracuda.cnf):
 #   _USE_XMASS_AUTOSYNC=NO       fully off (unset means ON; the marker is the
@@ -66,6 +76,17 @@ _AS_STATUS="/var/log/boa/xmass.autosync.status"
 # ceiling would leave the guard reasoning from a stale short duration -- the
 # exact case where resting matters most.
 _AS_DURFILE="${_pthDat}/.last_duration"
+# When the mirror's replica was first and last read as not running, and which
+# mirror; gone after a good look. The bounds: minutes between two looks at
+# most, seconds one may take, minutes without a good one before the mail, and
+# minutes between two bad ones past which the later one begins anew (the
+# driver stood still in between, and nobody knows what was).
+_AS_BADFILE="${_pthDat}/.replica_bad"
+_AS_LOOKSTAMP="${_pthDat}/.last_look"
+_AS_LOOK_EVERY=15
+_AS_LOOK_MAX=90
+_AS_BAD_MIN=30
+_AS_BAD_GAP=60
 
 _FORCE=NO
 _STDOUT=NO
@@ -174,9 +195,9 @@ _mail_shown() {
 }
 
 _incident_email_report() {
-  # A failed pass means the mirror's files are ageing while its database
-  # stays current — the default reporting level hears about that (MINI).
-  # Uptime grace + ratelimit are command -v guarded: a box holding a new
+  # A failed pass means the mirror's files are ageing, a stopped replica that
+  # its database is — the default reporting level hears about both (MINI).
+  # $3 names the cooldown, so that neither holds the other's mail back. Uptime grace + ratelimit are command -v guarded: a box holding a new
   # autosync.sh against an older lock.inc still mails, and the daily-latched
   # callers below throttle themselves.
   if command -v _check_uptime_grace_period >/dev/null 2>&1 \
@@ -195,7 +216,7 @@ _incident_email_report() {
   esac
   local _sfx=""
   if command -v _incident_email_ratelimit >/dev/null 2>&1; then
-    if ! _incident_email_ratelimit "xmass-autosync"; then
+    if ! _incident_email_ratelimit "${3:-xmass-autosync}"; then
       echo "$(date) INFO: alert for '${_subject}' held back, one was already sent this cooldown" >> ${_pthOml}
       return 1
     fi
@@ -219,6 +240,71 @@ _warn_daily() {
     return 0
   fi
   return 1
+}
+
+# One look at the mirror's database, its clock and its mail. Runs in a shell of
+# its own beside everything else here, so a mirror that hangs costs the pass
+# nothing.
+_replica_look() {
+  local _o _rc=0 _st _tg _sd _now _since="" _last="" _was="" _for _wanted=YES
+  _o="$(_MIG_RUNLOG=none timeout -k 5 "${_AS_LOOK_MAX}" \
+    bash /opt/local/bin/xmass autosync --look 2> /dev/null)" || _rc=$?
+  _st="$(sed -n 's/^XMLOOK_STATE=//p' <<< "${_o}" | head -n 1)"
+  _tg="$(sed -n 's/^XMLOOK_TARGET=//p' <<< "${_o}" | head -n 1 | tr -cd 'A-Za-z0-9.:_-')"
+  _sd="$(sed -n 's/^XMLOOK_SAID=//p' <<< "${_o}" | head -n 1)"
+  case "${_st}" in
+    OK|NONE)
+      rm -f "${_AS_BADFILE}" "${_pthDat}/.warned_replica"
+      _say "LOOK ${_st}"
+      return 0
+    ;;
+    PASS)
+      rm -f "${_AS_BADFILE}"
+      _say "LOOK PASS ${_sd}"
+      return 0
+    ;;
+    BAD)
+      :
+    ;;
+    *)
+      # an xmass older than this file knows no such look
+      grep -q "Unknown autosync form" <<< "${_o}" && return 0
+      if [ "${_rc}" = "124" ] || [ "${_rc}" = "137" ]; then
+        _sd="the mirror gave no answer within ${_AS_LOOK_MAX} seconds"
+      else
+        _sd="the look itself gave no answer (rc=${_rc}): run 'xmass autosync --look' by hand"
+      fi
+    ;;
+  esac
+  # disarmed while this look was under way: nothing is left behind
+  [ -e "${_AS_CNF}" ] || return 0
+  _now="$(date +%s)"
+  read -r _since _last _was 2> /dev/null < "${_AS_BADFILE}"
+  if ! [[ "${_since} ${_last}" =~ ^[0-9]+\ [0-9]+$ ]] \
+    || [ "${_since}" -gt "${_last}" ] || [ "${_last}" -gt "${_now}" ] \
+    || [ $(( _now - _last )) -gt $(( _AS_BAD_GAP * 60 )) ] \
+    || [ "${_was}" != "${_tg:-none}" ]; then
+    _since="${_now}"
+  fi
+  echo "${_since} ${_now} ${_tg:-none}" > "${_AS_BADFILE}"
+  _for=$(( (_now - _since) / 60 ))
+  _say "LOOK BAD ${_for}m ${_sd}"
+  [ "${_for}" -ge "${_AS_BAD_MIN}" ] || return 0
+  # Read before the mail function, which turns the level OFF while it holds
+  # mail back: one held back or failed is tried again at the next look, while
+  # a box whose level or missing address wants none gets one log line a day.
+  case "${_INCIDENT_REPORT}" in OFF|CRIT) _wanted=NO ;; esac
+  [ -n "${_MY_EMAIL}" ] || _wanted=NO
+  # this shell began before the driver read the library the mail function asks
+  # for the grace after a boot and the cooldown
+  for _L in "/opt/local/bin/lock.inc" "/opt/local/lib/lock.inc"; do
+    [ -r "${_L}" ] && . "${_L}" && break
+  done
+  if _warn_daily "replica" "ALRT: the database of the mirror ${_tg} has not been seen replicating since $(date -d "@${_since}" '+%Y-%m-%d %H:%M') (${_for} minutes): ${_sd}. It falls behind until that is mended; read: xmass status ${_tg}"; then
+    _incident_email_report "Standing-mirror database not replicating for ${_for} minutes (${_tg})" "MINI" "xmass-replica" \
+      || [ "${_wanted}" = "NO" ] || rm -f "${_pthDat}/.warned_replica"
+  fi
+  return 0
 }
 
 # One-way means the ACTIVE drives. A standby or a finalized PX0 proxy holding
@@ -249,6 +335,17 @@ fi
 _AS_EVERY=$(_as_num "$(grep '^_XMASS_AUTOSYNC_EVERY=' "${_AS_CNF}" 2>/dev/null | head -n1 | cut -d= -f2)" 15)
 [ "${_AS_EVERY}" -lt 5 ] && _AS_EVERY=5
 
+# --- the look at the mirror's database --------------------------------
+# Before the throttle and the lock below, which a long pass and the rest
+# after it hold for hours. Touched before the look, so the copies minute.sh
+# starts meanwhile make no second one.
+[ "${_AS_LOOK_EVERY}" -gt "${_AS_EVERY}" ] && _AS_LOOK_EVERY="${_AS_EVERY}"
+if [ "${_FORCE}" = "YES" ] || [ ! -e "${_AS_LOOKSTAMP}" ] \
+  || [ -n "$(find "${_AS_LOOKSTAMP}" -mmin "+$(( _AS_LOOK_EVERY - 1 ))" 2>/dev/null)" ]; then
+  touch "${_AS_LOOKSTAMP}"
+  _replica_look < /dev/null &
+fi
+
 # --- duty-cycle guard -------------------------------------------------
 # The armed cadence is what the operator wants; this is what the box can
 # afford. A pass walks the estate's metadata several times over, so on a
@@ -275,6 +372,7 @@ if [ "${_AS_LASTDUR}" -gt 0 ]; then
 fi
 if [ "${_FORCE}" != "YES" ] && [ -e "${_STAMP}" ] \
   && [ -z "$(find "${_STAMP}" -mmin "+$(( _AS_WINDOW - 1 ))" 2>/dev/null)" ]; then
+  wait
   exit 0
 fi
 
@@ -401,10 +499,12 @@ _AS_REF="${_AS_STATUS}"
 _AS_STALE_MIN=$(( _AS_WINDOW * 6 ))
 [ "${_AS_STALE_MIN}" -lt 180 ] && _AS_STALE_MIN=180
 if [ -n "$(find "${_AS_REF}" -mmin "+${_AS_STALE_MIN}" 2>/dev/null)" ]; then
-  if _warn_daily "stale" "WARN: autosync is armed but no pass has completed for over ${_AS_STALE_MIN} minutes — the mirror's files are ageing while its database stays current; read the defer/refusal reasons in ${_pthSyncLog}"; then
+  if _warn_daily "stale" "WARN: autosync is armed but no pass has completed for over ${_AS_STALE_MIN} minutes — the mirror's files are ageing; read the defer/refusal reasons in ${_pthSyncLog}"; then
     _incident_email_report "Standing-mirror file sync stale: no completed pass for ${_AS_STALE_MIN}+ minutes" "MINI"
   fi
   _say "STALE ref=${_AS_REF}"
 fi
 
+# the look, which bounds itself
+wait
 exit 0
