@@ -2216,6 +2216,17 @@ _oct_other_run_live() {
 }
 
 #
+# The nightly (owl.sh) is at work: its pid stands in its mark. It writes the
+# mark when its own wait for a BOA run is over, so one that still waits is not
+# at work, and it and a waiting octopus never wait for each other.
+_oct_nightly_at_work() {
+  local _p
+  _p=$( { tr -cd '0-9' < /run/daily-fix.pid; } 2> /dev/null )
+  [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null \
+    && grep -q "owl\.sh" "/proc/${_p}/cmdline" 2> /dev/null
+}
+
+#
 # The upgrade cron starts (_OCTOPUS_SCHEDULED=YES, which stands in the crontab
 # line of autoupboa and nowhere else) waits for a BOA run that is at work. On
 # the upgrade day the Barracuda upgrade before it can take longer than the hour
@@ -2223,18 +2234,23 @@ _oct_other_run_live() {
 # nightly, clear.sh, the script update and the queue runner know a running
 # octopus by its name, so none of them starts in between. They leave its locks
 # alone as well, so a lock with nobody behind it for five minutes is removed
-# here. After three hours the run gives up and says so.
+# here. After three hours the run gives up and says so. A nightly at work, as
+# Barracuda starts one at its end, is waited for as well, but never gives the
+# upgrade up: after three hours that starts beside it, as one typed by hand.
 _oct_scheduled_wait() {
-  local _t0="${SECONDS}" _idle=0 _m _had _log="/var/log/boa/system.incident.log"
+  local _t0="${SECONDS}" _idle=0 _m _had _night _log="/var/log/boa/system.incident.log"
   while :; do
     _had=""
+    _night=NO
     for _m in boa_run.pid boa_wait.pid octopus_install_run.pid; do
       [ -e "/run/${_m}" ] && _had="${_had} ${_m}"
     done
     if _oct_other_run_live; then
       _idle=0
     elif [ -z "${_had}" ]; then
-      return 0
+      _oct_nightly_at_work || return 0
+      _night=YES
+      _idle=0
     else
       _idle=$(( _idle + 1 ))
       if [ "${_idle}" -ge 60 ]; then
@@ -2242,10 +2258,15 @@ _oct_scheduled_wait() {
           rm -f -- "/run/${_m}"
         done
         echo "$(date) the scheduled Octopus upgrade removed what an ended BOA run had left in /run:${_had}" >> "${_log}"
-        return 0
+        _idle=0
+        continue
       fi
     fi
     if [ "$(( SECONDS - _t0 ))" -ge 10800 ]; then
+      if [ "${_night}" = "YES" ]; then
+        echo "$(date) the scheduled Octopus upgrade starts beside the nightly maintenance, which was still at work after three hours" >> "${_log}"
+        return 0
+      fi
       echo "$(date) the scheduled Octopus upgrade was not made: another BOA run was still at work after three hours. Run it by hand: octopus ${_ARGS}" >> "${_log}"
       _clean_pid_exit "scheduled upgrade: another BOA run still at work after three hours"
     fi
