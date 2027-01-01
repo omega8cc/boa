@@ -6,10 +6,12 @@ This is the Hippogriff release, named after the creature with an eagle's head an
 
 @@PANEL-UI-ON@@
 ----------------------------------------
-YOUR NEW CONTROL PANEL
+A NEW CONTROL PANEL
 ----------------------------------------
 
-PLACEHOLDER: the new control panel is on for your account, at https://aegir.url.name/app/
+Your account has the new control panel, at the address you already use with /app/ behind it. It takes the same user name and password. Its first page shows what needs you, a task that failed or sites for which a newer release stands ready, and from there your sites, platforms, backups, tasks, clients and people are a click away, on a phone as easily as on a desk.
+
+The same engine does the work, so both always show the same sites and tasks, and the legacy panel stays within reach. The legacy sign-in stays at /user. More at https://docs.boa.io/operating/security/new-panel
 
 @@PANEL-UI-OFF@@
 ----------------------------------------

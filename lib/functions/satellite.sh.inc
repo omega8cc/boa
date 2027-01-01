@@ -9605,22 +9605,44 @@ _satellite_panel_ui_now() {
 # three lines: @@PANEL-UI-ON@@, the text for an account that has it,
 # @@PANEL-UI-OFF@@, the text for one that has not, @@PANEL-UI-END@@. Either
 # form can be empty, and there can be any number of such places. No such mark
-# is ever printed, not even one that is misspelt or stands inside a line. A
-# template without them is printed as it is.
+# is ever printed. Where one of them is not whole or not in its place, everybody
+# gets the text for an account that has it not, a mark that cannot be read
+# counting as the one due there, and the pass's log says so. A template without
+# marks is printed as it is.
 _satellite_mail_panel_ui() {
-  if ! grep -q '@@PANEL-UI' "${1}" 2> /dev/null; then
+  if ! grep -q 'PANEL-UI' "${1}" 2> /dev/null; then
     cat "${1}"
     return
   fi
+  # read twice: the marks first, then the text
   awk -v on="${2}" '
-    /^[ \t]*@@PANEL-UI[A-Z-]*@*[ \t\r]*$/ {
-      s = ""
-      if (index($0, "@@PANEL-UI-ON@@")) s = "YES"
-      if (index($0, "@@PANEL-UI-OFF@@")) s = "NO"
+    BEGIN { due = "ON"; after["ON"] = "OFF"; after["OFF"] = "END"; after["END"] = "ON" }
+    NR == FNR {
+      if (index($0, "PANEL-UI")) {
+        l = $0
+        gsub(/^[ \t]+|[ \t\r]+$/, "", l)
+        if (l != "@@PANEL-UI-" due "@@") bad = 1
+        due = after[due]
+      }
       next
     }
-    { gsub(/@@PANEL-UI[A-Z-]*@*/, "") }
-    s == "" || s == on' "${1}"
+    FNR == 1 {
+      if (bad || due != "ON") {
+        on = "NO"
+        print "NOTE: the marks of the new panel in the email template are not whole" > "/dev/stderr"
+      }
+      due = "ON"
+    }
+    /^[@ \t]*PANEL-UI[A-Za-z-]*[@ \t\r]*$/ {
+      if (index($0, "UI-ON")) due = "ON"
+      else if (index($0, "UI-OF")) due = "OFF"
+      else if (index($0, "UI-EN")) due = "END"
+      s = (due == "ON") ? "YES" : (due == "OFF") ? "NO" : ""
+      due = after[due]
+      next
+    }
+    { gsub(/@*PANEL-UI[A-Za-z-]*@*/, "") }
+    s == "" || s == on' "${1}" "${1}"
 }
 
 ###---### Preparing setupmail.txt.
