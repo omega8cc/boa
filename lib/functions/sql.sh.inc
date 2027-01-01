@@ -991,8 +991,8 @@ _SQL_GONE_IN_8_4="abort-slave-event-count admin-ssl audit-log-filter-*
 # a dot file too) and !include, no file the world can write, and the sections
 # the server reads. Prints <file>, line <n>: <setting> for each one that is
 # gone. Arguments: the names gone, the sections, the names BOA itself puts
-# right in /etc/mysql/my.cnf, then the files. loose- is no fault in any series,
-# and 8.4 keeps skip-new though it dropped new.
+# right in /etc/mysql/my.cnf, then the files. A loose- name matches nothing, as
+# it stops no server; 8.4 keeps skip-new though it dropped new.
 # shellcheck disable=SC2016
 _SQL_GONE_PL='use strict;
   my ($gone, $read, $mended, @top) = @ARGV;
@@ -1001,7 +1001,7 @@ _SQL_GONE_PL='use strict;
   sub is_gone {
     my ($name, $value) = @_;
     (my $n = $name) =~ tr/_/-/;
-    return "" if $n =~ /^loose-/ || $n eq "skip-new";
+    return "" if $n eq "skip-new";
     (my $b = $n) =~ s/^(?:skip|disable|enable|maximum|minimum)-//;
     for my $x ($n, $b) {
       return $name if $g->{$x};
