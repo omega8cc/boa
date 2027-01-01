@@ -47,6 +47,20 @@
       such a replica unreadable and pointed at the password, and cutover
       gave up.
 
+    * When the database of a standing mirror has not replicated for half an
+      hour, the active server mails its operator, and again once a day while
+      that lasts. Until now only xmass status showed it.
+
+    * A mirror built by xmass on Percona 8.4 goes on trying to reach its
+      source, as on 5.7 and 8.0. It used to give up after ten tries, which
+      is about ten minutes.
+
+    * xmass restore-target refuses a parked data folder that the server's
+      Percona series can not open, and names the way to build the mirror again.
+
+    * xmass cutover reads the mirror's Percona series again after it has
+      waited for an upgrade there, and always asks the paired server.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
