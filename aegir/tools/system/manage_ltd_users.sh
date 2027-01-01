@@ -8340,6 +8340,28 @@ _ltd_ui_ver_ok() {
 }
 
 #
+# The account's own panel has an answer for who comes to its front page with a
+# session of it. That answer came to the panel's code later than the new panel
+# itself, and comes to an account with its Octopus pass, while this worker comes
+# with BOA's scripts: an older panel would say "not found", or ask who is signed
+# in for the password. Only one of the account's own panel platforms is looked
+# at, whatever its alias says. Version $1 of the program, too, has to know what
+# the panel gives along: the one before may be back in its place.
+_ltd_ui_front() {
+  local _r
+  [ -f "${_LTD_UI_CODE}/${1}/src/PassCookie.php" ] || return 1
+  _r=$(_ltd_read_in "${_dscUsr}/.drush" hostmaster.alias.drushrc.php 2> /dev/null \
+    | grep "'root'" | head -n 1 | cut -d"'" -f4)
+  case "${_r}" in
+    "${_dscUsr}/aegir/distro/"*) ;;
+    *) return 1 ;;
+  esac
+  _r=$(_ltd_read_in "${_r}/profiles/hostmaster/modules/aegir/hosting/api" hosting_api.pass.inc 2> /dev/null \
+    | grep -c "^define('HOSTING_API_PASS_STAYS', ")
+  [ "${_r}" = "1" ]
+}
+
+#
 # The new panel's addresses for nginx: panel $1, version $2 ("-": none on this
 # server), and with $3 YES the way in from the panel's front page. Its first
 # line says what the text was made for, and is read back from root's record.
@@ -8360,7 +8382,41 @@ _ltd_ui_text() {
   _t="# panel-ui ${_USER} ${_dom} ${_ver} ${_in}"$'\n'
   _t="${_t}# Written by BOA's worker, which puts it back when it is changed."$'\n'
   if [ "${_in}" = "YES" ]; then
-    IFS= read -r -d '' _p <<'LTDUIIN'
+    if _ltd_ui_front "${_ver}"; then
+      IFS= read -r -d '' _p <<'LTDUIFRONT'
+### The panel's front page opens the new panel. Not a location: one of the
+### account's own for the same address would stand against it. Any other
+### request for that page goes on as it did.
+###
+### A browser sends its session of the panel over HTTPS alone, so whoever
+### comes over plain HTTP is led there first. Without a session the way is
+### to the new panel itself. With one it is to the panel's own address that
+### signs the person in there.
+###
+### But not from a page of this host: the panel's logo, its own sign-in and
+### "Legacy panel" in the new one lead to the front page as well, and mean the
+### panel itself. The browser says so, or the address of the page before does:
+### one sign is enough, as a page loaded again can lose either. Nor where the
+### owner's list of addresses closes the panel ($boa_ua_lk_self, not set
+### without such a list).
+set $boa_ui_in "$request_method:$uri:$arg_q";
+set $boa_ui_by "";
+if ( $boa_ui_in ~ "^(?:GET|HEAD):/:$" ) {
+  set $boa_ui_in "front|$scheme:$http_x_forwarded_proto|$cache_uid";
+  set $boa_ui_by "$boa_ua_lk_self|$host|$http_sec_fetch_site|$http_referer";
+}
+if ( $boa_ui_in ~ "^front\|http:(?!https\|)" ) {
+  return 302 https://$host/;
+}
+if ( $boa_ui_in ~ "^front\|[^|]*\|$" ) {
+  return 302 https://$host/app/;
+}
+if ( $boa_ui_by ~* "^(?!1\|)[^|]*\|([^|]+)\|(?!same-origin\|)[^|]*\|(?!https?://\1(?::[0-9]+)?(?:/|$))" ) {
+  return 302 https://$host/new-panel;
+}
+LTDUIFRONT
+    else
+      IFS= read -r -d '' _p <<'LTDUIIN'
 ### The panel's front page leads whoever is not signed in to the panel itself
 ### to the new one. Not a location: one of the account's own for the same
 ### address would stand against it. Any other request for that page goes on as
@@ -8370,6 +8426,7 @@ if ( $boa_ui_in ~ "^(?:GET|HEAD):/::$" ) {
   return 302 https://$host/app/;
 }
 LTDUIIN
+    fi
     _t="${_t}${_p}"
   fi
   IFS= read -r -d '' _p <<'LTDUITOP'

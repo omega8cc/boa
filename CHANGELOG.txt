@@ -51,6 +51,11 @@
     * The upgrade email says that the new control panel is on only to an
       account that has it on.
 
+    * The address of a control panel opens the new control panel where it is
+      on, also for who is still signed in to the legacy one, without a second
+      sign-in. The legacy panel opens at /user. Signing out of the new panel
+      signs out of the legacy panel it was opened from as well.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
