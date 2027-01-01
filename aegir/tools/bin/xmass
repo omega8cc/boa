@@ -18431,21 +18431,25 @@ _xmass_restore_target() {
   [ "${_cut}" != "YES" ] || _XMASS_RESTORE_STANDIN=EMPTY
   _xmass_restore_rec_put "${_stamp}" "${_pre}" "${_act}" "${_keep# }" "${_XMASS_RESTORE_STANDIN}" \
     || _die "could not write ${_XMASS_RESTORE_REC}, which a run stopped at MySQL's start needs: nothing changed"
-  _info "Stopping and forgetting the replication ..."
-  mysql --defaults-file=/root/.my.cnf -e "${_stop}; ${_reset};" 2>/dev/null \
-    || _alrt "  could not stop/reset the replica (mysql down or unauthable?) -- continuing with the data directory swap"
   # The MySQL watchdog stands down from here until the parked directory is
   # back: a start of its own between the stop and the renames would run on
-  # the replica's directory, or on none.
+  # the replica's directory, or on none. One it began before that is let end
+  # first, for it would come up in the middle of them.
   : > /run/boa_sql_maintenance.pid
-  _info "Stopping MySQL via move_sql.sh ..."
-  # A start the watchdog began before that is let end first: it would come up
-  # in the middle of the renames. A server that is down already is what they
-  # need, over a data directory it cannot open or none at all, and its stop
-  # says so with an error.
   while [ -e /run/mysql_restart_running.pid ] && [ "${_waited}" -lt 150 ]; do
     sleep 3; _waited=$(( _waited + 3 ))
   done
+  if [ -e /run/mysql_restart_running.pid ]; then
+    rm -f /run/boa_sql_maintenance.pid
+    _die "the restart lock /run/mysql_restart_running.pid still stands after ${_waited}s (a restart in flight, or" \
+         " a lock left behind): nothing was moved; read it, then run 'xmass restore-target --live' again"
+  fi
+  _info "Stopping and forgetting the replication ..."
+  mysql --defaults-file=/root/.my.cnf -e "${_stop}; ${_reset};" 2>/dev/null \
+    || _alrt "  could not stop/reset the replica (mysql down or unauthable?) -- continuing with the data directory swap"
+  _info "Stopping MySQL via move_sql.sh ..."
+  # A server that is down already is what the renames need, over a data
+  # directory it cannot open or none at all, and its stop says so with an error.
   /var/xdrago/move_sql.sh stop || ! pgrep -x mysqld > /dev/null || _die "MySQL stop failed"
   if [ "${_cut}" = "YES" ]; then
     # an empty folder stands for the replica's there was none of, so a run
