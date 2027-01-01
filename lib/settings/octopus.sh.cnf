@@ -247,8 +247,8 @@ _STATIC_COPIES=NO
 ### program on the same server, which shows a
 ### person their sites, tasks and backups
 ### after they sign in with their own panel
-### account. It is off by default on all
-### systems, hosted ones too. With YES the
+### account. It is on by default on hosted
+### systems, off on all others. With YES the
 ### next full install or upgrade of this
 ### Octopus instance enables the module in
 ### its control panel and makes a key that
@@ -286,8 +286,8 @@ _PANEL_API=NO
 ### reach; the front page then sends whoever
 ### has not signed in on to the new one, and
 ### /user still opens the legacy one. It is
-### off by default on all systems, hosted
-### ones too, and changes with the next full
+### on by default on hosted systems, off on
+### all others, and changes with the next full
 ### install or upgrade of this Octopus
 ### instance; the server's own tools bring
 ### the program and switch it on within
