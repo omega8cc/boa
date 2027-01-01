@@ -16,6 +16,12 @@
     * A failed Migrate leaves a disabled site disabled: its address and its
       files no longer come back online.
 
+    * The upgrade to Percona 8.4 renames the one setting in xmass's
+      replication file that 8.4 no longer takes, expire_logs_days, and keeps
+      its value. When another file MySQL reads holds a setting that the next
+      series has removed, the database stays on its series and the run names
+      the file and the line.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
