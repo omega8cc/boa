@@ -11,6 +11,11 @@
       the verdict. A codebase a vhost still serves counts as in use. An
       account with an alias or vhost that cannot be read is BLOCKED.
 
+    * codebasecheck --box --deep looks at more: the SQL in contributed and
+      custom modules and themes, the settings of every enabled site, and the
+      databases. What would keep the new database server from starting, such
+      as a stored procedure in SQL that MySQL 8 dropped, now blocks.
+
     * The new control panel calls the previous one the legacy panel in its
       menu, at the foot of every page, on its sign-in page and in its messages.
 
@@ -56,6 +61,12 @@
       its value. When another file MySQL reads holds a setting that the next
       series has removed, the database stays on its series and the run names
       the file and the line.
+
+    * codebasecheck no longer calls a server READY for Percona 8.x. That word
+      rested on the version of every core and a few known faults in modules,
+      which proves nothing about contributed and custom code. The check now
+      says that no blocker was found, and that a copy of each site has to be
+      tried on Percona 8.4 before the server is upgraded.
 
     * A site on a Drupal core too old for MySQL 8 can be moved to a current
       platform after its server's upgrade: Migrate goes on when the old core
