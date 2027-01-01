@@ -27,6 +27,19 @@
       can not start, and Enable says that the site shows an error until it
       is moved.
 
+    * The table check after a Percona upgrade no longer leaves a transaction
+      of its own in the binary log of a standing mirror.
+
+    * A standing mirror goes on replicating by itself after its step to
+      Percona 8.4. Its replica used to stay stopped, with no error anywhere,
+      until it was started by hand.
+
+    * xmass status and xmass cutover read a mirror in the words of its own
+      Percona series, so they work while an upgrade in place has the mirror
+      on 8.4 and the active server still on 8.0. Until now status called
+      such a replica unreadable and pointed at the password, and cutover
+      gave up.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
