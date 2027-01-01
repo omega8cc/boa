@@ -40,6 +40,12 @@
       builds its platform first do the same, and Build newer version makes a
       Drupal 12 platform from an 11.5 one.
 
+    * Hosted accounts have the new control panel on by default. An account
+      that has it off by its own setting keeps it off.
+
+    * The upgrade and welcome emails say that the new control panel is on
+      only to an account that has it on.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
