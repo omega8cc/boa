@@ -2440,8 +2440,8 @@ _panel_ui_update_here() {
 # entered as there.
 _panel_ui_update() {
   # empty until the first version is published
-  local _PANEL_UI_VERSION="0.9.78"
-  local _PANEL_UI_SHA256="aeee50cadc820418c0e57a9a34f3ea0a870200895290058f5688f1bb5b01a02f"
+  local _PANEL_UI_VERSION="0.9.79"
+  local _PANEL_UI_SHA256="1ae26a23a2a279f0f698c442db5e6dd7ebf8b039e6bb3b046bd34198e1f22411"
   local _f _on="" _st
   [ -e "/root/.standby.cnf" ] && return 0
   for _f in /etc/boa/control/panel-ui.*.txt; do

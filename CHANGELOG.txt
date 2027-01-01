@@ -18,6 +18,9 @@
     * The new control panel writes a day of the last ten months without its
       year, in January as well, so that no row cuts it short.
 
+    * The New panel tab of the legacy panel takes a signed-in person straight
+      into the new control panel, without a second sign-in.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
