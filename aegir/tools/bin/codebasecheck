@@ -1123,33 +1123,42 @@ _CBC_SITES_PL='use Fcntl;
   }
   rec("end", "", "", "");'
 
+# The platform the folder $1 belongs to when it is the folder of one site, or
+# in it: the vhost of a Grav or Textpattern site, and a static copy's, is
+# rooted in <platform>/sites/<site> or below, never in the platform. Exit 1,
+# and nothing, in any other codebase: a Drupal or Backdrop site is served from
+# its platform's root, so a folder served below its sites/ is code of its own.
+_codebase_of_site_folder() {
+  local _p="${1}"
+  while [ "${_p%/sites/*}" != "${_p}" ]; do
+    _p="${_p%/sites/*}"
+    case "$(get_drupal_version "${_p}" 2> /dev/null)" in
+      grav-*|textpattern-*|static-copies)
+        printf '%s\n' "${_p}"
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
 # The codebase the root $1 names, in _CB_DOC by the web root Provision serves
 # below it, as _account_codebases follows it, and in _CB_REAL by that web
 # root's real path. Exit 1, _CB_REAL empty, when it leads to no directory.
 _codebase_real() {
   local _p="${1%/}"
   local _doc
+  local _plat
   _p="${_p:-/}"
   if [ -z "${_CB_REAL_OF["${_p}"]+x}" ]; then
     _doc=$(_detect_real_docroot "${_p}") || _doc="${_p}"
+    _plat=$(_codebase_of_site_folder "${_doc}") && _doc="${_plat}"
     _CB_DOC_OF["${_p}"]="${_doc}"
     _CB_REAL_OF["${_p}"]=$(_path_real "${_doc}")
   fi
   _CB_DOC="${_CB_DOC_OF["${_p}"]}"
   _CB_REAL="${_CB_REAL_OF["${_p}"]}"
   [ -n "${_CB_REAL}" ]
-}
-
-# The real path $1 is the folder of one site, or is in it, inside a codebase
-# the aliases name: a Grav or Textpattern site's vhost, and a static copy's,
-# names <platform>/sites/<site> or a folder in it, not the platform.
-_codebase_site_folder() {
-  local _p="${1}"
-  while [ "${_p%/sites/*}" != "${_p}" ]; do
-    _p="${_p%/sites/*}"
-    [ -n "${_CB_LISTED["${_p}"]:-}" ] && return 0
-  done
-  return 1
 }
 
 # Note the site $2 in the state $3 on the codebase $1, a real path. A site is
@@ -1200,6 +1209,7 @@ _account_sites_in() {
         if _codebase_real "${_r}"; then
           _codebase_site "${_CB_REAL}" "${_s}" "${_e}"
           [ "${_e}" = "off" ] || _ACCT_NAMED["${_CB_REAL}"]="${_CB_DOC}"
+          [ "${_k}" = "site" ] && _CB_LISTED["${_CB_REAL}"]=1
         else
           _ACCT_READ=NO
         fi
@@ -1293,32 +1303,19 @@ _codebase_use() {
 # ---------------------------------------------------------------------------
 
 # Judge the codebase $2 and add it, for the account at $1, to the lists of
-# run_box_mode, whose own they are. With $3 set it was not named by an alias
-# but by a site's vhost or root: the folder of one site inside a codebase
-# already listed is that codebase, unless it holds a core that is flagged.
+# run_box_mode, whose own they are.
 _box_codebase() {
   local _result_line
-  local _status
-  local _version
   _result_line=$(classify_codebase "${2}")
-  _status=$(echo "${_result_line}" | cut -f1)
-  _version=$(echo "${_result_line}" | cut -f2)
   if ! _codebase_real "${2}"; then
     _CB_REAL="${2}"
     _CB_UNREAD["${2}"]=1
   fi
-  if [ -n "${3:-}" ]; then
-    if [ "${_status}" = "OK" ] || [ "${_version}" = "(unknown)" ]; then
-      _codebase_site_folder "${_CB_REAL}" && return 0
-    fi
-  else
-    _CB_LISTED["${_CB_REAL}"]=1
-  fi
   _cb_home+=("${1}")
   _cb_plr+=("${2}")
   _cb_real+=("${_CB_REAL}")
-  _cb_status+=("${_status}")
-  _cb_version+=("${_version}")
+  _cb_status+=("$(echo "${_result_line}" | cut -f1)")
+  _cb_version+=("$(echo "${_result_line}" | cut -f2)")
   _cb_reason+=("$(echo "${_result_line}" | cut -f3)")
   _here["${1}"$'\n'"${_CB_REAL}"]=1
 }
@@ -1396,6 +1393,7 @@ run_box_mode() {
     while IFS= read -r _plr; do
       [ -z "${_plr}" ] && continue
       _box_codebase "${_acct_home}" "${_plr}"
+      _CB_LISTED["${_CB_REAL}"]=1
     done <<< "${_platforms}"
   done
 
@@ -1407,7 +1405,7 @@ run_box_mode() {
     while IFS= read -r _real; do
       [ -n "${_real}" ] || continue
       [ -n "${_here["${_acct_home}"$'\n'"${_real}"]:-}" ] && continue
-      _box_codebase "${_acct_home}" "${_ACCT_NAMED["${_real}"]}" named
+      _box_codebase "${_acct_home}" "${_ACCT_NAMED["${_real}"]}"
     done < <(printf '%s\n' "${!_ACCT_NAMED[@]}" | LC_ALL=C sort)
     [ "${_ACCT_READ}" = "YES" ] && continue
     for _i in "${!_cb_plr[@]}"; do
