@@ -2440,8 +2440,8 @@ _panel_ui_update_here() {
 # entered as there.
 _panel_ui_update() {
   # empty until the first version is published
-  local _PANEL_UI_VERSION="0.9.78"
-  local _PANEL_UI_SHA256="aeee50cadc820418c0e57a9a34f3ea0a870200895290058f5688f1bb5b01a02f"
+  local _PANEL_UI_VERSION="0.9.79"
+  local _PANEL_UI_SHA256="1ae26a23a2a279f0f698c442db5e6dd7ebf8b039e6bb3b046bd34198e1f22411"
   local _f _on="" _st
   [ -e "/root/.standby.cnf" ] && return 0
   for _f in /etc/boa/control/panel-ui.*.txt; do
@@ -3977,7 +3977,7 @@ _update_agents() {
     _fetch_versioned /var/xdrago/monitor/check/task_guard.sh "${_urlHmr}/tools/system/monitor/check/task_guard.sh" f92
     _fetch_versioned /var/xdrago/monitor/check/cron_guard.sh "${_urlHmr}/tools/system/monitor/check/cron_guard.sh" f83
     _fetch_versioned /var/xdrago/monitor/check/container_guard.sh "${_urlHmr}/tools/system/monitor/check/container_guard.sh" f83
-    _fetch_versioned /var/xdrago/monitor/check/autosync.sh "${_urlHmr}/tools/system/monitor/check/autosync.sh" f96
+    _fetch_versioned /var/xdrago/monitor/check/autosync.sh "${_urlHmr}/tools/system/monitor/check/autosync.sh" f95
     _fetch_versioned /var/xdrago/monitor/check/disk_wait.sh "${_urlHmr}/tools/system/monitor/check/disk_wait.sh" f99
     # The reader of AppArmor's refusals, its list of the expected ones, and the
     # command an operator calls it by.
@@ -7639,7 +7639,7 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/synproxy_status "${_urlHmr}/${_tBn}/synproxy_status" f99 --guard /local/bin/synproxy_status
     _fetch_versioned ${_optBin}/webserver "${_urlHmr}/${_tBn}/webserver" f91 --guard /local/bin/webserver
     _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f57 --guard /local/bin/xcopy
-    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f37 --guard /local/bin/xmass
+    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f36 --guard /local/bin/xmass
     _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f17 --guard /local/bin/xoct
     _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f01 --guard /local/bin/xtrim
     # The migration-proxy trust and realip tools ride here with xoct and xmass,
