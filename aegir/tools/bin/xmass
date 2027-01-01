@@ -6422,28 +6422,16 @@ _check_root() {
 
 ###-------------PERCONA VERSION-----------###
 
-_xmass_detect_percona_version() {
-  local _raw
-  _raw=$(mysql -V 2>&1)
-  _XMASS_PERCONA_V=$(echo "${_raw}" \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
-    | head -1 \
-    | cut -d"." -f1,2)
-  case "${_XMASS_PERCONA_V}" in
-    5.7|8.0|8.4)
-      _info "Percona MySQL version detected: ${_XMASS_PERCONA_V}"
-    ;;
-    *)
-      _die "Cannot detect Percona version from: ${_raw}"
-    ;;
-  esac
+# The words the target's replica is read and steered in, for series $1.
+_xmass_replica_dialect() {
   # MySQL 8.4 REMOVED the legacy SLAVE/MASTER replication vocabulary
   # (CHANGE MASTER TO, START/STOP SLAVE, RESET MASTER/SLAVE, SHOW SLAVE STATUS
   # and the Slave_*/Seconds_Behind_Master fields). Pick the right dialect once
   # here; 5.7 and 8.0 keep the old verbs (8.0 still accepts them), 8.4 uses the
   # REPLICA/SOURCE forms. Verified live on 8.4 (RESET MASTER -> 1064; RESET
   # BINARY LOGS AND GTIDS / STOP REPLICA / CHANGE REPLICATION SOURCE TO OK).
-  if [ "${_XMASS_PERCONA_V}" = "8.4" ]; then
+  _XM_DIALECT_V="$1"
+  if [ "${_XM_DIALECT_V}" = "8.4" ]; then
     _XM_RESET_MASTER="RESET BINARY LOGS AND GTIDS"
     _XM_CHANGE="CHANGE REPLICATION SOURCE TO"
     _XM_HOST="SOURCE_HOST"; _XM_USER="SOURCE_USER"
@@ -6477,11 +6465,52 @@ _xmass_detect_percona_version() {
   # live on 8.4: without it the IO thread stalls "Connecting" with errno 2061
   # 'Authentication requires secure connection'. Trailing comma so it drops
   # cleanly into the CHANGE ... SOURCE/MASTER statement (empty line on 5.7).
-  case "${_XMASS_PERCONA_V}" in
+  case "${_XM_DIALECT_V}" in
     8.4) _XM_GET_PUBKEY="  GET_SOURCE_PUBLIC_KEY = 1," ;;
     8.0) _XM_GET_PUBKEY="  GET_MASTER_PUBLIC_KEY = 1," ;;
     *)   _XM_GET_PUBKEY="" ;;
   esac
+}
+
+_xmass_detect_percona_version() {
+  local _raw
+  _raw=$(mysql -V 2>&1)
+  _XMASS_PERCONA_V=$(echo "${_raw}" \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
+    | head -1 \
+    | cut -d"." -f1,2)
+  case "${_XMASS_PERCONA_V}" in
+    5.7|8.0|8.4)
+      _info "Percona MySQL version detected: ${_XMASS_PERCONA_V}"
+    ;;
+    *)
+      _die "Cannot detect Percona version from: ${_raw}"
+    ;;
+  esac
+  _xmass_replica_dialect "${_XMASS_PERCONA_V}"
+}
+
+# A pair upgraded in place, its standby first, runs two series for a while,
+# and the replica on target $1 answers only in the words of its own server:
+# 8.4 refuses SHOW SLAVE STATUS, which read as a credential fault. Called
+# after the detection above by every verb that reads or steers a standing
+# replica (init takes only equal series). A target that cannot be asked keeps
+# this box's own words, and the reading after it names the cause.
+_xmass_target_dialect() {
+  local _v
+  [ -n "$1" ] || return 0
+  _v=$(ssh -o ConnectTimeout=10 -o BatchMode=yes root@"${1}" \
+    "/usr/sbin/mysqld --no-defaults -V" 2> /dev/null \
+    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
+    | head -1 \
+    | cut -d"." -f1,2)
+  case "${_v}" in
+    5.7|8.0|8.4) ;;
+    *) return 0 ;;
+  esac
+  [ "${_v}" = "${_XMASS_PERCONA_V}" ] && return 0
+  _info "Percona MySQL on ${1} is ${_v}: its replica is read and steered in the words of ${_v}"
+  _xmass_replica_dialect "${_v}"
 }
 
 _xmass_xtrabackup_pkg() {
@@ -23738,9 +23767,10 @@ _xmass_cmd_pq_tunnel() {
     || _die "pq-tunnel: ${_tgt} is not this box's pair (the state names '${_XMASS_TARGET_IP:-none}')"
   _myp=$(mysql --defaults-file=/root/.my.cnf -sNe "SELECT @@port" 2> /dev/null)
   [[ "${_myp}" =~ ^[0-9]+$ ]] || _die "pq-tunnel: this box's MySQL port could not be read"
+  _xmass_target_dialect "${_tgt}"
   # the retry count MySQL starts a replica with: 10 on 8.4, 86400 before it
   _dflt=86400
-  [ "${_XMASS_PERCONA_V}" = "8.4" ] && _dflt=10
+  [ "${_XM_DIALECT_V}" = "8.4" ] && _dflt=10
   case "${_act}" in
     status)
       echo "PQ tunnel for ${_tgt}: ${_XMASS_PQ_ON:-NO} (switch _XMASS_PQ_TUNNEL=${_XMASS_PQ_TUNNEL:-NO}); $(_xmass_pq_tunnel_state "${_tgt}")"
@@ -23806,6 +23836,7 @@ _xmass_cmd_status() {
     # sends the operator after a password while the standby falls behind.
     # Probe once, in this shell, and let each fault speak for itself; the
     # credential hint stays on the branch that holds the client's refusal.
+    _xmass_target_dialect "${_tgt}"
     _xmass_repl_probe "${_tgt}"
     # The accounts the mirror holds no copy of: said here, as nothing else
     # names them while the database replicates and the lag reads 0s.
@@ -24950,6 +24981,7 @@ REMOTE
 _xmass_cmd_cutover() {
   _xmass_load_state
   _xmass_detect_percona_version   # set _XM_* replication dialect (init-only otherwise)
+  _xmass_target_dialect "${_tgt:-${_XMASS_TARGET_IP}}"
 
   # Cutover flags override whatever was set at init (--permanent-proxy is the
   # deprecated alias, already mapped to _proxy_mode=permanent by the parser).
