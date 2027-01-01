@@ -9,7 +9,7 @@ Please also note that the LTS branch is **kept up to date alongside PRO**: frequ
 ## WHERE WE ARE HEADING
 
 - **Ægir Admin Interface**: A new control-panel interface over the proven Ægir engine, which stays in place behind it; Backdrop CMS remains an option for the engine itself, decided later
-- **The Site Lifecycle from the Control Panel**: The Upgrade task family for Drupal 10 and newer sites — [Upgrade and Go back](https://docs.boa.io/using/deploying-code/upgrading-a-site), Upgrade all sites, [Build newer version](https://docs.boa.io/using/deploying-code/building-a-newer-version) and the [Upgrade that builds a newer platform first](https://docs.boa.io/using/deploying-code/upgrading-with-a-build) — is the first of the panel's work to be shaped this way: one task that checks, builds, moves and keeps a way back. The same tasks do not take a site to Drupal 12 yet; that step follows once BOA's own Drupal 12 platform is in the built set
+- **The Site Lifecycle from the Control Panel**: The Upgrade task family for Drupal 10 and newer sites — [Upgrade and Go back](https://docs.boa.io/using/deploying-code/upgrading-a-site), Upgrade all sites, [Build newer version](https://docs.boa.io/using/deploying-code/building-a-newer-version) and the [Upgrade that builds a newer platform first](https://docs.boa.io/using/deploying-code/upgrading-with-a-build) — is the first of the panel's work to be shaped this way: one task that checks, builds, moves and keeps a way back
 
 ## RELEASED IN BOA PRO only
 
