@@ -2619,6 +2619,30 @@ _sat_ctrl_foreign() {
   [ "${_SAT_CTRL_OWN}" = "NO" ]
 }
 #
+# The new panel on by default on hosted systems (_if_hosted_sys), once for an
+# account: cnf $1 without the marker _PANEL_UI_MIGRATED gets YES for _PANEL_API
+# and _PANEL_UI, whether its lines say anything else or are missing, and the
+# marker. A NO written after it stays, and so does one that was put there with
+# the marker beforehand. An upgrade that leaves the panel alone
+# (_PLATFORMS_ONLY=YES) can switch nothing on, so it changes nothing here and
+# the next full one does. Asked before the cnf is sourced: it counts in the
+# same pass.
+_satellite_cnf_panel_ui_on() {
+  local _k _v
+  _if_hosted_sys
+  [ "${_hostedSys}" = "YES" ] || return 0
+  grep -aq "^### _PANEL_UI_MIGRATED" "${1}" 2> /dev/null && return 0
+  _v=$(grep -a "^_PLATFORMS_ONLY=" "${1}" 2> /dev/null | tail -n 1 \
+    | sed 's/^[^=]*=//; s/[[:space:]]#.*//' | tr -d '"'"'"' ')
+  [ "${_v}" = "YES" ] && return 0
+  for _k in _PANEL_API _PANEL_UI; do
+    sed -i -E "s/^[[:space:]]*(export[[:space:]]+)?${_k}=.*/${_k}=YES/" "${1}"
+    grep -aq "^${_k}=YES$" "${1}" 2> /dev/null || echo "${_k}=YES" >> "${1}"
+  done
+  echo "### _PANEL_UI_MIGRATED" >> "${1}"
+  _msg "INFO: The new control panel is on by default for ${_USER} on this hosted system"
+}
+#
 # Read or create Octopus cnf file.
 _satellite_cnf() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -2694,6 +2718,12 @@ _satellite_cnf() {
       rm -f ${_octCnf}
       _msg "NOTE: ${_octCnf} was hand-seeded; completing it with the install defaults, seeded lines kept"
     fi
+    # Born with the new panel on a hosted system; a seeded NO is laid back below
+    _if_hosted_sys
+    if [ "${_hostedSys}" = "YES" ]; then
+      _PANEL_API=YES
+      _PANEL_UI=YES
+    fi
     _msg "INFO: Creating your ${_octCnf} config file"
     sleep 1
     echo "###"                                                   > ${_octCnf}
@@ -2718,6 +2748,7 @@ _satellite_cnf() {
     _if_hosted_sys
     if [ "${_hostedSys}" = "YES" ]; then
       echo "### _GRAV_TXP_SUPPORT_MIGRATED"                     >> "${_octCnf}"
+      echo "### _PANEL_UI_MIGRATED"                             >> "${_octCnf}"
     fi
     echo "_DEBUG_MODE=${_DEBUG_MODE}"                           >> ${_octCnf}
     echo "_MY_OWNIP=${_MY_OWNIP}"                               >> ${_octCnf}
@@ -2902,6 +2933,8 @@ _satellite_cnf() {
       echo "### _GRAV_TXP_SUPPORT_MIGRATED" >> "${_octCnf}"
       _msg "INFO: Grav and Textpattern support on by default on this hosted system"
     fi
+    ### And for the new panel, by a marker of its own.
+    _satellite_cnf_panel_ui_on "${_octCnf}"
 
     if ! _sat_ctrl_foreign && [ ! -e "${_ROOT}/static/control/fpm.info" ]; then
       # one version, as fpm.info is read below; any other text counts as none
@@ -9538,10 +9571,86 @@ _satellite_if_add_update_backend_user_dirs_files_clean() {
   fi
 }
 
+#
+# The account's new panel answers at /app/ now: status 0. The limited-shell
+# worker keeps still for the whole Octopus run, every account of a server in
+# one, and its next pass would make the new panel's addresses only after the
+# last of them, long after this account's mail. So it is asked here, at the end
+# of the account's own pass, for its part for this one account alone
+# (_ltd_panel_ui_one). Status 1: no new panel, or no answer yet, and the worker
+# goes on with it after the run.
+_satellite_panel_ui_now() {
+  local _wk="/var/xdrago/manage_ltd_users.sh" _f _o=""
+  [ -s "/etc/boa/control/panel-ui.${_USER}.txt" ] || return 1
+  if grep -q "^_ltd_panel_ui_one() {" "${_wk}" 2> /dev/null \
+    && _f="$(mktemp /run/.panel-ui-now.XXXXXX 2> /dev/null)"; then
+    # cron's own environment, none of this pass's settings; the answer comes in
+    # a file, as a pipe would wait for whatever a service reload leaves running
+    env -i PATH="/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin" HOME=/root \
+      timeout 600 bash "${_wk}" panel-ui "${_USER}" < /dev/null > "${_f}" 2>&1
+    _o="$(tail -n 1 "${_f}" 2> /dev/null)"
+    rm -f -- "${_f}"
+  fi
+  if [ "${_o}" = "panel-ui ${_USER}: answers" ]; then
+    _msg "${_STATUS} A: INFO: the new panel of ${_USER} answers at /app/"
+    return 0
+  fi
+  _msg "${_STATUS} A: NOTE: the new panel of ${_USER} does not answer at /app/ yet, and the email does not say that it is there"
+  return 1
+}
+
+#
+# Mail template $1 as an account reads it that has the new panel ($2 YES) or
+# has not (NO). What differs stands in the template in both forms, between
+# three lines: @@PANEL-UI-ON@@, the text for an account that has it,
+# @@PANEL-UI-OFF@@, the text for one that has not, @@PANEL-UI-END@@. Either
+# form can be empty, and there can be any number of such places. No such mark
+# is ever printed. Where one of them is not whole or not in its place, everybody
+# gets the text for an account that has it not, a mark that cannot be read
+# counting as the one due there, and the pass's log says so. A template without
+# marks is printed as it is. This is for the upgrade email alone: the welcome
+# email is made before the account has a PHP pool, so nothing answers at /app/
+# yet, and its one text has to be true with the new panel and without it.
+_satellite_mail_panel_ui() {
+  if ! grep -q 'PANEL-UI' "${1}" 2> /dev/null; then
+    cat "${1}"
+    return
+  fi
+  # read twice: the marks first, then the text
+  awk -v on="${2}" '
+    BEGIN { due = "ON"; after["ON"] = "OFF"; after["OFF"] = "END"; after["END"] = "ON" }
+    NR == FNR {
+      if (index($0, "PANEL-UI")) {
+        l = $0
+        gsub(/^[ \t]+|[ \t\r]+$/, "", l)
+        if (l != "@@PANEL-UI-" due "@@") bad = 1
+        due = after[due]
+      }
+      next
+    }
+    FNR == 1 {
+      if (bad || due != "ON") {
+        on = "NO"
+        print "NOTE: the marks of the new panel in the email template are not whole" > "/dev/stderr"
+      }
+      due = "ON"
+    }
+    /^[@ \t]*PANEL-UI[A-Za-z-]*[@ \t\r]*$/ {
+      if (index($0, "UI-ON")) due = "ON"
+      else if (index($0, "UI-OF")) due = "OFF"
+      else if (index($0, "UI-EN")) due = "END"
+      s = (due == "ON") ? "YES" : (due == "OFF") ? "NO" : ""
+      due = after[due]
+      next
+    }
+    { gsub(/@*PANEL-UI[A-Za-z-]*@*/, "") }
+    s == "" || s == on' "${1}" "${1}"
+}
+
 ###---### Preparing setupmail.txt.
 #
 _satellite_prepare_setup_email_tpl() {
-  local _mW _mT
+  local _mW _mT _mU=NO
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _satellite_prepare_setup_email_tpl"
     _debug_proc
@@ -9568,8 +9677,10 @@ _satellite_prepare_setup_email_tpl() {
         ### through a link or a FIFO put at the name.
         _mW="$(mktemp -d /opt/tmp/.mail-render.XXXXXX 2> /dev/null)"
         _mT="${_mW}/upgrademail.txt"
+        _satellite_panel_ui_now && _mU=YES
         if [ -d "${_mW}" ] \
-          && cp -af /opt/tmp/boa/aegir/conf/tpl/upgrademail.txt "${_mT}"; then
+          && cp -af /opt/tmp/boa/aegir/conf/tpl/upgrademail.txt "${_mT}" \
+          && _satellite_mail_panel_ui /opt/tmp/boa/aegir/conf/tpl/upgrademail.txt "${_mU}" > "${_mT}"; then
           ### Anchored patterns: an unescaped dot or bare 'dragon' would also
           ### match inside a real instance domain injected by an earlier sed.
           ### The password (the account's log/pass.txt) and the other values
@@ -10203,6 +10314,10 @@ _satellite_make() {
   echo "export _PANEL_API=\"${_PANEL_API:-NO}\""             >> ${_writeTo}
   # The new panel beside it, whose permission and link child B gives and takes.
   echo "export _PANEL_UI=\"${_PANEL_UI:-NO}\""               >> ${_writeTo}
+  # Whether this is a hosted system, where both are on by default: child B runs
+  # as the account, which cannot read every sign of one.
+  _if_hosted_sys
+  echo "export _PANEL_UI_HOSTED=\"${_hostedSys}\""           >> ${_writeTo}
   # The second step of the panel's sign-in. A file that lost the line must not
   # take it away from the accounts, so no line is passed on as no word, never
   # as the NO of the settings file.
@@ -13664,6 +13779,27 @@ _satellite_child_b_static_copies() {
 }
 
 #
+# Status 0 when child B says now why the panel's interface ($1 api) or the new
+# panel ($1 ui) stays off ($2, said as $3). On a hosted system both are on
+# without anybody's asking, so what is missing is said in the first pass that
+# meets it and not again until it is something else; elsewhere it is said in
+# every pass, and so is what failed (ALRT) everywhere. With no reason the note
+# of the last one goes. The note is in the account's own log folder, as the
+# account writes it: whatever else stands at the name is removed, never read.
+_satellite_child_b_panel_once() {
+  local _f="${_ROOT}/log/panel-${1}-off.txt"
+  [ "${_PANEL_UI_HOSTED}" = "YES" ] && [ "${3:-}" != "ALRT" ] || return 0
+  if [ -f "${_f}" ] && [ ! -L "${_f}" ] && [ -n "${2}" ]; then
+    [ "$(head -c 1024 "${_f}" 2> /dev/null)" = "${2}" ] && return 1
+  fi
+  if [ -e "${_f}" ] || [ -L "${_f}" ]; then
+    rm -rf -- "${_f}"
+  fi
+  [ -z "${2}" ] || printf '%s\n' "${2}" 2> /dev/null > "${_f}"
+  return 0
+}
+
+#
 # _PANEL_API=YES: the panel's hosting_api module, by which one program on this
 # server can show the panel to a person who signs in, is on; with anything else
 # it is off, and everybody who signed in through it is signed out with it.
@@ -13679,6 +13815,7 @@ _satellite_child_b_panel_api() {
   _q="SELECT COUNT(*) FROM \`system\` WHERE name='hosting_api' AND status=1"
   _c="$(_satellite_child_b_panel_count "${_q}")"
   if [ "${_PANEL_API}" != "YES" ]; then
+    _satellite_child_b_panel_once api ""
     [ "${_c}" = "1" ] || return 0
     _satellite_child_b_panel_mods quiet off hosting_api
     if [ "$(_satellite_child_b_panel_count "${_q}")" = "0" ]; then
@@ -13700,7 +13837,9 @@ _satellite_child_b_panel_api() {
       _w="the panel's hosting_api module could not be enabled. Upgrade again"
     fi
   fi
-  [ -z "${_w}" ] || _msg "${_l}: the panel interface stays off for ${_USER}: ${_w}"
+  if _satellite_child_b_panel_once api "${_w}" "${_l}"; then
+    [ -z "${_w}" ] || _msg "${_l}: the panel interface stays off for ${_USER}: ${_w}"
+  fi
   return 0
 }
 _satellite_child_b_aegir_ui_enhance() {
@@ -14216,6 +14355,7 @@ _satellite_child_b_panel_ui() {
       _w="the control panel's own PHP pool runs on PHP ${_v}, and 7.4 is the oldest the new panel works with: set _HM_FPM_VERSION in /root/.barracuda.cnf to a later one this server has, wait five minutes, then upgrade again"
     fi
     if [ -z "${_w}" ]; then
+      _satellite_child_b_panel_once ui ""
       [ "$(( _h & 41 ))" = "41" ] && return 0
       if [ "$(( _h & 2 ))" != "0" ] || [ "$(( _h & 8 ))" = "0" ]; then
         _g="link"
@@ -14252,7 +14392,9 @@ _satellite_child_b_panel_ui() {
       _msg "INFO: the new panel is off for ${_USER}: what it was given in the control panel is taken back"
     fi
   fi
-  [ -z "${_w}" ] || _msg "${_l}: the new panel stays off for ${_USER}: ${_w}"
+  if _satellite_child_b_panel_once ui "${_w}" "${_l}"; then
+    [ -z "${_w}" ] || _msg "${_l}: the new panel stays off for ${_USER}: ${_w}"
+  fi
   return 0
 }
 

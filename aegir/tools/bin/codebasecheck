@@ -14,7 +14,11 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 #                                   instance serves the whole box, so the oldest codebase that
 #                                   serves an enabled site gates it. One that serves none does not
 #                                   block: it is listed as EMPTY, or as DISABLED when it holds only
-#                                   disabled sites.
+#                                   disabled sites. With --deep also the SQL of contributed and
+#                                   custom code, the settings of enabled sites and the databases.
+#
+# Where nothing is found it says that no blocker was found, never that the server is ready: that
+# contributed and custom code runs on MySQL 8 is proven by a copy of the site on 8.4, by no search.
 #
 # Compatibility floor per core (mirrors BOA's own maintained cores and community MySQL-8 support):
 #   D6  >= 6.51  (d6lts/Pressflow MySQL-8 retrofits)   D7  >= 7.76   D8  >= 8.6.0
@@ -24,9 +28,12 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 [ ! -d "/var/log/boa/core" ] && mkdir -p /var/log/boa/core
 
 # Deep contrib analysis state (set by --deep). _DEEP_REVIEW_COUNT accumulates findings that
-# make a core-compatible box REVIEW rather than a clean READY.
+# make a box without a blocker REVIEW.
 _DEEP=0
 _DEEP_REVIEW_COUNT=0
+# What the deep pass found in the databases that the server's own upgrade ends
+# at: it stops every site on the box, so it blocks whatever the cores are.
+_DEEP_BLOCK_COUNT=0
 # The codebase the deep pass is scanning when no enabled site is on it, empty
 # otherwise: what is found there is printed as INFO and counted apart, and
 # _DEEP_IDLE_OF keeps that codebase for each root judged later
@@ -76,6 +83,7 @@ _CB_REAL=""
 _CB_ON=0
 _CB_OFF=0
 _CB_LINES=()
+_CB_ON_NAMES=()
 _CB_OFF_NAMES=()
 
 # The words MySQL 8 reserves: every one Percona 8.4 lists as RESERVED in
@@ -804,7 +812,7 @@ _deep_unread_line() {
 
 # One REVIEW line, and one finding, for every root the deep pass could not
 # enter, and for every root it searched that holds links to directories it
-# did not enter: code nobody read must not roll up to READY. $1 = log. A
+# did not enter: code nobody read is no code without a fault. $1 = log. A
 # directory read under another name is not listed, and neither is a link that
 # leads into BOA's shared store, as BOA's own o_contrib and redis links do.
 _deep_unread_report() {
@@ -853,14 +861,14 @@ _deep_unread_report() {
   return 0
 }
 
-# The roots in the modules directory of the platform $1, one a line. Where the
-# core lives in core/ (Drupal 8 and newer, Backdrop) the directory holds
-# contributed and custom code alone, often put straight into it, so all of it
-# is one root; its contrib and custom are roots of their own only as links,
-# which a search from above does not follow. The modules of a Drupal 6 or 7
-# core are core's own and stay out.
+# The roots in the directory $2 (modules, themes) of the platform $1, one a
+# line. Where the core lives in core/ (Drupal 8 and newer, Backdrop) the
+# directory holds contributed and custom code alone, often put straight into
+# it, so all of it is one root; its contrib and custom are roots of their own
+# only as links, which a search from above does not follow. The modules and
+# themes of a Drupal 6 or 7 core are core's own and stay out.
 _deep_module_roots() {
-  local _m="${1}/modules"
+  local _m="${1}/${2}"
   local _whole=0
   local _n
   if [ -d "${_m}" ] \
@@ -900,13 +908,588 @@ _deep_static_hits() {
   } | tee -a "${1}"
 }
 
-# Static per-platform red-flags in contrib/custom module code. $1 = platform, $2 = log.
+# What MySQL 8 refuses in the SQL of PHP files and of the objects stored in a
+# database, each point tried on Percona 5.7, 8.0 and 8.4. First argument:
+#   code      NUL-ended file names on standard input, below the current
+#             (pinned) directory; the second argument _DEEP_KNOWN
+#   settings  the settings files of the site whose folder, named by the second
+#             argument, is the current directory, and the files of that folder
+#             they include; the same for sites/all, whose two settings files
+#             BOA includes for every site of a platform
+#   stored    lines of type, name and definition in hex, split by tabs; the
+#             second argument the series of the server that holds them
+# Prints records of four fields, each ended by a NUL: the kind, the file or
+# the object, its lines, what was met. The kinds of PHP code:
+#   var    a server variable that is gone is set or read: 1193
+#   mode   an sql_mode that is gone: 1231
+#   group  GROUP BY ... ASC or DESC: 1064
+#   cache  SQL_CACHE: 1054; the commands of the query cache, ANALYSE: 1064
+#   func   a function that is gone: 1305, PASSWORD() 1064
+#   regex  REGEXP with [[:<:]] or [[:>:]]: 3685; text with BINARY: 3995
+#   word   a word reserved since 8.0 or 8.4 stands unquoted in raw SQL: 1064
+#   zero   a date compared with 0000-00-00: 1525 on a date column
+#   order  GROUP BY without ORDER BY, which 8.x leaves unsorted
+# and of a stored object:
+#   stop   8.0 or 8.4 cannot parse it: that server does not finish its upgrade
+#   run    it stays, and fails when it is used
+# then unread for a file or an object that could not be read whole, or not in
+# 20 seconds, elsewhere for a settings file included from outside the folder,
+# and end, last, so a reader that stopped half way is seen. NO_AUTO_CREATE_USER in code is not
+# named here: _deep_static_scan looks for it in any text. Only strings are
+# read, joined as the code joins them, a variable in them standing for
+# anything, so comments and prose do not count; an unquoted word counts only
+# in a string that is a statement.
+_CBC_SQL_PL='use strict;
+  use Fcntl;
+  use POSIX ();
+  my ($do, $site) = @ARGV;
+  # the variables 8.0 dropped, and those 8.4 did
+  my $gone80 = join("|", qw(csv_mode date_format datetime_format encrypt_binlog extra_max_connections extra_port
+    have_crypt ignore_builtin_innodb ignore_db_dirs
+    innodb_background_scrub_data_check_interval innodb_background_scrub_data_compressed
+    innodb_background_scrub_data_interval innodb_background_scrub_data_uncompressed
+    innodb_checksums innodb_default_encryption_key_id innodb_encrypt_tables
+    innodb_encryption_rotate_key_age innodb_encryption_rotation_iops
+    innodb_encryption_threads innodb_file_format_check innodb_file_format_max
+    innodb_file_format innodb_immediate_scrub_data_uncompressed innodb_kill_idle_transaction
+    innodb_large_prefix innodb_locks_unsafe_for_binlog innodb_max_bitmap_file_size
+    innodb_max_changed_pages innodb_scrub_log_speed innodb_scrub_log
+    innodb_show_verbose_locks innodb_stats_sample_pages innodb_support_xa
+    innodb_track_changed_pages innodb_undo_logs innodb_use_global_flush_log_at_trx_commit
+    internal_tmp_disk_storage_engine log_builtin_as_identified_by_password
+    log_syslog_facility log_syslog_include_pid log_syslog_tag log_syslog log_warnings
+    max_binlog_files max_tmp_tables metadata_locks_cache_size metadata_locks_hash_instances
+    multi_range_count old_passwords pseudo_server_id query_cache_limit
+    query_cache_min_res_unit query_cache_size query_cache_strip_comments query_cache_type
+    query_cache_wlock_invalidate secure_auth show_compatibility_56 sync_frm time_format
+    tx_isolation tx_read_only));
+  my $gone84 = join("|", qw(avoid_temporal_upgrade binlog_transaction_dependency_tracking
+    default_authentication_plugin expire_logs_days have_openssl have_ssl
+    innodb_parallel_dblwr_encrypt innodb_parallel_doublewrite_path log_bin_use_v1_row_events
+    master_info_repository relay_log_info_file relay_log_info_repository show_old_temporals
+    slave_rows_search_algorithms transaction_write_set_extraction));
+  my $gone = "$gone80|$gone84";
+  my $modes = join("|", qw(DB2 MAXDB MSSQL MYSQL323 MYSQL40 ORACLE POSTGRESQL
+    NO_AUTO_CREATE_USER NO_FIELD_OPTIONS NO_KEY_OPTIONS NO_TABLE_OPTIONS));
+  my $words = join("|", qw(cube cume_dist dense_rank empty except first_value function
+    grouping groups intersect json_table lag last_value lateral lead nth_value ntile of over
+    percent_rank percona_sequence_table qualify rank recursive row row_number rows system
+    tablesample window));
+  my $crypt = "PASSWORD|ENCRYPT|ENCODE|DECODE|DES_ENCRYPT|DES_DECRYPT";
+  my $geo = join("|", qw(Area AsBinary AsText AsWKB AsWKT Buffer Centroid Contains Crosses
+    Dimension Disjoint Distance EndPoint Envelope Equals ExteriorRing GeomCollFromText
+    GeomCollFromWKB GeometryCollectionFromText GeometryCollectionFromWKB GeometryFromText
+    GeometryFromWKB GeometryN GeometryType GeomFromText GeomFromWKB GLength InteriorRingN
+    Intersects IsClosed IsEmpty IsSimple LineFromText LineFromWKB LineStringFromText
+    LineStringFromWKB MBREqual MLineFromText MLineFromWKB MPointFromText MPointFromWKB
+    MPolyFromText MPolyFromWKB MultiLineStringFromText MultiLineStringFromWKB
+    MultiPointFromText MultiPointFromWKB MultiPolygonFromText MultiPolygonFromWKB
+    NumGeometries NumInteriorRings NumPoints Overlaps PointFromText PointFromWKB PointN
+    PolyFromText PolyFromWKB PolygonFromText PolygonFromWKB SRID StartPoint Touches Within X
+    Y));
+  # what stands right before the name of a table
+  my $before = "INTO|TABLE|EXISTS|FROM|JOIN|UPDATE|INSERT|REPLACE|IGNORE|DELAYED|LOW_PRIORITY";
+  # the calls of the query builder and of Views that take a piece of SQL as it is
+  my $raw = qr/^(?:addExpression|where|having|addWhereExpression|add_where_expression|addHavingExpression|add_having_expression|addOrderBy|add_orderby)$/;
+  my $by = qr/^(?:groupBy|addGroupBy|add_groupby)$/;
+  my ($src, @said);
+  sub put { print join("\0", map { my $x = $_; $x =~ tr/\x00-\x1f\x7f/?/; $x } @_), "\0"; }
+  sub blank { my ($x) = @_; $x =~ s/[^\n]/ /g; return $x; }
+
+  # A string as PHP reads it, every sign in its place: what stands for a
+  # variable begins with a question mark, an escape is as long as it was.
+  sub full { my ($x, $n) = @_; return $x . (" " x ($n - length($x))); }
+  sub dq {
+    my ($t) = @_;
+    $t =~ s/(\{\$[^{}]*\}|\$\{[^{}]*\}|\$\w+(?:->\w+|\[[^\]\s]*\])?)/full("?", length($1))/ge;
+    $t =~ s/\\([nrtvef])/  /g;
+    $t =~ s/\\(.)/" $1"/gse;
+    return $t;
+  }
+  sub sq { my ($t) = @_; $t =~ s/\\([\\\x27])/" $1"/ge; return $t; }
+
+  # One joined string: its text, the places of its parts in the file, and the
+  # call it is the first argument of.
+  sub judge {
+    my ($s, $map, $fnc, $stored) = @_;
+    # most strings are names and prose
+    return unless $stored || ($fnc ne "" && ($fnc =~ $raw || $fnc =~ $by))
+      || $s =~ /\b(?:SELECT|INSERT|REPLACE|UPDATE|DELETE|SET|GROUP|FLUSH|RESET|REGEXP|RLIKE|PROCEDURE)\b|\@\@|\[\[:[<>]:|sql_mode|SQL_MODE|(?:from|into|update|FROM|INTO)\s*\{|(?:\A|;)\s*set\s/;
+    my $hit = sub {
+      my ($k, $p, $w) = @_;
+      my $o = $map->[0];
+      for my $m (@$map) { last if $m->[0] > $p; $o = $m; }
+      my $l = 1 + (substr($src, 0, $o->[1] + $p - $o->[0]) =~ tr/\n//);
+      push(@said, [$k, $l, $w]);
+    };
+    my $sql = $stored
+      || ($s =~ /(?<![\w\$>:.-])(?:SELECT|INSERT|REPLACE|UPDATE|DELETE)\b/ && $s =~ /\{\s*[\w?.]+\s*\}|\b(?:FROM|INTO|SET|VALUES)\b/)
+      || $s =~ /\b(?:select\b.*\bfrom|insert\s+into|replace\s+into|update|delete\s+from)\s*\{\s*[\w?.]+\s*\}/is
+      || $s =~ /\bSELECT\s+(?:$crypt)\s*\(/;
+    my $part = $fnc =~ $raw && ($fnc =~ /order|Expression$/i || $s =~ /[=<>]|\b(?:LIKE|IN|IS)\b/);
+    if ($s =~ /\bsql_mode\b/i) {
+      while ($s =~ /\b($modes)\b/g) { $hit->("mode", $-[1], $1); }
+    }
+    # the SQL without its comments and without what is quoted in it, taken in
+    # the order they stand, each quoted text and name as long as it was
+    my $q = $s;
+    my $note = $stored ? qr{/\*(?!!).*?\*/|--(?=\s)[^\n]*|\#[^\n]*}s : qr{/\*(?!!).*?\*/|--(?=\s)[^\n]*}s;
+    $q =~ s{(\x27(?:[^\x27\\]++|\\.|\x27\x27)*+\x27)|("(?:[^"\\]++|\\.|"")*+")|(`[^`]*`)|($note)}{
+      defined($1) ? "\x27" . ("." x (length($1) - 2)) . "\x27"
+        : defined($2) ? "\"" . ("q" x (length($2) - 2)) . "\""
+        : defined($3) ? "`" . ("q" x (length($3) - 2)) . "`" : blank($4)
+    }gse;
+    $hit->("regex", $-[0], "[[:<:]]") if $s =~ /\[\[:[<>]:\]\]/;
+    while ($q =~ /\b(?:REGEXP|RLIKE)\s+BINARY\b/gi) {
+      my $p = $-[0];
+      my $l = substr($q, $p > 60 ? $p - 60 : 0, $p > 60 ? 60 : $p);
+      $hit->("regex", $p, "BINARY") if $l =~ /[\w`)?]/ && $l !~ /\A\s*NOT\s*\z/i && $l !~ /\bBINARY\b/i;
+    }
+    # 8.x takes SQL_CACHE for a column: with its alias and no more behind it
+    # the statement is read, and fails when it runs
+    while ($q =~ /\bSELECT\s+(?:(?:ALL|DISTINCT|DISTINCTROW|HIGH_PRIORITY|STRAIGHT_JOIN|SQL_SMALL_RESULT|SQL_BIG_RESULT|SQL_BUFFER_RESULT|SQL_CALC_FOUND_ROWS)\s+)*(SQL_CACHE)\b(\s+(?:(?:(?!(?:NULL|TRUE|FALSE|CURRENT_\w+|UTC_\w+|LOCALTIME\w*)\b)[A-Za-z_`][\w`]*|\x27[^\x27]*\x27|"[^"]*")\s*)?(?:[,;)]|\z|(?:FROM|INTO|UNION|LIMIT|WHERE)\b))?/gi) {
+      $hit->($stored && !defined($2) ? "parse" : "cache", $-[1], "SQL_CACHE");
+    }
+    $hit->("cache", $-[0], "QUERY CACHE") if $q =~ /\b(?:FLUSH|RESET)\s+QUERY\s+CACHE\b/;
+    $hit->("cache", $-[0], "PROCEDURE ANALYSE") if $q =~ /\bPROCEDURE\s+ANALYSE\s*\(/i;
+    # what stands in parentheses is read by itself, the innermost first, and
+    # is one word for what stands around it
+    my $g = $q;
+    my $grouped = sub {
+      my ($t, $b) = @_;
+      while ($t =~ /\bGROUP\s+BY\b(?:(?!\b(?:GROUP|ORDER|HAVING|LIMIT|UNION|PROCEDURE|INTO|LOCK|SELECT|WITH|SEPARATOR)\b)[^;)]){0,30000}?\b(ASC|DESC)\b/gi) {
+        $hit->("group", $b + $-[0], "GROUP BY ... " . uc($1)) if $sql || substr($t, $-[0], 5) eq "GROUP";
+      }
+    };
+    if ($stored || $q =~ /\bGROUP\b/i) {
+      my @open;
+      while ($q =~ /[()]/g) {
+        my $e = pos($q);
+        if (substr($q, $e - 1, 1) eq "(") { push(@open, $e); next; }
+        next unless @open;
+        my $b = pop(@open);
+        $grouped->(substr($g, $b, $e - $b - 1), $b);
+        substr($g, $b - 1, $e - $b + 1) = "_" x ($e - $b + 1);
+      }
+    }
+    $grouped->($g, 0);
+    $hit->("group", 0, "GROUP BY ... " . uc($1)) if $fnc =~ $by && $s =~ /\w\s+(ASC|DESC)\s*$/i;
+    $hit->("order", $-[0], "") if $sql && !$stored && $g !~ /\bORDER\s+BY\b/i && $s !~ /\bORDER\s+BY\b/i && $g =~ /\bGROUP\s+BY\b/i;
+    # Variables. Code quotes its whole statement; a stored object names them
+    # with or without backticks, sets them outside of brackets, and has names
+    # of its own.
+    my ($all, $top) = ($s, $s);
+    if ($stored) {
+      my $named = sub { my ($t) = @_; $t =~ s/`([^`]*)`/" " . substr($s, $-[1], length($1)) . " "/ge; return $t; };
+      ($all, $top) = ($named->($q), $named->($g));
+    }
+    while ($all =~ /\@\@\s?(?:(?:session|global|local)\s*\.\s*)?($gone)\b/gi) { $hit->("var", $-[1], lc($1)); }
+    my $cond = qr/(?:SQLSTATE\s+(?:VALUE\s+)?\x27[^\x27]*\x27|NOT\s+FOUND|\w+)/i;
+    my $begins = $stored
+      ? qr/(?:\A|;|\b(?:BEGIN|THEN|ELSE|DO|LOOP|REPEAT)\b|\bHANDLER\s+FOR\s+$cond(?:\s*,\s*$cond)*(?=\s))/i
+      : qr/(?:\A|;)/;
+    my %own;
+    while ($top =~ /$begins\s*SET\s+([^;{}]*)/gi) {
+      my ($b, $t) = ($-[1], $1);
+      while ($t =~ /(?:\A|,)\s*((?:SESSION|GLOBAL|LOCAL)\s+)?($gone)\s*:?=/gi) {
+        my ($bare, $n, $p) = (!defined($1), lc($2), $-[2]);
+        if ($stored && $bare) {
+          $own{$n} = $all =~ /\bDECLARE\s+(?:\w+\s*,\s*)*\Q$n\E\b|\b(?:IN|OUT|INOUT)\s+\Q$n\E\b/i ? 1 : 0 if !defined($own{$n});
+          next if $own{$n};
+        }
+        $hit->("var", $b + $p, $n);
+      }
+    }
+    if ($sql || $part) {
+      while ($q =~ /(?<![\w.\$>:\\-])($crypt|$geo)(\s*)\(/gi) {
+        my ($w, $b, $p) = ($1, $2, $-[1]);
+        # a table or a key of that name is no call
+        next if substr($q, $p > 30 ? $p - 30 : 0, $p > 30 ? 30 : $p) =~ /\b(?:$before|REFERENCES|KEY|INDEX|UNIQUE|FULLTEXT|CONSTRAINT)\s+\z/i;
+        # the plain names only as MySQL writes them, the telling ones in any case
+        next if !$stored && length($b) && $w !~ /^(?:$crypt)$/;
+        next if !$stored && $w !~ /^(?:$crypt|$geo)$/ && $w !~ /^(?:$crypt|GLength|As(?:Text|Binary|WK[BT])|\w+From(?:Text|WKB))$/i;
+        $hit->("func", $p, uc($w) . "()");
+      }
+      if (!$stored && $s =~ /(?:<>|!=|[=<>])\s*["\x27]0000-00-00/) { $hit->("zero", $-[0], "0000-00-00"); }
+      my $w = $q;
+      $w =~ s/(\{[^{}]*\})/"T" x length($1)/ge;
+      $w =~ s/(\[\w+\])/blank($1)/ge;
+      # a name after a dot is always a name, and so is one before it, unless
+      # what follows the dot is quoted
+      my ($l, $r) = $stored ? (qr/(?<![\w.\$\@])/, qr/(?!\w|\.\w)/) : (qr/(?<![\w.\$:\@%!?#&\/\\*-])/, qr/(?![\w.:\/*-])/);
+      # code that asks a newer server in its own words
+      my $window = !$stored && $w =~ /\bOVER\s*(?:\(|\w)/i;
+      while ($w =~ /$l($words)$r/gi) {
+        my ($x, $p) = (lc($1), $-[1]);
+        my $pre = substr($w, $p > 200 ? $p - 200 : 0, $p > 200 ? 200 : $p);
+        my $post = substr($w, $+[1], 200);
+        # what an 8.0 server holds already is in its own words but for two
+        next if $stored && $stored ne "5.7" && $x !~ /^(?:qualify|tablesample)$/;
+        next if $window && $x =~ /^(?:over|row|rows|window|recursive)$/;
+        # with a bracket behind it: a call of what 5.7 does not have, or ROW(a, b),
+        # unless a table is named
+        next if $post =~ /^\s*\(/ && ($stored ? $x eq "row" : $pre !~ /\b(?:$before)\s+$/i);
+        next if $x eq "function" && $pre =~ /\b(?:CREATE|DROP|SHOW|ALTER|AGGREGATE|EXISTS)\s+$|\b(?:GRANT|REVOKE)\b[^;]*\bON\s+$/i;
+        next if $x eq "row" && $pre =~ /\bEACH\s+$|\bbinlog_format\s*:?=\s*$/i;
+        next if $x eq "system" && $pre =~ /\btime_zone\s*:?=\s*$/i;
+        next if $x eq "rows" && $pre =~ /[\d?]\s+$/;
+        next if $x eq "of" && $pre =~ /\bFOR\s+(?:UPDATE|SHARE)\s+$/i;
+        next if $x eq "recursive" && $pre =~ /\bWITH\s+$/i;
+        next if $x =~ /^(?:except|intersect)$/ && $post =~ /^\s*(?:ALL\s+|DISTINCT\s+)?\(?\s*SELECT\b/i;
+        $hit->("word", $p, $x);
+      }
+    }
+    return if !$stored;
+    # what only the server itself parses, at its upgrade
+    $hit->("parse", $-[0], uc($1)) if $q =~ /\b(SHOW\s+(?:SLAVE|MASTER)\s+\w+|(?:START|STOP|RESET)\s+SLAVE|RESET\s+MASTER|CHANGE\s+MASTER|PURGE\s+MASTER|FLUSH\s+HOSTS|EXPLAIN\s+(?:EXTENDED|PARTITIONS))\b/i;
+    $hit->("parse", $-[0], "GRANT ... IDENTIFIED BY") if $q =~ /\bGRANT\b[^;]{0,2000}?\bIDENTIFIED\s+(?:BY|WITH)\b/i;
+    $hit->("parse", $-[0], "$1 ... UNION") if $q =~ /\b(LOCK\s+IN\s+SHARE\s+MODE|FOR\s+UPDATE)\s+UNION\b/i;
+    $hit->("parse", $-[1], "a name that begins with a dot") if $q =~ /(?:[\s(,=]|\A)(\.[A-Za-z_`][\w`]*\.[\w`])/;
+    $hit->("parse", $-[0], "\\N") if $q =~ /\\N\b/;
+  }
+
+  # The strings of a PHP file, each joined with the ones it is joined with.
+  # Returns the file with its comments blanked.
+  sub scan {
+    my $c = $src;
+    my $bare = $c;
+    my @st;
+    my $new = sub { return { s => "", m => [], f => $_[0], e => 0, a => $_[1] }; };
+    my $cur = $new->("", 0);
+    my ($id, $in) = ("", 0);
+    my $end = sub {
+      judge($cur->{s}, $cur->{m}, $cur->{a} ? "" : $cur->{f}, 0) if @{$cur->{m}};
+      $cur = $new->($cur->{f}, $cur->{a});
+      $id = "";
+    };
+    my $add = sub {
+      if ($cur->{e}) { $cur->{s} .= " ? "; $cur->{e} = 0; }
+      push(@{$cur->{m}}, [length($cur->{s}), $_[1]]);
+      $cur->{s} .= $_[0];
+      $id = "";
+    };
+    pos($c) = 0;
+    while (pos($c) < length($c)) {
+      if (!$in) {
+        last unless $c =~ /\G.*?<\?(?:php\b|=|(?!xml))/gcsi;
+        $in = 1;
+        next;
+      }
+      next if $c =~ /\G\s+/gc;
+      if ($c =~ /\G\?>/gc) { $end->(); $in = 0; next; }
+      my $o = pos($c);
+      if ($c =~ m{\G(?:/\*.*?(?:\*/|\z)|(?://|\#(?!\[))(?:(?!\?>)[^\n])*)}gcs) {
+        substr($bare, $o, pos($c) - $o) = blank(substr($bare, $o, pos($c) - $o));
+        next;
+      }
+      if ($c =~ /\G(["\x27])/gc) {
+        my $k = $1;
+        # in pieces: Perl repeats a group 65,534 times at most
+        if ($k eq "\x27") { 1 while $c =~ /\G(?:[^\x27\\]++|\\.){1,30000}+/gcs; }
+        else { 1 while $c =~ /\G(?:[^"\\]++|\\.){1,30000}+/gcs; }
+        my $t = substr($c, $o + 1, pos($c) - $o - 1);
+        $c =~ /\G["\x27]/gc;
+        $add->($k eq "\x27" ? sq($t) : dq($t), $o + 1);
+        next;
+      }
+      if ($c =~ /\G<<<[ \t]*(["\x27]?)(\w+)\1[ \t]*\r?\n(.*?)(?<=\n)[ \t]*\2\b/gcs) {
+        my ($k, $t, $b) = ($1, $3, $-[3]);
+        $add->($k eq "\x27" ? $t : dq($t), $b);
+        next;
+      }
+      next if $c =~ /\G(?:\?->|->|::|\.(?!=))/gc;
+      if ($c =~ /\G\d\w*(?:\.\d+)?/gc) { $cur->{e} = 1; next; }
+      if ($c =~ /\G[\$\\]*[A-Za-z_\x80-\xff][\w\\\x80-\xff]*/gc) {
+        $id = substr($c, $o, pos($c) - $o);
+        if ($id =~ /^(?:return|echo|print|and|or|xor|as|new|case|throw|yield|else|do)$/i) { $end->(); }
+        else { $cur->{e} = 1; }
+        next;
+      }
+      if ($c =~ /\G[(\[{]/gc) {
+        my $b = substr($c, $o, 1);
+        my $f = $b eq "(" ? $id : "";
+        $end->() if $b eq "{";
+        push(@st, $cur);
+        $cur = $new->($f, 0);
+        $id = "";
+        next;
+      }
+      if ($c =~ /\G[)\]}]/gc) {
+        $end->();
+        $cur = pop(@st) if @st;
+        $cur->{e} = 1;
+        next;
+      }
+      my $comma = $c =~ /\G,/gc;
+      $c =~ /\G(?:=>|.)/gcs unless $comma;
+      $end->();
+      $cur->{a}++ if $comma;
+    }
+    while (1) { $end->(); last unless @st; $cur = pop(@st); }
+    return $bare;
+  }
+
+  # The file $1, never through a link, never blocked on a FIFO, 8 MiB at most.
+  sub slurp {
+    my ($n) = @_;
+    my $h;
+    sysopen($h, $n, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or return undef;
+    return undef unless -f $h && (-s _) <= 8388608;
+    binmode($h);
+    local $/;
+    my $c = <$h>;
+    close($h) or return undef;
+    return defined($c) ? $c : "";
+  }
+  # The file holds the first word and one of the others.
+  sub has {
+    my $w = shift;
+    return 0 if index($src, $w) < 0;
+    for (@_) { return 1 if index($src, $_) >= 0; }
+    return 0;
+  }
+  # What was met in the file $1, one record for each of the kinds named.
+  sub tell_of {
+    my ($n, @k) = @_;
+    for my $k (@k) {
+      my (%l, %w);
+      for (grep { $_->[0] eq $k } @said) { $l{$_->[1]} = 1; $w{$_->[2]} = 1; }
+      my @l = sort { $a <=> $b } keys %l;
+      next unless @l;
+      my $more = @l > 8 ? " and " . (@l - 8) . " more" : "";
+      put($k, $n, join(",", @l > 8 ? @l[0 .. 7] : @l) . $more, join(", ", sort keys %w));
+    }
+    @said = ();
+  }
+  # What $1 returns for the text in $src, or undef when it came to no end in
+  # 20 seconds. A long text is read by a child, which the alarm ends where it
+  # stands: a handler here would wait for the match that runs, or break Perl.
+  # A short one takes a few seconds at the worst.
+  sub bounded {
+    my ($f) = @_;
+    @said = ();
+    return $f->() if length($src) <= 32768;
+    pipe(my $r, my $w) or return undef;
+    my $pid = fork();
+    return undef unless defined($pid);
+    if (!$pid) {
+      close($r);
+      binmode($w);
+      $SIG{ALRM} = "DEFAULT";
+      alarm(20);
+      my $x = $f->();
+      print {$w} pack("(N/a*)*", "read", $x, map { @$_ } @said);
+      close($w);
+      POSIX::_exit(0);
+    }
+    close($w);
+    binmode($r);
+    my $x = do { local $/; <$r> };
+    close($r);
+    waitpid($pid, 0);
+    my ($end, $y, @m) = $? == 0 && defined($x) ? unpack("(N/a*)*", $x) : ();
+    return undef unless defined($end) && $end eq "read";
+    while (@m) { push(@said, [splice(@m, 0, 3)]); }
+    return $y;
+  }
+  # The path $1 leads through no link to something that is not a directory.
+  sub plain {
+    my $d = "";
+    for my $e (split(m{/}, $_[0])) {
+      $d .= $d eq "" ? $e : "/$e";
+      lstat($d) or return 0;
+      return 0 if -l _;
+    }
+    return !-d _;
+  }
+
+  binmode(STDIN);
+  binmode(STDOUT);
+  if ($do eq "code") {
+    local $/ = "\0";
+    # $site is here the file of this run that holds the sums of the contents
+    # already read that named nothing: platforms are mostly copies
+    my (%known, $keep);
+    if (defined($site) && eval { require Digest::MD5; 1 } && open(my $h, "+<", $site)) {
+      binmode($h);
+      my $s = "";
+      $known{$s} = 1 while read($h, $s, 16) == 16;
+      seek($h, 0, 2);
+      $keep = $h;
+    }
+    while (my $n = <STDIN>) {
+      chomp($n);
+      $src = slurp($n);
+      if (!defined($src)) { put("unread", $n, "", "") if lstat($n); next; }
+      my $sum = $keep ? Digest::MD5::md5($src) : "";
+      next if $keep && $known{$sum};
+      # most files hold no SQL at all, and are not taken apart
+      if (has(" FROM", "SELECT", "DELETE") || has("INTO", "INSERT", "REPLACE")
+        || has("SET ", "UPDATE", "SET tx_", "SET SESSION", "SET GLOBAL", "SET sql_mode", "SET query_")
+        || has("SELECT", "PASSWORD", "ENCRYPT", "ENCODE", "DECODE")
+        || grep({ index($src, $_) >= 0 } "\@\@", "sql_mode", "GROUP BY", "QUERY CACHE", "[[:<:]]", "[[:>:]]",
+          "addExpression", "groupBy", "WhereExpression", "HavingExpression", "where_expression",
+          "having_expression", "add_groupby", "add_orderby", "addGroupBy", "addOrderBy", "->where(", "->having(")
+        || $src =~ /(?:from|into|update)\s*\{|["\x27]\s*set\s+\w+[^"]{0,40}=/i) {
+        if (!defined(bounded(\&scan))) { put("unread", $n, "", ""); next; }
+        @said = grep { $_->[2] ne "NO_AUTO_CREATE_USER" } @said;
+        if (@said) { tell_of($n, qw(var mode group cache func regex word zero order)); next; }
+      }
+      if ($keep) { $known{$sum} = 1; print {$keep} $sum; }
+    }
+    close($keep) if $keep;
+  }
+  elsif ($do eq "settings") {
+    my @f = grep { lstat($_) } qw(settings.php platform.settings.php local.settings.php settings.local.php);
+    my %seen;
+    while (defined(my $n = shift(@f))) {
+      next if $seen{$n}++;
+      $src = plain($n) ? slurp($n) : undef;
+      my $bare = defined($src) ? bounded(\&scan) : undef;
+      if (!defined($bare)) { put("unread", $n, "", ""); next; }
+      tell_of($n, qw(var mode cache));
+      # the last string of an include names the file: taken as a name in this
+      # folder, whatever leads up to it
+      while ($bare =~ /\b(?:include|require)(?:_once)?\b([^;]*);/gi) {
+        my @p = $1 =~ /["\x27]([^"\x27]*)["\x27]/g;
+        next unless @p;
+        my $p = $p[-1];
+        $p =~ s{^\{?\$[^/]*}{};
+        my $in = $p;
+        $in =~ s{^.*/\Q$site\E/}{};
+        $in =~ s{^/+}{};
+        next if $in !~ /\w/;
+        if ($in !~ m{(?:^|/)\.\.?(?:/|$)} && lstat($in)) { push(@f, $in) unless -d _; next; }
+        # elsewhere: the two files for every site of the platform are read by
+        # themselves, core and the modules are no settings, and BOA writes what
+        # stands in /data/conf; any other is named where it is found, from the
+        # file, the web root or the folder above that
+        next if $p =~ m{^/data/conf/|(?:^|/)sites/all/(?:platform\.)?settings\.php$|(?:^|/)(?:core|includes|modules|themes|profiles|vendor|libraries)/};
+        my $d = $n =~ m{^(.*)/} ? "$1/" : "";
+        my ($w) = grep { -f $_ } ($p =~ m{^/} ? $p : ()),
+          map { $_ . ($p =~ s{^/+}{}r) } ($p =~ m{^/?\.\.} ? $d : ()), "../../", "../../../";
+        put("elsewhere", $p, "", "") if defined($w) && !$seen{$p}++;
+      }
+    }
+  }
+  elsif ($do eq "stored") {
+    while (my $r = <STDIN>) {
+      chomp($r);
+      my ($t, $n, $h) = split(/\t/, $r);
+      next unless defined($h);
+      $src = pack("H*", $h);
+      if (!defined(bounded(sub { judge($src, [[0, 0]], "", $site); return ""; }))) { put("unread", "$t $n", "", ""); next; }
+      my (%stop, %run);
+      for (@said) {
+        my ($k, $w) = ($_->[0], $_->[2]);
+        next if $k eq "mode";
+        # 8.0 reads every trigger at its upgrade, and no variable it lacks
+        $k = "parse" if $k eq "var" && $t eq "trigger" && $site eq "5.7" && $w =~ /^(?:$gone80)$/;
+        if ($k =~ /^(?:group|word|parse)$/ || $w =~ /^(?:QUERY CACHE|PROCEDURE ANALYSE|PASSWORD\(\)|CONTAINS\(\)|SRID\(\))$/) { $stop{$w} = 1; }
+        else { $run{$w} = 1; }
+      }
+      @said = ();
+      put("stop", "$t $n", "", join(", ", sort keys %stop)) if %stop;
+      put("run", "$t $n", "", join(", ", sort keys %run)) if %run;
+    }
+  }
+  put("end", "", "", "");'
+
+# Each kind _CBC_SQL_PL names in PHP code and its text in the report.
+_DEEP_SQL_KINDS=(var mode group cache func regex word zero)
+declare -A _DEEP_SQL_TEXT=(
+  [var]="A server variable MySQL 8 removed is set or read (error 1193)"
+  [mode]="An sql_mode MySQL 8 removed is set (error 1231)"
+  [group]="GROUP BY with ASC or DESC, removed in MySQL 8 (error 1064)"
+  [cache]="SQL_CACHE, a command of the query cache or PROCEDURE ANALYSE, removed in MySQL 8"
+  [func]="An SQL function MySQL 8 removed (error 1305 or 1064)"
+  [regex]="REGEXP with [[:<:]] or [[:>:]], or text matched with BINARY (error 3685 or 3995)"
+  [word]="A word MySQL 8.0 or 8.4 reserves stands unquoted in raw SQL (error 1064)"
+  [zero]="A date compared with 0000-00-00 (error 1525 on a date column)"
+)
+# The files of contributed and custom code that group rows and name no order.
+_DEEP_ORDER_COUNT=0
+# The contents _CBC_SQL_PL read in this run and found nothing in, kept in a
+# file beside the reports while the run lasts; without it each copy is read.
+_DEEP_KNOWN=""
+
+# The PHP files below the current (pinned) directory through _CBC_SQL_PL, its
+# records with each file as a full path under $1, or under the current
+# directory's real path when $1 is empty. Code meant for tests runs on no site.
+_deep_sql_here() {
+  local _show="${1}" _k _f _l _w
+  [ -n "${_show}" ] || _show="$(/bin/pwd -P)"
+  find -P . -type d \( -name tests -o -name Tests -o -name .git -o -name node_modules \) -prune \
+    -o -type f \( -name '*.php' -o -name '*.inc' -o -name '*.module' -o -name '*.install' \
+      -o -name '*.theme' -o -name '*.profile' \) -print0 2> /dev/null \
+    | perl -e "${_CBC_SQL_PL}" -- code "${_DEEP_KNOWN}" 2> /dev/null \
+    | while LC_ALL=C IFS= read -r -d '' _k && LC_ALL=C IFS= read -r -d '' _f \
+        && LC_ALL=C IFS= read -r -d '' _l && LC_ALL=C IFS= read -r -d '' _w; do
+        printf '%s\t%s\t%s\t%s\n' "${_k}" "${_show}/${_f#./}" "${_l}" "${_w}"
+      done
+}
+# _deep_sql_here inside the directory $1, entered and named as _cbc_grep_tree
+# enters and names it. The directory itself is unread when its reader did not
+# come to its end.
+_deep_sql_tree() {
+  if _cbc_in_real_dir "${1}" true; then
+    _cbc_in_real_dir "${1}" _deep_sql_here "${1}"
+  else
+    _cbc_in_store_dir "${1}" _deep_sql_here ""
+  fi | ROOT="${1}" awk -F '\t' '$1 == "end" { e = 1; next } { print } END { if (!e) print "unread\t" ENVIRON["ROOT"] "\t\t" }'
+}
+
+# The settings of the site $2 on the codebase $1, a real path: what MySQL 8
+# refuses there fails every page of the site. With $2 empty the settings files
+# in sites/all, which BOA includes for every site there. $3 = log. A REVIEW
+# line for each file, and for a folder or a file of settings not read.
+_deep_settings_scan() {
+  local _d="${1}/sites/${2//\//.}"
+  local _site="${2//[[:cntrl:]]/?}"
+  [ -n "${2}" ] || { _d="${1}/sites/all"; _site="every site on ${1//[[:cntrl:]]/?}"; }
+  local _k _f _l _w
+  local _end=NO
+  local _met=""
+  local _hits=()
+  local _blind=()
+  # no folder of its own: another name of a site, or a vhost written by hand
+  [ -d "${_d}" ] || return 0
+  [ -n "${2}" ] || [ -e "${_d}/settings.php" ] || [ -e "${_d}/platform.settings.php" ] || return 0
+  while LC_ALL=C IFS= read -r -d '' _k && LC_ALL=C IFS= read -r -d '' _f \
+    && LC_ALL=C IFS= read -r -d '' _l && LC_ALL=C IFS= read -r -d '' _w; do
+    case "${_k}" in
+      end) _end=YES ;;
+      unread) _blind+=("${_d}/${_f}") ;;
+      elsewhere) _blind+=("${_f}, included from outside the folder of its settings") ;;
+      *)
+        _hits+=("${_d}/${_f}:${_l}")
+        _met="${_met}${_w//, /$'\n'}"$'\n'
+        ;;
+    esac
+  done < <(_cbc_in_read_dir "${_d}" perl -e "${_CBC_SQL_PL}" -- settings "${_d##*/}" 2> /dev/null)
+  [ "${_end}" = "YES" ] || _blind+=("${_d}")
+  _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + ${#_hits[@]} + ${#_blind[@]}))
+  {
+    if [ "${#_hits[@]}" -gt 0 ]; then
+      _met=$(printf '%s' "${_met}" | LC_ALL=C sort -u | paste -s -d, - | sed 's/,/, /g')
+      echo "  REVIEW  The settings of ${_site} use ${_met}, which MySQL 8 removed: if that connection is to this server, no page of the site works after the upgrade until it is changed"
+      printf '%s\n' "${_hits[@]//[[:cntrl:]]/?}" | sed 's/^/      /'
+    fi
+    if [ "${#_blind[@]}" -gt 0 ]; then
+      echo "  REVIEW  NOT READ: settings of ${_site}; check them by hand:"
+      printf '%s\n' "${_blind[@]//[[:cntrl:]]/?}" | sed 's/^/      /'
+    fi
+  } | tee -a "${3}"
+}
+
+# Static per-platform red-flags in contrib/custom code. $1 = platform, $2 = log.
 # Flags NO_AUTO_CREATE_USER (a removed sql_mode -> error 1231 on 8.x, cannot be restored) and
-# TYPE=<engine> CREATE-TABLE syntax (removed), printed and counted by _deep_static_hits.
-# The roots are the module directories of the platform's sites, the modules of
-# its install profiles, where a distribution keeps its contrib (behind the
+# TYPE=<engine> CREATE-TABLE syntax (removed), and the SQL _CBC_SQL_PL names, printed and
+# counted by _deep_static_hits.
+# The roots are the module and theme directories of the platform's sites, those
+# of its install profiles, where a distribution keeps its contrib (behind the
 # profiles link into the store on a platform BOA builds), and its own modules
-# directory (_deep_module_roots). Each root is searched from inside itself
+# and themes directories (_deep_module_roots). Each root is searched from inside itself
 # (_cbc_grep_tree), once a run by its real path (_DEEP_SEEN), so a shared
 # tree in the store is not searched and counted again for every platform
 # that links it. A root, or a sites or
@@ -923,19 +1506,24 @@ _deep_static_scan() {
   local _hits
   local _link
   local _to
+  local _sql
+  local _k
+  local _n
   local _sites=1
   _deep_note_dir "${_plr}/sites" _cbc_in_real_dir || _sites=0
   _deep_note_dir "${_plr}/profiles" _cbc_in_read_dir
-  [ -d "${_plr}/sites/all/modules" ] && _cand+=("${_plr}/sites/all/modules")
-  while IFS= read -r _r; do
-    [ -n "${_r}" ] && _cand+=("${_plr}/sites/${_r}")
-  done < <(_cbc_in_real_dir "${_plr}/sites" compgen -G '*/modules')
-  while IFS= read -r _r; do
-    [ -n "${_r}" ] && _cand+=("${_r}")
-  done < <(_deep_module_roots "${_plr}")
-  while IFS= read -r _r; do
-    [ -n "${_r}" ] && _cand+=("${_plr}/profiles/${_r}")
-  done < <(_cbc_in_read_dir "${_plr}/profiles" compgen -G '*/modules')
+  for _k in modules themes; do
+    [ -d "${_plr}/sites/all/${_k}" ] && _cand+=("${_plr}/sites/all/${_k}")
+    while IFS= read -r _r; do
+      [ -n "${_r}" ] && _cand+=("${_plr}/sites/${_r}")
+    done < <(_cbc_in_real_dir "${_plr}/sites" compgen -G "*/${_k}")
+    while IFS= read -r _r; do
+      [ -n "${_r}" ] && _cand+=("${_r}")
+    done < <(_deep_module_roots "${_plr}" "${_k}")
+    while IFS= read -r _r; do
+      [ -n "${_r}" ] && _cand+=("${_plr}/profiles/${_r}")
+    done < <(_cbc_in_read_dir "${_plr}/profiles" compgen -G "*/${_k}")
+  done
   for _r in "${_cand[@]}"; do
     _real=$(_cbc_in_read_dir "${_r}" /bin/pwd -P)
     if [ -z "${_real}" ]; then
@@ -954,7 +1542,7 @@ _deep_static_scan() {
     while LC_ALL=C IFS= read -r -d '' _link && LC_ALL=C IFS= read -r -d '' _to; do
       _deep_in_store "${_to}" && continue
       # These two, linked, are roots of their own (_deep_module_roots).
-      case "${_r#"${_plr}"}/${_link}" in /modules/contrib|/modules/custom) continue ;; esac
+      case "${_r#"${_plr}"}/${_link}" in /modules/contrib|/modules/custom|/themes/contrib|/themes/custom) continue ;; esac
       _DEEP_LINK_ROOT+=("${_real}")
       _DEEP_LINK_NAME+=("${_link}")
       _DEEP_LINK_REAL+=("${_to}")
@@ -976,13 +1564,249 @@ _deep_static_scan() {
     done | sort -u)
   _deep_static_hits "${_log}" "${_plr}" "${_hits}" \
     "Removed CREATE TABLE 'TYPE=<engine>' syntax in .install/.sql"
+
+  _sql=$(for _r in "${_roots[@]}"; do _deep_sql_tree "${_r}"; done | LC_ALL=C sort -u)
+  for _k in "${_DEEP_SQL_KINDS[@]}"; do
+    _hits=$(awk -F '\t' -v k="${_k}" '$1 == k { print $2 ":" $3 "  " $4 }' <<< "${_sql}")
+    _deep_static_hits "${_log}" "${_plr}" "${_hits}" "${_DEEP_SQL_TEXT["${_k}"]}"
+  done
+  if [ -z "${_DEEP_IDLE}" ]; then
+    _n=$(awk -F '\t' '$1 == "order"' <<< "${_sql}" | wc -l)
+    _DEEP_ORDER_COUNT=$((_DEEP_ORDER_COUNT + _n))
+  fi
+  _hits=$(awk -F '\t' '$1 == "unread" { print $2 }' <<< "${_sql}")
+  _deep_static_hits "${_log}" "${_plr}" "${_hits}" \
+    "PHP code whose SQL was NOT READ to the end; look at it by hand"
+  return 0
+}
+
+# The InnoDB tables of a 5.7 server whose files and dictionary do not agree,
+# at which the start of 8.0 ends: a .frm InnoDB has no table for (lost), and a
+# table whose own .ibd is not there (gone). First argument: the data
+# directory; on standard input InnoDB's own lists, lines of table or file and
+# the name as it stands on disk, split by a tab. Each answer is a line, the
+# word end the last one. A .frm says its engine in its fourth byte, 12 for
+# InnoDB; the files of a table being altered (#sql...) do not count.
+_CBC_FRM_PL='use strict;
+  use Fcntl;
+  chdir($ARGV[0]) or exit 1;
+  my (%t, @f);
+  while (my $r = <STDIN>) {
+    chomp($r);
+    my ($k, $v) = split(/\t/, $r, 2);
+    if ($k eq "file") { push(@f, $v); next; }
+    $v =~ s/#[Pp]#.*//s;
+    $t{$v} = 1;
+  }
+  opendir(my $top, ".") or exit 1;
+  for my $d (sort readdir($top)) {
+    next if $d !~ /\A[\w\$\@]+\z/ || $d =~ /\A(?:mysql|performance_schema|sys)\z/;
+    lstat($d) && -d _ or next;
+    opendir(my $h, $d) or next;
+    for my $n (sort readdir($h)) {
+      next if $n =~ /\A#sql/ || $n !~ s/\.frm\z//;
+      next if $t{"$d/$n"};
+      sysopen(my $f, "$d/$n.frm", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or next;
+      my $b = "";
+      sysread($f, $b, 4);
+      close($f);
+      print "lost\t$d/$n.frm\n" if $b =~ /\A\xfe\x01.\x0c\z/s;
+    }
+  }
+  for my $p (@f) { print "gone\t$p\n" if !lstat($p); }
+  print "end\n";'
+
+# Rows of the query $1 as the local server root, a line each, fields split by
+# tabs. By standard input, as a query can be longer than an argument may be.
+# _mycnf is the caller's.
+_deep_sql() {
+  mysql --defaults-file="${_mycnf}" -N -B <<< "SET SESSION sql_mode=''; ${1}" 2> /dev/null
+}
+# Print and count what was found in the databases: $2 BLOCK, what the server
+# does not start on, or REVIEW; $3 = the text, $4 = the finds, one a line.
+# $1 = log.
+_deep_db_hits() {
+  local _n
+  [ -n "${4}" ] || return 0
+  _n=$(printf '%s\n' "${4}" | wc -l | tr -d ' ')
+  # a customer names the tables: no control sign of a name reaches a terminal
+  set -- "${1}" "${2}" "${3}" "$(printf '%s' "${4}" | LC_ALL=C tr '\001-\010\013-\037\177' '?')"
+  if [ "${2}" = "BLOCK" ]; then
+    _DEEP_BLOCK_COUNT=$((_DEEP_BLOCK_COUNT + _n))
+  else
+    _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + _n))
+  fi
+  {
+    printf '  %-6s  %s %s:\n' "${2}" "${_n}" "${3}"
+    printf '%s\n' "${4}" | sed 's/^/      /'
+  } | tee -a "${1}"
+}
+# One REVIEW item for the part $2 of the databases that could not be read.
+_deep_db_fail() {
+  _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + 1))
+  echo "  REVIEW  DB scan incomplete: ${2} could not be read; run this check again" | tee -a "${1}"
+}
+# The lines "lost" and "gone" of _CBC_FRM_PL on this server; exit 1 when it
+# could not be asked. $1 = the data directory.
+_deep_db_files() {
+  local _l
+  _l=$(_deep_sql "SELECT 'table', name FROM information_schema.innodb_sys_tables;
+    SELECT 'file', path FROM information_schema.innodb_sys_datafiles WHERE path LIKE '%.ibd';") || return 1
+  _l=$(perl -e "${_CBC_FRM_PL}" -- "${1}" <<< "${_l}" 2> /dev/null)
+  [ "${_l##*$'\n'}" = "end" ] || return 1
+  printf '%s\n' "${_l%end}" | sed '/^$/d' | LC_ALL=C sort
+}
+
+# What ends the server's own upgrade, for every site on it, each point tried
+# by a start of 8.0 and 8.4 on it, and stored code that fails when it is used.
+# $1 = log, $2 = the schemas left out. Percona 5.7 shows what stops 8.0, and
+# 8.0 what stops 8.4.
+_deep_db_blockers() {
+  local _log="$1"
+  local _sys="$2"
+  local _v _rows _more _dir _e _n _d _t
+  _v=$(_deep_sql "SELECT SUBSTRING_INDEX(VERSION(), '.', 2);")
+  [[ "${_v}" =~ ^[0-9]+\.[0-9]+$ ]] || { _deep_db_fail "${_log}" "the version of the server"; return 0; }
+
+  if _rows=$(_deep_sql "SELECT SUBSTRING(schema_name, 10) FROM information_schema.schemata WHERE schema_name LIKE '#mysql50#%';"); then
+    _deep_db_hits "${_log}" BLOCK "folder(s) in MySQL's data directory that hold no database; the next series does not start with them there: move them out" "${_rows}"
+  else
+    _deep_db_fail "${_log}" "the list of databases"
+  fi
+
+  # one reading of the columns for all that is told from them; in latin1 a
+  # letter of any language is one byte, as 5.7 counts bytes in a REGEXP
+  if _rows=$(_deep_sql "SELECT CASE WHEN data_type IN ('float','double') AND extra LIKE '%auto_increment%' THEN 'number'
+          WHEN data_type IN ('enum','set') AND CONVERT(column_type USING latin1) REGEXP \"([^']|''){255}([^']|'')\" THEN 'long'
+          WHEN generation_expression REGEXP '(^|[^a-z0-9_])(password|encrypt|encode|decode|des_encrypt|des_decrypt)[(]' THEN 'made'
+          ELSE 'word' END,
+        CONCAT(table_schema, '.', table_name, '.', column_name)
+      FROM information_schema.columns
+      WHERE table_schema NOT IN (${_sys})
+        AND ((data_type IN ('float','double') AND extra LIKE '%auto_increment%')
+          OR (data_type IN ('enum','set') AND CONVERT(column_type USING latin1) REGEXP \"([^']|''){255}([^']|'')\")
+          OR generation_expression REGEXP '(^|[^a-z0-9_])(password|encrypt|encode|decode|des_encrypt|des_decrypt)[(]'
+          OR LOWER(column_name) IN ('qualify','tablesample','percona_sequence_table'))
+      ORDER BY 2;"); then
+    _deep_db_hits "${_log}" BLOCK "AUTO_INCREMENT column(s) of type FLOAT or DOUBLE; 8.4 does not start with them: make them integers" \
+      "$(awk -F '\t' '$1 == "number" { print $2 }' <<< "${_rows}")"
+    _deep_db_hits "${_log}" BLOCK "ENUM or SET column(s) with a value longer than 255 characters; 8.0 does not start with them" \
+      "$(awk -F '\t' '$1 == "long" { print $2 }' <<< "${_rows}")"
+    _deep_db_hits "${_log}" BLOCK "generated column(s) that use a function MySQL 8 removed; 8.0 does not start with them" \
+      "$(awk -F '\t' '$1 == "made" { print $2 }' <<< "${_rows}")"
+    _deep_db_hits "${_log}" REVIEW "column(s) named with a word 8.4 reserves; Drupal 6, 7 and 8 do not quote it" \
+      "$(awk -F '\t' '$1 == "word" { print $2 }' <<< "${_rows}")"
+  else
+    _deep_db_fail "${_log}" "the columns of the tables"
+  fi
+
+  # Few tables have partitions, and only those are asked about them, each by
+  # its name: on 5.7 a question about all of them opens every table there is.
+  # 8.0 has a list of them, and leaves KEY() without a column out of the options.
+  _more="FROM information_schema.tables t WHERE t.create_options LIKE '%partitioned%'"
+  [ "${_v}" = "5.7" ] \
+    || _more="FROM information_schema.partitions p JOIN information_schema.tables t
+      ON t.table_schema = p.table_schema AND t.table_name = p.table_name WHERE p.partition_name IS NOT NULL"
+  if _rows=$(_deep_sql "SELECT DISTINCT t.engine, CONCAT(t.table_schema, '.', t.table_name), HEX(t.table_schema), HEX(t.table_name)
+      ${_more} AND t.table_schema NOT IN (${_sys}) ORDER BY 2;"); then
+    _deep_db_hits "${_log}" BLOCK "table(s) with partitions in an engine other than InnoDB; 8.0 does not start with them: move them to InnoDB" \
+      "$(awk -F '\t' 'tolower($1) !~ /^(innodb|ndb|ndbcluster)$/ { print $2 }' <<< "${_rows}")"
+    _more=""
+    while IFS=$'\t' read -r _e _n _d _t; do
+      [[ "${_d}${_t}" =~ ^[0-9A-F]+$ ]] || continue
+      _d="CONVERT(0x${_d} USING utf8)"
+      _t="CONVERT(0x${_t} USING utf8)"
+      _more="${_more} SELECT DISTINCT 'shared', CONCAT(table_schema, '.', table_name) FROM information_schema.partitions
+          WHERE table_schema = ${_d} AND table_name = ${_t} AND partition_name IS NOT NULL
+            AND tablespace_name IS NOT NULL AND tablespace_name <> 'innodb_file_per_table';
+        SELECT DISTINCT 'prefix', CONCAT(s.table_schema, '.', s.table_name)
+          FROM information_schema.statistics s
+          JOIN information_schema.partitions p ON p.table_schema = s.table_schema AND p.table_name = s.table_name
+          WHERE s.table_schema = ${_d} AND s.table_name = ${_t} AND p.table_schema = ${_d} AND p.table_name = ${_t}
+            AND s.sub_part IS NOT NULL AND p.partition_method IN ('KEY','LINEAR KEY')
+            AND (p.partition_expression IS NULL OR p.partition_expression = ''
+              OR INSTR(p.partition_expression, CONCAT('\`', s.column_name, '\`')) > 0);"
+    done <<< "${_rows}"
+    if [ -n "${_more}" ]; then
+      if _more=$(_deep_sql "${_more}"); then
+        _deep_db_hits "${_log}" BLOCK "table(s) with partitions in a shared tablespace; 8.0 does not start with them" \
+          "$(awk -F '\t' '$1 == "shared" { print $2 }' <<< "${_more}")"
+        _deep_db_hits "${_log}" BLOCK "table(s) partitioned by the prefix of a key; 8.4 does not start with them" \
+          "$(awk -F '\t' '$1 == "prefix" { print $2 }' <<< "${_more}")"
+      else
+        _deep_db_fail "${_log}" "the partitions of the tables"
+      fi
+    fi
+  else
+    _deep_db_fail "${_log}" "the list of tables with partitions"
+  fi
+
+  if _rows=$(_deep_sql "SELECT CONCAT(LOWER(routine_type), ' ', routine_schema, '.', routine_name) FROM information_schema.routines
+        WHERE routine_schema NOT IN (SELECT schema_name FROM information_schema.schemata)
+      UNION ALL SELECT CONCAT('event ', event_schema, '.', event_name) FROM information_schema.events
+        WHERE event_schema NOT IN (SELECT schema_name FROM information_schema.schemata) ORDER BY 1;"); then
+    _deep_db_hits "${_log}" BLOCK "stored object(s) of a database that is gone; 8.0 does not start with them" "${_rows}"
+  else
+    _deep_db_fail "${_log}" "the stored routines and events"
+  fi
+
+  if [ "${_v}" = "5.7" ]; then
+    # names the data dictionary of 8.0 takes in the schema mysql
+    if _rows=$(_deep_sql "SELECT CONCAT(table_schema, '.', table_name) FROM information_schema.tables
+        WHERE table_schema = 'mysql' AND LOWER(table_name) IN ('catalogs','character_sets','check_constraints',
+          'collations','column_statistics','column_type_elements','columns','component','dd_properties','default_roles',
+          'events','foreign_key_column_usage','foreign_keys','global_grants','index_column_usage','index_partitions',
+          'index_stats','indexes','innodb_ddl_log','innodb_dynamic_metadata','parameter_type_elements','parameters',
+          'password_history','resource_groups','role_edges','routines','schemata','st_spatial_reference_systems',
+          'table_partition_values','table_partitions','table_stats','tables','tablespace_files','tablespaces','triggers',
+          'view_routine_usage','view_table_usage') ORDER BY 1;"); then
+      _deep_db_hits "${_log}" BLOCK "table(s) in the schema mysql with a name 8.0 needs for itself; it does not start with them" "${_rows}"
+    else
+      _deep_db_fail "${_log}" "the tables of the schema mysql"
+    fi
+    # Read twice, and only what both readings name: a table made or dropped
+    # between the two lists of one reading is neither lost nor gone.
+    if _dir=$(_deep_sql "SELECT @@datadir;") && [ -n "${_dir}" ] \
+      && _rows=$(_deep_db_files "${_dir}") \
+      && { [ -z "${_rows}" ] || { sleep 2; _more=$(_deep_db_files "${_dir}"); }; }; then
+      [ -n "${_rows}" ] && _rows=$(LC_ALL=C comm -12 <(printf '%s\n' "${_rows}") <(printf '%s\n' "${_more}"))
+      _deep_db_hits "${_log}" BLOCK "table file(s) InnoDB does not know, left in MySQL's data directory (${_dir}); 8.0 does not start with them: move them out" \
+        "$(awk -F '\t' '$1 == "lost" { print $2 }' <<< "${_rows}")"
+      _deep_db_hits "${_log}" BLOCK "InnoDB table(s) whose file is missing; 8.0 does not start with them: drop them" \
+        "$(awk -F '\t' '$1 == "gone" { print $2 }' <<< "${_rows}")"
+    else
+      _deep_db_fail "${_log}" "the table files of InnoDB"
+    fi
+  fi
+
+  # the text of everything stored, a routine with its parameters where 5.7
+  # keeps them
+  _more="SELECT LOWER(routine_type), CONCAT(routine_schema, '.', routine_name), HEX(routine_definition) FROM information_schema.routines WHERE routine_schema NOT IN (${_sys});"
+  [ "${_v}" = "5.7" ] \
+    && _more="SELECT LOWER(type), CONCAT(db, '.', name), HEX(CONCAT(param_list, ' ; ', returns, ' ; ', body)) FROM mysql.proc WHERE db NOT IN (${_sys});"
+  if _rows=$(_deep_sql "${_more}
+      SELECT 'view', CONCAT(table_schema, '.', table_name), HEX(view_definition) FROM information_schema.views WHERE table_schema NOT IN (${_sys});
+      SELECT 'trigger', CONCAT(trigger_schema, '.', trigger_name), HEX(action_statement) FROM information_schema.triggers WHERE trigger_schema NOT IN (${_sys});
+      SELECT 'event', CONCAT(event_schema, '.', event_name), HEX(event_definition) FROM information_schema.events WHERE event_schema NOT IN (${_sys});") \
+    && _rows=$(perl -e "${_CBC_SQL_PL}" -- stored "${_v}" <<< "${_rows}" 2> /dev/null \
+      | tr '\n\0' ' \n' | paste -d '\t' - - - -) \
+    && [[ "${_rows}" =~ (^|$'\n')end$'\t'+$ ]]; then
+    _deep_db_hits "${_log}" BLOCK "view(s), routine(s), trigger(s) or event(s) in SQL MySQL 8 cannot read; the server does not start with them (a view stops 8.4 alone): change or drop them" \
+      "$(awk -F '\t' '$1 == "stop" { print $2 "  " $4 }' <<< "${_rows}")"
+    _deep_db_hits "${_log}" REVIEW "view(s), routine(s), trigger(s) or event(s) that fail on MySQL 8 when they are used" \
+      "$(awk -F '\t' '$1 == "run" { print $2 "  " $4 }' <<< "${_rows}")"
+    _deep_db_hits "${_log}" REVIEW "view(s), routine(s), trigger(s) or event(s) too long to read here; check their SQL by hand" \
+      "$(awk -F '\t' '$1 == "unread" { print $2 }' <<< "${_rows}")"
+  else
+    _deep_db_fail "${_log}" "the views, routines, triggers and events"
+  fi
   return 0
 }
 
 # Box-wide live-schema signals via root /root/.my.cnf. $1 = log.
 # utf8mb3 tables (INFO only, does not flip the verdict) + reserved-word contrib TABLE names
-# excluding core 'system' (REVIEW). A scan that cannot run counts as one REVIEW item: a
-# database nobody read must not roll up to READY.
+# excluding core 'system' (REVIEW) + what _deep_db_blockers finds. A scan that cannot run
+# counts as one REVIEW item: a database nobody read must not pass for one without a fault.
 _deep_db_scan() {
   local _log="$1"
   local _mycnf="/root/.my.cnf"
@@ -1027,9 +1851,7 @@ _deep_db_scan() {
        ORDER BY table_schema, table_name;" 2>/dev/null); then
     _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + 1))
     echo "  REVIEW  DB scan incomplete: the reserved-word table query failed; run this check again" | tee -a "${_log}"
-    return 0
-  fi
-  if [ -n "${_restabs}" ]; then
+  elif [ -n "${_restabs}" ]; then
     _n=$(echo "${_restabs}" | wc -l | tr -d ' ')
     _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + _n))
     {
@@ -1037,6 +1859,7 @@ _deep_db_scan() {
       echo "${_restabs}" | sed 's/^/      /'
     } | tee -a "${_log}"
   fi
+  _deep_db_blockers "${_log}" "${_sys}"
   return 0
 }
 
@@ -1262,8 +2085,8 @@ _account_sites() {
 }
 
 # The sites on the codebase $1, a real path: _CB_ON and _CB_OFF count them,
-# _CB_LINES holds their lines of the report and _CB_OFF_NAMES the disabled
-# ones. Exit 0 when the codebase is in use: an enabled site is on it, a vhost
+# _CB_LINES holds their lines of the report, _CB_ON_NAMES the enabled and
+# _CB_OFF_NAMES the disabled ones. Exit 0 when the codebase is in use: an enabled site is on it, a vhost
 # serves from it, or not all of an account's sites could be read.
 _codebase_use() {
   local _s
@@ -1271,6 +2094,7 @@ _codebase_use() {
   local _st
   local _off=()
   _CB_LINES=()
+  _CB_ON_NAMES=()
   _CB_OFF_NAMES=()
   while IFS= read -r _s; do
     [ -n "${_s}" ] || continue
@@ -1290,6 +2114,7 @@ _codebase_use() {
       bare) _w=" (served from here; no alias for this site)" ;;
       alone) _w=" (served from here; no platform alias names this codebase)" ;;
     esac
+    _CB_ON_NAMES+=("${_s}")
     _CB_LINES+=("            on   ${_s}${_w}")
   done < <(printf '%s' "${_CB_SITES["${1}"]:-}" | LC_ALL=C sort)
   _CB_ON="${#_CB_LINES[@]}"
@@ -1332,12 +2157,13 @@ run_box_mode() {
   local _acct_blocked
   local _acct_lines=()
   local _blocked_accounts=()
-  local _box_status="READY"
+  local _box_status=""
   local _used_platforms=()
   local _idle_platforms=()
   local _uplr
   local _i
   local _why
+  local _scope
   local _plr_count
   local _empty
   local _off_only
@@ -1358,6 +2184,10 @@ run_box_mode() {
   local -A _box_off_only=()
   local -A _box_off_sites=()
   local -A _idle=()
+  # Each enabled site and the real path of its codebase, side by side, once.
+  local _on_real=()
+  local _on_site=()
+  local -A _on_seen=()
   _host=$(hostname -f 2>/dev/null || hostname)
   _log="/var/log/boa/core/box-readiness-$(date +%y%m%d-%H%M%S).log"
 
@@ -1377,7 +2207,7 @@ run_box_mode() {
   # once every account's sites are read, as accounts can share a tree.
   for _acct_home in $(find /data/disk/ -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort); do
     # Only real Octopus instances carry drush aliases. An alias directory that
-    # is a link is not followed, and the account is not READY without it.
+    # is a link is not followed, and the account is BLOCKED without it.
     if [ -L "${_acct_home}/.drush" ]; then
       _homes+=("${_acct_home}")
       _not_read["${_acct_home}"]="its .drush folder is a link and was not read: look at it by hand"
@@ -1432,6 +2262,12 @@ run_box_mode() {
       _status="${_cb_status[_i]}"
       if _codebase_use "${_real}"; then
         _used_platforms+=("${_plr}")
+        for _uplr in "${_CB_ON_NAMES[@]}"; do
+          [ -n "${_on_seen["${_real}"$'\n'"${_uplr}"]:-}" ] && continue
+          _on_seen["${_real}"$'\n'"${_uplr}"]=1
+          _on_real+=("${_real}")
+          _on_site+=("${_uplr}")
+        done
         if [ "${_status}" = "OK" ]; then
           _acct_lines+=("    OK      ${_plr}  [${_cb_version[_i]}]")
           continue
@@ -1484,9 +2320,9 @@ run_box_mode() {
       _box_status="BLOCKED"
       echo "Account ${_acct}: BLOCKED (${_not_read["${_acct_home}"]})" | tee -a "${_log}"
     elif [ $((_empty + _off_only)) -gt 0 ]; then
-      echo "Account ${_acct}: READY (${_plr_count} codebase(s); ${_empty} empty and ${_off_only} with disabled sites only are below the floor or not judged)" | tee -a "${_log}"
+      echo "Account ${_acct}: no blocker found (${_plr_count} codebase(s); ${_empty} empty and ${_off_only} with disabled sites only are below the floor or not judged)" | tee -a "${_log}"
     else
-      echo "Account ${_acct}: READY (${_plr_count} codebase(s))" | tee -a "${_log}"
+      echo "Account ${_acct}: no blocker found (${_plr_count} codebase(s))" | tee -a "${_log}"
     fi
     [ "${#_acct_lines[@]}" -gt 0 ] && printf '%s\n' "${_acct_lines[@]}" | tee -a "${_log}"
   done
@@ -1495,6 +2331,8 @@ run_box_mode() {
   # brought up to its floor first), but run regardless so the operator sees every signal at once.
   if [ "${_DEEP}" = "1" ]; then
     { echo ""; echo "=== DEEP CONTRIB ANALYSIS ==="; } | tee -a "${_log}"
+    _DEEP_KNOWN=$(mktemp /var/log/boa/core/.read.XXXXXX 2> /dev/null) \
+      && trap 'rm -f -- "${_DEEP_KNOWN}"' EXIT
     # The codebases in use first: a tree they share with one that is not is
     # scanned once, and a finding there is theirs. Read whole: a codebase's
     # path can hold a space.
@@ -1510,15 +2348,29 @@ run_box_mode() {
     done < <(printf '%s\n' "${_used_platforms[@]}" | sort -u
       printf '%s\n' "${_idle_platforms[@]}" | sort -u)
     _deep_unread_report "${_log}"
+    for _i in "${!_on_site[@]}"; do
+      if [ -z "${_on_seen["${_on_real[_i]}"]:-}" ]; then
+        _on_seen["${_on_real[_i]}"]=1
+        _deep_settings_scan "${_on_real[_i]}" "" "${_log}" < /dev/null
+      fi
+      _deep_settings_scan "${_on_real[_i]}" "${_on_site[_i]}" "${_log}" < /dev/null
+    done
     _deep_db_scan "${_log}"
-    if [ "${_DEEP_REVIEW_COUNT}" -eq 0 ] && [ "${_DEEP_INFO_COUNT}" -eq 0 ]; then
+    if [ "${_DEEP_REVIEW_COUNT}" -eq 0 ] && [ "${_DEEP_INFO_COUNT}" -eq 0 ] \
+      && [ "${_DEEP_BLOCK_COUNT}" -eq 0 ]; then
       echo "  No deep contrib red-flags found." | tee -a "${_log}"
+    fi
+    if [ "${_DEEP_ORDER_COUNT}" -gt 0 ]; then
+      echo "  INFO    ${_DEEP_ORDER_COUNT} file(s) of contributed or custom code group rows (GROUP BY) without naming an order: MySQL 8 no longer sorts such a result by itself, so a list may come in another order, with no error" | tee -a "${_log}"
     fi
   fi
 
-  # The lines under a verdict that passed something over.
+  # What the verdict speaks of, and the lines under one that passed something
+  # over. It never says that a server is ready: no search proves that.
+  _scope="every codebase on this box has a core at or above its MySQL 8 floor"
   _why=""
   if [ $((${#_box_empty[@]} + ${#_box_off_only[@]})) -gt 0 ]; then
+    _scope="every codebase that serves an enabled site has a core at or above its MySQL 8 floor"
     _why="Not blocking: ${#_box_empty[@]} empty codebase(s), ${#_box_off_only[@]} with disabled sites only (${#_box_off_sites[@]} site(s)), below the floor or not judged."
     _why="${_why}"$'\n'"Install nothing on the empty ones; update a core before a site on it is enabled again."
   fi
@@ -1531,20 +2383,32 @@ run_box_mode() {
       echo "(update the core, or move their sites to a newer platform on this box; look at an"
       echo "UNKNOWN one by hand), in:"
       printf '  - %s\n' "${_blocked_accounts[@]}"
-    elif [ "${_DEEP}" = "1" ] && [ "${_DEEP_REVIEW_COUNT}" -gt 0 ]; then
-      echo "RESULT: REVIEW — the cores that serve enabled sites are compatible, but ${_DEEP_REVIEW_COUNT} deep finding(s) need a human"
-      echo "before trusting the upgrade (see DEEP CONTRIB ANALYSIS above)."
+      [ "${_DEEP_BLOCK_COUNT}" -gt 0 ] \
+        && echo "And ${_DEEP_BLOCK_COUNT} object(s) the new database server would not start with (BLOCK above)."
+    elif [ "${_DEEP_BLOCK_COUNT}" -gt 0 ]; then
+      echo "RESULT: BLOCKED — the new database server would not start with ${_DEEP_BLOCK_COUNT} object(s) this one holds (BLOCK above),"
+      echo "and every site on this box would be down with it: change or remove them first."
       [ -n "${_why}" ] && printf '%s\n' "${_why}"
-    elif [ -n "${_why}" ]; then
-      echo "RESULT: READY — every codebase that serves an enabled site is compatible with Percona 8.x."
-      printf '%s\n' "${_why}"
+    elif [ "${_DEEP}" = "1" ] && [ "${_DEEP_REVIEW_COUNT}" -gt 0 ]; then
+      echo "RESULT: REVIEW — ${_scope}, but ${_DEEP_REVIEW_COUNT} finding(s) above need a human before the upgrade."
+      echo "Look at each of them, then try a copy of each site on Percona 8.4 before the server is upgraded."
+      [ -n "${_why}" ] && printf '%s\n' "${_why}"
+    elif [ "${_DEEP}" = "1" ]; then
+      echo "RESULT: NO BLOCKER FOUND — ${_scope}, and none of the known faults was found in the code, settings and databases of enabled sites."
+      echo "This proves nothing about how contributed and custom code runs on MySQL 8: before the server is upgraded,"
+      echo "try a copy of each site on Percona 8.4, its pages, forms, searches, imports and cron."
+      [ -n "${_why}" ] && printf '%s\n' "${_why}"
     else
-      echo "RESULT: READY — every codebase on this box is compatible with Percona 8.x."
+      echo "RESULT: NO BLOCKER FOUND — ${_scope}."
+      echo "Nothing else was looked at. Run codebasecheck --box --deep for contributed and custom code, settings and"
+      echo "databases, and then try a copy of each site on Percona 8.4 before the server is upgraded."
+      [ -n "${_why}" ] && printf '%s\n' "${_why}"
     fi
   } | tee -a "${_log}"
 
   echo "Report saved to ${_log}" >&2
   [ "${_box_status}" = "BLOCKED" ] && return 1
+  [ "${_DEEP_BLOCK_COUNT}" -gt 0 ] && return 1
   [ "${_DEEP}" = "1" ] && [ "${_DEEP_REVIEW_COUNT}" -gt 0 ] && return 2
   return 0
 }
@@ -1569,7 +2433,9 @@ case "$1" in
     echo "Usage:" >&2
     echo "  codebasecheck <platform-path>   check one codebase" >&2
     echo "  codebasecheck --box             box-wide Percona 8.x readiness report" >&2
-    echo "  codebasecheck --box --deep      box report + deep contrib/schema analysis" >&2
+    echo "  codebasecheck --box --deep      box report + contributed and custom code, settings, databases" >&2
+    echo "\"No blocker found\" means that none of the known faults was found; that the sites run on" >&2
+    echo "MySQL 8 is proven only by a copy of each of them on Percona 8.4." >&2
     exit 1
     ;;
   *)

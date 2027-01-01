@@ -12002,6 +12002,82 @@ _manage_user() {
   done
 }
 
+#
+# The new panel of account $1 made and asked for an answer, and nothing else:
+# "manage_ltd_users.sh panel-ui <account>", which the account's own Octopus
+# pass runs at its end, so that its mail says what is there
+# (_satellite_panel_ui_now). This worker otherwise keeps still while an Octopus
+# run lasts: a whole pass would rewrite the files, the pools, the logins'
+# settings and /bin/sh of every account under a pass that builds one of them.
+# None of that is touched here: the control panel's own pool gets the key of
+# the panel's interface, the new panel its pool and its addresses, by the same
+# functions as on every pass, while the pass that asked waits. The worker's
+# own lock is held meanwhile, as everybody who waits for this worker looks at
+# it; with a live worker, or instgrp at work, it gives up after two minutes.
+# The last line printed is the answer.
+_ltd_panel_ui_one() {
+  local _n=0 _dom _rc=1
+  _USER="${1}"
+  _dscUsr="/data/disk/${_USER}"
+  [[ "${_USER}" =~ ^[a-z0-9-]+$ ]] && [ ! -e "/root/.standby.cnf" ] \
+    && [ -s "/etc/boa/control/panel-ui.${_USER}.txt" ] \
+    && [ -e "${_dscUsr}/config/server_master/nginx/vhost.d" ] \
+    && [ -e "${_dscUsr}/log/fpm.txt" ] \
+    && [ ! -e "${_dscUsr}/log/proxied.pid" ] \
+    && [ ! -e "${_dscUsr}/log/CANCELLED" ] || return 1
+  _dom=$(_ltd_read_in "${_dscUsr}/.drush" hostmaster.alias.drushrc.php 2> /dev/null \
+    | grep "'uri'" | head -n 1 | cut -d"'" -f4 | tr -cd 'a-zA-Z0-9.-' | tr '[:upper:]' '[:lower:]')
+  [[ "${_dom}" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || return 1
+  # it answers as it is: nothing to make, and nothing is touched
+  if [ -e "${_LTD_UI_REC}/${_USER}.conf" ] && [ ! -e "${_LTD_UI_STATE}/${_USER}.owed" ] \
+    && _ltd_ui_alive "${_dom}"; then
+    echo "panel-ui ${_USER}: answers"
+    return 0
+  fi
+  while :; do
+    if [ ! -s "/run/boa_run.pid" ] && ( flock -w 5 9 || exit 1
+      # the lock of a worker that was killed, as _ltd_reap_stale_own_lock has it
+      _h=$( { tr -cd '0-9' < /run/manage_ltd_users.pid; } 2> /dev/null )
+      [ -n "${_h}" ] && ! kill -0 "${_h}" 2> /dev/null && rm -f /run/manage_ltd_users.pid
+      set -C
+      echo $$ > /run/manage_ltd_users.pid ) 9> /run/manage_ltd_users.reap 2> /dev/null; then
+      break
+    fi
+    _n=$(( _n + 1 ))
+    [ "${_n}" -lt 24 ] || { echo "panel-ui ${_USER}: this worker is busy"; return 1; }
+    sleep 5
+  done
+  _count_cpu
+  _ltd_hm_switches
+  # the mode the account's pools are in, never a switch of it
+  _ltdFpmMulti=NO
+  case "$(_fpm_mode_rec "${_USER}")" in
+    multi) _ltdFpmMulti=YES ;;
+    single) ;;
+    *) _fpm_multi_files "${_dscUsr}" "${_USER}" && _ltdFpmMulti=YES ;;
+  esac
+  _ltdNgxFpBefore="$(_ltd_ngx_fpm_fp)"
+  _ltd_hm_pool
+  # without a pool of the panel's own there is nothing to ask yet
+  if compgen -G "/opt/php*/etc/pool.d/${_USER}.hm.conf" > /dev/null; then
+    _ltd_panel_ui
+    _ltd_ui_alive "${_dom}" 8 && _rc=0
+  fi
+  [ "$(tr -cd '0-9' 2> /dev/null < /run/manage_ltd_users.pid)" = "$$" ] \
+    && rm -f /run/manage_ltd_users.pid
+  if [ "${_rc}" = "0" ]; then
+    echo "panel-ui ${_USER}: answers"
+  else
+    echo "panel-ui ${_USER}: does not answer yet"
+  fi
+  return "${_rc}"
+}
+
+if [ "${1:-}" = "panel-ui" ]; then
+  _ltd_panel_ui_one "${2:-}"
+  exit "$?"
+fi
+
 ###-------------SYSTEM-----------------###
 
 if [ ! -e "/home/.ctrl.${_tRee}.${_xSrl}.pid" ]; then

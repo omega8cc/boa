@@ -2433,11 +2433,41 @@ _panel_ui_update_here() {
   fi
   _panel_ui_prune_here "${_ver}"
 }
+# An account of this hosted server can have the new panel, as each gets it by
+# default with its next Octopus upgrade: one that is served here, and that its
+# own setting does not leave out (the marker _PANEL_UI_MIGRATED, and not YES in
+# both _PANEL_API and _PANEL_UI). A server with no account yet counts too, as
+# its first one is born with it; a finalized proxy does not.
+_panel_ui_hosted() {
+  local _c _u _k _n _any=""
+  _if_hosted_sys
+  [ "${_hostedSys}" = "YES" ] || return 1
+  [ -f "/root/.proxy.cnf" ] \
+    && grep -q '^_XTRIM_FPM_KEEP=' /root/.proxy.cnf 2> /dev/null && return 1
+  for _c in /root/.*.octopus.cnf; do
+    _u="${_c#/root/.}"
+    _u="${_u%.octopus.cnf}"
+    [ -f "${_c}" ] && [ -d "/data/disk/${_u}/log" ] || continue
+    _any=YES
+    [ -e "/data/disk/${_u}/log/proxied.pid" ] && continue
+    [ -e "/data/disk/${_u}/log/CANCELLED" ] && continue
+    grep -aq "^### _PANEL_UI_MIGRATED" "${_c}" 2> /dev/null || return 0
+    _n=0
+    for _k in _PANEL_API _PANEL_UI; do
+      [ "$(grep -a "^${_k}=" "${_c}" 2> /dev/null | tail -n 1 \
+        | sed 's/^[^=]*=//; s/[[:space:]]#.*//' | tr -d '"'"'"' ')" = "YES" ] \
+        && _n=$(( _n + 1 ))
+    done
+    [ "${_n}" = "2" ] && return 0
+  done
+  [ -z "${_any}" ]
+}
 # The program kept on a server while an account has the new panel on (its mark
-# in /etc/boa/control, written by its Octopus pass), and removed once none has
-# and no account's addresses name it. Nothing is fetched on a replication
-# standby, as for the shared modules above, and the store's directory is
-# entered as there.
+# in /etc/boa/control, written by its Octopus pass), on a hosted one while an
+# account can have it (_panel_ui_hosted), so that it is there before the first
+# is switched on, and removed once none has and no account's addresses name it.
+# Nothing is fetched on a replication standby, as for the shared modules
+# above, and the store's directory is entered as there.
 _panel_ui_update() {
   # empty until the first version is published
   local _PANEL_UI_VERSION="0.9.80"
@@ -2447,6 +2477,7 @@ _panel_ui_update() {
   for _f in /etc/boa/control/panel-ui.*.txt; do
     [ -f "${_f}" ] && _on=YES && break
   done
+  [ -z "${_on}" ] && _panel_ui_hosted && _on=YES
   if [ -z "${_on}" ]; then
     [ -e "/data/all/panel-ui" ] || return 0
     for _f in /data/conf/nginx_panel_ui.d/*.conf; do
@@ -4186,7 +4217,7 @@ _update_agents() {
     # post-install steps run only when the file actually changed.
     if ! _runner_parked manage_ltd_users.sh; then
       _ltdSum="$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)"
-      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f69 --guard /xdrago/manage_ltd_users.sh
+      _fetch_versioned /var/xdrago/manage_ltd_users.sh "${_urlHmr}/tools/system/manage_ltd_users.sh" f68 --guard /xdrago/manage_ltd_users.sh
       if [ -s "/var/xdrago/manage_ltd_users.sh" ] \
         && [ "$(md5sum /var/xdrago/manage_ltd_users.sh 2>/dev/null | cut -d' ' -f1)" != "${_ltdSum}" ]; then
         # only a dead pass's lock: --guard passes a missing worker by, and a
@@ -7639,8 +7670,8 @@ CSFSTANDBY
     _fetch_versioned ${_optBin}/synproxy_status "${_urlHmr}/${_tBn}/synproxy_status" f99 --guard /local/bin/synproxy_status
     _fetch_versioned ${_optBin}/webserver "${_urlHmr}/${_tBn}/webserver" f91 --guard /local/bin/webserver
     _fetch_versioned ${_optBin}/xcopy "${_urlHmr}/${_tBn}/xcopy" f57 --guard /local/bin/xcopy
-    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f36 --guard /local/bin/xmass
-    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f17 --guard /local/bin/xoct
+    _fetch_versioned ${_optBin}/xmass "${_urlHmr}/${_tBn}/xmass" f34 --guard /local/bin/xmass
+    _fetch_versioned ${_optBin}/xoct "${_urlHmr}/${_tBn}/xoct" f15 --guard /local/bin/xoct
     _fetch_versioned ${_optBin}/xtrim "${_urlHmr}/${_tBn}/xtrim" f01 --guard /local/bin/xtrim
     # The migration-proxy trust and realip tools ride here with xoct and xmass,
     # which run them: on a _SKYNET_MODE=OFF box the agents pass never runs, and
@@ -7666,7 +7697,7 @@ CSFSTANDBY
       ${_pthLog}/automini.mvfail.* ${_pthLog}/automini.compared.pid &> /dev/null
     _fetch_versioned ${_optBin}/backchain "${_urlHmr}/${_tBn}/backchain" f93 --mode 755 --guard /local/bin/backchain
     _fetch_versioned ${_optBin}/checkmyperms "${_urlHmr}/${_tBn}/checkmyperms" f96 --mode 755 --guard /local/bin/checkmyperms
-    _fetch_versioned ${_optBin}/codebasecheck "${_urlHmr}/${_tBn}/codebasecheck" f78 --guard /local/bin/codebasecheck
+    _fetch_versioned ${_optBin}/codebasecheck "${_urlHmr}/${_tBn}/codebasecheck" f77 --guard /local/bin/codebasecheck
     _fetch_versioned ${_optBin}/copydbackup "${_urlHmr}/${_tBn}/copydbackup" f75 --guard /local/bin/copydbackup
     _fetch_versioned ${_optBin}/fancynow "${_urlHmr}/${_tBn}/fancynow" f98 --guard /local/bin/fancynow
     _fetch_versioned ${_optBin}/killer "${_urlHmr}/${_tBn}/killer" f96 --guard /local/bin/killer
