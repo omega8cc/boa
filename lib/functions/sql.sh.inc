@@ -1083,6 +1083,86 @@ _sql_removed_setting_holds_series() {
 }
 
 #
+# A step to the next series is not made while a disk the server writes to has
+# too little room for it. The new server's first start writes the dictionary
+# anew and something into every table's file; a disk that fills up in the
+# middle of that leaves a folder whose old dictionary is gone and whose new
+# one was never finished, and no server opens it again. What it takes goes by
+# the number of tables, not by their size: some 40 MB a thousand from 5.7 to
+# 8.0. Asked for are 2 GB and 100 MB a thousand. Before that step 5.7 also
+# rebuilds, one after the other, each table that still holds a date in the
+# format of 5.5: the largest one is asked for on top, since its copy stands
+# beside it. Runs after _sql_removed_setting_holds_series, in the same manner.
+_sql_short_room_holds_series() {
+  local _toV _tbl _more _old=0 _k _v _d _n _mnt _free _low="" _l
+  local -A _ask=() _have=()
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _sql_short_room_holds_series"
+  fi
+  _sql_installed_series
+  case "${_SQL_INS_V}:${_DB_SERIES}" in
+    5.7:8.0|5.7:8.4) _toV=8.0 ;;
+    8.0:8.4) _toV=8.4 ;;
+    *) return 0 ;;
+  esac
+  _tbl=$(find -H /var/lib/mysql -mindepth 2 -maxdepth 2 \
+    \( -name '*.frm' -o -name '*.ibd' -o -name '*.MYI' \) 2> /dev/null \
+    | sed -E 's/\.(frm|ibd|MYI)$//' | sort -u | wc -l)
+  _more=$(( _tbl * 102 ))
+  if [ "${_SQL_INS_V}" = "5.7" ]; then
+    _old=$(timeout -k 5 600 mysql -u root -N -B -e "SET show_old_temporals = ON;
+      SELECT IFNULL(MAX(t.data_length + t.index_length), 0) DIV 1024
+      FROM information_schema.columns c
+      JOIN information_schema.tables t USING (table_schema, table_name)
+      WHERE c.column_type LIKE '%5.5 binary format%'" 2> /dev/null)
+    [[ "${_old}" =~ ^[0-9]+$ ]] || _old=0
+  fi
+  # The folder itself, behind a link where there is one, and each place the
+  # settings send a part of it to. Of several on one disk the most counts.
+  while IFS=$'\t' read -r _k _v; do
+    case "${_k}" in
+      datadir) _n=$(( 2097152 + _more + _old )) ;;
+      *tmpdir) _n=$(( 524288 + _old )) ;;
+      *) _n=$(( 524288 + _more )) ;;
+    esac
+    while IFS= read -r _d; do
+      [ -n "${_d}" ] && [ "${_d}" != "NULL" ] || continue
+      [[ "${_d}" == /* ]] || _d="/var/lib/mysql/${_d}"
+      [[ "${_k}" == *_basename ]] && _d="${_d%/*}"
+      read -r _free _mnt <<< "$(LC_ALL=C timeout -k 5 60 df -Pk -- "${_d}/" 2> /dev/null \
+        | awk 'NR == 2 {print $4, $6}')"
+      if [[ ! "${_free}" =~ ^[0-9]+$ ]]; then
+        _low="${_low}${_d}: its free room could not be read"$'\n'
+        continue
+      fi
+      _have[${_mnt}]="${_free}"
+      [ "${_n}" -gt "${_ask[${_mnt}]:-0}" ] && _ask[${_mnt}]="${_n}"
+    done <<< "${_v//:/$'\n'}"
+  done < <(
+    printf 'datadir\t%s\n' /var/lib/mysql
+    timeout -k 5 60 mysql -u root -N -B -e "SHOW GLOBAL VARIABLES WHERE Variable_name IN
+      ('tmpdir', 'innodb_tmpdir', 'innodb_undo_directory', 'innodb_log_group_home_dir',
+      'innodb_data_home_dir', 'log_bin_basename', 'relay_log_basename')" 2> /dev/null
+  )
+  for _mnt in "${!_ask[@]}"; do
+    [ "${_have[${_mnt}]}" -ge "${_ask[${_mnt}]}" ] && continue
+    _low="${_low}${_mnt}: $(( _have[${_mnt}] / 1024 )) MB free, $(( _ask[${_mnt}] / 1024 )) MB wanted"$'\n'
+  done
+  [ -z "${_low}" ] && return 0
+  _msg "ALRT: The step to Percona ${_toV} converts a database of ${_tbl} tables, and a disk it writes to has too little room: this run keeps Percona ${_SQL_INS_V}"
+  while IFS= read -r _l; do
+    [ -n "${_l}" ] && _msg "ALRT:   ${_l}"
+  done <<< "${_low}"
+  _msg "ALRT: Make room there, then run the upgrade to Percona ${_DB_SERIES} again"
+  _DB_SERIES="${_SQL_INS_V}"
+  if [ "${_SQL_INS_V}" = "8.0" ]; then
+    _DBS_VRN="${_PERCONA_8_0_VRN}"
+  else
+    _DBS_VRN="${_PERCONA_5_7_VRN}"
+  fi
+}
+
+#
 # The replica of this server: _RPL_IO and _RPL_SQL, its two threads as the
 # server names them, and _RPL_ERR, its own last error with the number. Status
 # 1 when none is configured, 2 when the server gives no answer. 8.4 dropped
