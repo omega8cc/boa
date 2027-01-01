@@ -1083,6 +1083,152 @@ _sql_removed_setting_holds_series() {
 }
 
 #
+# The replica of this server: _RPL_IO and _RPL_SQL, its two threads as the
+# server names them, and _RPL_ERR, its own last error with the number. Status
+# 1 when none is configured, 2 when the server gives no answer. 8.4 dropped
+# SHOW SLAVE STATUS, and 5.7 has no other.
+_sql_replica_read() {
+  local _st _k _n
+  _RPL_IO=""
+  _RPL_SQL=""
+  _RPL_ERR=""
+  _st=$(mysql -u root -e "SHOW REPLICA STATUS\G" 2> /dev/null) \
+    || _st=$(mysql -u root -e "SHOW SLAVE STATUS\G" 2> /dev/null) \
+    || return 2
+  [ -n "${_st}" ] || return 1
+  _RPL_IO=$(sed -nE 's/^ *(Replica|Slave)_IO_Running: *//p' <<< "${_st}" | head -1)
+  _RPL_SQL=$(sed -nE 's/^ *(Replica|Slave)_SQL_Running: *//p' <<< "${_st}" | head -1)
+  for _k in SQL IO; do
+    _n=$(sed -nE "s/^ *Last_${_k}_Errno: *//p" <<< "${_st}" | head -1)
+    if [ -n "${_n}" ] && [ "${_n}" != "0" ]; then
+      _RPL_ERR="error ${_n}: $(sed -nE "s/^ *Last_${_k}_Error: *//p" <<< "${_st}" | head -1)"
+      break
+    fi
+  done
+}
+
+#
+# A standby's replica and a step to the next series. 5.7 keeps the replica's
+# position in files, 8.0 may leave it there, and 8.4 no longer reads them: it
+# comes up with both threads stopped and no error anywhere, until the first
+# START REPLICA, which takes the position from the GTID set. So a run that
+# changes the series notes, right before the package swap, whether both
+# threads ran (a receiver that is connecting does), and the same run, or the
+# next one when this one is cut off, starts a replica that ran and looks until
+# it does. A replica somebody had stopped is never started by this, and a
+# note older than a day starts nothing. Without a note the second half does
+# nothing at all.
+_SQL_REPLICA_NOTE="/etc/boa/control/standby-replica-before-sql-step.txt"
+_sql_standby_replica_note() {
+  local _was=UNREAD _at _oWas _oTo _oAt
+  [ -e "/root/.standby.cnf" ] || return 0
+  _at=$(date +%s)
+  _sql_replica_read
+  case "$?" in
+    0)
+      _was=STOPPED
+      if [ "${_RPL_SQL}" = "Yes" ] && [[ "${_RPL_IO}" =~ ^(Yes|Connecting)$ ]]; then
+        _was=RAN
+      elif [ -n "${_RPL_ERR}" ]; then
+        # said now: the error is gone once the new server is up
+        _msg "ALRT: This standby does not replicate, and did not before this step: receiver ${_RPL_IO}, applier ${_RPL_SQL}, ${_RPL_ERR}"
+      fi
+      ;;
+    1)
+      rm -f "${_SQL_REPLICA_NOTE}"
+      return 0
+      ;;
+    *)
+      # a server that is down after a run cut off in its swap: what that run
+      # noted stands, with its hour
+      if [ -e "${_SQL_REPLICA_NOTE}" ]; then
+        read -r _oWas _oTo _oAt < "${_SQL_REPLICA_NOTE}"
+        _was="${_oWas:-UNREAD}"
+        _at="${_oAt:-0}"
+      fi
+      ;;
+  esac
+  mkdir -p /etc/boa/control 2> /dev/null
+  if ! { echo "${_was} ${_DB_SERIES} ${_at}" > "${_SQL_REPLICA_NOTE}.new" \
+    && mv -f "${_SQL_REPLICA_NOTE}.new" "${_SQL_REPLICA_NOTE}"; } 2> /dev/null; then
+    _msg "ALRT: ${_SQL_REPLICA_NOTE} could not be written: look after this step whether the standby replicates"
+  fi
+}
+_sql_standby_replica_resume() {
+  local _was _to _at _rc _i _age _left _sErr="" _sent=NO
+  [ -e "${_SQL_REPLICA_NOTE}" ] || return 0
+  read -r _was _to _at < "${_SQL_REPLICA_NOTE}"
+  _age=-1
+  [[ "${_at}" =~ ^[0-9]+$ ]] && _age=$(( $(date +%s) - _at ))
+  # Promoted since, or its marker gone for a moment: nothing is done without
+  # it, and the note lasts its day
+  if [ ! -e "/root/.standby.cnf" ]; then
+    if [ "${_age}" -lt 0 ] || [ "${_age}" -gt 86400 ]; then
+      rm -f "${_SQL_REPLICA_NOTE}"
+    fi
+    return 0
+  fi
+  _sql_installed_series
+  # the step was not made
+  if [ "${_SQL_INS_V}" != "${_to}" ]; then
+    rm -f "${_SQL_REPLICA_NOTE}"
+    return 0
+  fi
+  if [ "${_was}" = "RAN" ] \
+    && { [ "${_age}" -lt 0 ] || [ "${_age}" -gt 86400 ]; }; then
+    _was=OLD
+  fi
+  for _i in $(seq 1 30); do
+    _sql_replica_read
+    _rc=$?
+    [ "${_rc}" -eq 1 ] && break
+    [ "${_rc}" -eq 0 ] && [ "${_RPL_IO}${_RPL_SQL}" = "YesYes" ] && break
+    if [ "${_rc}" -eq 0 ] \
+      && { [ "${_RPL_IO}" = "No" ] || [ "${_RPL_SQL}" = "No" ]; }; then
+      [ "${_was}" = "RAN" ] || break
+      if [ "${_sent}" = "NO" ]; then
+        # a refused start stands in no status field
+        _sErr=$(mysql -u root -e "START REPLICA" 2>&1 | grep -m1 "ERROR")
+        _sent=YES
+      fi
+    fi
+    sleep 3
+  done
+  # No answer in all that time: the next run looks again
+  if [ "${_rc}" -eq 2 ]; then
+    _msg "ALRT: Whether this standby replicates after the step to Percona ${_to} could not be read: the server does not answer root's client"
+    _msg "ALRT: Look with: mysql -e 'SHOW REPLICA STATUS\\G'"
+    return 0
+  fi
+  rm -f "${_SQL_REPLICA_NOTE}"
+  _left="receiver ${_RPL_IO:-none}, applier ${_RPL_SQL:-none}"
+  if [ "${_rc}" -eq 1 ]; then
+    _msg "ALRT: This standby has no replica any more after the step to Percona ${_to}: it does not replicate"
+    _msg "ALRT: Look with: mysql -e 'SHOW REPLICA STATUS\\G'"
+  elif [ "${_was}" = "STOPPED" ]; then
+    if [ "${_RPL_IO}" = "No" ] || [ "${_RPL_SQL}" = "No" ]; then
+      _msg "NOTE: This standby's replica was stopped before the step to Percona ${_to} and was not started after it (${_left})"
+      _msg "NOTE: To start it: mysql -e 'START REPLICA'"
+    else
+      _msg "NOTE: This standby's replica was stopped before the step to Percona ${_to}; the new server started it as it came up (${_left})"
+    fi
+  elif [ "${_RPL_IO}${_RPL_SQL}" = "YesYes" ]; then
+    if [ "${_sent}" = "YES" ]; then
+      _msg "INFO: This standby's replica was started again after the step to Percona ${_to} and runs"
+    fi
+  else
+    _msg "ALRT: This standby does not replicate after the step to Percona ${_to}: ${_left}, ${_RPL_ERR:-${_sErr:-no error given}}"
+    if [ "${_was}" != "RAN" ] \
+      && { [ "${_RPL_IO}" = "No" ] || [ "${_RPL_SQL}" = "No" ]; }; then
+      _msg "ALRT: It was not started: whether it ran before the step is not known, or the step is more than a day old"
+      _msg "ALRT: To start it: mysql -e 'START REPLICA'"
+    else
+      _msg "ALRT: Look with: mysql -e 'SHOW REPLICA STATUS\\G'"
+    fi
+  fi
+}
+
+#
 # Update innodb_log_file_size.
 _innodb_log_file_size_update() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -2099,6 +2245,7 @@ _install_with_aptitude_sql() {
       _msg "NOTE: takes minutes to hours on a large datadir. A status line follows"
       _msg "NOTE: every minute. Do not stop or kill mysqld meanwhile."
     fi
+    _sql_standby_replica_note
   fi
   if [ "${_SQL_SCR}" = "APT" ]; then
     _mrun "${_INSTAPP} ${_SQLDEB}"
@@ -2189,8 +2336,13 @@ _install_with_aptitude_sql() {
     _mrun "service mysql restart"
     _check_sql_running
     rm -f /var/lib/mysql/mysql_upgrade_info &> /dev/null
+    # A replication standby is read-only and refuses the repair of a damaged
+    # table, yet the refused REPAIR went into its binary log as a transaction
+    # its source does not have: there the walk checks and logs nothing.
+    local _walkOpt=""
+    [ -e "/root/.standby.cnf" ] && _walkOpt=" --skip-write-binlog"
     _sql_table_walk "Checking every table after the upgrade (mysqlcheck)" \
-      "mysqlcheck -u root -A --auto-repair --silent"
+      "mysqlcheck -u root -A --auto-repair --silent${_walkOpt}"
     if [ "${_DB_V}" = "5.7" ]; then
       _sql_table_walk "Upgrading the system tables (mysql_upgrade)" \
         "mysql_upgrade -u root --force"
@@ -2743,6 +2895,9 @@ _db_server_install() {
         fi
       fi
     fi
+    # After the last restart of this stage, in every pass: the one that made
+    # the step may have been cut off.
+    _sql_standby_replica_resume
   fi
 }
 
