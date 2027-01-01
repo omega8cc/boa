@@ -11,7 +11,10 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 #   codebasecheck --box             Scan every Octopus account on this box and print a single
 #                                   Percona-8 readiness report: which codebases (if any) block the
 #                                   box-wide in-place 5.7 -> 8.0 -> 8.4 upgrade because one shared
-#                                   instance serves the whole box, so its oldest codebase gates it.
+#                                   instance serves the whole box, so the oldest codebase that
+#                                   serves an enabled site gates it. One that serves none does not
+#                                   block: it is listed as EMPTY, or as DISABLED when it holds only
+#                                   disabled sites.
 #
 # Compatibility floor per core (mirrors BOA's own maintained cores and community MySQL-8 support):
 #   D6  >= 6.51  (d6lts/Pressflow MySQL-8 retrofits)   D7  >= 7.76   D8  >= 8.6.0
@@ -24,6 +27,16 @@ export PATH=/usr/local/bin:/usr/local/sbin:/opt/local/bin:/usr/bin:/usr/sbin:/bi
 # make a core-compatible box REVIEW rather than a clean READY.
 _DEEP=0
 _DEEP_REVIEW_COUNT=0
+# The codebase the deep pass is scanning when no enabled site is on it, empty
+# otherwise: what is found there is printed as INFO and counted apart, and
+# _DEEP_IDLE_OF keeps that codebase for each root judged later
+# (_deep_unread_report). _DEEP_BY says the same in a word, used or idle, kept
+# with each directory read.
+_DEEP_IDLE=""
+_DEEP_BY=used
+_DEEP_IDLE_WHY="(no enabled site on it: does not change the verdict)"
+_DEEP_INFO_COUNT=0
+declare -A _DEEP_IDLE_OF=()
 # Contrib roots the deep pass has scanned, by real path: platforms in many
 # accounts link the same shared tree in the store, scanned once a run.
 declare -A _DEEP_SEEN=()
@@ -37,6 +50,24 @@ declare -A _DEEP_LISTED=()
 _DEEP_LINK_ROOT=()
 _DEEP_LINK_NAME=()
 _DEEP_LINK_REAL=()
+
+# What box mode knows of the sites on each codebase, by the codebase's real
+# path, so one tree has one answer whatever accounts and names lead to it:
+# the addresses on it, one a line; the state of each (real path, line end,
+# address); and the codebases of an account whose aliases and vhosts were not
+# all read (_ACCT_READ says so while one account is read).
+declare -A _CB_SITES=()
+declare -A _CB_STATE=()
+declare -A _CB_UNREAD=()
+_ACCT_READ=YES
+# The answers of _codebase_real, by the path asked about, and its last one.
+declare -A _CB_REAL_OF=()
+_CB_REAL=""
+# What _codebase_use found: the sites counted and their lines of the report.
+_CB_ON=0
+_CB_OFF=0
+_CB_LINES=()
+_CB_OFF_NAMES=()
 
 # The words MySQL 8 reserves: every one Percona 8.4 lists as RESERVED in
 # information_schema.KEYWORDS, its own two (clustering, percona_sequence_table) included, and
@@ -699,11 +730,16 @@ _path_real() {
   done
 }
 # The directory $1, a real path, is a root the deep pass searched, or is
-# inside one.
+# inside one. $2 is the codebase that asks when it is not in use, empty when
+# it is: what was read only for a codebase not in use was printed as INFO, so
+# it is not read for one in use.
 _deep_was_read() {
   local _p="${1}"
   while [ -n "${_p}" ]; do
-    [ -n "${_DEEP_SEEN["${_p}"]:-}" ] && return 0
+    case "${_DEEP_SEEN["${_p}"]:-}" in
+      used) return 0 ;;
+      idle) [ -n "${2}" ] && return 0 ;;
+    esac
     _p="${_p%/*}"
   done
   return 1
@@ -733,11 +769,28 @@ _deep_note_dir() {
   [ -d "${1}" ] || return 0
   _real="$("${2}" "${1}" /bin/pwd -P)"
   if [ -n "${_real}" ]; then
-    _DEEP_LISTED["${_real}"]=1
+    # A codebase in use is scanned first, so its word stands.
+    [ -n "${_DEEP_LISTED["${_real}"]:-}" ] || _DEEP_LISTED["${_real}"]="${_DEEP_BY}"
     return 0
   fi
   _DEEP_UNREAD+=("${1}")
+  _DEEP_IDLE_OF["${1}"]="${_DEEP_IDLE}"
   return 1
+}
+
+# Print and count the finding $2 on code that was not read, met in the root
+# $3: a REVIEW line, or an INFO line when the root's codebase serves no
+# enabled site. $1 = log.
+_deep_unread_line() {
+  local _l
+  if [ -n "${_DEEP_IDLE_OF["${3}"]:-}" ]; then
+    _DEEP_INFO_COUNT=$((_DEEP_INFO_COUNT + 1))
+    _l="  INFO    ${_DEEP_IDLE_OF["${3}"]}: ${2} ${_DEEP_IDLE_WHY}"
+  else
+    _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + 1))
+    _l="  REVIEW  ${2}"
+  fi
+  printf '%s\n' "${_l//[[:cntrl:]]/?}" | tee -a "${1}"
 }
 
 # One REVIEW line, and one finding, for every root the deep pass could not
@@ -754,17 +807,19 @@ _deep_unread_report() {
     _said["${_r}"]=1
     _real="$(_path_real "${_r}")"
     if [ -n "${_real}" ]; then
-      _deep_was_read "${_real}" && continue
-      [ -n "${_DEEP_LISTED["${_real}"]:-}" ] && continue
+      _deep_was_read "${_real}" "${_DEEP_IDLE_OF["${_r}"]:-}" && continue
+      case "${_DEEP_LISTED["${_real}"]:-}" in
+        used) continue ;;
+        idle) [ -n "${_DEEP_IDLE_OF["${_r}"]:-}" ] && continue ;;
+      esac
     fi
     if _deep_in_store "${_real}"; then
       _why="it leads into BOA's shared store, but not by a full path through root's own closed directories"
     else
       _why="this check follows links into BOA's shared store only"
     fi
-    _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + 1))
-    _r="  REVIEW  NOT READ: ${_r} -> ${_real:-unknown} (${_why}); check its code by hand"
-    printf '%s\n' "${_r//[[:cntrl:]]/?}" | tee -a "${_log}"
+    _deep_unread_line "${_log}" \
+      "NOT READ: ${_r} -> ${_real:-unknown} (${_why}); check its code by hand" "${_r}"
   done
 
   _i=0
@@ -773,7 +828,7 @@ _deep_unread_report() {
     _names=""
     _n=0
     while [ "${_i}" -lt "${#_DEEP_LINK_ROOT[@]}" ] && [ "${_DEEP_LINK_ROOT[_i]}" = "${_r}" ]; do
-      if ! _deep_was_read "${_DEEP_LINK_REAL[_i]}"; then
+      if ! _deep_was_read "${_DEEP_LINK_REAL[_i]}" "${_DEEP_IDLE_OF["${_r}"]:-}"; then
         _n=$((_n + 1))
         # A long list is cut: the first names say where to look.
         [ "${_n}" -le 20 ] && _names="${_names:+${_names}, }${_DEEP_LINK_NAME[_i]}"
@@ -782,9 +837,9 @@ _deep_unread_report() {
     done
     [ "${_n}" -eq 0 ] && continue
     [ "${_n}" -gt 20 ] && _names="${_names} and $((_n - 20)) more"
-    _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + 1))
-    _r="  REVIEW  NOT READ: ${_n} linked folder(s) in ${_r} lead elsewhere than BOA's shared store, where this check does not follow; check their code by hand: ${_names}"
-    printf '%s\n' "${_r//[[:cntrl:]]/?}" | tee -a "${_log}"
+    _deep_unread_line "${_log}" \
+      "NOT READ: ${_n} linked folder(s) in ${_r} lead elsewhere than BOA's shared store, where this check does not follow; check their code by hand: ${_names}" \
+      "${_r}"
   done
   return 0
 }
@@ -813,9 +868,32 @@ _deep_module_roots() {
   done
 }
 
+# Print and count one kind of red-flag in the platform $2: $3 = its files, one
+# a line, $4 = its text. REVIEW, a finding for each file; INFO when no enabled
+# site is on the platform (_DEEP_IDLE). $1 = log.
+_deep_static_hits() {
+  local _n
+  [ -n "${3}" ] || return 0
+  if [ -n "${_DEEP_IDLE}" ]; then
+    _DEEP_INFO_COUNT=$((_DEEP_INFO_COUNT + 1))
+    {
+      echo "  INFO    ${2}: ${4} ${_DEEP_IDLE_WHY}"
+      echo "${3}" | sed 's/^/      /'
+    } | tee -a "${1}"
+    return 0
+  fi
+  _n=$(echo "${3}" | wc -l | tr -d ' ')
+  _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + _n))
+  {
+    echo "  REVIEW  ${2}"
+    echo "    ${4}:"
+    echo "${3}" | sed 's/^/      /'
+  } | tee -a "${1}"
+}
+
 # Static per-platform red-flags in contrib/custom module code. $1 = platform, $2 = log.
 # Flags NO_AUTO_CREATE_USER (a removed sql_mode -> error 1231 on 8.x, cannot be restored) and
-# TYPE=<engine> CREATE-TABLE syntax (removed). Increments _DEEP_REVIEW_COUNT.
+# TYPE=<engine> CREATE-TABLE syntax (removed), printed and counted by _deep_static_hits.
 # The roots are the module directories of the platform's sites, the modules of
 # its install profiles, where a distribution keeps its contrib (behind the
 # profiles link into the store on a platform BOA builds), and its own modules
@@ -834,7 +912,6 @@ _deep_static_scan() {
   local _r
   local _real
   local _hits
-  local _n
   local _link
   local _to
   local _sites=1
@@ -858,10 +935,12 @@ _deep_static_scan() {
       [ -d "${_r}" ] || continue
       [ "${_sites}" = "0" ] && [ "${_r#"${_plr}/sites/"}" != "${_r}" ] && continue
       _DEEP_UNREAD+=("${_r}")
+      _DEEP_IDLE_OF["${_r}"]="${_DEEP_IDLE}"
       continue
     fi
-    if _deep_was_read "${_real}"; then continue; fi
-    _DEEP_SEEN["${_real}"]=1
+    if _deep_was_read "${_real}" "${_DEEP_IDLE}"; then continue; fi
+    _DEEP_SEEN["${_real}"]="${_DEEP_BY}"
+    _DEEP_IDLE_OF["${_real}"]="${_DEEP_IDLE}"
     _roots+=("${_r}")
     while LC_ALL=C IFS= read -r -d '' _link && LC_ALL=C IFS= read -r -d '' _to; do
       _deep_in_store "${_to}" && continue
@@ -879,29 +958,15 @@ _deep_static_scan() {
         --include='*.php' --include='*.inc' --include='*.module' --include='*.install' \
         -e "NO_AUTO_CREATE_USER"
     done | sort -u)
-  if [ -n "${_hits}" ]; then
-    _n=$(echo "${_hits}" | wc -l | tr -d ' ')
-    _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + _n))
-    {
-      echo "  REVIEW  ${_plr}"
-      echo "    NO_AUTO_CREATE_USER in contrib/custom code (removed on MySQL 8.x, error 1231):"
-      echo "${_hits}" | sed 's/^/      /'
-    } | tee -a "${_log}"
-  fi
+  _deep_static_hits "${_log}" "${_plr}" "${_hits}" \
+    "NO_AUTO_CREATE_USER in contrib/custom code (removed on MySQL 8.x, error 1231)"
 
   _hits=$(for _r in "${_roots[@]}"; do
       _cbc_grep_tree "${_r}" -liE --include='*.install' --include='*.sql' \
         -e "type=(myisam|innodb|memory|heap)"
     done | sort -u)
-  if [ -n "${_hits}" ]; then
-    _n=$(echo "${_hits}" | wc -l | tr -d ' ')
-    _DEEP_REVIEW_COUNT=$((_DEEP_REVIEW_COUNT + _n))
-    {
-      echo "  REVIEW  ${_plr}"
-      echo "    Removed CREATE TABLE 'TYPE=<engine>' syntax in .install/.sql:"
-      echo "${_hits}" | sed 's/^/      /'
-    } | tee -a "${_log}"
-  fi
+  _deep_static_hits "${_log}" "${_plr}" "${_hits}" \
+    "Removed CREATE TABLE 'TYPE=<engine>' syntax in .install/.sql"
   return 0
 }
 
@@ -967,6 +1032,202 @@ _deep_db_scan() {
 }
 
 # ---------------------------------------------------------------------------
+# The sites on each codebase: only one that serves an enabled site is in use.
+# ---------------------------------------------------------------------------
+
+# The aliases (first argument alias), the vhosts (vhost) or the subdirectory
+# vhosts of the domain $3 (subdir) in the current (pinned) directory, $2 its
+# path, printed as records of four fields, each ended by a NUL:
+#   site    address, root, state: on or off as its alias says, unsaid when it
+#           has no site_enabled line. Any value but false counts as on.
+#   vhost   address, root: one for each root line, read as the nightly reads
+#           them. A subdirectory vhost names its site in its marker line.
+#   unread  a name that is no plain file, or cannot be read whole, or an
+#           alias that does not say what it is or, a site, where it is
+#   end     last, so a reader that stopped half way is seen
+# Files are opened never through a link and never blocking on a FIFO, 1 MiB
+# at most. A link to another alias or vhost of the same directory is passed
+# over, as that one is read itself.
+_CBC_SITES_PL='use Fcntl;
+  my ($kind, $dir, $dom) = @ARGV;
+  my %want = ("alias" => qr/\.alias\.drushrc\.php\z/, "vhost" => qr/./s, "subdir" => qr/\.conf\z/);
+  my $want = $want{$kind} or exit 1;
+  sub rec {
+    my ($k, $s, $r, $e) = @_;
+    $s =~ tr/\x00-\x1f\x7f/?/;
+    $r =~ tr/\x00//d;
+    print join("\0", $k, $s, $r, $e), "\0";
+  }
+  sub unread { rec("unread", "", "", "") }
+  sub slurp {
+    my $h;
+    sysopen($h, $_[0], O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or return undef;
+    return undef unless -f $h && (-s _) <= 1048576;
+    local $/;
+    my $c = <$h>;
+    close($h) or return undef;
+    return $c;
+  }
+  opendir(my $d, ".") or exit 1;
+  for my $n (sort grep { !/\A\./ && $_ =~ $want } readdir($d)) {
+    lstat($n) or next;
+    if (-l _) {
+      my $t = readlink($n);
+      $t = "" unless defined $t;
+      $t =~ s{\A\Q$dir\E/}{};
+      next if $t !~ m{/|\A\.} && $t =~ $want && lstat($t) && -f _;
+      unread();
+      next;
+    }
+    my $c = slurp($n);
+    if (!defined $c) {
+      unread() if lstat($n);
+      next;
+    }
+    if ($kind ne "alias") {
+      my $s = $n;
+      if ($kind eq "subdir") {
+        ($s) = $c =~ /^### Subdirectory site (\S+)\.$/m;
+        ($s = "$dom/$n") =~ s/\.conf\z// unless defined $s;
+      }
+      my %r = map { $_ => 1 } $c =~ /^[ \t]*root[ \t]+([^;\s]*);/mg;
+      rec("vhost", $s, $_, "") for sort keys %r;
+      next;
+    }
+    my $seen = 0;
+    for my $al (split(/(?=\$aliases\s*\[)/, $c)) {
+      next unless $al =~ /\A\$aliases\s*\[/;
+      $seen = 1;
+      my ($t) = $al =~ /\x27context_type\x27\s*=>\s*\x27([^\x27]*)\x27/;
+      if (!defined $t) { unread(); next }
+      next unless $t eq "site";
+      my ($r) = $al =~ /\x27root\x27\s*=>\s*\x27([^\x27]+)\x27/;
+      if (!defined $r) { unread(); next }
+      my ($s) = $al =~ /\x27uri\x27\s*=>\s*\x27([^\x27]+)\x27/;
+      ($s = $n) =~ s/$want// unless defined $s;
+      my @e = $al =~ /\x27site_enabled\x27\s*=>\s*([^\s,)]*)/g;
+      rec("site", $s, $r, !@e ? "unsaid" : (grep { lc($_) ne "false" } @e) ? "on" : "off");
+    }
+    unread() unless $seen;
+  }
+  rec("end", "", "", "");'
+
+# The real path of the codebase the root $1 names, in _CB_REAL: the web root
+# Provision serves below it, as _account_codebases follows it. Exit 1, and
+# nothing, when it leads to no directory.
+_codebase_real() {
+  local _p="${1%/}"
+  local _doc
+  _p="${_p:-/}"
+  if [ -z "${_CB_REAL_OF["${_p}"]+x}" ]; then
+    _doc=$(_detect_real_docroot "${_p}") || _doc="${_p}"
+    _CB_REAL_OF["${_p}"]=$(_path_real "${_doc}")
+  fi
+  _CB_REAL="${_CB_REAL_OF["${_p}"]}"
+  [ -n "${_CB_REAL}" ]
+}
+
+# Note the site $2 in the state $3 on the codebase $1, a real path. A site is
+# there once, by its address, and disabled there only while nothing else says
+# more: no other alias of it, and no vhost that serves it from here.
+_codebase_site() {
+  local _key="${1}"$'\n'"${2}"
+  local _was="${_CB_STATE["${_key}"]:-}"
+  [ -n "${_was}" ] || _CB_SITES["${1}"]="${_CB_SITES["${1}"]:-}${2}"$'\n'
+  case "${_was}:${3}" in
+    :*|off:*|vhost:on|vhost:unsaid|unsaid:on) _CB_STATE["${_key}"]="${3}" ;;
+  esac
+}
+
+# Read the directory $1 with _CBC_SITES_PL ($2 what it holds, $3 the domain of
+# a subdirectory vhost) and note each site on the codebase it names. Anything
+# not read, or a root there whose real path is not known, sets _ACCT_READ to
+# NO. A root that is not there holds no codebase.
+_account_sites_in() {
+  local _k _s _r _e
+  local _end=NO
+  while LC_ALL=C IFS= read -r -d '' _k && LC_ALL=C IFS= read -r -d '' _s \
+    && LC_ALL=C IFS= read -r -d '' _r && LC_ALL=C IFS= read -r -d '' _e; do
+    case "${_k}" in
+      end) _end=YES ;;
+      unread) _ACCT_READ=NO ;;
+      site|vhost)
+        case "${_r}" in /*) ;; *) continue ;; esac
+        [ -d "${_r}" ] || continue
+        if _codebase_real "${_r}"; then
+          [ "${_k}" = "vhost" ] && _e=vhost
+          _codebase_site "${_CB_REAL}" "${_s}" "${_e}"
+        else
+          _ACCT_READ=NO
+        fi
+        ;;
+    esac
+  done < <(_cbc_in_real_dir "${1}" \
+    perl -e "${_CBC_SITES_PL}" -- "${2}" "${1}" "${3:-}" 2> /dev/null)
+  [ "${_end}" = "YES" ] || _ACCT_READ=NO
+}
+
+# Read every site alias and every vhost of the account at $1, subdirectory
+# vhosts included. _ACCT_READ is NO afterwards when any of them, or a
+# directory on the way to them, could not be read; an account without a vhost
+# directory has no vhost.
+_account_sites() {
+  local _n="${1}/config/server_master/nginx"
+  local _d
+  local _p
+  _ACCT_READ=YES
+  _account_sites_in "${1}/.drush" alias
+  for _p in "${1}/config" "${1}/config/server_master" "${_n}"; do
+    if [ -L "${_p}" ]; then
+      _ACCT_READ=NO
+      return 0
+    fi
+    [ -e "${_p}" ] || return 0
+  done
+  if [ -e "${_n}/vhost.d" ] || [ -L "${_n}/vhost.d" ]; then
+    _account_sites_in "${_n}/vhost.d" vhost
+  fi
+  if [ -e "${_n}/subdir.d" ] || [ -L "${_n}/subdir.d" ]; then
+    _cbc_in_real_dir "${_n}/subdir.d" true || _ACCT_READ=NO
+    while LC_ALL=C IFS= read -r -d '' _d; do
+      _account_sites_in "${_n}/subdir.d/${_d#./}" subdir "${_d#./}"
+    done < <(_cbc_in_real_dir "${_n}/subdir.d" \
+      find -P . -mindepth 1 -maxdepth 1 ! -name '.*' ! -type f -print0 2> /dev/null)
+  fi
+  return 0
+}
+
+# The sites on the codebase $1, a real path: _CB_ON and _CB_OFF count them,
+# _CB_LINES holds their lines of the report and _CB_OFF_NAMES the disabled
+# ones. Exit 0 when the codebase is in use: an enabled site is on it, a vhost
+# serves from it, or not all of an account's sites could be read.
+_codebase_use() {
+  local _s
+  local _w
+  local _off=()
+  _CB_LINES=()
+  _CB_OFF_NAMES=()
+  while IFS= read -r _s; do
+    [ -n "${_s}" ] || continue
+    _w=""
+    case "${_CB_STATE["${1}"$'\n'"${_s}"]}" in
+      off)
+        _off+=("            off  ${_s}")
+        _CB_OFF_NAMES+=("${_s}")
+        continue
+        ;;
+      unsaid) _w=" (alias does not say enabled or disabled: counted enabled)" ;;
+      vhost) _w=" (served from here; its alias names another platform)" ;;
+    esac
+    _CB_LINES+=("            on   ${_s}${_w}")
+  done < <(printf '%s' "${_CB_SITES["${1}"]:-}" | LC_ALL=C sort)
+  _CB_ON="${#_CB_LINES[@]}"
+  _CB_OFF="${#_off[@]}"
+  _CB_LINES+=("${_off[@]}")
+  [ "${_CB_ON}" -gt 0 ] || [ -n "${_CB_UNREAD["${1}"]:-}" ]
+}
+
+# ---------------------------------------------------------------------------
 # Box mode: scan every Octopus account on this box and roll up one readiness verdict.
 # ---------------------------------------------------------------------------
 run_box_mode() {
@@ -975,55 +1236,142 @@ run_box_mode() {
   local _acct_home
   local _acct
   local _plr
+  local _real
   local _result_line
   local _status
-  local _version
   local _reason
   local _platforms
   local _acct_blocked
+  local _acct_lines=()
   local _blocked_accounts=()
   local _box_status="READY"
-  local _all_platforms=()
+  local _used_platforms=()
+  local _idle_platforms=()
   local _uplr
+  local _i
+  local _why
+  local _flagged=NO
+  local _plr_count
+  local _empty
+  local _off_only
+  # The accounts with an alias directory, and each codebase of each account,
+  # side by side.
+  local _homes=()
+  local _cb_home=()
+  local _cb_plr=()
+  local _cb_real=()
+  local _cb_status=()
+  local _cb_version=()
+  local _cb_reason=()
+  # What the verdict passes over, each codebase and each site once.
+  local -A _box_empty=()
+  local -A _box_off_only=()
+  local -A _box_off_sites=()
+  local -A _idle=()
   _host=$(hostname -f 2>/dev/null || hostname)
   _log="/var/log/boa/core/box-readiness-$(date +%y%m%d-%H%M%S).log"
 
   {
     echo "=== BOA Percona 8.x readiness — ${_host} — $(date) ==="
-    echo "One shared Percona instance serves the whole box, so its oldest codebase gates the"
-    echo "box-wide in-place 5.7 -> 8.0 -> 8.4 upgrade. A BLOCKED account runs a codebase below its"
-    echo "MySQL-8 floor (update that core, or move its sites to a newer platform on this box) or"
-    echo "one whose core version could not be read (look at it by hand); then run this check again."
+    echo "One shared Percona instance serves the whole box, so the oldest codebase that serves an enabled"
+    echo "site gates the box-wide in-place 5.7 -> 8.0 -> 8.4 upgrade. A codebase that serves no enabled"
+    echo "site does not block: nothing of it runs, so the upgrade breaks nothing. It is listed as EMPTY,"
+    echo "or as DISABLED when it holds only disabled sites."
+    echo "A BLOCKED account runs a codebase below its MySQL-8 floor (update that core, or move its sites"
+    echo "to a newer platform on this box) or one whose core version could not be read (look at it by"
+    echo "hand); then run this check again."
     echo ""
   } | tee -a "${_log}"
 
+  # Every codebase of every account first: whether one is in use is known only
+  # once every account's sites are read, as accounts can share a tree.
   for _acct_home in $(find /data/disk/ -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort); do
-    _acct=$(basename "${_acct_home}")
     # Only real Octopus instances carry drush aliases.
     [ -d "${_acct_home}/.drush" ] || continue
+    _homes+=("${_acct_home}")
 
     # Unique codebase roots from this account's site/platform aliases (the walk the
     # nightly already trusts), each followed to the docroot Provision serves.
     _platforms=$(_account_codebases "${_acct_home}")
 
-    _acct_blocked=0
-    local _acct_lines=()
-    local _plr_count=0
     while IFS= read -r _plr; do
       [ -z "${_plr}" ] && continue
-      _plr_count=$((_plr_count + 1))
-      _all_platforms+=("${_plr}")
       _result_line=$(classify_codebase "${_plr}")
       _status=$(echo "${_result_line}" | cut -f1)
-      _version=$(echo "${_result_line}" | cut -f2)
-      _reason=$(echo "${_result_line}" | cut -f3)
-      if [ "${_status}" = "OK" ]; then
-        _acct_lines+=("    OK      ${_plr}  [${_version}]")
-      else
-        _acct_blocked=1
-        _acct_lines+=("    ${_status}   ${_plr}  [${_version}]  ${_reason}")
+      if ! _codebase_real "${_plr}"; then
+        _CB_REAL="${_plr}"
+        _CB_UNREAD["${_plr}"]=1
       fi
+      _cb_home+=("${_acct_home}")
+      _cb_plr+=("${_plr}")
+      _cb_real+=("${_CB_REAL}")
+      _cb_status+=("${_status}")
+      _cb_version+=("$(echo "${_result_line}" | cut -f2)")
+      _cb_reason+=("$(echo "${_result_line}" | cut -f3)")
+      [ "${_status}" = "OK" ] || _flagged=YES
     done <<< "${_platforms}"
+  done
+
+  # The sites matter only to a flagged codebase and to the deep pass.
+  if [ "${_flagged}" = "YES" ] || [ "${_DEEP}" = "1" ]; then
+    for _acct_home in "${_homes[@]}"; do
+      _account_sites "${_acct_home}"
+      [ "${_ACCT_READ}" = "YES" ] && continue
+      for _i in "${!_cb_plr[@]}"; do
+        [ "${_cb_home[_i]}" = "${_acct_home}" ] && _CB_UNREAD["${_cb_real[_i]}"]=1
+      done
+    done
+  fi
+
+  for _acct_home in "${_homes[@]}"; do
+    _acct=$(basename "${_acct_home}")
+    _acct_blocked=0
+    _acct_lines=()
+    _plr_count=0
+    _empty=0
+    _off_only=0
+    for _i in "${!_cb_plr[@]}"; do
+      [ "${_cb_home[_i]}" = "${_acct_home}" ] || continue
+      _plr_count=$((_plr_count + 1))
+      _plr="${_cb_plr[_i]}"
+      _real="${_cb_real[_i]}"
+      _status="${_cb_status[_i]}"
+      if _codebase_use "${_real}"; then
+        _used_platforms+=("${_plr}")
+        if [ "${_status}" = "OK" ]; then
+          _acct_lines+=("    OK      ${_plr}  [${_cb_version[_i]}]")
+          continue
+        fi
+        _acct_blocked=1
+        _why="${_cb_reason[_i]}"
+        [ -n "${_CB_UNREAD["${_real}"]:-}" ] \
+          && _why="${_why} (an alias or vhost of this account could not be read: counted as in use)"
+        _acct_lines+=("    ${_status}   ${_plr}  [${_cb_version[_i]}]  ${_CB_ON} enabled, ${_CB_OFF} disabled  ${_why}")
+        _acct_lines+=("${_CB_LINES[@]}")
+        continue
+      fi
+      _idle_platforms+=("${_plr}")
+      _idle["${_plr}"]=1
+      if [ "${_status}" = "OK" ]; then
+        _acct_lines+=("    OK      ${_plr}  [${_cb_version[_i]}]")
+        continue
+      fi
+      _why="below its floor"
+      [ "${_status}" = "UNKNOWN" ] && _why="core version not read"
+      if [ "${_CB_OFF}" -gt 0 ]; then
+        _off_only=$((_off_only + 1))
+        _box_off_only["${_real}"]=1
+        for _uplr in "${_CB_OFF_NAMES[@]}"; do
+          _box_off_sites["${_uplr}"]=1
+        done
+        _acct_lines+=("    DISABLED  ${_plr}  [${_cb_version[_i]}]  ${_CB_OFF} disabled  ${_why}, does not block: update the core before a site on it is enabled again")
+        _acct_lines+=("${_CB_LINES[@]}")
+      else
+        _empty=$((_empty + 1))
+        _box_empty["${_real}"]=1
+        _acct_lines+=("    EMPTY   ${_plr}  [${_cb_version[_i]}]  ${_why}, no site on it, does not block: install nothing on it")
+      fi
+    done
 
     if [ "${_plr_count}" -eq 0 ]; then
       continue
@@ -1033,6 +1381,8 @@ run_box_mode() {
       _blocked_accounts+=("${_acct}")
       _box_status="BLOCKED"
       echo "Account ${_acct}: BLOCKED" | tee -a "${_log}"
+    elif [ $((_empty + _off_only)) -gt 0 ]; then
+      echo "Account ${_acct}: READY (${_plr_count} codebase(s); ${_empty} empty and ${_off_only} with disabled sites only are below the floor or unread)" | tee -a "${_log}"
     else
       echo "Account ${_acct}: READY (${_plr_count} codebase(s))" | tee -a "${_log}"
     fi
@@ -1043,17 +1393,32 @@ run_box_mode() {
   # brought up to its floor first), but run regardless so the operator sees every signal at once.
   if [ "${_DEEP}" = "1" ]; then
     { echo ""; echo "=== DEEP CONTRIB ANALYSIS ==="; } | tee -a "${_log}"
-    if [ "${#_all_platforms[@]}" -gt 0 ]; then
-      # Read whole: a codebase's path can hold a space.
-      while IFS= read -r _uplr; do
-        _deep_static_scan "${_uplr}" "${_log}" < /dev/null
-      done < <(printf '%s\n' "${_all_platforms[@]}" | sort -u)
-      _deep_unread_report "${_log}"
-    fi
+    # The codebases in use first: a tree they share with one that is not is
+    # scanned once, and a finding there is theirs. Read whole: a codebase's
+    # path can hold a space.
+    while IFS= read -r _uplr; do
+      [ -n "${_uplr}" ] || continue
+      _DEEP_IDLE=""
+      _DEEP_BY=used
+      if [ -n "${_idle["${_uplr}"]:-}" ]; then
+        _DEEP_IDLE="${_uplr}"
+        _DEEP_BY=idle
+      fi
+      _deep_static_scan "${_uplr}" "${_log}" < /dev/null
+    done < <(printf '%s\n' "${_used_platforms[@]}" | sort -u
+      printf '%s\n' "${_idle_platforms[@]}" | sort -u)
+    _deep_unread_report "${_log}"
     _deep_db_scan "${_log}"
-    if [ "${_DEEP_REVIEW_COUNT}" -eq 0 ]; then
+    if [ "${_DEEP_REVIEW_COUNT}" -eq 0 ] && [ "${_DEEP_INFO_COUNT}" -eq 0 ]; then
       echo "  No deep contrib red-flags found." | tee -a "${_log}"
     fi
+  fi
+
+  # The lines under a verdict that passed something over.
+  _why=""
+  if [ $((${#_box_empty[@]} + ${#_box_off_only[@]})) -gt 0 ]; then
+    _why="Not blocking: ${#_box_empty[@]} empty codebase(s), ${#_box_off_only[@]} with disabled sites only (${#_box_off_sites[@]} site(s)), below the floor or unread."
+    _why="${_why}"$'\n'"Install nothing on the empty ones; update a core before a site on it is enabled again."
   fi
 
   {
@@ -1065,8 +1430,12 @@ run_box_mode() {
       echo "UNKNOWN one by hand), in:"
       printf '  - %s\n' "${_blocked_accounts[@]}"
     elif [ "${_DEEP}" = "1" ] && [ "${_DEEP_REVIEW_COUNT}" -gt 0 ]; then
-      echo "RESULT: REVIEW — cores are compatible, but ${_DEEP_REVIEW_COUNT} deep finding(s) need a human"
+      echo "RESULT: REVIEW — the cores that serve enabled sites are compatible, but ${_DEEP_REVIEW_COUNT} deep finding(s) need a human"
       echo "before trusting the upgrade (see DEEP CONTRIB ANALYSIS above)."
+      [ -n "${_why}" ] && printf '%s\n' "${_why}"
+    elif [ -n "${_why}" ]; then
+      echo "RESULT: READY — every codebase that serves an enabled site is compatible with Percona 8.x."
+      printf '%s\n' "${_why}"
     else
       echo "RESULT: READY — every codebase on this box is compatible with Percona 8.x."
     fi
