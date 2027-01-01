@@ -12,8 +12,7 @@
       account with an alias or vhost that cannot be read is BLOCKED.
 
     * The new control panel calls the previous one the legacy panel in its
-      menu, at the foot of every page, on its sign-in page and in its
-      messages.
+      menu, at the foot of every page, on its sign-in page and in its messages.
 
     * The new control panel writes a day of the last ten months without its
       year, in January as well, so that no row cuts it short.
@@ -69,6 +68,10 @@
       core pins has open security advisories. A platform added from
       Packagist, or from Git with Composer, names the packages that have one
       in the log of its first Verify.
+
+    * A Drupal 12 platform that brings no Drush gets Drush 15 at its Verify.
+      Until now that step could not finish on any stock Drupal 12 project,
+      and a site moved onto such a platform had no database updates run.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
