@@ -22,6 +22,11 @@
       series has removed, the database stays on its series and the run names
       the file and the line.
 
+    * A site on a Drupal core too old for MySQL 8 can be moved to a current
+      platform after its server's upgrade: Migrate goes on when the old core
+      can not start, and Enable says that the site shows an error until it
+      is moved.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
