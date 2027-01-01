@@ -8,7 +8,8 @@
       block the Percona 8 upgrade. An old platform with no site is listed as
       EMPTY, one that holds only disabled sites as DISABLED with its sites
       by name, and a --deep finding in either as INFO: none of them changes
-      the verdict. A codebase a vhost still serves counts as in use.
+      the verdict. A codebase a vhost still serves counts as in use. An
+      account with an alias or vhost that cannot be read is BLOCKED.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
