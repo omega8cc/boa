@@ -58,6 +58,10 @@
 
 @=> Important Fixes
 
+    * An Octopus upgrade started by cron waits for a Barracuda upgrade that
+      is still running, up to three hours. It used to stop at once, and the
+      server's accounts were not upgraded that day.
+
     * A failed Migrate leaves a disabled site disabled: its address and its
       files no longer come back online.
 
