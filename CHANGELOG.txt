@@ -34,6 +34,12 @@
     * When a newer version is not offered for a build, the new control panel
       says why, as the legacy panel does.
 
+    * Upgrade takes a Drupal 11.5 site to Drupal 12 and keeps the way back.
+      It needs a Drupal 12 platform of the account's own that holds every
+      module and theme the site uses. Upgrade all sites and the upgrade that
+      builds its platform first do the same, and Build newer version makes a
+      Drupal 12 platform from an 11.5 one.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
@@ -86,6 +92,10 @@
     * A Drupal 12 platform that brings no Drush gets Drush 15 at its Verify.
       Until now that step could not finish on any stock Drupal 12 project,
       and a site moved onto such a platform had no database updates run.
+
+    * Go back says which PHP line is missing when the PHP of the name it
+      sets the upgraded site aside under is too old for the site's platform.
+      Until now it only said that the rename did not go through.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
