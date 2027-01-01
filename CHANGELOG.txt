@@ -123,6 +123,12 @@
       sets the upgraded site aside under is too old for the site's platform.
       Until now it only said that the rename did not go through.
 
+    * Migrate, Clone and Upgrade wait for the PHP a site needs. A new line in
+      fpm-per-platform.info or multi-fpm.info takes up to 18 minutes to reach
+      the web server, and until then the check before a move passed on it: the
+      moved site answered with an error, and an Upgrade was undone. The check
+      now says that the line is not in use yet.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
