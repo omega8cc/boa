@@ -12,14 +12,27 @@
       account with an alias or vhost that cannot be read is BLOCKED.
 
     * The new control panel calls the previous one the legacy panel in its
-      menu, at the foot of every page, on its sign-in page and in its
-      messages.
+      menu, at the foot of every page, on its sign-in page and in its messages.
 
     * The new control panel writes a day of the last ten months without its
       year, in January as well, so that no row cuts it short.
 
     * The New panel tab of the legacy panel takes a signed-in person straight
       into the new control panel, without a second sign-in.
+
+    * The new control panel's Upgrade page names a platform that is not ready
+      for the site and says why, as the legacy panel does.
+
+    * The new control panel opens a site in a new tab, from every link that
+      leads to one, as the legacy panel does. A site's aliases are links
+      there too.
+
+    * The new control panel's page for upgrading all sites of a platform tells
+      the steps in their true order: a copy of each site is kept on the old
+      platform, the site moves, and one whose step fails stays where it was.
+
+    * When a newer version is not offered for a build, the new control panel
+      says why, as the legacy panel does.
 
 @=> Important Fixes
 
@@ -69,6 +82,10 @@
       core pins has open security advisories. A platform added from
       Packagist, or from Git with Composer, names the packages that have one
       in the log of its first Verify.
+
+    * A Drupal 12 platform that brings no Drush gets Drush 15 at its Verify.
+      Until now that step could not finish on any stock Drupal 12 project,
+      and a site moved onto such a platform had no database updates run.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
