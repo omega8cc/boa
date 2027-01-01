@@ -2197,6 +2197,62 @@ _boa_tree_take() {
   mv -f "${_ttTmp}" "${2}"
 }
 
+#
+# A BOA run is really at work: a live process of Barracuda, Octopus or an
+# install, the restart of the database (move_sql.sh), or instgrp, whose pid
+# stands in the run lock. Anchored as clear.sh has it: a command line that only
+# names a tool is none. This run and its own subshells do not count.
+_oct_other_run_live() {
+  local _p _x
+  _p=$( { tr -cd '0-9' < /run/boa_run.pid; } 2> /dev/null )
+  [ -n "${_p}" ] && kill -0 "${_p}" 2> /dev/null && return 0
+  for _p in $(pgrep -u root -U root -f "^(/[^ ]*/)?bash (-c )?(/(opt|usr)/local/bin/(barracuda|octopus)( |$)|/(opt|usr)/local/bin/boa in-|/(var/backups|var/opt/boa-dist)/(BARRACUDA|OCTOPUS)\.sh\.txt|/var/xdrago/move_sql\.sh( |$))" 2> /dev/null); do
+    [ "${_p}" = "$$" ] && continue
+    _x=$(awk '{ print $4; exit }' "/proc/${_p}/stat" 2> /dev/null)
+    # gone since, or a subshell of this run
+    [ -n "${_x}" ] && [ "${_x}" != "$$" ] && return 0
+  done
+  pgrep -u root -U root -f "^(/[^ ]*/)?(bash|sh|su) .*/aegir/scripts/AegirSetup[ABC]\.sh\.txt" > /dev/null 2>&1
+}
+
+#
+# The upgrade cron starts (_OCTOPUS_SCHEDULED=YES, which stands in the crontab
+# line of autoupboa and nowhere else) waits for a BOA run that is at work. On
+# the upgrade day the Barracuda upgrade before it can take longer than the hour
+# between the two, and with a refusal no account was upgraded that day. The
+# nightly, clear.sh, the script update and the queue runner know a running
+# octopus by its name, so none of them starts in between. They leave its locks
+# alone as well, so a lock with nobody behind it for five minutes is removed
+# here. After three hours the run gives up and says so.
+_oct_scheduled_wait() {
+  local _t0="${SECONDS}" _idle=0 _m _had _log="/var/log/boa/system.incident.log"
+  while :; do
+    _had=""
+    for _m in boa_run.pid boa_wait.pid octopus_install_run.pid; do
+      [ -e "/run/${_m}" ] && _had="${_had} ${_m}"
+    done
+    if _oct_other_run_live; then
+      _idle=0
+    elif [ -z "${_had}" ]; then
+      return 0
+    else
+      _idle=$(( _idle + 1 ))
+      if [ "${_idle}" -ge 60 ]; then
+        for _m in ${_had}; do
+          rm -f -- "/run/${_m}"
+        done
+        echo "$(date) the scheduled Octopus upgrade removed what an ended BOA run had left in /run:${_had}" >> "${_log}"
+        return 0
+      fi
+    fi
+    if [ "$(( SECONDS - _t0 ))" -ge 10800 ]; then
+      echo "$(date) the scheduled Octopus upgrade was not made: another BOA run was still at work after three hours. Run it by hand: octopus ${_ARGS}" >> "${_log}"
+      _clean_pid_exit "scheduled upgrade: another BOA run still at work after three hours"
+    fi
+    sleep 5
+  done
+}
+
 _up_proceed() {
   if [ -e "/root/.run-to-excalibur.cnf" ] \
     || [ -e "/root/.run-to-daedalus.cnf" ] \
@@ -2309,6 +2365,12 @@ if [ -e "/root/.standby.cnf" ]; then
   echo "NOTE: Octopus platform work writes into replicated databases and is"
   echo "NOTE: refused while the standby role holds. It resumes at promotion."
   _clean_pid_exit "octopus refused on a replication standby"
+fi
+if [ "${_OCTOPUS_SCHEDULED}" = "YES" ]; then
+  unset _OCTOPUS_SCHEDULED
+  _oct_scheduled_wait
+  # anew, as the same process: this tool can have been updated meanwhile
+  exec bash "$0" "$@"
 fi
 _check_no_systemd
 _os_detection_minimal
