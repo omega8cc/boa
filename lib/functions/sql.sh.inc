@@ -896,6 +896,193 @@ _sql_series_never_downgrade() {
 }
 
 #
+# Sets _SQL_INS_V to the installed server's series, empty when there is none:
+# the probe of _sql_series_never_downgrade.
+_sql_installed_series() {
+  _SQL_INS_V=""
+  if [ -x "/usr/sbin/mysqld" ]; then
+    _SQL_INS_V=$(/usr/sbin/mysqld --no-defaults -V 2>&1 \
+      | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
+      | head -1 \
+      | cut -d"." -f1,2)
+  fi
+  if [ -z "${_SQL_INS_V}" ] && [ -d "/var/lib/mysql/mysql" ] \
+    && [ -n "$(which mysql)" ]; then
+    _SQL_INS_V=$(mysql -V 2>&1 \
+      | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' \
+      | head -1 \
+      | cut -d"." -f1,2)
+  fi
+}
+
+#
+# xmass keeps the binary log's days in its replication file by the only name
+# 5.7 has, expire_logs_days. 8.0 takes both names, 8.4 does not start on the
+# old one. On 8.0 and newer the line gets the new name and the same time in
+# seconds, in its place: the standby's hold block in that file is found by
+# position. A file that holds the line twice, or both names, was edited by
+# hand and is left for _sql_removed_setting_holds_series to name.
+_sql_xmass_binlog_expiry_rename() {
+  local _dir _cnf _days _secs
+  _sql_installed_series
+  case "${_SQL_INS_V}" in
+    ""|5.*) return 0 ;;
+  esac
+  while IFS= read -r _dir; do
+    _cnf="${_dir}/xmass_gtid.cnf"
+    [ -f "${_cnf}" ] || continue
+    grep -qE '^[[:space:]]*binlog[-_]expire[-_]logs[-_]seconds' "${_cnf}" && continue
+    _days=$(sed -nE 's/^[[:space:]]*expire[-_]logs[-_]days[[:space:]]*=[[:space:]]*([0-9]+)[[:space:]]*(#.*)?$/\1/p' "${_cnf}")
+    [[ "${_days}" =~ ^[0-9]+$ ]] || continue
+    _secs=$(( 10#${_days} * 86400 ))
+    sed -i -E "s/^([[:space:]]*)expire[-_]logs[-_]days[[:space:]]*=[[:space:]]*[0-9]+([[:space:]]*(#.*)?)$/\1binlog_expire_logs_seconds   = ${_secs}\2/" "${_cnf}"
+    _msg "INFO: ${_cnf}: expire_logs_days = ${_days} is now binlog_expire_logs_seconds = ${_secs}, the name Percona 8.4 takes"
+  done < <(sed -nE 's#^[[:space:]]*!includedir[[:space:]]+(.*[^/[:space:]])/*[[:space:]]*$#\1#p' /etc/mysql/my.cnf 2> /dev/null)
+}
+
+#
+# What each step to the next series took away, so that the new mysqld stops at
+# its start on it. Written with dashes, which mysqld reads as underscores;
+# name-* is a plugin's whole family, name:VALUE a value no longer taken.
+# Sources: the reference manual's page "Server and Status Variables and Options
+# Added, Deprecated, or Removed", for 8.0 and for 8.4, and for Percona's own
+# settings the option tables of 5.7.44, 8.0.46 and 8.4.13 side by side, each
+# name then tried in a file of its own. Left out: what no settings file can
+# hold on the older series, and innodb_api_*, which the 8.4 page lists and
+# 8.4.13 still takes.
+_SQL_GONE_IN_8_0="bootstrap csv-mode date-format datetime-format des-key-file
+  disable-partition-engine-check encrypt-binlog extra-max-connections extra-port
+  group-replication-allow-local-disjoint-gtids-join ignore-builtin-innodb
+  ignore-db-dir innodb-background-scrub-data-check-interval
+  innodb-background-scrub-data-compressed innodb-background-scrub-data-interval
+  innodb-background-scrub-data-uncompressed innodb-checksums
+  innodb-default-encryption-key-id innodb-encrypt-tables
+  innodb-encryption-rotate-key-age innodb-encryption-rotation-iops
+  innodb-encryption-threads innodb-file-format innodb-file-format-check
+  innodb-file-format-max innodb-immediate-scrub-data-uncompressed
+  innodb-kill-idle-transaction innodb-large-prefix innodb-locks-unsafe-for-binlog
+  innodb-max-bitmap-file-size innodb-max-changed-pages innodb-scrub-log
+  innodb-scrub-log-speed innodb-show-verbose-locks innodb-stats-sample-pages
+  innodb-support-xa innodb-track-changed-pages innodb-undo-logs
+  innodb-use-global-flush-log-at-trx-commit internal-tmp-disk-storage-engine
+  log-builtin-as-identified-by-password log-syslog log-syslog-facility
+  log-syslog-include-pid log-syslog-tag log-warnings max-binlog-files max-tmp-tables
+  metadata-locks-cache-size metadata-locks-hash-instances multi-range-count
+  old-passwords partition query-cache-limit query-cache-min-res-unit
+  query-cache-size query-cache-strip-comments query-cache-type
+  query-cache-wlock-invalidate query-response-time-* secure-auth
+  show-compatibility-56 sql-mode:NO_AUTO_CREATE_USER sync-frm temp-pool time-format
+  tokudb-*"
+_SQL_GONE_IN_8_4="abort-slave-event-count admin-ssl audit-log-filter-*
+  authentication-fido-rp-id avoid-temporal-upgrade
+  binlog-transaction-dependency-tracking character-set-client-handshake
+  daemon-memcached-* default-authentication-plugin disconnect-slave-event-count
+  expire-logs-days group-replication-ip-whitelist
+  group-replication-recovery-complete-at innodb innodb-parallel-dblwr-encrypt
+  innodb-parallel-doublewrite-path keyring-encrypted-file-data
+  keyring-encrypted-file-password keyring-file-data keyring-oci-* keyring-vault-*
+  language log-bin-use-v1-row-events master-info-file master-info-repository new
+  no-dd-upgrade old old-style-user-limits relay-log-info-file
+  relay-log-info-repository show-old-temporals skip-host-cache
+  slave-rows-search-algorithms ssl transaction-write-set-extraction"
+
+#
+# Reads the settings files as mysqld does: every !includedir (its *.cnf only,
+# a dot file too) and !include, no file the world can write, and the sections
+# the server reads. Prints <file>, line <n>: <setting> for each one that is
+# gone. Arguments: the names gone, the sections, the names BOA itself puts
+# right in /etc/mysql/my.cnf, then the files. A loose- name matches nothing, as
+# it stops no server; 8.4 keeps skip-new though it dropped new.
+# shellcheck disable=SC2016
+_SQL_GONE_PL='use strict;
+  my ($gone, $read, $mended, @top) = @ARGV;
+  my ($g, $r, $m) = map { my %h = map { $_ => 1 } split(" ", $_); \%h } $gone, $read, $mended;
+  my %seen;
+  sub is_gone {
+    my ($name, $value) = @_;
+    (my $n = $name) =~ tr/_/-/;
+    return "" if $n eq "skip-new";
+    (my $b = $n) =~ s/^(?:skip|disable|enable|maximum|minimum)-//;
+    for my $x ($n, $b) {
+      return $name if $g->{$x};
+      my $p = $x;
+      while ($p =~ s/-[^-]*$//) { return $name if $g->{"$p-*"} }
+    }
+    for my $w (split(/[\s,"\x27]+/, $value)) {
+      return "$w in $name" if $g->{"$n:\U$w"};
+    }
+    return "";
+  }
+  sub read_file {
+    my ($f) = @_;
+    my @s = stat($f) or return;
+    return if !-f _ || $s[2] & 02 || $seen{"$s[0]:$s[1]"}++;
+    open(my $h, "<", $f) or return;
+    my ($n, $in) = (0, "");
+    while (my $l = <$h>) {
+      $n++;
+      $l =~ s/^\s+|\s+$//g;
+      if ($l =~ /^!includedir\s+(.+)$/) {
+        (my $d = $1) =~ s{/+$}{};
+        opendir(my $o, $d) or next;
+        read_file("$d/$_") for sort grep { /\.cnf$/ } readdir($o);
+      } elsif ($l =~ /^!include\s+(.+)$/) {
+        read_file($1);
+      } elsif ($l =~ /^\[\s*([^\]]*?)\s*\]/) {
+        $in = lc($1);
+      } elsif ($r->{$in} && $l =~ /^([^\s=#;]+)\s*(?:=\s*(.*))?/) {
+        my ($k, $v) = ($1, defined($2) ? $2 : "");
+        next if $f eq "/etc/mysql/my.cnf" && $m->{$k};
+        my $x = is_gone($k, $v);
+        print "$f, line $n: $x\n" if $x ne "";
+      }
+    }
+  }
+  read_file($_) for @top;'
+
+#
+# A step to the next series is not made while a file mysqld reads holds a
+# setting that series took away: the package starts the new server as it is
+# installed, the server stops on the first such line, and the run would leave
+# the box with no database. The run keeps the installed series and names the
+# file and the line; _DB_SERIES in the cnf stays as it was asked for. Runs
+# after _sql_series_never_downgrade, before any apt source, client library or
+# package decision uses the series.
+_sql_removed_setting_holds_series() {
+  local _toV _gone _own _hits _l
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _sql_removed_setting_holds_series"
+  fi
+  _sql_installed_series
+  case "${_SQL_INS_V}:${_DB_SERIES}" in
+    5.7:8.0|5.7:8.4) _toV=8.0; _gone="${_SQL_GONE_IN_8_0}" ;;
+    8.0:8.4) _toV=8.4; _gone="${_SQL_GONE_IN_8_4}" ;;
+    *) return 0 ;;
+  esac
+  # _sql_conf_update puts these right for the new series by itself: language in
+  # any my.cnf, the others only where BOA keeps the file.
+  _own="language"
+  if [ "${_CUSTOM_CONFIG_SQL}" != "YES" ]; then
+    _own="${_own} log_syslog log_syslog_facility log_syslog_include_pid log_syslog_tag default_authentication_plugin"
+  fi
+  _hits=$(perl -e "${_SQL_GONE_PL}" "${_gone}" \
+    "mysqld server mysql_cluster mysqld-${_toV}" "${_own}" \
+    /etc/mysql/my.cnf /etc/my.cnf /root/.my.cnf 2> /dev/null)
+  [ -z "${_hits}" ] && return 0
+  _msg "ALRT: Percona ${_toV} no longer takes what stands below and would not start with it: this run keeps Percona ${_SQL_INS_V}"
+  while IFS= read -r _l; do
+    _msg "ALRT:   ${_l}"
+  done <<< "${_hits}"
+  _msg "ALRT: Take it out of the file, then run the upgrade to Percona ${_DB_SERIES} again"
+  _DB_SERIES="${_SQL_INS_V}"
+  if [ "${_SQL_INS_V}" = "8.0" ]; then
+    _DBS_VRN="${_PERCONA_8_0_VRN}"
+  else
+    _DBS_VRN="${_PERCONA_5_7_VRN}"
+  fi
+}
+
+#
 # Update innodb_log_file_size.
 _innodb_log_file_size_update() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -1988,6 +2175,7 @@ _install_with_aptitude_sql() {
     fi
     _check_mysql_version
     _sql_directives_sync
+    _sql_xmass_binlog_expiry_rename
     # mysql_native_password=ON (and other startup-only options) just written
     # for 8.4 take effect only on a mysqld (re)start. Restart unconditionally
     # so the plugin loads before mysqlcheck/mysql_upgrade and the root
