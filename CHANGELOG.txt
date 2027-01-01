@@ -11,6 +11,13 @@
       the verdict. A codebase a vhost still serves counts as in use. An
       account with an alias or vhost that cannot be read is BLOCKED.
 
+    * The new control panel calls the previous one the legacy panel in its
+      menu, at the foot of every page, on its sign-in page and in its
+      messages.
+
+    * The new control panel writes a day of the last ten months without its
+      year, in January as well, so that no row cuts it short.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
