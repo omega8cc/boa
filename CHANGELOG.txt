@@ -1,4 +1,16 @@
 ###
+### In development - changes since BOA-5.88.922
+###
+
+@=> Improvements
+
+    * codebasecheck --box lets only a codebase that serves an enabled site
+      block the Percona 8 upgrade. An old platform with no site is listed as
+      EMPTY, one that holds only disabled sites as DISABLED with its sites
+      by name, and a --deep finding in either as INFO: none of them changes
+      the verdict. A codebase a vhost still serves counts as in use.
+
+###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
 ### Enjoy your new control panel
