@@ -1120,17 +1120,18 @@ _sql_replica_read() {
 # nothing at all.
 _SQL_REPLICA_NOTE="/etc/boa/control/standby-replica-before-sql-step.txt"
 _sql_standby_replica_note() {
-  local _was=UNREAD
-  if [ ! -e "/root/.standby.cnf" ]; then
-    rm -f "${_SQL_REPLICA_NOTE}"
-    return 0
-  fi
+  local _was=UNREAD _at _oWas _oTo _oAt
+  [ -e "/root/.standby.cnf" ] || return 0
+  _at=$(date +%s)
   _sql_replica_read
   case "$?" in
     0)
       _was=STOPPED
       if [ "${_RPL_SQL}" = "Yes" ] && [[ "${_RPL_IO}" =~ ^(Yes|Connecting)$ ]]; then
         _was=RAN
+      elif [ -n "${_RPL_ERR}" ]; then
+        # said now: the error is gone once the new server is up
+        _msg "ALRT: This standby does not replicate, and did not before this step: receiver ${_RPL_IO}, applier ${_RPL_SQL}, ${_RPL_ERR}"
       fi
       ;;
     1)
@@ -1138,28 +1139,43 @@ _sql_standby_replica_note() {
       return 0
       ;;
     *)
-      # a server that is down after a run cut off in its swap: that run's note
-      # stands
-      [ -e "${_SQL_REPLICA_NOTE}" ] && return 0
+      # a server that is down after a run cut off in its swap: what that run
+      # noted stands, with its hour
+      if [ -e "${_SQL_REPLICA_NOTE}" ]; then
+        read -r _oWas _oTo _oAt < "${_SQL_REPLICA_NOTE}"
+        _was="${_oWas:-UNREAD}"
+        _at="${_oAt:-0}"
+      fi
       ;;
   esac
-  mkdir -p /etc/boa/control
-  echo "${_was} ${_DB_SERIES} $(date +%s)" > "${_SQL_REPLICA_NOTE}.new" \
-    && mv -f "${_SQL_REPLICA_NOTE}.new" "${_SQL_REPLICA_NOTE}"
+  mkdir -p /etc/boa/control 2> /dev/null
+  if ! { echo "${_was} ${_DB_SERIES} ${_at}" > "${_SQL_REPLICA_NOTE}.new" \
+    && mv -f "${_SQL_REPLICA_NOTE}.new" "${_SQL_REPLICA_NOTE}"; } 2> /dev/null; then
+    _msg "ALRT: ${_SQL_REPLICA_NOTE} could not be written: look after this step whether the standby replicates"
+  fi
 }
 _sql_standby_replica_resume() {
-  local _was _to _at _rc _i _age _left _sent=NO
+  local _was _to _at _rc _i _age _left _sErr="" _sent=NO
   [ -e "${_SQL_REPLICA_NOTE}" ] || return 0
   read -r _was _to _at < "${_SQL_REPLICA_NOTE}"
+  _age=-1
+  [[ "${_at}" =~ ^[0-9]+$ ]] && _age=$(( $(date +%s) - _at ))
+  # Promoted since, or its marker gone for a moment: nothing is done without
+  # it, and the note lasts its day
+  if [ ! -e "/root/.standby.cnf" ]; then
+    if [ "${_age}" -lt 0 ] || [ "${_age}" -gt 86400 ]; then
+      rm -f "${_SQL_REPLICA_NOTE}"
+    fi
+    return 0
+  fi
   _sql_installed_series
-  # promoted since, or the step was not made
-  if [ ! -e "/root/.standby.cnf" ] || [ "${_SQL_INS_V}" != "${_to}" ]; then
+  # the step was not made
+  if [ "${_SQL_INS_V}" != "${_to}" ]; then
     rm -f "${_SQL_REPLICA_NOTE}"
     return 0
   fi
-  _age=-1
-  [[ "${_at}" =~ ^[0-9]+$ ]] && _age=$(( $(date +%s) - _at ))
-  if [ "${_age}" -lt 0 ] || [ "${_age}" -gt 86400 ]; then
+  if [ "${_was}" = "RAN" ] \
+    && { [ "${_age}" -lt 0 ] || [ "${_age}" -gt 86400 ]; }; then
     _was=OLD
   fi
   for _i in $(seq 1 30); do
@@ -1171,7 +1187,8 @@ _sql_standby_replica_resume() {
       && { [ "${_RPL_IO}" = "No" ] || [ "${_RPL_SQL}" = "No" ]; }; then
       [ "${_was}" = "RAN" ] || break
       if [ "${_sent}" = "NO" ]; then
-        mysql -u root -e "START REPLICA" &> /dev/null
+        # a refused start stands in no status field
+        _sErr=$(mysql -u root -e "START REPLICA" 2>&1 | grep -m1 "ERROR")
         _sent=YES
       fi
     fi
@@ -1190,7 +1207,7 @@ _sql_standby_replica_resume() {
     _msg "ALRT: Look with: mysql -e 'SHOW REPLICA STATUS\\G'"
   elif [ "${_was}" = "STOPPED" ]; then
     if [ "${_RPL_IO}" = "No" ] || [ "${_RPL_SQL}" = "No" ]; then
-      _msg "NOTE: This standby's replica was stopped before the step to Percona ${_to} and was left so (${_left})"
+      _msg "NOTE: This standby's replica was stopped before the step to Percona ${_to} and was not started after it (${_left})"
       _msg "NOTE: To start it: mysql -e 'START REPLICA'"
     else
       _msg "NOTE: This standby's replica was stopped before the step to Percona ${_to}; the new server started it as it came up (${_left})"
@@ -1199,13 +1216,15 @@ _sql_standby_replica_resume() {
     if [ "${_sent}" = "YES" ]; then
       _msg "INFO: This standby's replica was started again after the step to Percona ${_to} and runs"
     fi
-  elif [ "${_was}" = "RAN" ]; then
-    _msg "ALRT: This standby does not replicate after the step to Percona ${_to}: ${_left}, ${_RPL_ERR:-no error given}"
-    _msg "ALRT: Look with: mysql -e 'SHOW REPLICA STATUS\\G'"
   else
-    _msg "ALRT: This standby does not replicate: ${_left}, ${_RPL_ERR:-no error given}"
-    _msg "ALRT: It was not started, as whether it ran before the step to Percona ${_to} is not known or too long ago"
-    _msg "ALRT: To start it: mysql -e 'START REPLICA'"
+    _msg "ALRT: This standby does not replicate after the step to Percona ${_to}: ${_left}, ${_RPL_ERR:-${_sErr:-no error given}}"
+    if [ "${_was}" != "RAN" ] \
+      && { [ "${_RPL_IO}" = "No" ] || [ "${_RPL_SQL}" = "No" ]; }; then
+      _msg "ALRT: It was not started: whether it ran before the step is not known, or the step is more than a day old"
+      _msg "ALRT: To start it: mysql -e 'START REPLICA'"
+    else
+      _msg "ALRT: Look with: mysql -e 'SHOW REPLICA STATUS\\G'"
+    fi
   fi
 }
 
