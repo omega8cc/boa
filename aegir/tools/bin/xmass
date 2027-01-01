@@ -18211,7 +18211,7 @@ _xmass_restore_target_swap() {
 
 _xmass_restore_target() {
   local _live="$1" _pre _ts _stamp _mk _ver _was _stop _reset _cnf _d _resume=NO _act="" _dd
-  local _cut=NO _keep="" _a
+  local _cut=NO _keep="" _a _waited=0
   # before any reading of what is parked: with the volume away every parked
   # name is away with it, and "nothing to restore" would be the wrong answer
   ! _xmass_dd_volume_gone \
@@ -18439,19 +18439,23 @@ _xmass_restore_target() {
   # the replica's directory, or on none.
   : > /run/boa_sql_maintenance.pid
   _info "Stopping MySQL via move_sql.sh ..."
+  # A start the watchdog began before that is let end first: it would come up
+  # in the middle of the renames. A server that is down already is what they
+  # need, over a data directory it cannot open or none at all, and its stop
+  # says so with an error.
+  while [ -e /run/mysql_restart_running.pid ] && [ "${_waited}" -lt 150 ]; do
+    sleep 3; _waited=$(( _waited + 3 ))
+  done
+  /var/xdrago/move_sql.sh stop || ! pgrep -x mysqld > /dev/null || _die "MySQL stop failed"
   if [ "${_cut}" = "YES" ]; then
-    # with no data directory MySQL is down already, and its stop may say so
-    /var/xdrago/move_sql.sh stop || ! pgrep -x mysqld > /dev/null || _die "MySQL stop failed"
     # an empty folder stands for the replica's there was none of, so a run
     # cut short finishes as any other; the finish removes it
     mkdir -- "${_dd}.xmass_standby_${_stamp}" \
       || _die "could not make ${_dd}.xmass_standby_${_stamp} beside the parked directory: nothing was moved"
   elif [ "${_dd}" = "/var/lib/mysql" ]; then
-    /var/xdrago/move_sql.sh stop || _die "MySQL stop failed"
     mv -f /var/lib/mysql "/var/lib/mysql.xmass_standby_${_stamp}" \
       || _die "could not move the replica data directory aside"
   else
-    /var/xdrago/move_sql.sh stop || _die "MySQL stop failed"
     mv -f -T "${_dd}" "${_dd}.xmass_standby_${_stamp}" \
       || _die "could not move the replica data directory ${_dd} aside"
   fi
