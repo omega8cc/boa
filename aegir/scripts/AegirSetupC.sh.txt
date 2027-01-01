@@ -5,7 +5,7 @@
 ###
 ###  Octopus Ægir Installer
 ###
-###  Copyright (C) 2009-2026 Omega8.cc
+###  Copyright (C) 2009-2027 Omega8.cc
 ###  noc@omega8.cc www.omega8.cc
 ###
 ###  This program is free software. You can
@@ -3053,7 +3053,7 @@ cd ${_CORE}
 ###----------------------------------------###
 ###
 ###  Octopus Ægir Installer
-###  Copyright (C) 2009-2026 Omega8.cc
+###  Copyright (C) 2009-2027 Omega8.cc
 ###  noc@omega8.cc www.omega8.cc
 ###
 ###----------------------------------------###
