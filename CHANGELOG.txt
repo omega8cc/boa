@@ -64,6 +64,12 @@
     * xmass cutover reads the mirror's Percona series again after it has
       waited for an upgrade there, and always asks the paired server.
 
+    * A platform build of Drupal CMS from Packagist, or of a Git repository
+      without a composer.lock, no longer stops because a library that Drupal
+      core pins has open security advisories. A platform added from
+      Packagist, or from Git with Composer, names the packages that have one
+      in the log of its first Verify.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
