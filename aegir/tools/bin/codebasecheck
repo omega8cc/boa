@@ -55,10 +55,12 @@ _DEEP_LINK_REAL=()
 # path, so one tree has one answer whatever accounts and names lead to it:
 # the addresses on it, one a line; the state of each (real path, line end,
 # address); and the codebases of an account whose aliases and vhosts were not
-# all read (_ACCT_READ says so while one account is read).
+# all read (_ACCT_READ says so while one account is read, and _ACCT_ALIASED
+# holds the addresses its aliases name).
 declare -A _CB_SITES=()
 declare -A _CB_STATE=()
 declare -A _CB_UNREAD=()
+declare -A _ACCT_ALIASED=()
 _ACCT_READ=YES
 # The answers of _codebase_real, by the path asked about, and its last one.
 declare -A _CB_REAL_OF=()
@@ -1129,13 +1131,17 @@ _codebase_real() {
 
 # Note the site $2 in the state $3 on the codebase $1, a real path. A site is
 # there once, by its address, and disabled there only while nothing else says
-# more: no other alias of it, and no vhost that serves it from here.
+# more: no other alias of it, and no vhost that serves it from here. Beside
+# the states an alias gives (on, off, unsaid) a vhost gives three: vhost when
+# an alias of the site names another platform, bare when no alias names the
+# site, back when its alias here says disabled.
 _codebase_site() {
   local _key="${1}"$'\n'"${2}"
   local _was="${_CB_STATE["${_key}"]:-}"
   [ -n "${_was}" ] || _CB_SITES["${1}"]="${_CB_SITES["${1}"]:-}${2}"$'\n'
   case "${_was}:${3}" in
-    :*|off:*|vhost:on|vhost:unsaid|unsaid:on) _CB_STATE["${_key}"]="${3}" ;;
+    off:vhost|off:bare|vhost:off|bare:off) _CB_STATE["${_key}"]=back ;;
+    :*|off:*|*:on|vhost:unsaid|bare:unsaid|back:unsaid|bare:vhost) _CB_STATE["${_key}"]="${3}" ;;
   esac
 }
 
@@ -1152,10 +1158,15 @@ _account_sites_in() {
       end) _end=YES ;;
       unread) _ACCT_READ=NO ;;
       site|vhost)
+        if [ "${_k}" = "site" ]; then
+          _ACCT_ALIASED["${_s}"]=1
+        else
+          _e=bare
+          [ -n "${_ACCT_ALIASED["${_s}"]:-}" ] && _e=vhost
+        fi
         case "${_r}" in /*) ;; *) continue ;; esac
         [ -d "${_r}" ] || continue
         if _codebase_real "${_r}"; then
-          [ "${_k}" = "vhost" ] && _e=vhost
           _codebase_site "${_CB_REAL}" "${_s}" "${_e}"
         else
           _ACCT_READ=NO
@@ -1176,6 +1187,8 @@ _account_sites() {
   local _d
   local _p
   _ACCT_READ=YES
+  _ACCT_ALIASED=()
+  # The aliases first: a vhost is told by whether an alias names its site.
   _account_sites_in "${1}/.drush" alias
   for _p in "${1}/config" "${1}/config/server_master" "${_n}"; do
     if [ -L "${_p}" ]; then
@@ -1218,6 +1231,8 @@ _codebase_use() {
         ;;
       unsaid) _w=" (alias does not say enabled or disabled: counted enabled)" ;;
       vhost) _w=" (served from here; its alias names another platform)" ;;
+      back) _w=" (served from here, though its alias says disabled)" ;;
+      bare) _w=" (served from here; no alias for this site)" ;;
     esac
     _CB_LINES+=("            on   ${_s}${_w}")
   done < <(printf '%s' "${_CB_SITES["${1}"]:-}" | LC_ALL=C sort)
@@ -1357,7 +1372,10 @@ run_box_mode() {
         continue
       fi
       _why="below its floor"
-      [ "${_status}" = "UNKNOWN" ] && _why="core version not read"
+      if [ "${_status}" = "UNKNOWN" ]; then
+        _why="core version not known to this check"
+        [ "${_cb_version[_i]}" = "(unknown)" ] && _why="core version not read"
+      fi
       if [ "${_CB_OFF}" -gt 0 ]; then
         _off_only=$((_off_only + 1))
         _box_off_only["${_real}"]=1
@@ -1382,7 +1400,7 @@ run_box_mode() {
       _box_status="BLOCKED"
       echo "Account ${_acct}: BLOCKED" | tee -a "${_log}"
     elif [ $((_empty + _off_only)) -gt 0 ]; then
-      echo "Account ${_acct}: READY (${_plr_count} codebase(s); ${_empty} empty and ${_off_only} with disabled sites only are below the floor or unread)" | tee -a "${_log}"
+      echo "Account ${_acct}: READY (${_plr_count} codebase(s); ${_empty} empty and ${_off_only} with disabled sites only are below the floor or not judged)" | tee -a "${_log}"
     else
       echo "Account ${_acct}: READY (${_plr_count} codebase(s))" | tee -a "${_log}"
     fi
@@ -1417,7 +1435,7 @@ run_box_mode() {
   # The lines under a verdict that passed something over.
   _why=""
   if [ $((${#_box_empty[@]} + ${#_box_off_only[@]})) -gt 0 ]; then
-    _why="Not blocking: ${#_box_empty[@]} empty codebase(s), ${#_box_off_only[@]} with disabled sites only (${#_box_off_sites[@]} site(s)), below the floor or unread."
+    _why="Not blocking: ${#_box_empty[@]} empty codebase(s), ${#_box_off_only[@]} with disabled sites only (${#_box_off_sites[@]} site(s)), below the floor or not judged."
     _why="${_why}"$'\n'"Install nothing on the empty ones; update a core before a site on it is enabled again."
   fi
 
