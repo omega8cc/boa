@@ -2189,8 +2189,13 @@ _install_with_aptitude_sql() {
     _mrun "service mysql restart"
     _check_sql_running
     rm -f /var/lib/mysql/mysql_upgrade_info &> /dev/null
+    # A replication standby is read-only and refuses the repair of a damaged
+    # table, yet the refused REPAIR went into its binary log as a transaction
+    # its source does not have: there the walk checks and logs nothing.
+    local _walkOpt=""
+    [ -e "/root/.standby.cnf" ] && _walkOpt=" --skip-write-binlog"
     _sql_table_walk "Checking every table after the upgrade (mysqlcheck)" \
-      "mysqlcheck -u root -A --auto-repair --silent"
+      "mysqlcheck -u root -A --auto-repair --silent${_walkOpt}"
     if [ "${_DB_V}" = "5.7" ]; then
       _sql_table_walk "Upgrading the system tables (mysql_upgrade)" \
         "mysql_upgrade -u root --force"
