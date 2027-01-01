@@ -20,6 +20,9 @@
     * The New panel tab of the legacy panel takes a signed-in person straight
       into the new control panel, without a second sign-in.
 
+    * The new control panel's Upgrade page names a platform that is not ready
+      for the site and says why, as the legacy panel does.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
