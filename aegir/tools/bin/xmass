@@ -5075,6 +5075,11 @@ _xmass_push_account_cnf() {
       && ! grep -aq "^### _GRAV_TXP_SUPPORT_MIGRATED" "${_sCnf}" 2>/dev/null; then
       continue
     fi
+    # the same for the new panel, by the marker _PANEL_UI_MIGRATED
+    if [[ "${_l}" =~ ^_PANEL_(API|UI)=[\"\']?NO[\"\']?$ ]] \
+      && ! grep -aq "^### _PANEL_UI_MIGRATED" "${_sCnf}" 2>/dev/null; then
+      continue
+    fi
     # the target sources this cnf as root, and some values began as the
     # account's own text: a line travels only as a plain assignment
     if ! _xmass_cnf_line_ok "${_l}"; then
@@ -5083,6 +5088,10 @@ _xmass_push_account_cnf() {
     fi
     printf '%s\n' "${_l}" >> "${_lTmp}"
   done
+  # the marker travels with what it stands for, or the target's first upgrade
+  # to a BOA that knows it would take the account's NO for a seeded one
+  grep -aq "^### _PANEL_UI_MIGRATED" "${_sCnf}" 2>/dev/null \
+    && printf '%s\n' "### _PANEL_UI_MIGRATED" >> "${_lTmp}"
   # A test migration (prep-target ran under admail=) keeps the account's
   # upgrade notice off on the target, as its xoct create left it: the first
   # Octopus pass there after the move would mail it to the client.
@@ -5160,6 +5169,10 @@ while IFS= read -r _l; do
       _v="${_l}"
       [ "${_l}" = "-_DB_BROKER_ARM" ] && _v=""
       _rw "^[[:space:]]*(export[[:space:]]+)?_DB_BROKER_ARM=" "${_v}" || _stop
+      continue
+      ;;
+    "### _PANEL_UI_MIGRATED")
+      _rw "^### _PANEL_UI_MIGRATED" "${_l}" || _stop
       continue
       ;;
     _*=*) : ;;
