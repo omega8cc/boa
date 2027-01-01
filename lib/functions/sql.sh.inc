@@ -2204,6 +2204,30 @@ _db_server_mirror_fallback_57() {
   return 1
 }
 
+#
+# The step to the series $1 ends with its packages missing and the old server
+# still installed. 8.0 and 8.4 share their package names, so with the apt
+# source left on the new series the next run's own full-upgrade would take
+# that server in long before the database stage, on the settings of the old
+# one, and it would not start. The source goes back to the installed series;
+# the database stage of the next run turns it again. A server of the new
+# series, or none, leaves the source as it is.
+_sql_source_back_to_installed() {
+  # the function that writes the source reads these two names: its own values
+  # for this one call
+  local _DB_SERIES _DB_V
+  _sql_installed_series
+  case "${_SQL_INS_V}" in
+    5.7|8.0|8.4) ;;
+    *) return 0 ;;
+  esac
+  [ "${_SQL_INS_V}" = "$1" ] && return 0
+  _DB_SERIES="${_SQL_INS_V}"
+  _DB_V="${_SQL_INS_V}"
+  _if_sql_keyring_apt_update
+  _msg "NOTE: The ${_DB_SERVER} apt source is back on ${_SQL_INS_V}, the series installed here, until the next run."
+}
+
 _install_with_aptitude_sql() {
   if [ "${_DEBUG_MODE}" = "YES" ]; then
     _msg "PROC: _install_with_aptitude_sql"
@@ -2309,7 +2333,10 @@ _install_with_aptitude_sql() {
       _msg "FATAL ERROR: $(dpkg-query -W -f='${Package} ${Status} ${Version}\n' 'percona-server-server*' 2>/dev/null | tr '\n' ';')"
       _msg "FATAL ERROR: Aborting now, before any config tuning by this run."
       _msg "FATAL ERROR: Check the apt errors in the log, then run the upgrade again."
-      [ "${_SQL_SERIES_FLIP}" = "YES" ] && _sql_directives_sync
+      if [ "${_SQL_SERIES_FLIP}" = "YES" ]; then
+        _sql_directives_sync
+        _sql_source_back_to_installed "${_DB_SERIES}"
+      fi
       rm -f /run/boa_sql_maintenance.pid
       _clean_pid_exit _db_server_install_pkg_missing
     fi
