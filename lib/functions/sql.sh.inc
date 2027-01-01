@@ -1163,6 +1163,56 @@ _sql_short_room_holds_series() {
 }
 
 #
+# A standing mirror on 5.7 makes no step to 8.0 while one of its tables is in
+# an old format that only a rebuild mends. 8.0 does not start on a folder that
+# holds such a table; the mysql_upgrade of this run rebuilds it anywhere else,
+# but not on a mirror, which is read-only. 5.7 names these tables itself and
+# writes nothing for it. Each is rebuilt on the active, whose statement the
+# mirror then repeats. Runs after _sql_short_room_holds_series, in the same
+# manner.
+_sql_mirror_rebuild_holds_series() {
+  local _out _tabs="" _n=0 _l
+  [ -e "/root/.standby.cnf" ] || return 0
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _sql_mirror_rebuild_holds_series"
+  fi
+  _sql_installed_series
+  case "${_SQL_INS_V}:${_DB_SERIES}" in
+    5.7:8.0|5.7:8.4) ;;
+    *) return 0 ;;
+  esac
+  if [ "$(mysql -u root -N -e "SELECT 1" 2> /dev/null)" = "1" ] \
+    && _out=$(mktemp /run/boa-sql-old-tables.XXXXXX); then
+    _sql_table_walk "Asking for tables that Percona 8.0 needs rebuilt (mysqlcheck)" \
+      "mysqlcheck -u root -A --check-upgrade --silent > ${_out} 2> /dev/null"
+    # It prints a line with the table's name, then what there is to say of it.
+    # A table it takes for checked already it does not name, so those with a
+    # date in the format of 5.5 are asked for by themselves as well.
+    _tabs=$( {
+      awk '/^[A-Za-z]+ *: / {if ($0 ~ /Table (upgrade|rebuild) required/) print t; next} {t = $0}' "${_out}"
+      timeout -k 5 600 mysql -u root -N -B -e "SET show_old_temporals = ON;
+        SELECT DISTINCT CONCAT(table_schema, '.', table_name) FROM information_schema.columns
+        WHERE column_type LIKE '%5.5 binary format%'" 2> /dev/null
+    } | sort -u)
+    rm -f "${_out}"
+    [ -z "${_tabs}" ] && return 0
+    _n=$(grep -c . <<< "${_tabs}")
+    _msg "ALRT: Tables in an old format: ${_n}. Percona 8.0 does not start with them, and a standing mirror cannot rebuild them: this run keeps Percona 5.7"
+    while IFS= read -r _l; do
+      _msg "ALRT:   ${_l}"
+    done < <(head -n 20 <<< "${_tabs}")
+    [ "${_n}" -gt 20 ] && _msg "ALRT:   and $(( _n - 20 )) more"
+    _msg "ALRT: On the active server, while both run 5.7, give for each of them: ALTER TABLE <database>.<table> FORCE"
+    _msg "ALRT: That makes the table anew: it takes room for a second copy, and writes to the table wait meanwhile"
+  else
+    _msg "ALRT: This mirror's tables could not be asked about before the step to Percona 8.0 (does MySQL answer?): this run keeps Percona 5.7"
+  fi
+  _msg "ALRT: Then run the upgrade to Percona ${_DB_SERIES} here again"
+  _DB_SERIES="${_SQL_INS_V}"
+  _DBS_VRN="${_PERCONA_5_7_VRN}"
+}
+
+#
 # The replica of this server: _RPL_IO and _RPL_SQL, its two threads as the
 # server names them, and _RPL_ERR, its own last error with the number. Status
 # 1 when none is configured, 2 when the server gives no answer. 8.4 dropped
