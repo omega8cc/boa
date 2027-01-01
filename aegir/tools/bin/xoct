@@ -8230,7 +8230,7 @@ _xoct_push_target_octopus_cnf() {
   local _rRun="/root/.${_dst}.octopus.cnf.migrate-merge.run"
   local _lTmp="/var/backups/.xoct.cnfmerge.$$.lines"
   local _lRun="/var/backups/.xoct.cnfmerge.$$.run"
-  local _v _l _lst
+  local _v _l _lst _q
   if [ ! -e "${_sCnf}" ]; then
     echo "ALRT: no ${_sCnf} on the source; the target account keeps its install-time defaults"
     return 0
@@ -8261,14 +8261,31 @@ _xoct_push_target_octopus_cnf() {
       && ! grep -aq "^### _GRAV_TXP_SUPPORT_MIGRATED" "${_sCnf}" 2>/dev/null; then
       continue
     fi
+    # the same for the new panel, by the marker _PANEL_UI_MIGRATED, but only to
+    # a hosted target, which has that marker: between two servers that are not
+    # hosted a NO is somebody's own, and travels
+    _q=""
+    if [[ "${_l}" =~ ^_PANEL_(API|UI)=[\"\']?NO[\"\']?$ ]] \
+      && ! grep -aq "^### _PANEL_UI_MIGRATED" "${_sCnf}" 2>/dev/null; then
+      _q="?"
+    fi
     # the database count limit travels only as a plain value
     if [ "${_v}" = "_DB_COUNT_MAX" ] \
       && ! [[ "${_l}" =~ ^_DB_COUNT_MAX=(AUTO|[0-9]{1,6}|\"(AUTO|[0-9]{1,6})\"|\'(AUTO|[0-9]{1,6})\')$ ]]; then
       echo "ALRT: _DB_COUNT_MAX in ${_sCnf} is not a plain value -- not merged, the target keeps its own"
       continue
     fi
-    printf '%s\n' "${_l}" >> "${_lTmp}"
+    printf '%s\n' "${_q}${_l}" >> "${_lTmp}"
   done
+  # the marker travels with what it stands for, or the target's first upgrade
+  # to a BOA that knows it would take the account's NO for a seeded one
+  grep -aq "^### _PANEL_UI_MIGRATED" "${_sCnf}" 2>/dev/null \
+    && printf '%s\n' "### _PANEL_UI_MIGRATED" >> "${_lTmp}"
+  # root's mark of the new panel on the target is of the control panel its own
+  # install made there; the one that replaces it has no new panel where this
+  # box has no mark, until the account's next Octopus pass on the target
+  [ -s "/etc/boa/control/panel-ui.${_src}.txt" ] \
+    || printf '%s\n' "-_PANEL_UI_MARK" >> "${_lTmp}"
   ### Under admail= every merge (create, each live transfer) keeps the
   ### account's upgrade notice off there (_xoct_admail_upgrade_mail_off);
   ### so does the target itself while a test run's record names the account
@@ -8348,6 +8365,20 @@ while IFS= read -r _l; do
       _v="${_l}"
       [ "${_l}" = "-_DB_BROKER_ARM" ] && _v=""
       _rw "^[[:space:]]*(export[[:space:]]+)?_DB_BROKER_ARM=" "${_v}" || _stop
+      continue
+      ;;
+    "### _PANEL_UI_MIGRATED")
+      _rw "^### _PANEL_UI_MIGRATED" "${_l}" || _stop
+      continue
+      ;;
+    "?_PANEL_API="*|"?_PANEL_UI="*)
+      # a NO with no marker at the source: not where the default is on
+      grep -aq "^### _PANEL_UI_MIGRATED" "${_w}" && continue
+      _l="${_l#?}"
+      ;;
+    -_PANEL_UI_MARK)
+      _v="${_cnf#/root/.}"
+      rm -f -- "/etc/boa/control/panel-ui.${_v%.octopus.cnf}.txt"
       continue
       ;;
     _*=*) : ;;
