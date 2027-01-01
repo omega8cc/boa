@@ -43,8 +43,8 @@
     * Hosted accounts have the new control panel on by default. An account
       that has it off by its own setting keeps it off.
 
-    * The upgrade and welcome emails say that the new control panel is on
-      only to an account that has it on.
+    * The upgrade email says that the new control panel is on only to an
+      account that has it on.
 
 @=> Important Fixes
 
