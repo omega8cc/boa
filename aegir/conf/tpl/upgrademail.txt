@@ -4,6 +4,16 @@ We are pleased to inform you that your Ægir instance has been successfully upgr
 
 This is the Hippogriff release, named after the creature with an eagle's head and wings on the body of a horse. It brings a new control panel, fundamentally new and better, on the engine that has carried your sites all along, and the legacy panel learned a good deal too. Here is what changes in your daily work.
 
+@@PANEL-UI-ON@@
+----------------------------------------
+A NEW CONTROL PANEL
+----------------------------------------
+
+Your account has the new control panel, at the address you already use with /app/ behind it. It takes the same user name and password. Its first page shows what needs you, a task that failed or sites for which a newer release stands ready, and from there your sites, platforms, backups, tasks, clients and people are a click away, on a phone as easily as on a desk.
+
+The same engine does the work, so both always show the same sites and tasks, and the legacy panel stays within reach. The legacy sign-in stays at /user. More at https://docs.boa.io/operating/security/new-panel
+
+@@PANEL-UI-OFF@@
 ----------------------------------------
 A NEW CONTROL PANEL, READY WHEN YOUR SERVER SAYS YES
 ----------------------------------------
@@ -12,6 +22,7 @@ Your account can now have the new control panel, at the address you already use 
 
 The same engine does the work, so both always show the same sites and tasks, and the legacy panel stays within reach. Once the new panel is on, the address you already use leads to it, unless you are still signed in to the legacy panel, and the legacy sign-in stays at /user. It is off until whoever runs your server switches it on for your account. What that takes is at https://docs.boa.io/operating/security/new-panel
 
+@@PANEL-UI-END@@
 ----------------------------------------
 THE LEGACY PANEL, WITHOUT THE POP-UPS
 ----------------------------------------
