@@ -23,6 +23,17 @@
     * The new control panel's Upgrade page names a platform that is not ready
       for the site and says why, as the legacy panel does.
 
+    * The new control panel opens a site in a new tab, from every link that
+      leads to one, as the legacy panel does. A site's aliases are links
+      there too.
+
+    * The new control panel's page for upgrading all sites of a platform tells
+      the steps in their true order: a copy of each site is kept on the old
+      platform, the site moves, and one whose step fails stays where it was.
+
+    * When a newer version is not offered for a build, the new control panel
+      says why, as the legacy panel does.
+
 @=> Important Fixes
 
     * A failed Migrate leaves a disabled site disabled: its address and its
