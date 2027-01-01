@@ -119,10 +119,11 @@
       nor the new server could open. The run says how much is free and how
       much is wanted, and keeps the series.
 
-    * The step to Percona 8.0 is not made on a standing mirror while one of
-      its tables is in an old format that only a rebuild mends. A mirror is
-      read-only and can not rebuild it, and 8.0 does not start with it. The
-      run names the tables and what to do on the active server.
+    * The step to Percona 8.0 is not made while a table is in an old format
+      that the upgrade would not mend by itself, since 8.0 does not start
+      with it: any such table on a standing mirror, which is read-only, and
+      on other servers the few that 5.7 passes over. The run names the
+      tables and the one command that mends them.
 
     * A platform build of Drupal CMS from Packagist, or of a Git repository
       without a composer.lock, no longer stops because a library that Drupal
