@@ -1036,6 +1036,12 @@
       effect within two seconds, Grav's own check interval, where OPcache
       went on serving the old saved lists for up to a minute.
 
+    * Upstream can replace the files of a Grav release without a new version
+      number, as it did with 2.2.49 an hour after publishing it. A server
+      that already held the first copy kept it until the next release. An
+      Octopus run now compares its copy with BOA's signed list and fetches
+      the new one, and Upgrade Grav then installs that.
+
     * Nginx serves .mjs files as application/javascript, where they went out
       as application/octet-stream, which browsers refuse to load as
       JavaScript modules, PDF.js on Drupal 11 among them.
