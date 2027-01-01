@@ -2,17 +2,10 @@ Hello,
 
 Welcome! You're now a hosted BOA customer. The hard part, running the server, is already done for you. Your job is the fun part: creating and looking after your Drupal sites, mostly by clicking around a web control panel rather than typing commands.
 
-@@PANEL-UI-ON@@
 Your Ægir control panel is here:
 
 https://aegir.url.name
 
-@@PANEL-UI-OFF@@
-Your Ægir control panel is here:
-
-https://aegir.url.name
-
-@@PANEL-UI-END@@
 New here? Start with the first-login guide. It walks you through logging in and finding your way around, slowly and safely:
 
 https://docs.boa.io/using/welcome/your-account-and-first-login

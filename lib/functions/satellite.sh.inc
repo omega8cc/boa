@@ -9608,7 +9608,9 @@ _satellite_panel_ui_now() {
 # is ever printed. Where one of them is not whole or not in its place, everybody
 # gets the text for an account that has it not, a mark that cannot be read
 # counting as the one due there, and the pass's log says so. A template without
-# marks is printed as it is.
+# marks is printed as it is. This is for the upgrade email alone: the welcome
+# email is made before the account has a PHP pool, so nothing answers at /app/
+# yet, and its one text has to be true with the new panel and without it.
 _satellite_mail_panel_ui() {
   if ! grep -q 'PANEL-UI' "${1}" 2> /dev/null; then
     cat "${1}"
@@ -9706,10 +9708,8 @@ _satellite_prepare_setup_email_tpl() {
      ### upgrade email above is.
      _mW="$(mktemp -d /opt/tmp/.mail-render.XXXXXX 2> /dev/null)"
      _mT="${_mW}/setupmail.txt"
-     _satellite_panel_ui_now && _mU=YES
      if [ -d "${_mW}" ] \
-       && cp -af /opt/tmp/boa/aegir/conf/tpl/setupmail.txt "${_mT}" \
-       && _satellite_mail_panel_ui /opt/tmp/boa/aegir/conf/tpl/setupmail.txt "${_mU}" > "${_mT}"; then
+       && cp -af /opt/tmp/boa/aegir/conf/tpl/setupmail.txt "${_mT}"; then
        ### Anchored patterns: an unescaped dot or bare 'dragon' would also
        ### match inside a real instance domain injected by an earlier sed.
        sed -i "s/aegir\.url\.name/$(_satellite_sed_rep "${_DOMAIN}")/g" "${_mT}"
