@@ -11,6 +11,11 @@
       the verdict. A codebase a vhost still serves counts as in use. An
       account with an alias or vhost that cannot be read is BLOCKED.
 
+@=> Important Fixes
+
+    * A failed Migrate leaves a disabled site disabled: its address and its
+      files no longer come back online.
+
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
 ### Date: Thu 31 Dec 2026 21:49:30 CET in Warsaw
