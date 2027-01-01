@@ -1069,11 +1069,11 @@ _sql_removed_setting_holds_series() {
     "mysqld server mysql_cluster mysqld-${_toV}" "${_own}" \
     /etc/mysql/my.cnf /etc/my.cnf /root/.my.cnf 2> /dev/null)
   [ -z "${_hits}" ] && return 0
-  _msg "ALRT: The step to Percona ${_toV} is not made: that series no longer takes, and would not start with"
+  _msg "ALRT: Percona ${_toV} no longer takes what stands below and would not start with it: this run keeps Percona ${_SQL_INS_V}"
   while IFS= read -r _l; do
     _msg "ALRT:   ${_l}"
   done <<< "${_hits}"
-  _msg "ALRT: This run keeps Percona ${_SQL_INS_V}. Remove each line named, then run the upgrade to Percona ${_DB_SERIES} again"
+  _msg "ALRT: Take it out of the file, then run the upgrade to Percona ${_DB_SERIES} again"
   _DB_SERIES="${_SQL_INS_V}"
   if [ "${_SQL_INS_V}" = "8.0" ]; then
     _DBS_VRN="${_PERCONA_8_0_VRN}"
