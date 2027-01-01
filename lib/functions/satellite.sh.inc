@@ -61,6 +61,24 @@ _satellite_stamp() {
   return 0
 }
 
+# The SHA-256 the signed artifact list gives for $1 (a path under dev/, core/
+# or distro/) when the file $2 is another copy of it: an upstream can replace
+# a release's file under the same name, and the list names the one published
+# now. Asked wherever a key list is pinned, whatever the check's mode, and it
+# only asks: no file is refused, removed or reported. Nothing is printed when
+# $2 is that copy, or when no accepted list can say: none here, no way to
+# check one, a path it lacks, or a list older than the newest accepted (a
+# mirror behind the others).
+_satellite_published_other() {
+  [ -s "/root/.boa-sign/boasig.inc" ] && [ -f "${2}" ] || return 0
+  # shellcheck disable=SC1091
+  ( source /root/.boa-sign/boasig.inc > /dev/null 2>&1 || exit 0
+    declare -F _bsig_check > /dev/null || exit 0
+    _bsig_check artifacts all "${1}" "${2}" "https://${_USE_MIR}" > /dev/null 2>&1
+    [ "$?" = "1" ] && _bsig_lookup "${_BSIG_MF}" "${1}" | cut -c1-64 )
+  return 0
+}
+
 # The first entry of the tree $1, $1 itself included, that is a link, is
 # not root's or is writable by its group or others, found without following
 # a link; nothing when every entry is root's alone or $1 is not there. The
@@ -167,16 +185,21 @@ _prune_grav_releases() {
 # it, the shelf itself included, is a link, is not root's or is writable
 # by others (_satellite_not_root_alone); otherwise it is removed before
 # the fetch, never followed. Version from the same mirror stamp the
-# platform build resolves; presence-gated for idempotency and re-checked
-# on every up-* run. The fetch lands under a temp name in the shelf and is
-# renamed over its name once the unzip -l probe accepts it, so a truncated
-# fetch is never resolvable as the newest artefact. The resolver always
+# platform build resolves; re-checked on every up-* run. A bundle in place
+# is left alone unless the signed list names another copy under its name
+# (_satellite_published_other): upstream can replace a release's files, and
+# dates cannot tell, since a shelf file is dated by its own fetch. It is then
+# replaced by exactly the copy the list names, never by what an edge or a
+# mirror behind the others still serves. The fetch lands under a temp name in
+# the shelf and is renamed over its name once the unzip -l probe accepts it,
+# so a truncated fetch is never resolvable as the newest artefact and a bundle
+# in place stays until its successor is whole. The resolver always
 # picks the newest by version sort; the three newest staged zips are kept
 # (a rollback restores the registered safety copy, never an old zip),
 # older ones are pruned so the shelf does not grow by one release archive
 # per Grav release forever.
 _stage_grav_releases() {
-  local _gVrn _gZip _gDir="/data/all/000/grav-releases" _gTmp
+  local _gVrn _gZip _gDir="/data/all/000/grav-releases" _gTmp _gUrl _gSum=""
   if [ "${_GRAV_SUPPORT}" != "YES" ] || [ ! -d "/data/all/000" ]; then
     return 0
   fi
@@ -190,22 +213,40 @@ _stage_grav_releases() {
     _msg "ALRT: ${_gDir} was not root's alone: removed before the Grav admin bundle is staged"
     rm -rf -- "${_gDir}"
   fi
+  _gUrl="https://${_USE_MIR}/core/${_gZip}"
   if [ -f "${_gDir}/${_gZip}" ]; then
-    return 0
+    _gSum="$(_satellite_published_other "core/${_gZip}" "${_gDir}/${_gZip}")"
+    [[ "${_gSum}" =~ ^[0-9a-f]{64}$ ]] || return 0
+    _msg "INFO: The Grav admin bundle ${_gVrn} was published again under the same name: fetching the new copy"
+    # a new address each time: an edge keeps what it answered once, and can
+    # have asked while the mirror had the new list and not yet the new bundle
+    _gUrl="${_gUrl}?r=$(date +%s)"
+  else
+    _msg "INFO: Staging the official Grav admin bundle ${_gVrn} for the upgrade channel"
   fi
-  _msg "INFO: Staging the official Grav admin bundle ${_gVrn} for the upgrade channel"
   [ -d "${_gDir}" ] || mkdir -m 0755 -- "${_gDir}"
   _gTmp="${_gDir}/.${_gZip}.tmp"
   rm -f -- "${_gTmp}"
-  curl ${_crlGet} --max-time 600 -o "${_gTmp}" \
-    "https://${_USE_MIR}/core/${_gZip}" 2> /dev/null
+  curl ${_crlGet} --max-time 600 -o "${_gTmp}" "${_gUrl}" 2> /dev/null
+  # A bundle in place gives way to the listed copy alone. Anything else goes
+  # before the signed check sees it, which would report it as a file used.
+  if [ -n "${_gSum}" ] && [ -s "${_gTmp}" ] \
+    && [ "$(sha256sum < "${_gTmp}" | cut -c1-64)" != "${_gSum}" ]; then
+    rm -f -- "${_gTmp}"
+  fi
   if declare -F _boa_sign_dl > /dev/null; then
-    _boa_sign_dl "https://${_USE_MIR}/core/${_gZip}" "${_gTmp}"
+    _boa_sign_dl "${_gUrl}" "${_gTmp}"
   fi
   if [ -s "${_gTmp}" ] && unzip -l "${_gTmp}" > /dev/null 2>&1 \
     && chmod 0644 "${_gTmp}" && mv -f -T -- "${_gTmp}" "${_gDir}/${_gZip}"; then
     _msg "INFO: Grav admin bundle staged: ${_gDir}/${_gZip}"
     _prune_grav_releases "${_gDir}"
+    # The list this bundle came with goes on record, which the signed check
+    # leaves out where it is off: an older list is then known for one.
+    _satellite_published_other "core/${_gZip}" "${_gDir}/${_gZip}" > /dev/null
+  elif [ -n "${_gSum}" ]; then
+    rm -f -- "${_gTmp}"
+    _msg "OOPS: The new copy of the Grav admin bundle ${_gVrn} did not come; the one in place is kept and the next run tries again"
   else
     rm -f -- "${_gTmp}"
     _msg "OOPS: Grav admin bundle ${_gVrn} download failed; the upgrade task installs from what is staged, if anything"
