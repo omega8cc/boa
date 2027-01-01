@@ -64,10 +64,11 @@ _satellite_stamp() {
 # The SHA-256 the signed artifact list gives for $1 (a path under dev/, core/
 # or distro/) when the file $2 is another copy of it: an upstream can replace
 # a release's file under the same name, and the list names the one published
-# now. Asked in every mode of the check, and it only asks: nothing is refused,
-# removed or reported. Nothing is printed when $2 is that copy, or when no
-# accepted list can say: none here, no way to check one, a path it lacks, or a
-# list older than the newest accepted (a mirror behind the others).
+# now. Asked wherever a key list is pinned, whatever the check's mode, and it
+# only asks: no file is refused, removed or reported. Nothing is printed when
+# $2 is that copy, or when no accepted list can say: none here, no way to
+# check one, a path it lacks, or a list older than the newest accepted (a
+# mirror behind the others).
 _satellite_published_other() {
   [ -s "/root/.boa-sign/boasig.inc" ] && [ -f "${2}" ] || return 0
   # shellcheck disable=SC1091
@@ -217,8 +218,9 @@ _stage_grav_releases() {
     _gSum="$(_satellite_published_other "core/${_gZip}" "${_gDir}/${_gZip}")"
     [[ "${_gSum}" =~ ^[0-9a-f]{64}$ ]] || return 0
     _msg "INFO: The Grav admin bundle ${_gVrn} was published again under the same name: fetching the new copy"
-    # one address for each copy, so an edge cannot answer with the old one
-    _gUrl="${_gUrl}?r=${_gSum:0:16}"
+    # a new address each time: an edge keeps what it answered once, and can
+    # have asked while the mirror had the new list and not yet the new bundle
+    _gUrl="${_gUrl}?r=$(date +%s)"
   else
     _msg "INFO: Staging the official Grav admin bundle ${_gVrn} for the upgrade channel"
   fi
@@ -226,15 +228,22 @@ _stage_grav_releases() {
   _gTmp="${_gDir}/.${_gZip}.tmp"
   rm -f -- "${_gTmp}"
   curl ${_crlGet} --max-time 600 -o "${_gTmp}" "${_gUrl}" 2> /dev/null
+  # A bundle in place gives way to the listed copy alone. Anything else goes
+  # before the signed check sees it, which would report it as a file used.
+  if [ -n "${_gSum}" ] && [ -s "${_gTmp}" ] \
+    && [ "$(sha256sum < "${_gTmp}" | cut -c1-64)" != "${_gSum}" ]; then
+    rm -f -- "${_gTmp}"
+  fi
   if declare -F _boa_sign_dl > /dev/null; then
     _boa_sign_dl "${_gUrl}" "${_gTmp}"
   fi
   if [ -s "${_gTmp}" ] && unzip -l "${_gTmp}" > /dev/null 2>&1 \
-    && { [ -z "${_gSum}" ] \
-      || [ "$(sha256sum < "${_gTmp}" | cut -c1-64)" = "${_gSum}" ]; } \
     && chmod 0644 "${_gTmp}" && mv -f -T -- "${_gTmp}" "${_gDir}/${_gZip}"; then
     _msg "INFO: Grav admin bundle staged: ${_gDir}/${_gZip}"
     _prune_grav_releases "${_gDir}"
+    # The list this bundle came with goes on record, which the signed check
+    # leaves out where it is off: an older list is then known for one.
+    _satellite_published_other "core/${_gZip}" "${_gDir}/${_gZip}" > /dev/null
   elif [ -n "${_gSum}" ]; then
     rm -f -- "${_gTmp}"
     _msg "OOPS: The new copy of the Grav admin bundle ${_gVrn} did not come; the one in place is kept and the next run tries again"
