@@ -1208,7 +1208,10 @@ _sql_old_table_holds_series() {
   if [ "$(timeout -k 5 60 mysql -u root -N -e "SELECT 1" 2> /dev/null)" != "1" ]; then
     # down because of a step cut off, and the step is its cure; a mirror is
     # asked again once this run has brought its server back
-    [ "${_mir}" = "NO" ] && return 0
+    if [ "${_mir}" = "NO" ]; then
+      _msg "INFO: MySQL does not answer: tables in an old format, with which Percona 8.0 does not start, are not asked for"
+      return 0
+    fi
     _bad=YES
   else
     _dates=$(timeout -k 5 600 mysql -u root -N -B -e "SET show_old_temporals = ON;
