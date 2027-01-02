@@ -68,6 +68,16 @@
       opens at its end and follows it. Examples in empty fields are easier to
       read in Safari.
 
+    * After a Clone the new control panel names the new site from the first
+      moment on and leads to its page as soon as it is there: on the page of
+      the site it was made from, on the task's page and in the log that opens
+      over a page. The same holds for the copy an upgrade to Backdrop, Grav or
+      Textpattern makes, for a static copy, and for a platform built as a
+      newer version. After Go back it leads to the site that runs again.
+
+    * The first page of the new control panel lists only the platforms that
+      hold sites, without the panel's own. All platforms stay one click away.
+
     * The web log scanner works about three times faster, with the same
       bans, so it keeps up with a longer crawl and leaves more of the
       processor to the sites.
@@ -181,6 +191,11 @@
       the web server, and until then the check before a move passed on it: the
       moved site answered with an error, and an Upgrade was undone. The check
       now says that the line is not in use yet.
+
+    * In the new control panel, a click on another page right after Run no
+      longer pulls the browser back to the task, and two presses on Run in
+      a row are both carried out. Find anything opens what was typed when
+      Enter comes before the answer, and no longer what stood first in its list.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION
