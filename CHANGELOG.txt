@@ -56,6 +56,10 @@
       sign-in. The legacy panel opens at /user. Signing out of the new panel
       signs out of the legacy panel it was opened from as well.
 
+    * A standing mirror replicates again within minutes of its step to Percona
+      8.4. Until now its replica stayed stopped until every table had been
+      checked, which takes hours on a large server.
+
 @=> Important Fixes
 
     * The cap on anonymous searches counts a filtered search again on a page
