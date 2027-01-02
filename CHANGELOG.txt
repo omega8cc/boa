@@ -56,6 +56,12 @@
       sign-in. The legacy panel opens at /user. Signing out of the new panel
       signs out of the legacy panel it was opened from as well.
 
+    * The new control panel is easier to use on an iPhone: names and paths
+      are neither capitalised nor corrected while they are typed, the page no
+      longer moves closer at a large field, and the log of a running task
+      opens at its end and follows it. Examples in empty fields are easier to
+      read in Safari.
+
 @=> Important Fixes
 
     * The cap on anonymous searches counts a filtered search again on a page
