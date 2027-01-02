@@ -466,6 +466,7 @@ if pgrep -f '^([^ ]*/)?python[0-9.]* /usr/bin/unattended-upgrade( |$)' >/dev/nul
 fi
 _usrmerge_failed_guard
 _sources_list_update
+_sql_source_fits_installed
 _basic_packages_install_on_init
 _more_packages_install_on_init
 _run_aptitude_full_upgrade
