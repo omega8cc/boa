@@ -51,7 +51,16 @@
     * The upgrade email says that the new control panel is on only to an
       account that has it on.
 
+    * The address of a control panel opens the new control panel where it is
+      on, also for who is still signed in to the legacy one, without a second
+      sign-in. The legacy panel opens at /user. Signing out of the new panel
+      signs out of the legacy panel it was opened from as well.
+
 @=> Important Fixes
+
+    * An Octopus upgrade started by cron waits for a Barracuda upgrade that
+      is still running, up to three hours. It used to stop at once, and the
+      server's accounts were not upgraded that day.
 
     * A failed Migrate leaves a disabled site disabled: its address and its
       files no longer come back online.
@@ -100,6 +109,22 @@
     * xmass cutover reads the mirror's Percona series again after it has
       waited for an upgrade there, and always asks the paired server.
 
+    * xmass restore-target works on a mirror whose MySQL is already down.
+      It ended with "MySQL stop failed", just when the mirror's database
+      folder could not be opened any more and had to be put back.
+
+    * A Percona upgrade to the next series is not started when the disk that
+      holds the database has too little room for the conversion. A disk
+      that filled up half-way left a database folder which neither the old
+      nor the new server could open. The run says how much is free and how
+      much is wanted, and keeps the series.
+
+    * The step to Percona 8.0 is not made while a table is in an old format
+      that the upgrade would not mend by itself, since 8.0 does not start
+      with it: any such table on a standing mirror, which is read-only, and
+      on other servers the few that 5.7 passes over. The run names the
+      tables and the one command that mends them.
+
     * A platform build of Drupal CMS from Packagist, or of a Git repository
       without a composer.lock, no longer stops because a library that Drupal
       core pins has open security advisories. A platform added from
@@ -113,6 +138,12 @@
     * Go back says which PHP line is missing when the PHP of the name it
       sets the upgraded site aside under is too old for the site's platform.
       Until now it only said that the rename did not go through.
+
+    * Migrate, Clone and Upgrade wait for the PHP a site needs. A new line in
+      fpm-per-platform.info or multi-fpm.info takes up to 18 minutes to reach
+      the web server, and until then the check before a move passed on it: the
+      moved site answered with an error, and an Upgrade was undone. The check
+      now says that the line is not in use yet.
 
 ###
 ### Stable BOA-5.88.922 PRO/LTS - HIPPOGRIFF EDITION

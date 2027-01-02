@@ -1083,6 +1083,187 @@ _sql_removed_setting_holds_series() {
 }
 
 #
+# A step to the next series is not made while a disk the server writes to has
+# too little room for it. The new server's first start writes the dictionary
+# anew and something into every table's file; a disk that fills up in the
+# middle of that leaves a folder whose old dictionary is gone and whose new
+# one was never finished, and no server opens it again. What it takes goes by
+# the number of tables, not by their size: some 42 MB a thousand from 5.7 to
+# 8.0, all of it together. Asked for are 2 GB and 100 MB a thousand, and of a
+# disk that holds a part of it, the logs or undo, 512 MB and as much a table.
+# In tmpdir the server was never seen to take more than 20 MB: 128 MB there.
+# Before that step 5.7 also rebuilds, one after the other, each table that
+# still holds a date in the format of 5.5: the largest one is asked for on
+# top, since its copy stands beside it. Runs after
+# _sql_removed_setting_holds_series, in the same manner.
+_sql_short_room_holds_series() {
+  local _toV _tbl _more _old=0 _oldT="" _up _ans _k _v _d _n _mnt _free _low="" _l
+  local -A _ask=() _have=()
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _sql_short_room_holds_series"
+  fi
+  _sql_installed_series
+  case "${_SQL_INS_V}:${_DB_SERIES}" in
+    5.7:8.0|5.7:8.4) _toV=8.0 ;;
+    8.0:8.4) _toV=8.4 ;;
+    *) return 0 ;;
+  esac
+  _tbl=$(find -H /var/lib/mysql -mindepth 2 -maxdepth 2 \
+    \( -name '*.frm' -o -name '*.ibd' -o -name '*.MYI' \) 2> /dev/null \
+    | sed -E 's/\.(frm|ibd|MYI)$//' | sort -u | wc -l)
+  _more=$(( _tbl * 102 ))
+  # A server that does not answer may be down because of a step that was cut
+  # off, and then the step is its cure: only its folder's disk is asked.
+  _up=$(timeout -k 5 60 mysql -u root -N -e "SELECT 1" 2> /dev/null)
+  if [ "${_up}" != "1" ]; then
+    _msg "INFO: MySQL does not answer: of the disks it writes to, only that of its folder is asked for room"
+  elif [ "${_SQL_INS_V}" = "5.7" ]; then
+    _ans=$(timeout -k 5 600 mysql -u root -N -B -e "SET show_old_temporals = ON;
+      SELECT (t.data_length + t.index_length) DIV 1024, CONCAT(t.table_schema, '.', t.table_name)
+      FROM information_schema.columns c
+      JOIN information_schema.tables t USING (table_schema, table_name)
+      WHERE c.column_type LIKE '%5.5 binary format%' AND t.table_type = 'BASE TABLE'
+      ORDER BY 1 DESC LIMIT 1" 2> /dev/null) \
+      || _low="The tables with a date in the format of 5.5 could not be asked for"$'\n'
+    IFS=$'\t' read -r _old _oldT <<< "${_ans}"
+    [[ "${_old}" =~ ^[0-9]+$ ]] || _old=0
+  fi
+  # The folder itself, behind a link where there is one, and each place the
+  # settings send a part of it to. Of several on one disk the most counts.
+  while IFS=$'\t' read -r _k _v; do
+    case "${_k}" in
+      datadir) _n=$(( 2097152 + _more + _old )) ;;
+      *tmpdir) _n=131072 ;;
+      *) _n=$(( 524288 + _more )) ;;
+    esac
+    while IFS= read -r _d; do
+      [ -n "${_d}" ] && [ "${_d}" != "NULL" ] || continue
+      [[ "${_d}" == /* ]] || _d="/var/lib/mysql/${_d}"
+      [[ "${_k}" == *_basename ]] && _d="${_d%/*}"
+      read -r _free _mnt <<< "$(LC_ALL=C timeout -k 5 60 df -Pk -- "${_d}/" 2> /dev/null \
+        | awk 'NR == 2 {m = $6; for (i = 7; i <= NF; i++) m = m " " $i; print $4, m}')"
+      if [[ ! "${_free}" =~ ^[0-9]+$ ]]; then
+        _low="${_low}${_d}: its free room could not be read"$'\n'
+        continue
+      fi
+      _have[${_mnt}]="${_free}"
+      [ "${_n}" -gt "${_ask[${_mnt}]:-0}" ] && _ask[${_mnt}]="${_n}"
+    done <<< "${_v//:/$'\n'}"
+  done < <(
+    printf 'datadir\t%s\n' /var/lib/mysql
+    [ "${_up}" = "1" ] && timeout -k 5 60 mysql -u root -N -B -e "SHOW GLOBAL VARIABLES WHERE Variable_name IN
+      ('tmpdir', 'innodb_tmpdir', 'innodb_undo_directory', 'innodb_log_group_home_dir',
+      'innodb_data_home_dir', 'log_bin_basename', 'relay_log_basename')" 2> /dev/null
+  )
+  for _mnt in "${!_ask[@]}"; do
+    [ "${_have[${_mnt}]}" -ge "${_ask[${_mnt}]}" ] && continue
+    _low="${_low}${_mnt}: $(( _have[${_mnt}] / 1024 )) MB free, $(( (_ask[${_mnt}] + 1023) / 1024 )) MB wanted"$'\n'
+  done
+  [ -z "${_low}" ] && return 0
+  [ "${_old}" -gt 0 ] \
+    && _low="${_low}$(( (_old + 1023) / 1024 )) MB of it for a second copy of ${_oldT}, which holds a date in the format of 5.5"$'\n'
+  _msg "ALRT: The step to Percona ${_toV} converts a database of ${_tbl} tables, and a disk it writes to has too little room: this run keeps Percona ${_SQL_INS_V}"
+  while IFS= read -r _l; do
+    [ -n "${_l}" ] && _msg "ALRT:   ${_l}"
+  done <<< "${_low}"
+  _msg "ALRT: Make room there, then run the upgrade to Percona ${_DB_SERIES} again"
+  _DB_SERIES="${_SQL_INS_V}"
+  if [ "${_SQL_INS_V}" = "8.0" ]; then
+    _DBS_VRN="${_PERCONA_8_0_VRN}"
+  else
+    _DBS_VRN="${_PERCONA_5_7_VRN}"
+  fi
+}
+
+#
+# No step from 5.7 to 8.0 is made while a table is in an old format that this
+# run will not mend: 8.0 does not start on a folder that holds one. The
+# mysql_upgrade before the step rebuilds what 5.7 names by CHECK TABLE ... FOR
+# UPGRADE, which writes nothing, but
+# - a standing mirror is read-only, so nothing is rebuilt there: every table
+#   5.7 names holds the step, and is rebuilt on the active, whose statement
+#   the mirror repeats;
+# - 5.7 does not name a table whose file carries its own number or a higher
+#   one, as MariaDB 10 writes it, whatever it holds: a date in the format of
+#   5.5 is asked for by itself, on every server.
+# Runs after _sql_short_room_holds_series, in the same manner.
+_sql_old_table_holds_series() {
+  local _out="" _dates="" _tabs="" _bad="" _n _s _t _l _where="here" _mir=NO
+  if [ "${_DEBUG_MODE}" = "YES" ]; then
+    _msg "PROC: _sql_old_table_holds_series"
+  fi
+  _sql_installed_series
+  case "${_SQL_INS_V}:${_DB_SERIES}" in
+    5.7:8.0|5.7:8.4) ;;
+    *) return 0 ;;
+  esac
+  # a package swap cut off before the new server came: there is none to ask,
+  # and this run has to install one
+  [ -x "/usr/sbin/mysqld" ] || return 0
+  [ -e "/root/.standby.cnf" ] && _mir=YES
+  if [ "$(timeout -k 5 60 mysql -u root -N -e "SELECT 1" 2> /dev/null)" != "1" ]; then
+    # down because of a step cut off, and the step is its cure; a mirror is
+    # asked again once this run has brought its server back
+    [ "${_mir}" = "NO" ] && return 0
+    _bad=YES
+  else
+    _dates=$(timeout -k 5 600 mysql -u root -N -B -e "SET show_old_temporals = ON;
+      SELECT DISTINCT t.table_schema, t.table_name FROM information_schema.columns c
+      JOIN information_schema.tables t USING (table_schema, table_name)
+      WHERE c.column_type LIKE '%5.5 binary format%' AND t.table_type = 'BASE TABLE'" 2> /dev/null) || _bad=YES
+  fi
+  if [ -z "${_bad}" ] && [ "${_mir}" = "YES" ]; then
+    if _out=$(mktemp /run/boa-sql-old-tables.XXXXXX); then
+      _sql_table_walk "Asking for tables that Percona 8.0 needs rebuilt (mysqlcheck)" \
+        "mysqlcheck -u root -A --check-upgrade --silent > ${_out} 2> /dev/null && echo 'BOA: asked' >> ${_out}"
+      grep -qx 'BOA: asked' "${_out}" || _bad=YES
+      # a line with the table's name, then what there is to say of it; only
+      # a table with old partitions has another cure, which 5.7 names
+      _tabs=$( {
+        awk '/^[A-Za-z]+ *: / {
+          if ($0 ~ /Table (upgrade|rebuild) required/) print t
+          else if ($0 ~ /Partitioning upgrade required/) {sub(/^[A-Za-z]+ *: /, ""); print t ": " $0}
+          next} {t = $0}' "${_out}"
+        tr '\t' '.' <<< "${_dates}"
+      } | sed '/^$/d' | sort -u)
+      rm -f "${_out}"
+    else
+      _bad=YES
+    fi
+  elif [ -z "${_bad}" ]; then
+    while IFS=$'\t' read -r _s _t; do
+      [ -n "${_t}" ] || continue
+      _l=$(timeout -k 5 600 mysql -u root -N -B \
+        -e "CHECK TABLE \`${_s//\`/\`\`}\`.\`${_t//\`/\`\`}\` FOR UPGRADE" 2> /dev/null) || _bad=YES
+      [[ "${_l}" =~ (upgrade|rebuild)\ required ]] || _tabs="${_tabs}${_s}.${_t}"$'\n'
+    done <<< "${_dates}"
+    _tabs="${_tabs%$'\n'}"
+  fi
+  if [ -n "${_bad}" ]; then
+    _msg "ALRT: Tables in an old format, with which Percona 8.0 does not start, could not be asked for (does MySQL answer?): this run keeps Percona 5.7"
+  elif [ -z "${_tabs}" ]; then
+    return 0
+  else
+    _n=$(grep -c . <<< "${_tabs}")
+    if [ "${_mir}" = "YES" ]; then
+      _where="on the active server, while both run 5.7"
+      _msg "ALRT: Tables in an old format: ${_n}. Percona 8.0 does not start with them, and a standing mirror cannot rebuild them: this run keeps Percona 5.7"
+    else
+      _msg "ALRT: Tables with a date in the format of 5.5 that Percona 5.7 does not rebuild by itself: ${_n}. Percona 8.0 does not start with them: this run keeps Percona 5.7"
+    fi
+    while IFS= read -r _l; do
+      _msg "ALRT:   ${_l}"
+    done < <(head -n 20 <<< "${_tabs}")
+    [ "${_n}" -gt 20 ] && _msg "ALRT:   and $(( _n - 20 )) more"
+    _msg "ALRT: Give for each of them ${_where}: ALTER TABLE <database>.<table> FORCE"
+    _msg "ALRT: That makes the table anew: it takes room for a second copy, and writes to the table wait meanwhile"
+  fi
+  _msg "ALRT: Then run the upgrade to Percona ${_DB_SERIES} again"
+  _DB_SERIES="${_SQL_INS_V}"
+  _DBS_VRN="${_PERCONA_5_7_VRN}"
+}
+
+#
 # The replica of this server: _RPL_IO and _RPL_SQL, its two threads as the
 # server names them, and _RPL_ERR, its own last error with the number. Status
 # 1 when none is configured, 2 when the server gives no answer. 8.4 dropped
