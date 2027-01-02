@@ -957,8 +957,13 @@ _verbose_log() {
       _log_file="${_general_log}"
     fi
 
-    # Generate timestamp
-    _timestamp=$(date)
+    # Generate timestamp: one date(1) a second, as a flood writes hundreds of
+    # lines in it and a process for each cost a quarter of the pass
+    printf -v _stamp_now '%(%s)T' -1
+    if [[ "${_stamp_now}" != "${_stamp_sec:-}" ]]; then
+      _timestamp=$(date)
+      _stamp_sec="${_stamp_now}"
+    fi
 
     # Write to the appropriate log file using printf
     printf "%s %s REASON: %s\n" "${_timestamp}" "${_reason}" "${_message}" >> "${_log_file}"
@@ -973,9 +978,10 @@ _validate_ip() {
   # Remove any trailing punctuation (comma, period)
   _IP="${_IP%,}"
   _IP="${_IP%.}"
-  if [[ "${_IP}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  if [[ "${_IP}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
     # Further validate each octet is between 0 and 255
-    IFS='.' read -r _a _b _c _d <<< "${_IP}"
+    _a="${BASH_REMATCH[1]}"; _b="${BASH_REMATCH[2]}"
+    _c="${BASH_REMATCH[3]}"; _d="${BASH_REMATCH[4]}"
     if (( _a <= 255 && _b <= 255 && _c <= 255 && _d <= 255 )); then
       return 0
     fi
@@ -1127,12 +1133,14 @@ _is_whitelisted_ip6() {
 # kept from an unchanged list, into:
 #   _CSF_ALLOW_IPS          -- exact host  -> 1  (O(1) lookup), 2 when
 #                              guest-water.sh lists it as a search engine's
-#   _CSF_ALLOW_CIDR_OCTET1  -- first octet -> 1  (cheap prescreen)
+#   _CSF_ALLOW_CIDR_OCTET1  -- first octet -> the places of its ranges in the
+#                              arrays below, one a line (cheap prescreen)
 #   _CIDR_NET / _CIDR_MASK / _CIDR_O1 / _CIDR_BOT (parallel indexed arrays)
 #
 # At call time: pure integer arithmetic, no subshells, no external processes.
 # Non-whitelisted-octet IPs cost one associative-array lookup and return 1
-# immediately; only IPs whose first octet matches a loaded CIDR run the loop.
+# immediately; only IPs whose first octet matches a loaded CIDR run the loop,
+# and that over the ranges written with this octet alone.
 #
 # Honours the allow regardless of the iptables port scope of the csf.allow
 # entry: an s= record expresses "trusted source" and must gate the monitor's
@@ -1143,7 +1151,8 @@ _is_whitelisted_ip6() {
 # costs a here-string plus a CIDR walk; the harvest cohort sweep asks about
 # every cohort member.
 _is_whitelisted_ip() {
-  local _ip="$1" _a _b _c _d _ipi _k
+  # The caller's IFS is not this function's: the places are split on newlines.
+  local _ip="$1" _a _b _c _d _ipi _k IFS=$'\n'
   # IPv6 client (only ever scored when _V6_ON): consult the v6 allow store.
   if [[ "${_ip}" == *:* ]]; then
     _is_whitelisted_ip6 "${_ip}"
@@ -1157,14 +1166,14 @@ _is_whitelisted_ip() {
     _WL_CACHE["${_ip}"]=1
     return 0
   fi
-  IFS=. read -r _a _b _c _d <<< "${_ip}"
+  _a="${_ip%%.*}"
   if [[ -z "${_CSF_ALLOW_CIDR_OCTET1["${_a}"]:-}" ]]; then
     _WL_CACHE["${_ip}"]=0
     return 1
   fi
+  IFS=. read -r _a _b _c _d <<< "${_ip}"
   _ipi=$(( (_a<<24)+(_b<<16)+(_c<<8)+_d ))
-  for _k in "${!_CIDR_NET[@]}"; do
-    [[ "${_CIDR_O1[_k]}" == "${_a}" ]] || continue
+  for _k in ${_CSF_ALLOW_CIDR_OCTET1["${_a}"]}; do
     if (( (_ipi & _CIDR_MASK[_k]) == _CIDR_NET[_k] )); then
       _WL_CACHE["${_ip}"]=1
       return 0
@@ -1418,6 +1427,7 @@ _process_ip() {
   local _line="$3"
   local _IGNORE_ADMIN=0
   local _IGNORE_OTHER=0
+  local _ANSWERED=0
   local _REQ_PATH=""
 
   # Validate that _COUNT_REF is a recognized associative array
@@ -1449,8 +1459,12 @@ _process_ip() {
   # Only examine lines that are GET/HEAD/POST (ignore lines with " 301" redirect)
   if [[ "${_line}" =~ (GET|HEAD|POST) && ! "${_line}" =~ \"\ 301 ]]; then
 
+    # A pattern below that ends in " 200 or " 302 can match only a line that
+    # holds one of the two, so a line without either is not asked.
+    [[ "${_line}" == *'" 200'* || "${_line}" == *'" 302'* ]] && _ANSWERED=1
+
     # Define admin URIs to ignore (combine multiple patterns into one regex for efficiency)
-    if [[ "${_line}" =~ (GET|POST)\ /([a-z]{2}/)?(admin/content|quickedit|node/add|node/[0-9]+/edit|entity_reference_autocomplete|(hosting|system|admin|app|ckeditor)/|entity-browser|contextual/render|views-bulk-operations|civicrm|batch|media/browser).*\"\ (200|302) ]]; then
+    if (( _ANSWERED )) && [[ "${_line}" =~ (GET|POST)\ /([a-z]{2}/)?(admin/content|quickedit|node/add|node/[0-9]+/edit|entity_reference_autocomplete|(hosting|system|admin|app|ckeditor)/|entity-browser|contextual/render|views-bulk-operations|civicrm|batch|media/browser).*\"\ (200|302) ]]; then
       _IGNORE_ADMIN=1
     fi
     # If an admin request resulted in a 403 or contains typical WP paths, do not ignore (these might be attacks)
@@ -1472,7 +1486,7 @@ _process_ip() {
       _IGNORE_OTHER=1
     fi
     # Define other patterns to skip (combined multiple checks into one conditional with OR)
-    if [[ "${_line}" =~ (GET|POST)\ /([a-z]{2}/)?advagg.*\"\ (200|302) || "${_line}" =~ (ajax|autocomplete|shs).*\"\ (200|302) || "${_line}" =~ (plupload|json|api/rest).*\"\ (200|302) || "${_line}" =~ GET\ /(filefield/progress|files/progress|file/progress|elfinder/connector).*\"\ (200|302) || "${_line}" =~ POST\ /js/.*\"\ (200|302) || "${_line}" =~ /files/media.*\"\ (200|302) || "${_line}" =~ GET\ /.*\.(mp4|m4a|flv|avi|mpeg|mov|wmv|mp3|ogg|ogv|wav|midi|zip|tar|tgz|rar|dmg|exe|apk|pxl|ipa|jpe?g|gif|png|ico).*\"\ (200|302) || "${_line}" =~ GET\ /timemachine/[0-9]{4}/.*\"\ (200|302) || "${_line}" =~ POST\ /.*/(cart/checkout|embed/preview).*\"\ (200|302) ]]; then
+    if (( _ANSWERED )) && [[ "${_line}" =~ (GET|POST)\ /([a-z]{2}/)?advagg.*\"\ (200|302) || "${_line}" =~ (ajax|autocomplete|shs).*\"\ (200|302) || "${_line}" =~ (plupload|json|api/rest).*\"\ (200|302) || "${_line}" =~ GET\ /(filefield/progress|files/progress|file/progress|elfinder/connector).*\"\ (200|302) || "${_line}" =~ POST\ /js/.*\"\ (200|302) || "${_line}" =~ /files/media.*\"\ (200|302) || "${_line}" =~ GET\ /.*\.(mp4|m4a|flv|avi|mpeg|mov|wmv|mp3|ogg|ogv|wav|midi|zip|tar|tgz|rar|dmg|exe|apk|pxl|ipa|jpe?g|gif|png|ico).*\"\ (200|302) || "${_line}" =~ GET\ /timemachine/[0-9]{4}/.*\"\ (200|302) || "${_line}" =~ POST\ /.*/(cart/checkout|embed/preview).*\"\ (200|302) ]]; then
       _IGNORE_OTHER=1
     fi
     # Exclude lines containing configured ignore keywords or default 'doccomment'
@@ -2616,7 +2630,7 @@ fi
 # (DNS/DHCP use d=<ip>, not s=) stay out: they name a server this box calls.
 declare -A _CSF_ALLOW_IPS            # exact host -> 1, or 2: a crawler's only
 declare -A _CSF_ALLOW_SEEN           # address/bits already parsed, and as what
-declare -A _CSF_ALLOW_CIDR_OCTET1    # first octet -> 1  (cheap prescreen)
+declare -A _CSF_ALLOW_CIDR_OCTET1    # first octet -> its ranges' places below
 _CIDR_NET=()                         # masked network as 32-bit int  (indexed)
 _CIDR_MASK=()                        # 32-bit subnet mask             (indexed)
 _CIDR_O1=()                          # first octet, parallel to above (indexed)
@@ -2651,9 +2665,9 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
            _ca_rows=$(( _ca_rows + 1 )) ;;
         C) [[ -n "${_ca_x}" && -n "${_ca_y}" && -n "${_ca_z}" \
               && "${_ca_x}${_ca_y}${_ca_z}" != *[!0-9]* && "${_ca_w}" == [01] ]] || continue
+           _CSF_ALLOW_CIDR_OCTET1["${_ca_z}"]+="${#_CIDR_NET[@]}"$'\n'
            _CIDR_NET+=( "${_ca_x}" ); _CIDR_MASK+=( "${_ca_y}" ); _CIDR_O1+=( "${_ca_z}" )
            _CIDR_BOT+=( "${_ca_w}" )
-           _CSF_ALLOW_CIDR_OCTET1["${_ca_z}"]=1
            _ca_rows=$(( _ca_rows + 1 )) ;;
         "#") [[ "${_ca_x}" == "end" ]] && _ca_end="${_ca_y}" ;;
       esac
@@ -2720,7 +2734,7 @@ if [[ -f "${_CSF_ALLOW_FILE}" ]]; then
         _CIDR_O1+=( "${_a}" )
         _CIDR_BOT+=( "${_abot}" )
         _CSF_ALLOW_SEEN["${_addr}/${_bits}"]="cidr$(( ${#_CIDR_NET[@]} - 1 ))"
-        _CSF_ALLOW_CIDR_OCTET1["${_a}"]=1
+        _CSF_ALLOW_CIDR_OCTET1["${_a}"]+="$(( ${#_CIDR_NET[@]} - 1 ))"$'\n'
       fi
     done < "${_CSF_ALLOW_FILE}"
     # Kept only when the list still has the key it was read under:
@@ -3425,6 +3439,9 @@ _handle_guard404_flood() {
 # Processing the Access Log
 # ==============================
 
+# How far behind a pass may start before it writes a line about it.
+_BACKLOG_NOTE_BYTES=10485760
+
 # Use byte offset tracking to read only new lines since last run (reduces redundant I/O)
 _OFFSET_FILE="/var/log/scan_nginx_lastpos"
 _last_offset=0
@@ -3442,6 +3459,23 @@ if (( _current_size < _last_offset )); then
   _last_offset=0
 fi
 
+# The place the file descriptor $1 has in its file, in _FD_PLACE; empty where
+# the kernel does not tell.
+_FD_PLACE=""
+_fd_place() {
+  local _key _val IFS=$' \t\n'
+  _FD_PLACE=""
+  [[ -r "/proc/self/fdinfo/$1" ]] || return 1
+  while read -r _key _val; do
+    [[ "${_key}" == "pos:" ]] && _FD_PLACE="${_val}"
+  done < "/proc/self/fdinfo/$1"
+  [[ "${_FD_PLACE}" =~ ^[0-9]+$ ]]
+}
+
+# The bytes the pass has still to read. A pipe ends by itself.
+_left=4611686018427387904
+_part=""
+_LOG_DIRECT=NO
 if (( _last_offset == 0 )); then
   # First run or reset: process the last $_NGINX_DOS_LINES lines as a baseline
   exec 3< <(tail -n "${_NGINX_DOS_LINES}" "${_log_file}")
@@ -3451,11 +3485,33 @@ else
   # lines nginx appends while the loop runs are left for the next pass; a
   # post-loop stat would jump the offset past them and they would never be
   # scored.
-  exec 3< <(tail -c +$(( _last_offset + 1 )) "${_log_file}" \
-    | head -c $(( _current_size - _last_offset )))
+  #
+  # The log itself is read, from the recorded place on: bash reads a file in
+  # blocks but a pipe one byte at a time, which cost a third of the pass. dd
+  # only moves the place, which it shares with this descriptor.
+  if [[ -r "${_log_file}" ]] && exec 3< "${_log_file}"; then
+    dd bs=1 skip="${_last_offset}" count=0 <&3 > /dev/null 2>&1
+    if _fd_place 3 && [[ "${_FD_PLACE}" == "${_last_offset}" ]]; then
+      _LOG_DIRECT=YES
+      _left=$(( _current_size - _last_offset ))
+    fi
+  fi
+  if [[ "${_LOG_DIRECT}" != "YES" ]]; then
+    exec 3< <(tail -c +$(( _last_offset + 1 )) "${_log_file}" \
+      | head -c $(( _current_size - _last_offset )))
+  fi
+  # A pass that starts far behind says so: then bans come late.
+  if (( _current_size - _last_offset > _BACKLOG_NOTE_BYTES )); then
+    printf "%s %s REASON: %s\n" "$(date)" \
+      "Backlog: this pass starts $(( (_current_size - _last_offset) / 1048576 )) MB behind the end of the web log" \
+      "scan_nginx" >> /var/log/scan_nginx_debug.log
+  fi
 fi
 
-while IFS= read -r _line <&3; do
+while (( _left > 0 )); do
+  IFS= read -r _line <&3 || { _part="${_line}"; break; }
+  (( _left -= ${#_line} + 1 ))
+
   # Extract the first quoted string from the log line (which contains the comma-separated IPs)
   if [[ "${_line}" =~ \"([^\"]*)\" ]]; then
     _ip_str="${BASH_REMATCH[1]}"
@@ -3464,7 +3520,11 @@ while IFS= read -r _line <&3; do
   fi
 
   # Split the IP string by commas and trim spaces
-  IFS=',' read -ra _ip_array <<< "${_ip_str}"
+  if [[ "${_ip_str}" == *,* ]]; then
+    IFS=',' read -ra _ip_array <<< "${_ip_str}"
+  else
+    _ip_array=( "${_ip_str}" )
+  fi
   for i in "${!_ip_array[@]}"; do
     _ip_array[i]="${_ip_array[i]## }"
     _ip_array[i]="${_ip_array[i]% }"
@@ -3651,6 +3711,15 @@ while IFS= read -r _line <&3; do
   fi
 
 done
+
+# A size taken while nginx wrote a line lies inside that line. Read from the
+# log itself, the pass has gone on to the line's end, or, where the line has
+# none yet, leaves the whole of it to the next pass. A log cut short meanwhile
+# ends before the size taken, which then stands, so the next pass sees the cut.
+if [[ "${_LOG_DIRECT}" == "YES" ]] && _fd_place 3 && (( _FD_PLACE >= _current_size )); then
+  _current_size="${_FD_PLACE}"
+  [[ -n "${_part}" ]] && _current_size=$(( _FD_PLACE - $(LC_ALL=C; echo "${#_part}") ))
+fi
 
 # Close the file descriptor for the log input
 exec 3<&-
