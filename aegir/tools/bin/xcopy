@@ -6028,10 +6028,14 @@ _xcopy_db_gate_down() {
 ### before the import changes anything here. While it is there the control
 ### panel's two queues pass every site over and change none of them
 ### (hosting_scheduled_jobs_held() in the panel's hosting module): the panel's
-### own cron goes on, and a job run by hand runs. Nothing takes it off but the
-### person who says that the copy takes over, by removing the file, so it lasts
-### through post-mig, a restart and an Octopus pass, and goes along when the
-### copy is moved or copied onward. The source gets none.
+### own cron goes on, and a job run by hand runs. What a site starts by itself
+### on a visit is no matter of the panel's: Drupal 8 and newer do with core's
+### Automated Cron, which the server's /data/conf/sites-cron-off.ctrl stops.
+### The person who says that the copy takes over ends the hold, by removing the
+### file, so it lasts through post-mig, a restart and an Octopus pass, and goes
+### along when the copy is moved or copied onward. A move of the account from
+### its original to this server ends it as well, which is why the file names
+### the original (_xoct_jobs_hold_over in xoct). The source gets none.
 _XCOPY_JOBS_HOLD="xcopy_jobs_held.txt"
 ### Whether the copied panel's code here knows the hold: an account installed
 ### with older code would start the jobs in spite of it.
@@ -6047,6 +6051,7 @@ _xcopy_jobs_hold_known() {
 ### is written anew: this import makes the account a copy again.
 _xcopy_jobs_hold_put() {
   local _s
+  _s=$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
   if ! _xcopy_jobs_hold_known; then
     echo "ERROR: import for ${_oct}: the control panel of ${_THIS_HM_USER} here runs code that cannot hold a copy's scheduled jobs:"
     echo "ERROR: CiviCRM's jobs and the sites' cron would run on this copy while the original runs them too"
@@ -6054,12 +6059,12 @@ _xcopy_jobs_hold_put() {
     echo "ERROR:   octopus up-${_tRee} ${_THIS_HM_USER} force log noscreen"
     return 1
   fi
-  _s=$(_xcopy_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
   {
     echo "This account is a copy made by xcopy import on $(date '+%Y-%m-%d %H:%M')${_s:+ of the one on ${_s}},"
     echo "which goes on serving. While this file is here the control panel starts no cron"
     echo "of the sites and no scheduled job of CiviCRM; each site keeps its own intervals."
     echo "Remove this file when this copy takes over from the original."
+    [ -z "${_s}" ] || echo "original=${_s}"
   } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here "${_XCOPY_JOBS_HOLD}" \
     && _xcopy_read_in "${_USR}/log" "${_XCOPY_JOBS_HOLD}" | grep -q '^This account is a copy' \
     && return 0
@@ -6071,10 +6076,13 @@ _xcopy_jobs_hold_put() {
 ### itself.
 _xcopy_jobs_hold_say() {
   echo "INFO: the copied sites' cron and CiviCRM's scheduled jobs of ${_oct} are HELD here, as the original runs them:"
-  echo "INFO: no job starts by itself on this copy, through post-mig, a restart and upgrades (one run by hand runs)."
+  echo "INFO: the control panel starts none of them, through post-mig, a restart and upgrades (one run by hand runs)."
   echo "INFO: When this copy takes over from the original, and not before, start them with:"
   echo "INFO:   rm ${_USR}/log/${_XCOPY_JOBS_HOLD}"
   echo "INFO: each site's jobs then run at the intervals they have on the original"
+  [ -e "/data/conf/sites-cron-off.ctrl" ] \
+    && echo "INFO: (once /data/conf/sites-cron-off.ctrl is gone too, which keeps them off on this whole server)"
+  return 0
 }
 _migrate_prepare() {
   # The watchdog stands down for the database verbs (_xcopy_sql_maint_hold);
@@ -6137,7 +6145,6 @@ _migrate_prepare() {
 
   if [ "${_cmd}" = "import" ] && [ ! -e "${_USR}/log/imported.pid" ]; then
     _xcopy_import_precheck || exit 1
-    _xcopy_jobs_hold_put || exit 1
   fi
   # The panel site is the account's: drushrc.php is read inside its real
   # directory, never through a link or into a FIFO. Read before anything
@@ -6159,6 +6166,10 @@ _migrate_prepare() {
     echo "ERROR: import for ${_oct}: ${_THIS_HM_SITE}/drushrc.php names no panel database"
     echo "ERROR: nothing was imported and nothing on this box was changed; fix the cause and re-run"
     exit 1
+  fi
+  # The import's first change of this box, or there is no import.
+  if [ "${_cmd}" = "import" ] && [ ! -e "${_USR}/log/imported.pid" ]; then
+    _xcopy_jobs_hold_put || exit 1
   fi
   # An export with no panel to dump would ship the sites alone, or beside a
   # panel dump an older copy left in src/.
@@ -7767,8 +7778,9 @@ _xcopy_target_dumps_clear() {
 # (log/xcopy_le_kept.txt, as the markers stay), the hold of the copy's
 # scheduled jobs (log/xcopy_jobs_held.txt: it ends only when the copy takes
 # over), log/sourcefqdn.txt (written by every export) and xoct's proxy
-# records (log/proxied.pid and the root proxied marker). xoct keeps its move state in the same stamps, so this is never run
-# on an account in the middle of an xoct move. src/ and log/ are oN's: each
+# records (log/proxied.pid and the root proxied marker). xoct keeps its move
+# state in the same stamps, so this is never run on an account in the middle
+# of an xoct move. src/ and log/ are oN's: each
 # name is removed inside the real directory, never through a link put there,
 # and a link at src or log itself refuses the whole reset before anything is
 # removed.

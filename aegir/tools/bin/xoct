@@ -4176,6 +4176,33 @@ _xoct_le_kept_warn() {
   echo "WARN: to let them renew, remove ${_USR}/tools/le/.ctrl/dont-overwrite-<site>.pid for each"
   return 0
 }
+### An account that is still a copy held by xcopy starts no scheduled job: its
+### log/xcopy_jobs_held.txt goes along, so it starts none on the new box
+### either. Named before the move and at the import's end.
+_xoct_jobs_held_warn() {
+  local _f="xcopy_jobs_held.txt"
+  _xoct_in_real_dir "${_USR}/log" test -e "./${_f}" \
+    || _xoct_in_real_dir "${_USR}/log" test -L "./${_f}" || return 0
+  echo "WARN: ${_USR##*/} is a copy whose scheduled jobs xcopy holds: the control panel starts no cron of its sites and no"
+  echo "WARN: CiviCRM job, here and after a move. When it takes over from its original, start them with:"
+  echo "WARN:   rm ${_USR}/log/${_f}"
+  return 0
+}
+### The hold of a trial copy this box had of the same account ends with the
+### move: log/ comes over without removing what is here, so the file xcopy's
+### import put would stay, and the jobs of an account that serves from here
+### would never start. It is that one when it names as its original the server
+### this move comes from; any other came along with the account, or is not
+### this move's to judge, and is named at the end (_xoct_jobs_held_warn).
+_xoct_jobs_hold_over() {
+  local _f="xcopy_jobs_held.txt" _o _s
+  _o=$(_xoct_read_in "${_USR}/log" "${_f}" | sed -n 's/^original=//p' | head -n 1 | tr -cd 'a-zA-Z0-9.-')
+  _s=$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
+  [ -n "${_o}" ] && [ "${_o}" = "${_s}" ] || return 0
+  _xoct_in_real_dir "${_USR}/log" rm -f -- "./${_f}" \
+    && echo "INFO: the hold of an earlier copy's scheduled jobs (log/${_f}) ends here: ${_USR##*/} moved from ${_s}, its original"
+  return 0
+}
 _myloader_binlog_opts() {
   _MYLOADER_BINLOG=()
   if myloader --help 2>&1 | grep -qE -- '^[[:space:]]+--ignore-set([[:space:]]|=)'; then
@@ -10781,6 +10808,7 @@ _migrate_prepare() {
     ### serves the account now, and the marker would park its dispatcher.
     _xoct_in_real_dir "${_USR}/log" rm -f -- ./exported.pid ./transferred.pid \
       ./export_failed.pid ./proxy-failed.pid
+    _xoct_jobs_hold_over
     _xoct_import_open
     _xoct_in_real_dir "${_USR}/log" _xoct_touch_here imported.pid
     ### The panel database the dump went into is the account's in the
@@ -11366,6 +11394,7 @@ _migrate_prepare() {
     _xoct_flush_caches_target
     # Carried FPM markers would leave every pinned site on the default pool.
     _xoct_heal_fpm_pins "${_THIS_HM_USER}"
+    _xoct_jobs_held_warn
     if [ "${_XOCT_IMPORT_FAIL:-0}" != "0" ]; then
       {
         echo "failed=${_XOCT_IMPORT_FAIL}"
@@ -14135,6 +14164,7 @@ _migrate_init() {
   fi
   if [ "${_cmd}" = "create" ] || [ "${_cmd}" = "export" ]; then
     _xoct_le_kept_warn
+    _xoct_jobs_held_warn
   fi
   ### No ProxySQL marker picks a connection here: the account's own
   ### octopus.cnf (on a renamed import, the name it lands on), sourced below
