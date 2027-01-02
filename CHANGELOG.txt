@@ -4,6 +4,12 @@
 
 @=> Improvements
 
+    * /data/conf/sites-cron-off.ctrl, the server-wide switch that stopped
+      the sites' web cron, now also stops cron run through Drush, CiviCRM's
+      scheduled jobs and the cron of a site in a subdirectory. The control
+      panels' own cron goes on. It takes an account's Octopus upgrade and
+      the server's barracuda system pass to be whole.
+
     * codebasecheck --box lets only a codebase that serves an enabled site
       block the Percona 8 upgrade. An old platform with no site is listed as
       EMPTY, one that holds only disabled sites as DISABLED with its sites
@@ -68,6 +74,18 @@
 
 @=> Important Fixes
 
+    * The control panel of an account copied with xcopy starts no cron of
+      its sites and no scheduled CiviCRM job while the original goes on
+      serving. Until now the copied panel started them while the import was
+      still at work, beside the original's. The import now puts the file
+      log/xcopy_jobs_held.txt into the copied account, and while it stands
+      the control panel passes every site over and keeps its interval; a
+      job run by hand still runs. Remove the file when the copy takes over:
+      the import prints the command. An account on the target whose control
+      panel is older than this release is refused, with the upgrade to run.
+      A copy made before this release is held only once its account is
+      upgraded and that file is put there.
+
     * The cap on anonymous searches counts a filtered search again on a page
       whose address only begins with "search", such as /search-results. A
       crawl of such a page could keep every processor core busy.
@@ -102,8 +120,7 @@
     * A standing mirror goes on replicating by itself after its step to
       Percona 8.4. Its replica used to stay stopped, with no error anywhere,
       until it was started by hand. It replicates again within minutes,
-      before the check of every table, which can take hours on a large
-      server.
+      before the check of every table, which can take hours on a large server.
 
     * A step to Percona 8.4 that was cut off, or whose packages did not
       arrive, no longer leaves a setting in my.cnf on which the 8.0 server
