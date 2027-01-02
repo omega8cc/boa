@@ -2658,12 +2658,11 @@ _os_detection() {
     _not_supported_os
   fi
 
-  if [ "${_OS_CODE}" = "excalibur" ]; then
-    _DB_SERVER=Percona
+  _DB_SERVER=Percona
+  ### A step to 8.4 that a gate holds in this run stays held.
+  if [ "${_OS_CODE}" = "excalibur" ] && [ "${_SQL_STEP_HELD}" != "YES" ]; then
     _DB_SERIES=8.4
     _DBS_VRN=8.4
-  else
-    _DB_SERVER=Percona
   fi
 
   _NGINX_FORWARD_SECRECY=YES
