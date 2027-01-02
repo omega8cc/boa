@@ -7406,6 +7406,8 @@ _site_socket_inc_gen() {
 # include of the account: a later reload in the same pass is owed only for
 # what changes after this.
 _ltd_ngx_read() {
+  # a reload of this pass: _ltd_fpm_record waits for nginx to have used it
+  _ltdNgxRead=YES
   rm -f "/var/backups/ltd/fpmcore/${_USER}.reload-owed"
   _ltdNgxFpBefore="$(_ltd_ngx_fpm_fp)"
 }
@@ -8340,6 +8342,28 @@ _ltd_ui_ver_ok() {
 }
 
 #
+# The account's own panel has an answer for who comes to its front page with a
+# session of it. That answer came to the panel's code later than the new panel
+# itself, and comes to an account with its Octopus pass, while this worker comes
+# with BOA's scripts: an older panel would say "not found", or ask who is signed
+# in for the password. Only one of the account's own panel platforms is looked
+# at, whatever its alias says. Version $1 of the program, too, has to know what
+# the panel gives along: the one before may be back in its place.
+_ltd_ui_front() {
+  local _r
+  [ -f "${_LTD_UI_CODE}/${1}/src/PassCookie.php" ] || return 1
+  _r=$(_ltd_read_in "${_dscUsr}/.drush" hostmaster.alias.drushrc.php 2> /dev/null \
+    | grep "'root'" | head -n 1 | cut -d"'" -f4)
+  case "${_r}" in
+    "${_dscUsr}/aegir/distro/"*) ;;
+    *) return 1 ;;
+  esac
+  _r=$(_ltd_read_in "${_r}/profiles/hostmaster/modules/aegir/hosting/api" hosting_api.pass.inc 2> /dev/null \
+    | grep -c "^define('HOSTING_API_PASS_STAYS', ")
+  [ "${_r}" = "1" ]
+}
+
+#
 # The new panel's addresses for nginx: panel $1, version $2 ("-": none on this
 # server), and with $3 YES the way in from the panel's front page. Its first
 # line says what the text was made for, and is read back from root's record.
@@ -8360,7 +8384,41 @@ _ltd_ui_text() {
   _t="# panel-ui ${_USER} ${_dom} ${_ver} ${_in}"$'\n'
   _t="${_t}# Written by BOA's worker, which puts it back when it is changed."$'\n'
   if [ "${_in}" = "YES" ]; then
-    IFS= read -r -d '' _p <<'LTDUIIN'
+    if _ltd_ui_front "${_ver}"; then
+      IFS= read -r -d '' _p <<'LTDUIFRONT'
+### The panel's front page opens the new panel. Not a location: one of the
+### account's own for the same address would stand against it. Any other
+### request for that page goes on as it did.
+###
+### A browser sends its session of the panel over HTTPS alone, so whoever
+### comes over plain HTTP is led there first. Without a session the way is
+### to the new panel itself. With one it is to the panel's own address that
+### signs the person in there.
+###
+### But not from a page of this host: the panel's logo, its own sign-in and
+### "Legacy panel" in the new one lead to the front page as well, and mean the
+### panel itself. The browser says so, or the address of the page before does:
+### one sign is enough, as a page loaded again can lose either. Nor where the
+### owner's list of addresses closes the panel ($boa_ua_lk_self, not set
+### without such a list).
+set $boa_ui_in "$request_method:$uri:$arg_q";
+set $boa_ui_by "";
+if ( $boa_ui_in ~ "^(?:GET|HEAD):/:$" ) {
+  set $boa_ui_in "front|$scheme:$http_x_forwarded_proto|$cache_uid";
+  set $boa_ui_by "$boa_ua_lk_self|$host|$http_sec_fetch_site|$http_referer";
+}
+if ( $boa_ui_in ~ "^front\|http:(?!https\|)" ) {
+  return 302 https://$host/;
+}
+if ( $boa_ui_in ~ "^front\|[^|]*\|$" ) {
+  return 302 https://$host/app/;
+}
+if ( $boa_ui_by ~* "^(?!1\|)[^|]*\|([^|]+)\|(?!same-origin\|)[^|]*\|(?!https?://\1(?::[0-9]+)?(?:/|$))" ) {
+  return 302 https://$host/new-panel;
+}
+LTDUIFRONT
+    else
+      IFS= read -r -d '' _p <<'LTDUIIN'
 ### The panel's front page leads whoever is not signed in to the panel itself
 ### to the new one. Not a location: one of the account's own for the same
 ### address would stand against it. Any other request for that page goes on as
@@ -8370,6 +8428,7 @@ if ( $boa_ui_in ~ "^(?:GET|HEAD):/::$" ) {
   return 302 https://$host/app/;
 }
 LTDUIIN
+    fi
     _t="${_t}${_p}"
   fi
   IFS= read -r -d '' _p <<'LTDUITOP'
@@ -10674,6 +10733,156 @@ _ltd_fpm_served() {
   done < <(_ltd_in_real_dir "${_inc}" find . -maxdepth 1 -type f -name 'fpm_include_*.inc' \
     2> /dev/null | head -n 5000)
 }
+# ~/static/control/.fpm-in-force.info: what the web server has loaded of the
+# account's PHP-FPM choices, for websh's check before a Migrate, a Clone or an
+# Upgrade (_cpp_fpm_guard), which otherwise knows only what the control files
+# ask for. Those reach nginx up to 18 minutes later: a pass every 3 minutes,
+# and one change of the account's own in _LTD_RELOAD_SECS. The lines are
+# _ltd_fpm_served's ("<site> <NN>", "= <root> <NN>" in the order nginx runs
+# them, "- <NN>" for the account's default, its one version in single-FPM
+# mode), then "# end": a record without it is no record. Root reads it only to
+# compare.
+# It says what nginx has, never what is on disk for it: it is written only when
+# no reload is owed, nginx was given these includes (_ltd_fpm_stored) and has
+# read them (_ltd_ngx_took). A reload that failed, a pass cut off before its
+# reload or a file the account store refused leaves it as it was, which is then
+# still what nginx has. Where nginx reads for longer than a pass waits it stays
+# behind until the next pass. Two cases are not seen, both for moments: the
+# workers of another reload, whose master read the includes before this change
+# and started them after it; and workers that crashed between the store's copy
+# and the reload's effect, started again with the config the master still holds.
+#
+# The folder nginx reads the account's FPM includes from: root's store where it
+# is armed (as _ltd_ui_stored tells it), else the account's own.
+_ltd_ngx_inc_dir() {
+  local _s="/etc/nginx/boa-acct.d/${_USER}"
+  if [ -d "${_s}" ] && [ -x "/opt/local/bin/ngxstore" ] \
+    && grep -qE "^[[:space:]]*(export[[:space:]]+)?_NGINX_ACCT_STORE=[\"']?YES" /root/.barracuda.cnf 2> /dev/null; then
+    echo "${_s}/config/server_master/nginx/post.d"
+  else
+    echo "${_dscUsr}/config/server_master/nginx/post.d"
+  fi
+}
+# An include's words with its comments, blanks, quotes and backslashes gone.
+_ltd_fpm_words() {
+  sed '/^[[:space:]]*#/d' | tr -d ' \t\n"\\'
+}
+# Status 0 when what nginx is given of the account's FPM includes says what the
+# account's own say ($1, _ltd_fpm_served's text). With the account store armed
+# nginx reads root's copies, which ngxstore makes at a reload in a form of its
+# own (every word quoted, no comments), and a copy it refused stays as it was.
+_ltd_fpm_stored() {
+  local _s _got _p
+  _s=$(_ltd_ngx_inc_dir)
+  [ "${_s}" = "${_dscUsr}/config/server_master/nginx/post.d" ] && return 0
+  _got=$(grep -Hm1 -F user_socket "${_s}"/fpm_include_default.inc "${_s}"/fpm_include_site_*.inc 2> /dev/null \
+    | sed -n -e 's#^.*/fpm_include_default\.inc:.*user_socket"\{0,1\} *"[^"]*\.\([0-9][0-9]\)".*#- \1#p' \
+      -e 's#^.*/fpm_include_site_\([a-z0-9.-]*\)\.inc:.*user_socket"\{0,1\} *"[^"]*\.\([0-9][0-9]\)".*#\1 \2#p' \
+    | sort)
+  [ "${_got}" = "$(grep -v '^= ' <<< "${1}" | sed '/^$/d' | sort)" ] || return 1
+  # the platform rules, by the words nginx runs: the "# rule" lines are not in
+  # the copy
+  _p=$(_ltd_read_in "${_dscUsr}/config/server_master/nginx/post.d" fpm_include_platform.inc | _ltd_fpm_words)
+  [ "$(_ltd_fpm_words 2> /dev/null < "${_s}/fpm_include_platform.inc")" = "${_p}" ]
+}
+# Status 0 when every nginx worker that takes connections was started after the
+# newest change in the folder of _ltd_ngx_inc_dir (its FPM includes, and the
+# folder itself for one that went), so each has read them as they are. A
+# reload is only asked for: the master reads for seconds on a server with many
+# vhosts, and goes on with its old config when it cannot use the new one.
+# Ages in hundredths of a second, both counted back from now: a worker's against
+# the start of a process begun just now, which the kernel counts on the same
+# clock (a container's /proc/uptime is not on it). Status 2 when there is no
+# nginx to ask, or no such folder: nothing to wait for, and nothing to record.
+_ltd_ngx_took() {
+  local IFS=$' \t\n' _d _m _now _chg _ngx _w _st _zero _n=0
+  local -a _f=()
+  _d=$(_ltd_ngx_inc_dir)
+  _m=$(_ltd_in_real_dir "${_d}" find . -maxdepth 1 \( -name . -o -name 'fpm_include_*.inc' \) \
+    -printf '%T@\n' 2> /dev/null | sort -n | tail -n 1)
+  [[ "${_m}" =~ ^([0-9]+)\.([0-9]{2}) ]] || return 2
+  _m=$(( BASH_REMATCH[1] * 100 + 10#${BASH_REMATCH[2]} ))
+  _ngx=$( { tr -dc '0-9' < /run/nginx.pid; } 2> /dev/null )
+  [ -n "${_ngx}" ] && [ -d "/proc/${_ngx}" ] || return 2
+  _now=$(date +%s%N)
+  _chg=$(( _now / 10000000 - _m ))
+  # the 22nd field of a stat line, counted after the name, which may hold anything
+  _st=$(cat /proc/self/stat 2> /dev/null)
+  read -r -a _f <<< "${_st##*) }"
+  _zero="${_f[19]:-}"
+  [[ "${_zero}" =~ ^[0-9]+$ ]] || return 1
+  for _w in $(pgrep -P "${_ngx}" 2> /dev/null); do
+    _st=$(tr '\0' ' ' 2> /dev/null < "/proc/${_w}/cmdline")
+    [[ "${_st}" == *"worker process"* && "${_st}" != *"shutting down"* ]] || continue
+    { IFS= read -r _st < "/proc/${_w}/stat"; } 2> /dev/null || continue
+    read -r -a _f <<< "${_st##*) }"
+    [[ "${_f[19]:-}" =~ ^[0-9]+$ ]] || return 1
+    [ "$(( _zero - _f[19] ))" -lt "${_chg}" ] || return 1
+    _n=$(( _n + 1 ))
+  done
+  [ "${_n}" -gt 0 ]
+}
+# The record written, or left as it is. Once per pass, after the pass's last
+# reload; waits 15 s at most, and only for a reload this pass asked for, and no
+# longer than 45 s over all the accounts of a pass: a change of the box (a PHP
+# version installed or removed) reloads for every one of them. An account past
+# that is left to the next pass, which finds nginx's new workers there.
+_ltdFifSpent=0
+_ltd_fpm_record() {
+  local _rec=.fpm-in-force.info _st="/var/backups/ltd/fpmcore/${_USER}.inforce" _key _v="" _txt _old="" _wt=0 _rc _t0
+  [ -e "/var/backups/ltd/fpmcore/${_USER}.reload-owed" ] && return 0
+  # the single pool's version is the one that serves its socket; no include
+  # names it. A reload of PHP-FPM still owed stops nothing here: it changes
+  # neither that nor what nginx has, and a refused one can stay owed for days.
+  [ "${_ltdFpmMulti:-}" = "YES" ] || _v=$(_ltd_fpm_sock_ver "/run/${_USER}.fpm.socket")
+  _key="# ${_ltdFpmMulti:-} ${_v} $(_ltd_ngx_fpm_fp)"
+  [ -f "${_st}" ] && [ ! -L "${_st}" ] && _old=$(cat -- "${_st}" 2> /dev/null)
+  if [ "${_old%%$'\n'*}" = "${_key}" ]; then
+    # nothing changed since it was written: only an edit of it is put right
+    _txt="${_old#*$'\n'}"
+    [ "$(_ltd_ctrl_read "${_rec}")" = "${_txt}" ] || _ltd_ctrl_put "${_rec}" "${_txt}"
+    return 0
+  fi
+  _txt=""
+  _t0=${SECONDS}
+  while :; do
+    _ltd_ngx_took
+    _rc=$?
+    if [ "${_rc}" = 2 ]; then
+      rm -f -- "${_st}"
+      _ltd_ctrl_rm "${_rec}"
+      return 0
+    fi
+    if [ "${_rc}" = 0 ]; then
+      # read once: several processes a pinned site. nginx is asked again after
+      # it, since the store's copies can be renewed meanwhile
+      [ -n "${_txt}" ] || _txt=$(_ltd_fpm_served)
+      _ltd_fpm_stored "${_txt}" && _ltd_ngx_took && break
+    fi
+    [ "${_ltdNgxRead:-}" = "YES" ] && [ "${_wt}" -lt 30 ] && [ "${_ltdFifSpent}" -lt 45 ] || return 0
+    sleep 0.5
+    _wt=$(( _wt + 1 ))
+    _ltdFifSpent=$(( _ltdFifSpent + SECONDS - _t0 ))
+    _t0=${SECONDS}
+  done
+  if [ "${_ltdFpmMulti:-}" != "YES" ]; then
+    _txt="- ${_v}"
+  fi
+  # a default that cannot be told, or a list cut at _ltd_fpm_served's bounds:
+  # nothing websh could judge by, so no record
+  if ! grep -qE '^- [5-9][0-9]$' <<< "${_txt}" \
+    || [ "$(grep -c '^= ' <<< "${_txt}")" -ge 1500 ] || [ "$(grep -c . <<< "${_txt}")" -ge 5000 ]; then
+    rm -f -- "${_st}"
+    _ltd_ctrl_rm "${_rec}"
+    return 0
+  fi
+  # an include written while this looked: the next pass reads it
+  [ "# ${_ltdFpmMulti:-} ${_v} $(_ltd_ngx_fpm_fp)" = "${_key}" ] || return 0
+  _txt="# What the web server has loaded for this account. BOA writes this file and puts an edit right."$'\n'"${_txt}"$'\n'"# end"
+  [ "$(_ltd_ctrl_read "${_rec}")" = "${_txt}" ] || _ltd_ctrl_put "${_rec}" "${_txt}"
+  mkdir -p /var/backups/ltd/fpmcore && chmod 700 /var/backups/ltd/fpmcore
+  printf '%s\n' "${_key}"$'\n'"${_txt}" > "${_st}.$$" && mv -f -- "${_st}.$$" "${_st}"
+}
 # The version of $3 (versions as NN, in BOA's order) nearest to $2, $2
 # itself first, on which every codebase in $1 (roots, one a line) can run,
 # by _ltd_fpm_why; the higher one of two at the same distance. Nothing when
@@ -11825,6 +12034,7 @@ _manage_user() {
       _ltdNrSet=
       _ltdNrOwn=
       _ltdNgxTestFail=
+      _ltdNgxRead=
       [ "${_ltdCtrlOwn}" = "YES" ] && _ltd_nr_decide
       _ltd_cron_route_heal
       _ltdNgxFpBefore="$(_ltd_ngx_fpm_fp)"
@@ -11873,6 +12083,8 @@ _manage_user() {
       # the account's own, is closed again
       _ltd_ctrl_shut "${_USER}"
       _ltd_ngx_pass_reload
+      # what nginx has now, for websh's check before a move
+      [ "${_ltdCtrlOwn}" = "YES" ] && _ltd_fpm_record
       # the window of each kind starts with a change of the account's own
       [ "${_ltdOwnNgx}" = "YES" ] && _ltd_rld_stamp nginx
       [ "${_ltdOwnFpm}" = "YES" ] && _ltd_rld_stamp fpm

@@ -3020,10 +3020,11 @@ _cpp_target() {
   [[ $'\xc3\xa9' == ? ]] && local LC_ALL=C
   # $1 = the argument string, $2 = drush, composer or bee, $3 = a leading
   # "cd DIR &&" of the line; sets _CPP_ROOT (the path the line runs on),
+  # _CPP_ROOTW (the same as the line or the alias writes it, links kept),
   # _CPP_CTX (site, platform or empty), _CPP_NAME (the @alias) and _CPP_CMD
   # (the command word)
   local _ws _w _next="" _root="" _rset=NO _uri="" _al="" _wd="" _cmd=NO _f _c _p="" _fromal=NO _cwd _optver=NO
-  _CPP_ROOT=""; _CPP_CTX=""; _CPP_NAME=""; _CPP_CMD=""; _CPP_PROBE=NO; _CPP_HM=NO; _CPP_URI=""
+  _CPP_ROOT=""; _CPP_ROOTW=""; _CPP_CTX=""; _CPP_NAME=""; _CPP_CMD=""; _CPP_PROBE=NO; _CPP_HM=NO; _CPP_URI=""
   read -r -a _ws <<< "$1"
   for _w in "${_ws[@]}"; do
     if [ -n "${_next}" ]; then
@@ -3131,6 +3132,7 @@ _cpp_target() {
   if [ -n "${_root}" ]; then
     _root="${_root/#\~/${HOME}}"
     [[ "${_root}" == /* ]] || _root="${_cwd}/${_root}"
+    _CPP_ROOTW="${_root%/}"
     if [ "${_fromal}" = "YES" ] && [ -z "${_CPP_FILE}" ]; then
       # a registered alias root is spelled the way BOA wrote it; only a
       # match against the file's keys needs it resolved
@@ -3819,18 +3821,54 @@ _cpp_fpm_why() {
     echo "Drupal 6.${_mn}: its includes/common.inc declares an error handler PHP 8.0 or newer cannot call"
   fi
 }
+# The PHP-FPM version the pages of site $1 (lower case) on root $2 would get
+# from the web server as it is now, by the record the ltd worker keeps of what
+# nginx has loaded (~/static/control/.fpm-in-force.info, _ltd_fpm_record there).
+# $2 is the root as the platform is registered: nginx matches that text and
+# follows no link in it. Sets _CPP_NOW (NN) and _CPP_NOWK (site, platform or
+# default, as nginx lets one win over the next). Status 1 when there is no whole
+# record to read, which says nothing either way: an older worker writes none.
+_cpp_fpm_now() {
+  local _f="${_DRUSH_CLI_CTRL}/.fpm-in-force.info" _t="" _a _b _c _sv="" _pv="" _dv=""
+  _CPP_NOW=""; _CPP_NOWK=""
+  [ -f "${_f}" ] && [ ! -L "${_f}" ] || return 1
+  { IFS= read -r -N 1048576 _t < "${_f}"; } 2> /dev/null
+  [[ "${_t}" == *$'\n# end\n' ]] || return 1
+  while IFS=' ' read -r _a _b _c; do
+    case "${_a}" in
+      ""|\#*) ;;
+      # the rules in the order nginx runs them: the last that holds it wins
+      =) case "$2/" in "${_b}/"*) _pv="${_c}" ;; esac ;;
+      -) _dv="${_b}" ;;
+      "$1") _sv="${_b}" ;;
+    esac
+  done <<< "${_t}"
+  if [ -n "${_sv}" ]; then
+    _CPP_NOW="${_sv}"; _CPP_NOWK=site
+  elif [ -n "${_pv}" ]; then
+    _CPP_NOW="${_pv}"; _CPP_NOWK=platform
+  else
+    _CPP_NOW="${_dv}"; _CPP_NOWK=default
+  fi
+  [[ "${_CPP_NOW}" =~ ^[5-9][0-9]$ ]]
+}
 # Provision's Clone and Migrate target check (_CPP_PROBE) on the web side: a
 # target whose pages could not run on the PHP-FPM version they would get is
 # refused before the safety copy, instead of answering HTTP 500 after the
 # deploy. The version is the one nginx would choose: the target site's own line
 # in multi-fpm.info, else its platform's in fpm-per-platform.info, else the
-# account's default; one pool serves everything in single-FPM mode. Only what is
-# in force counts (a version installed, with its pool up), as the worker builds
-# its includes. Drupal cores only: Backdrop has no such pair, and Grav and
+# account's default; one pool serves everything in single-FPM mode. Only what
+# can be in force counts (a version installed, with its pool up), as the worker
+# builds its includes. Drupal cores only: Backdrop has no such pair, and Grav and
 # Textpattern sites choose their socket themselves. A value that cannot be
 # read never refuses.
+# What the files say is right reaches the web server up to 18 minutes later, so
+# a target they let through is judged once more by the version its pages would
+# get now (_cpp_fpm_now), and told to wait when that one cannot run it. A line
+# for a site that is not there yet, a Clone's new name, is not waited for: the
+# worker applies it only once the site exists.
 _cpp_fpm_guard() {
-  local _acct="/data/disk/${_Y_USR}" _dr="" _p _v="" _from="" _kind="" _txt="" _s _x _w _d="" _why _fix _e _sug="" _key _uri _ln=0
+  local _acct="/data/disk/${_Y_USR}" _dr="" _p _v="" _from="" _kind="" _txt="" _s _x _w _d="" _why _fix _e _sug="" _key _uri _ln=0 _nf _wf
   [ "${_CPP_PROBE}" = "YES" ] && [ "${_CPP_CTX}" = "site" ] && [ -n "${_CPP_URI}" ] && [ -n "${_CPP_ROOT}" ] || return 0
   [ -n "${_DRUSH_CLI_CTRL}" ] || return 0
   for _p in "${_CPP_ROOT}" "${_CPP_ROOT}/web" "${_CPP_ROOT}/docroot" "${_CPP_ROOT}/html"; do
@@ -3878,7 +3916,55 @@ _cpp_fpm_guard() {
   fi
   [[ "${_v}" =~ ^[5-9][0-9]$ ]] && [ -x "/opt/php${_v}/bin/php" ] || return 0
   _why="$(_cpp_fpm_why "${_dr}" "${_v}")"
-  [ -n "${_why}" ] || return 0
+  if [ -z "${_why}" ]; then
+    _cpp_fpm_now "${_uri}" "${_CPP_ROOTW:-${_dr}}" && [ "${_CPP_NOW}" != "${_v}" ] || return 0
+    [ "${_kind}" = "site" ] && [ "${_CPP_NOWK}" != "site" ] \
+      && [ ! -e "${_acct}/.drush/${_uri}.alias.drushrc.php" ] && return 0
+    [ -n "$(_cpp_fpm_why "${_dr}" "${_CPP_NOW}")" ] || return 0
+    case "${_kind}" in
+      site) _wf=multi-fpm.info ;;
+      platform) _wf=fpm-per-platform.info ;;
+      *) _wf=fpm.info ;;
+    esac
+    # the line nginx goes by still, where the files hold none of its kind
+    _nf=""
+    case "${_CPP_NOWK}:${_kind}" in
+      site:site|platform:platform|platform:site|default:*) ;;
+      site:*) _nf=multi-fpm.info ;;
+      platform:*) _nf=fpm-per-platform.info ;;
+    esac
+    _cpp_rel "${_dr}"
+    _cpp_safe "${_CPP_URI}"
+    _x="The pages of ${_CPP_S} on ${_CPP_RP} would still be served by PHP-FPM ${_CPP_NOW:0:1}.${_CPP_NOW:1:1}."
+    if [ -n "${_nf}" ]; then
+      _x+=" Its line is no longer in ${_nf}, and the web server still uses it:"
+    elif [ "${_wf}" = "fpm.info" ]; then
+      _x+=" fpm.info says ${_v:0:1}.${_v:1:1}, and the web server does not have it yet:"
+    else
+      _x+=" The line for ${_v:0:1}.${_v:1:1} is in ${_wf}, and the web server does not have it yet:"
+    fi
+    _cpp_say "${_x} BOA applies a change of that file within 18 minutes. Start this again then."
+    return 0
+  fi
+  # the default judged is the one applied (log/fpm.txt): where fpm.info names
+  # another by now that can run the target, the way out is to wait, not a line
+  case "${_kind}" in
+    default|single)
+      _x=""
+      _ctrl_file "${_DRUSH_CLI_CTRL}" fpm.info
+      # read as the worker reads it: every digit and dot of the file
+      [ -n "${_CTRL_F}" ] && { IFS= read -r -N 4096 _x < "${_CTRL_F}"; } 2> /dev/null
+      _x="${_x//[!0-9.]/}"
+      [[ "${_x}" == ?.? ]] && _x="${_x/./}"
+      if [ "${_x}" != "${_v}" ] && [[ "${_x}" =~ ^[5-9][0-9]$ && " ${_w} " == *" ${_x} "* ]] \
+        && [ -z "$(_cpp_fpm_why "${_dr}" "${_x}")" ]; then
+        _cpp_rel "${_dr}"
+        _cpp_safe "${_CPP_URI}"
+        _cpp_say "The pages of ${_CPP_S} on ${_CPP_RP} would still be served by PHP-FPM ${_v:0:1}.${_v:1:1}. fpm.info says ${_x:0:1}.${_x:1:1}, and the web server does not have it yet: BOA applies a change of that file within 18 minutes. Start this again then."
+        return 0
+      fi
+      ;;
+  esac
   # the installed version nearest above the one it would get, else below
   for _e in ${_w}; do
     [ -n "$(_cpp_fpm_why "${_dr}" "${_e}")" ] && continue
@@ -3914,12 +4000,12 @@ _cpp_fpm_guard() {
       platform) _fix="Fix: change line ${_CPP_PFL} of ~/static/control/fpm-per-platform.info to ${_x}." ;;
       default)
         if [ -n "${_key}" ]; then
-          _fix="Fix: add the line \"${_key} ${_x}\" to ~/static/control/fpm-per-platform.info, or a line for the site to multi-fpm.info, and run this again after a few minutes."
+          _fix="Fix: add the line \"${_key} ${_x}\" to ~/static/control/fpm-per-platform.info, or a line for the site to multi-fpm.info, and run this again once the web server has it (within 18 minutes)."
         else
-          _fix="Fix: add a line for the site to ~/static/control/multi-fpm.info, and run this again after a few minutes."
+          _fix="Fix: add a line for the site to ~/static/control/multi-fpm.info, and run this again once the web server has it (within 18 minutes)."
         fi
         ;;
-      single) _fix="Fix: set ~/static/control/fpm.info to ${_x}, and run this again after a few minutes." ;;
+      single) _fix="Fix: set ~/static/control/fpm.info to ${_x}, and run this again once the web server has it (within 18 minutes)." ;;
     esac
   fi
   _cpp_safe "${_CPP_URI}"
