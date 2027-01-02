@@ -62,6 +62,10 @@
       opens at its end and follows it. Examples in empty fields are easier to
       read in Safari.
 
+    * The web log scanner works about three times faster, with the same
+      bans, so it keeps up with a longer crawl and leaves more of the
+      processor to the sites.
+
 @=> Important Fixes
 
     * The cap on anonymous searches counts a filtered search again on a page
