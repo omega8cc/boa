@@ -4188,19 +4188,28 @@ _xoct_jobs_held_warn() {
   echo "WARN:   rm ${_USR}/log/${_f}"
   return 0
 }
+### Whether the account is held so, recorded by its export in
+### log/sourcejobs.txt (held or run) for the import on the target: a move's jobs
+### run there as they run here, and only this box knows how that is.
+_xoct_jobs_state_put() {
+  local _f="xcopy_jobs_held.txt" _s=run
+  { _xoct_in_real_dir "${_USR}/log" test -e "./${_f}" \
+    || _xoct_in_real_dir "${_USR}/log" test -L "./${_f}"; } && _s=held
+  echo "${_s}" | _xoct_in_real_dir "${_USR}/log" _xoct_write_here sourcejobs.txt 022
+}
 ### The hold of a trial copy this box had of the same account ends with the
 ### move: log/ comes over without removing what is here, so the file xcopy's
 ### import put would stay, and the jobs of an account that serves from here
-### would never start. It is that one when it names as its original the server
-### this move comes from; any other came along with the account, or is not
-### this move's to judge, and is named at the end (_xoct_jobs_held_warn).
+### would never start. Taken off when the export says that the source ran them;
+### after any other word, or none, a hold stays and is named at the end
+### (_xoct_jobs_held_warn).
 _xoct_jobs_hold_over() {
-  local _f="xcopy_jobs_held.txt" _o _s
-  _o=$(_xoct_read_in "${_USR}/log" "${_f}" | sed -n 's/^original=//p' | head -n 1 | tr -cd 'a-zA-Z0-9.-')
-  _s=$(_xoct_read_in "${_USR}/log" sourcefqdn.txt | tr -cd 'a-zA-Z0-9.-')
-  [ -n "${_o}" ] && [ "${_o}" = "${_s}" ] || return 0
+  local _f="xcopy_jobs_held.txt"
+  { _xoct_in_real_dir "${_USR}/log" test -e "./${_f}" \
+    || _xoct_in_real_dir "${_USR}/log" test -L "./${_f}"; } || return 0
+  [ "$(_xoct_read_in "${_USR}/log" sourcejobs.txt | head -n 1)" = "run" ] || return 0
   _xoct_in_real_dir "${_USR}/log" rm -f -- "./${_f}" \
-    && echo "INFO: the hold of an earlier copy's scheduled jobs (log/${_f}) ends here: ${_USR##*/} moved from ${_s}, its original"
+    && echo "INFO: the hold of an earlier copy's scheduled jobs here (log/${_f}) ends with this move: the source ran them"
   return 0
 }
 _myloader_binlog_opts() {
@@ -11331,6 +11340,8 @@ _migrate_prepare() {
     _migrate_sites
   fi
   if [ "${_cmd}" = "export" ]; then
+    _xoct_jobs_state_put \
+      || echo "ALRT: log/sourcejobs.txt could not be written for ${_oct}: a hold of an earlier copy's scheduled jobs on the target stays there, and its import names it"
     if [ "${_XOCT_EXPORT_FAIL:-0}" != "0" ]; then
       ### Parsed never sourced. Travels with the log/ transfer sync, so the
       ### import side refuses on it even when the operator skips the source

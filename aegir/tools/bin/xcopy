@@ -6033,9 +6033,8 @@ _xcopy_db_gate_down() {
 ### Automated Cron, which the server's /data/conf/sites-cron-off.ctrl stops.
 ### The person who says that the copy takes over ends the hold, by removing the
 ### file, so it lasts through post-mig, a restart and an Octopus pass, and goes
-### along when the copy is moved or copied onward. A move of the account from
-### its original to this server ends it as well, which is why the file names
-### the original (_xoct_jobs_hold_over in xoct). The source gets none.
+### along when the copy is moved or copied onward. A move of the original to
+### this server by xoct ends it as well. The source gets none.
 _XCOPY_JOBS_HOLD="xcopy_jobs_held.txt"
 ### Whether the copied panel's code here knows the hold: an account installed
 ### with older code would start the jobs in spite of it.
@@ -6064,7 +6063,6 @@ _xcopy_jobs_hold_put() {
     echo "which goes on serving. While this file is here the control panel starts no cron"
     echo "of the sites and no scheduled job of CiviCRM; each site keeps its own intervals."
     echo "Remove this file when this copy takes over from the original."
-    [ -z "${_s}" ] || echo "original=${_s}"
   } | _xcopy_in_real_dir "${_USR}/log" _xcopy_write_here "${_XCOPY_JOBS_HOLD}" \
     && _xcopy_read_in "${_USR}/log" "${_XCOPY_JOBS_HOLD}" | grep -q '^This account is a copy' \
     && return 0

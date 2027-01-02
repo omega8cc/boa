@@ -13886,7 +13886,7 @@ _xmass_jobs_hold_follow() {
   _p="$(_xmass_pin_rpath "${3}/log")"
   ssh -n -o ConnectTimeout=10 -o BatchMode=yes root@"${_tgt}" \
     "[ -e /root/.standby.cnf ] || exit 0; ${_p%rsync}rm -f -- './${_f}'" > /dev/null 2>&1 \
-    || _alrt "  ${1}: could not make sure that no hold of a copy's scheduled jobs (log/${_f}) is left on ${_tgt}; the next pass tries again"
+    || _alrt "  ${1}: could not make sure that no hold of a copy's scheduled jobs is left on ${_tgt}; while ${3}/log/${_f} is there its sites' cron and CiviCRM's jobs stay off: remove it there"
   return 0
 }
 
