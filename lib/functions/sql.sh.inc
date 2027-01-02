@@ -1304,11 +1304,12 @@ _sql_replica_read() {
 # changes the series notes, right before the package swap, whether both
 # threads ran (a receiver that is connecting does), and the same run, or the
 # next one when this one is cut off, starts a replica that ran and looks until
-# it does. A replica somebody had stopped is never started by this, and a
-# note older than a day starts nothing. Without a note the second half does
-# nothing at all. The start itself is given before the walk over every table,
-# which takes hours on a large server; the look at the end of the stage stays,
-# for a run that is cut off and for a replica that stops meanwhile.
+# it does. A replica somebody had stopped before the step is never started by
+# this, and a note older than a day starts nothing. Without a note the second
+# half does nothing at all. The start itself is given before the walk over
+# every table, which takes hours on a large server; the look at the end of the
+# stage stays, for a run that is cut off and for a replica that stops
+# meanwhile.
 _SQL_REPLICA_NOTE="/etc/boa/control/standby-replica-before-sql-step.txt"
 _sql_standby_replica_note() {
   local _was=UNREAD _at _oWas _oTo _oAt
@@ -1445,7 +1446,7 @@ _sql_standby_replica_start_early() {
   if [ "${_RPL_IO}${_RPL_SQL}" = "YesYes" ]; then
     _msg "INFO: This standby's replica was started again after the step to Percona ${_to} and runs"
   else
-    _msg "NOTE: This standby's replica was started after the step to Percona ${_to} and does not run yet (receiver ${_RPL_IO:-none}, applier ${_RPL_SQL:-none}): the end of this stage says so if it still does not"
+    _msg "NOTE: START REPLICA was given after the step to Percona ${_to}, and this standby's replica does not run yet (receiver ${_RPL_IO:-none}, applier ${_RPL_SQL:-none}): the end of this stage says so if it still does not"
   fi
 }
 
@@ -1663,6 +1664,7 @@ _sql_conf_update() {
         -e "s/^#?\s*(mysqlx)/#\1/" \
         -e "s/^#?\s*(authentication_policy)/#\1/" \
         -e "s/^#?\s*(default_authentication_plugin)/#\1/" \
+        -e "s/^#?\s*(mysql_native_password\s*=)/#\1/" \
         /etc/mysql/my.cnf &> /dev/null
 
       if [ "${_DB_V}" = "5.7" ]; then
@@ -1690,7 +1692,8 @@ _sql_conf_update() {
           _msg "DBST: Enable legacy mysql_native_password for Percona ${_DB_V}"
         fi
         # 8.4 only: 8.0 builds the plugin in and has no such server option,
-        # so mysqld would refuse to start on the unknown variable.
+        # so mysqld would refuse to start on the unknown variable. Hence the
+        # reset above, for a step to 8.4 that was written ahead and not made.
         sed -i -E \
           -e "s/^#?\s*mysql_native_password\s*=.*/mysql_native_password=ON/" \
           -e "s/^(\s*)#\s*(mysql_native_password.*=.*)/\1\2/" \
@@ -2446,7 +2449,7 @@ _sql_source_back_to_installed() {
   _DB_SERIES="${_SQL_INS_V}"
   _DB_V="${_SQL_INS_V}"
   _if_sql_keyring_apt_update
-  _msg "NOTE: The ${_DB_SERVER} apt source is back on ${_SQL_INS_V}, the series installed here, until a run makes the step."
+  _msg "NOTE: The ${_DB_SERVER} apt source is back on ${_SQL_INS_V}, the series installed here."
 }
 
 #
@@ -2454,10 +2457,10 @@ _sql_source_back_to_installed() {
 # series, whatever left another one there: a run cut off between turning the
 # source and the package swap, most of all. full-upgrade would take the new
 # server in from it past every gate that holds the step, and long before the
-# database stage also where none does. The gates themselves run before the
-# system's code name is read, and the source cannot be written without it.
-# Nothing is done where the source names the installed series alone or no
-# server at all, or where none is installed.
+# database stage also where none does. Such a run also wrote my.cnf ahead for
+# the new series, and the installed server would not start on it: it goes back
+# with the source. Nothing is done where the source names the installed series
+# alone or no server at all, or where none is installed.
 _sql_source_fits_installed() {
   local _list="/etc/apt/sources.list.d/percona-release.list" _want _has
   [ "${_DB_SERVER}" = "Percona" ] && [ -s "${_list}" ] || return 0
@@ -2483,6 +2486,7 @@ _sql_source_fits_installed() {
   esac
   # Percona publishes no 5.7 for trixie: a source of it would only fail
   [ "${_want}" = "ps-57" ] && [ "${_SQL_OS_CODE}" = "trixie" ] && return 0
+  _sql_directives_sync
   # a file that names two series would pass for the right one and stay
   rm -f "${_list}"
   _sql_source_back_to_installed ""
@@ -2626,9 +2630,11 @@ _install_with_aptitude_sql() {
     _sql_standby_replica_start_early
     # A replication standby is read-only and refuses the repair of a damaged
     # table, yet the refused REPAIR went into its binary log as a transaction
-    # its source does not have: there the walk checks and logs nothing.
+    # its source does not have: there the walk checks and logs nothing. Its
+    # replica goes on meanwhile, and without --force the walk would end at the
+    # first database that the source drops before its turn.
     local _walkOpt=""
-    [ -e "/root/.standby.cnf" ] && _walkOpt=" --skip-write-binlog"
+    [ -e "/root/.standby.cnf" ] && _walkOpt=" --skip-write-binlog --force"
     _sql_table_walk "Checking every table after the upgrade (mysqlcheck)" \
       "mysqlcheck -u root -A --auto-repair --silent${_walkOpt}"
     if [ "${_DB_V}" = "5.7" ]; then
