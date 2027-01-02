@@ -31,6 +31,19 @@ if (preg_match("/^\/cron\.php/", $_SERVER['REQUEST_URI']) ||
     exit;
   }
 }
+// A site in a subdirectory gets its cron under its parent's name, as
+// /<subdir>/cron... The server's switch refuses it like every other site's.
+// A temporary name there is let through as ever: the panel's queue names no
+// such site as refused.
+elseif (!empty($site_subdir) && file_exists('/data/conf/sites-cron-off.ctrl') &&
+    preg_match("/^\/" . preg_quote($site_subdir, '/') . "\/(?:cron\.php|cron\/" .
+      (!empty($backdropcms) ? "|core\/cron\.php" : "") . ")/", $_SERVER['REQUEST_URI'])) {
+  // Ignore cron requests
+  header('X-Accel-Expires: 300');
+  header('HTTP/1.0 404 Not Found');
+  header("Connection: close");
+  exit;
+}
 
 
 /**
@@ -584,7 +597,7 @@ if (isset($drupal_core) && $drupal_core == '7'
  * visitor an uncapped page. A path that matches the pattern below is one
  * nginx cannot normalise into another location, so it arrives only through
  * the cron locations. Cron of a subdirectory site (/<subdir>/cron...) is not
- * recognised here, as it is not by the gate above, and stays capped.
+ * recognised here, though the gate above knows it, and stays capped.
  */
 $boa_web_cron = (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI'])
   && preg_match('#^/(?:cron\.php|core/cron\.php|cron/[A-Za-z0-9_-]+)(?:\?|$)#', $_SERVER['REQUEST_URI']));
