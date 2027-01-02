@@ -91,7 +91,13 @@
 
     * A standing mirror goes on replicating by itself after its step to
       Percona 8.4. Its replica used to stay stopped, with no error anywhere,
-      until it was started by hand.
+      until it was started by hand. It replicates again within minutes,
+      before the check of every table, which can take hours on a large
+      server.
+
+    * A step to Percona 8.4 that was cut off, or whose packages did not
+      arrive, no longer leaves a setting in my.cnf on which the 8.0 server
+      that stays would not start again.
 
     * xmass status and xmass cutover read a mirror in the words of its own
       Percona series, so they work while an upgrade in place has the mirror
