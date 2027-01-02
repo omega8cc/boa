@@ -8370,19 +8370,44 @@ _ltd_ui_front() {
 #
 # The locations stand in a file read before BOA's own rules, yet every rule of
 # the vhost's server level (a banned address, a crawler, a secret path) runs
-# first: nginx picks a location only after those. The way in alone is such a
-# rule itself, and gives nothing but the address of the new panel. The panel's database login
-# is a FastCGI parameter of the server level, which a location inherits only
-# while it has none of its own: here each one is written out. The program's
-# own errors are its own pages, and a pool that does not answer is a page of
-# nginx's, as is a program that dies once it is known not to answer ($3 NO);
-# without an error_page here the server level's would hand the request to the
-# panel. The two rules at the top of /app/ are not asked for the static files
-# below it, which are the same for everybody.
+# first: nginx picks a location only after those. Two rules here are such rules
+# themselves: the one for a suspended account gives nothing but the notice its
+# sites give, and the way in nothing but the address of the new panel. The
+# panel's database login is a FastCGI parameter of the server level, which a
+# location inherits only while it has none of its own: here each one is written
+# out. The program's own errors are its own pages, and a pool that does not
+# answer is a page of nginx's, as is a program that dies once it is known not
+# to answer ($3 NO); without an error_page here the server level's would hand
+# the request to the panel. The two rules at the top of /app/ are not asked for
+# the static files below it, which are the same for everybody.
 _ltd_ui_text() {
   local _dom="${1}" _ver="${2}" _in="${3}" _t="" _p
   _t="# panel-ui ${_USER} ${_dom} ${_ver} ${_in}"$'\n'
   _t="${_t}# Written by BOA's worker, which puts it back when it is changed."$'\n'
+  IFS= read -r -d '' _p <<'LTDUISUSP'
+### While the account is suspended the panel's front page and every address of
+### the new panel answer as the account's sites do (global-mode.inc), before
+### the way in and before the program. nginx looks for root's flag itself, so
+### it holds from the moment "boa suspend" returns until "boa unsuspend" takes
+### the flag away, with no reload. Its file cache would go on with the answer
+### it has for a minute and a half, so this vhost does without it.
+open_file_cache off;
+if ( -f /data/conf/suspended/@ACCT@.pid ) {
+  rewrite "^/(?:app(?:/.*)?)?$" /app/_suspended last;
+}
+location = /app/_suspended {
+  internal;
+  default_type text/html;
+  charset utf-8;
+  add_header Retry-After "3600" always;
+  add_header Cache-Control "no-store, must-revalidate" always;
+  add_header X-Accel-Expires "0" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "SAMEORIGIN" always;
+  return 503 '<!doctype html><title>Site temporarily unavailable</title><h1>Site temporarily unavailable</h1><p>Please check back later or contact the site owner.</p>';
+}
+LTDUISUSP
+  _t="${_t}${_p/@ACCT@/${_USER}}"
   if [ "${_in}" = "YES" ]; then
     if _ltd_ui_front "${_ver}"; then
       IFS= read -r -d '' _p <<'LTDUIFRONT'
@@ -9006,6 +9031,13 @@ _ltd_ui_state_put() {
 }
 
 #
+# The account is suspended ("boa suspend"): nginx answers for the new panel and
+# PHP for the panel behind it, both with a 503, so neither can be judged.
+_ltd_ui_susp() {
+  [ -f "/data/conf/suspended/${_USER}.pid" ]
+}
+
+#
 # One more run without an answer, for the reason $1. The fifth in a row says
 # so, once until it answers again.
 _ltd_ui_failed() {
@@ -9054,12 +9086,15 @@ _ltd_ui_give() {
 # nobody there. The same page stands, with no way in, for as long as the
 # panel's own pool runs on a PHP below 7.4: on 5.6 a write through the panel's
 # interface can end PHP itself. Where nginx does not take that page, the new
-# panel's own pool goes instead, and what nginx has says the same.
+# panel's own pool goes instead, and what nginx has says the same. A suspended
+# account keeps its pool and its addresses, or gets them, with the version it
+# has; nothing is asked of it, counted or said until it is unsuspended.
 _ltd_panel_ui() {
   local IFS=$' \t\n'
   local _dom _web _t _ver="-" _in _old="" _oDom="" _oVer="" _oIn="" _why="" _new=NO _now
   local _back _bIn=YES _try=NO _held=NO _named="" _also="" _told
   local _uiFail _uiSaid _uiBad _uiBadAt _uiGood _uiNoAt _uiPhAt _uiPool _uiPoolOf _uiLow _low
+  local _wasBad _wasBadAt
   local _mark="/etc/boa/control/panel-ui.${_USER}.txt"
   # a standby serves nothing: what the account has stays as it is
   [ -e "/root/.standby.cnf" ] && return 0
@@ -9149,7 +9184,7 @@ _ltd_panel_ui() {
   _t=$(head -c 32 "${_LTD_UI_CODE}/current.txt" 2> /dev/null | tr -d '\r\n')
   _ltd_ui_ver_ok "${_t}" && _ver="${_t}"
   if [ -n "${_back}" ] && [ "${_ver}" != "${_back}" ]; then
-    if [ "${_ver}" = "-" ] || [ -n "${_why}" ] \
+    if [ "${_ver}" = "-" ] || [ -n "${_why}" ] || _ltd_ui_susp \
       || { [ "${_ver}" = "${_uiBad%+}" ] && [ "$(( _now - _uiBadAt ))" -lt 3600 ]; }; then
       _ver="${_back}"
     else
@@ -9172,7 +9207,7 @@ _ltd_panel_ui() {
       [ "${_oVer}" = "-" ] && [ "${_oDom}" = "${_dom}" ] \
         || _told="The page that says so is not in nginx yet, see /var/log/boa/manage_ltd.incident.log"
     fi
-    _ltd_ui_failed "${_why:-its program is not on this server yet}. ${_told}"
+    _ltd_ui_susp || _ltd_ui_failed "${_why:-its program is not on this server yet}. ${_told}"
     _ltd_ui_state_put
     return 0
   fi
@@ -9192,6 +9227,12 @@ _ltd_panel_ui() {
     _try=NO
     _held=YES
   fi
+  if _ltd_ui_susp; then
+    _ltd_ui_state_put
+    return 0
+  fi
+  _wasBad="${_uiBad}"
+  _wasBadAt="${_uiBadAt}"
   if _ltd_ui_alive "${_dom}" "$([ "${_new}${_try}" = "NONO" ] || echo 8)"; then
     _ltd_ui_answers
     [ "${_ver}" = "-" ] || _uiGood="${_ver}"
@@ -9212,7 +9253,7 @@ _ltd_panel_ui() {
     _t="${_uiBad}"
     _uiBad="${_ver}+"
     _uiBadAt="${_now}"
-    if _ltd_ui_alive "${_dom}" 8; then
+    if ! _ltd_ui_susp && _ltd_ui_alive "${_dom}" 8; then
       _uiBad="${_ver}"
       _ltd_ui_answers
       [ "${_t}" = "${_ver}" ] || _ltd_notice "" \
@@ -9225,6 +9266,13 @@ _ltd_panel_ui() {
     _ver="${_back}"
     _in="${_bIn}"
     _new=NO
+  fi
+  # suspended while it was asked: no answer says nothing of it, nor of a version
+  if _ltd_ui_susp; then
+    _uiBad="${_wasBad}"
+    _uiBadAt="${_wasBadAt}"
+    _ltd_ui_state_put
+    return 0
   fi
   _ltd_ui_failed "${_why:-/app/health on ${_dom} does not say that the program and the panel behind it answer}. The control panel itself is as it was; what PHP says is in /var/log/php/panel-ui-${_USER}.log"
   if [ "${_in}" = "YES" ] && { [ "${_new}" = "YES" ] || [ "${_uiFail}" -ge 3 ]; }; then
@@ -12273,7 +12321,7 @@ _ltd_panel_ui_one() {
   # without a pool of the panel's own there is nothing to ask yet
   if compgen -G "/opt/php*/etc/pool.d/${_USER}.hm.conf" > /dev/null; then
     _ltd_panel_ui
-    _ltd_ui_alive "${_dom}" 8 && _rc=0
+    ! _ltd_ui_susp && _ltd_ui_alive "${_dom}" 8 && _rc=0
   fi
   [ "$(tr -cd '0-9' 2> /dev/null < /run/manage_ltd_users.pid)" = "$$" ] \
     && rm -f /run/manage_ltd_users.pid
