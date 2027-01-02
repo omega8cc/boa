@@ -4195,6 +4195,8 @@ _xoct_jobs_state_put() {
   local _f="xcopy_jobs_held.txt" _s=run
   { _xoct_in_real_dir "${_USR}/log" test -e "./${_f}" \
     || _xoct_in_real_dir "${_USR}/log" test -L "./${_f}"; } && _s=held
+  # the word of an earlier move never stands in for one that is not written
+  _xoct_in_real_dir "${_USR}/log" rm -f -- ./sourcejobs.txt
   echo "${_s}" | _xoct_in_real_dir "${_USR}/log" _xoct_write_here sourcejobs.txt 022
 }
 ### The hold of a trial copy this box had of the same account ends with the
