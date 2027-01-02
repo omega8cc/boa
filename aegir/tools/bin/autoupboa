@@ -2628,7 +2628,9 @@ _crontab_update() {
     if [ ! -z "${_OCTO_FULL}" ] && [ ! -z "${_AUTO_UP_DAY}" ] && [ ! -z "${_AUTO_UP_MONTH}" ] \
       && [ ! -z "${_AUTO_OCT_UP_MINUTE}" ] && [ ! -z "${_AUTO_OCT_UP_HOUR}" ]; then
       echo "# Octopus ${_AUTO_VER} full upgrade" >> /etc/crontab
-      echo "${_AUTO_OCT_UP_MINUTE} ${_AUTO_OCT_UP_HOUR}    ${_AUTO_UP_DAY} ${_AUTO_UP_MONTH} *   root    bash /opt/local/bin/octopus ${_OCTO_FULL}" >> /etc/crontab
+      ### the word before the command: it waits for a Barracuda upgrade that is
+      ### still at work (octopus, _oct_scheduled_wait)
+      echo "${_AUTO_OCT_UP_MINUTE} ${_AUTO_OCT_UP_HOUR}    ${_AUTO_UP_DAY} ${_AUTO_UP_MONTH} *   root    _OCTOPUS_SCHEDULED=YES bash /opt/local/bin/octopus ${_OCTO_FULL}" >> /etc/crontab
     fi
 
     echo Cron Update Completed
@@ -2912,14 +2914,14 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
 
   # Second-level: per-tree PID; only cleared once when lock toggles
   if [ -e "/root/.dev.server.cnf" ]; then
-    if [ ! -e "/var/log/boa/.etc_crontab_update_dev_ctrl_588922v01.${_tRee}.${_xSrl}.pid" ]; then
+    if [ ! -e "/var/log/boa/.etc_crontab_update_dev_ctrl_588922v02.${_tRee}.${_xSrl}.pid" ]; then
       rm -f /var/log/boa/.etc_crontab_update_dev_ctrl*.pid
       _crontab_cleanup
       service cron restart
-      touch "/var/log/boa/.etc_crontab_update_dev_ctrl_588922v01.${_tRee}.${_xSrl}.pid"
+      touch "/var/log/boa/.etc_crontab_update_dev_ctrl_588922v02.${_tRee}.${_xSrl}.pid"
     fi
   else
-    if [ ! -e "/var/log/boa/.etc_crontab_update_prod_ctrl_588922v01.${_tRee}.${_xSrl}.pid" ]; then
+    if [ ! -e "/var/log/boa/.etc_crontab_update_prod_ctrl_588922v02.${_tRee}.${_xSrl}.pid" ]; then
       rm -f /var/log/boa/.etc_crontab_update_prod_ctrl*.pid
       if [ -n "${_AUTO_UP_MONTH}" ] && [ -n "${_AUTO_UP_DAY}" ]; then
         _crontab_update
@@ -2927,7 +2929,7 @@ if [ -e "/var/aegir/.drush/hm.alias.drushrc.php" ]; then
         _crontab_cleanup
       fi
       service cron restart
-      touch "/var/log/boa/.etc_crontab_update_prod_ctrl_588922v01.${_tRee}.${_xSrl}.pid"
+      touch "/var/log/boa/.etc_crontab_update_prod_ctrl_588922v02.${_tRee}.${_xSrl}.pid"
     fi
   fi
 

@@ -4988,6 +4988,8 @@ _barracuda_cnf() {
     _sql_series_never_downgrade
     _sql_xmass_binlog_expiry_rename
     _sql_removed_setting_holds_series
+    _sql_short_room_holds_series
+    _sql_old_table_holds_series
     _instgrp_web_arm_seed
     _nginx_link_guard_seed
     _db_broker_arm_seed
@@ -5908,6 +5910,8 @@ _barracuda_cnf() {
     _sql_series_never_downgrade
     _sql_xmass_binlog_expiry_rename
     _sql_removed_setting_holds_series
+    _sql_short_room_holds_series
+    _sql_old_table_holds_series
 
     if [[ "${_MY_EMAIL}" =~ "omega8.cc" ]]; then
       _if_hosted_sys
