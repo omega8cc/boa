@@ -2470,8 +2470,8 @@ _panel_ui_hosted() {
 # above, and the store's directory is entered as there.
 _panel_ui_update() {
   # empty until the first version is published
-  local _PANEL_UI_VERSION="0.9.81"
-  local _PANEL_UI_SHA256="833ac78e3fae49e5db9b3d9ccbf2dba5d7aa97e4a5c8b1ef7a57b968cd58507c"
+  local _PANEL_UI_VERSION="0.9.82"
+  local _PANEL_UI_SHA256="28bc1539835c3ba15a05e7994376a3fbc197b337550139ad8c7eacba6b6d1602"
   local _f _on="" _st
   [ -e "/root/.standby.cnf" ] && return 0
   for _f in /etc/boa/control/panel-ui.*.txt; do
