@@ -6,7 +6,8 @@
 # The binary-log switch (_DB_BINARY_LOG) takes effect only when mysqld
 # restarts. The pass's first my.cnf rewrite applies it (in a series upgrade
 # the upgrade's own _sql_conf_update, on 8.4 outside a replication standby the
-# directives sync of the root password rotation, otherwise the tuning's own
+# directives sync of the root password rotation, after a step that was not
+# made the one of _sql_source_fits_installed, otherwise the tuning's own
 # first _sql_conf_update), before the restart check takes its my.cnf-pre-*
 # copy, so that check never saw the change and a new setting reached the
 # running server only at some later restart. _sql_cnf_found_copy keeps my.cnf
@@ -1664,7 +1665,6 @@ _sql_conf_update() {
         -e "s/^#?\s*(mysqlx)/#\1/" \
         -e "s/^#?\s*(authentication_policy)/#\1/" \
         -e "s/^#?\s*(default_authentication_plugin)/#\1/" \
-        -e "s/^#?\s*(mysql_native_password\s*=)/#\1/" \
         /etc/mysql/my.cnf &> /dev/null
 
       if [ "${_DB_V}" = "5.7" ]; then
@@ -1692,11 +1692,15 @@ _sql_conf_update() {
           _msg "DBST: Enable legacy mysql_native_password for Percona ${_DB_V}"
         fi
         # 8.4 only: 8.0 builds the plugin in and has no such server option,
-        # so mysqld would refuse to start on the unknown variable. Hence the
-        # reset above, for a step to 8.4 that was written ahead and not made.
+        # so mysqld would refuse to start on the unknown variable.
         sed -i -E \
           -e "s/^#?\s*mysql_native_password\s*=.*/mysql_native_password=ON/" \
           -e "s/^(\s*)#\s*(mysql_native_password.*=.*)/\1\2/" \
+          /etc/mysql/my.cnf &> /dev/null
+      elif [ -n "${_DB_V}" ]; then
+        # A step to 8.4 that was written ahead and then not made left it on.
+        sed -i -E \
+          -e "s/^\s*(mysql_native_password\s*=)/#\1/" \
           /etc/mysql/my.cnf &> /dev/null
       fi
       if [ "${_DB_V}" = "8.0" ] || [ "${_DB_V}" = "8.4" ]; then
@@ -2457,12 +2461,16 @@ _sql_source_back_to_installed() {
 # series, whatever left another one there: a run cut off between turning the
 # source and the package swap, most of all. full-upgrade would take the new
 # server in from it past every gate that holds the step, and long before the
-# database stage also where none does. Such a run also wrote my.cnf ahead for
-# the new series, and the installed server would not start on it: it goes back
-# with the source. Nothing is done where the source names the installed series
-# alone or no server at all, or where none is installed.
+# database stage also where none does. Such a run may have written my.cnf
+# ahead for the new series too, on which the installed server would not start:
+# it goes back with the source. Nothing is done where the source names the
+# installed series alone or no server at all, or where none is installed.
 _sql_source_fits_installed() {
   local _list="/etc/apt/sources.list.d/percona-release.list" _want _has
+  # the sync below asks the server's binary for its version only: no step that
+  # has to unload AppArmor's profiles, and this early the run has not settled
+  # yet what becomes of them
+  local _aaKeptInThisRun=DONE
   [ "${_DB_SERVER}" = "Percona" ] && [ -s "${_list}" ] || return 0
   _sql_installed_series
   case "${_SQL_INS_V}" in
