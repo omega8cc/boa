@@ -6,7 +6,8 @@
 # The binary-log switch (_DB_BINARY_LOG) takes effect only when mysqld
 # restarts. The pass's first my.cnf rewrite applies it (in a series upgrade
 # the upgrade's own _sql_conf_update, on 8.4 outside a replication standby the
-# directives sync of the root password rotation, otherwise the tuning's own
+# directives sync of the root password rotation, after a step that was not
+# made the one of _sql_source_fits_installed, otherwise the tuning's own
 # first _sql_conf_update), before the restart check takes its my.cnf-pre-*
 # copy, so that check never saw the change and a new setting reached the
 # running server only at some later restart. _sql_cnf_found_copy keeps my.cnf
@@ -1047,7 +1048,9 @@ _SQL_GONE_PL='use strict;
 # the box with no database. The run keeps the installed series and names the
 # file and the line; _DB_SERIES in the cnf stays as it was asked for. Runs
 # after _sql_series_never_downgrade, before any apt source, client library or
-# package decision uses the series.
+# package decision uses the series. _SQL_STEP_HELD tells the rest of the run
+# that this gate, or one of the two below, held the step.
+_SQL_STEP_HELD=NO
 _sql_removed_setting_holds_series() {
   local _toV _gone _own _hits _l
   if [ "${_DEBUG_MODE}" = "YES" ]; then
@@ -1074,6 +1077,7 @@ _sql_removed_setting_holds_series() {
     _msg "ALRT:   ${_l}"
   done <<< "${_hits}"
   _msg "ALRT: Take it out of the file, then run the upgrade to Percona ${_DB_SERIES} again"
+  _SQL_STEP_HELD=YES
   _DB_SERIES="${_SQL_INS_V}"
   if [ "${_SQL_INS_V}" = "8.0" ]; then
     _DBS_VRN="${_PERCONA_8_0_VRN}"
@@ -1167,6 +1171,7 @@ _sql_short_room_holds_series() {
     [ -n "${_l}" ] && _msg "ALRT:   ${_l}"
   done <<< "${_low}"
   _msg "ALRT: Make room there, then run the upgrade to Percona ${_DB_SERIES} again"
+  _SQL_STEP_HELD=YES
   _DB_SERIES="${_SQL_INS_V}"
   if [ "${_SQL_INS_V}" = "8.0" ]; then
     _DBS_VRN="${_PERCONA_8_0_VRN}"
@@ -1204,7 +1209,10 @@ _sql_old_table_holds_series() {
   if [ "$(timeout -k 5 60 mysql -u root -N -e "SELECT 1" 2> /dev/null)" != "1" ]; then
     # down because of a step cut off, and the step is its cure; a mirror is
     # asked again once this run has brought its server back
-    [ "${_mir}" = "NO" ] && return 0
+    if [ "${_mir}" = "NO" ]; then
+      _msg "INFO: MySQL does not answer: tables in an old format, with which Percona 8.0 does not start, are not asked for"
+      return 0
+    fi
     _bad=YES
   else
     _dates=$(timeout -k 5 600 mysql -u root -N -B -e "SET show_old_temporals = ON;
@@ -1259,6 +1267,7 @@ _sql_old_table_holds_series() {
     _msg "ALRT: That makes the table anew: it takes room for a second copy, and writes to the table wait meanwhile"
   fi
   _msg "ALRT: Then run the upgrade to Percona ${_DB_SERIES} again"
+  _SQL_STEP_HELD=YES
   _DB_SERIES="${_SQL_INS_V}"
   _DBS_VRN="${_PERCONA_5_7_VRN}"
 }
@@ -1296,9 +1305,12 @@ _sql_replica_read() {
 # changes the series notes, right before the package swap, whether both
 # threads ran (a receiver that is connecting does), and the same run, or the
 # next one when this one is cut off, starts a replica that ran and looks until
-# it does. A replica somebody had stopped is never started by this, and a
-# note older than a day starts nothing. Without a note the second half does
-# nothing at all.
+# it does. A replica somebody had stopped before the step is never started by
+# this, and a note older than a day starts nothing. Without a note the second
+# half does nothing at all. The start itself is given before the walk over
+# every table, which takes hours on a large server; the look at the end of the
+# stage stays, for a run that is cut off and for a replica that stops
+# meanwhile.
 _SQL_REPLICA_NOTE="/etc/boa/control/standby-replica-before-sql-step.txt"
 _sql_standby_replica_note() {
   local _was=UNREAD _at _oWas _oTo _oAt
@@ -1406,6 +1418,36 @@ _sql_standby_replica_resume() {
     else
       _msg "ALRT: Look with: mysql -e 'SHOW REPLICA STATUS\\G'"
     fi
+  fi
+}
+
+#
+# The start before the walk: only for a replica that the note says ran before
+# this step and that stands now with no thread or one. Whether it goes on, and
+# every other case, is left with the note to _sql_standby_replica_resume. A
+# receiver that is connecting needs nothing.
+_sql_standby_replica_start_early() {
+  local _was _to _at _age _i
+  [ -e "${_SQL_REPLICA_NOTE}" ] && [ -e "/root/.standby.cnf" ] || return 0
+  read -r _was _to _at < "${_SQL_REPLICA_NOTE}"
+  [ "${_was}" = "RAN" ] && [[ "${_at}" =~ ^[0-9]+$ ]] || return 0
+  _age=$(( $(date +%s) - _at ))
+  if [ "${_age}" -lt 0 ] || [ "${_age}" -gt 86400 ]; then
+    return 0
+  fi
+  _sql_installed_series
+  [ "${_SQL_INS_V}" = "${_to}" ] || return 0
+  _sql_replica_read || return 0
+  [ "${_RPL_IO}" = "No" ] || [ "${_RPL_SQL}" = "No" ] || return 0
+  mysql -u root -e "START REPLICA" &> /dev/null
+  for _i in $(seq 1 10); do
+    _sql_replica_read && [ "${_RPL_IO}${_RPL_SQL}" = "YesYes" ] && break
+    sleep 3
+  done
+  if [ "${_RPL_IO}${_RPL_SQL}" = "YesYes" ]; then
+    _msg "INFO: This standby's replica was started again after the step to Percona ${_to} and runs"
+  else
+    _msg "NOTE: START REPLICA was given after the step to Percona ${_to}, and this standby's replica does not run yet (receiver ${_RPL_IO:-none}, applier ${_RPL_SQL:-none}): the end of this stage says so if it still does not"
   fi
 }
 
@@ -1654,6 +1696,11 @@ _sql_conf_update() {
         sed -i -E \
           -e "s/^#?\s*mysql_native_password\s*=.*/mysql_native_password=ON/" \
           -e "s/^(\s*)#\s*(mysql_native_password.*=.*)/\1\2/" \
+          /etc/mysql/my.cnf &> /dev/null
+      elif [ -n "${_DB_V}" ]; then
+        # A step to 8.4 that was written ahead and then not made left it on.
+        sed -i -E \
+          -e "s/^\s*(mysql_native_password\s*=)/#\1/" \
           /etc/mysql/my.cnf &> /dev/null
       fi
       if [ "${_DB_V}" = "8.0" ] || [ "${_DB_V}" = "8.4" ]; then
@@ -2391,8 +2438,8 @@ _db_server_mirror_fallback_57() {
 # source left on the new series the next run's own full-upgrade would take
 # that server in long before the database stage, on the settings of the old
 # one, and it would not start. The source goes back to the installed series;
-# the database stage of the next run turns it again. A server of the new
-# series, or none, leaves the source as it is.
+# the database stage of the run that makes the step turns it again. A server
+# of the new series, or none, leaves the source as it is.
 _sql_source_back_to_installed() {
   # the function that writes the source reads these two names: its own values
   # for this one call
@@ -2406,7 +2453,51 @@ _sql_source_back_to_installed() {
   _DB_SERIES="${_SQL_INS_V}"
   _DB_V="${_SQL_INS_V}"
   _if_sql_keyring_apt_update
-  _msg "NOTE: The ${_DB_SERVER} apt source is back on ${_SQL_INS_V}, the series installed here, until the next run."
+  _msg "NOTE: The ${_DB_SERVER} apt source is back on ${_SQL_INS_V}, the series installed here."
+}
+
+#
+# Before a run's early full-upgrade the apt source is that of the installed
+# series, whatever left another one there: a run cut off between turning the
+# source and the package swap, most of all. full-upgrade would take the new
+# server in from it past every gate that holds the step, and long before the
+# database stage also where none does. Such a run may have written my.cnf
+# ahead for the new series too, on which the installed server would not start:
+# it goes back with the source. Nothing is done where the source names the
+# installed series alone or no server at all, or where none is installed.
+_sql_source_fits_installed() {
+  local _list="/etc/apt/sources.list.d/percona-release.list" _want _has
+  # the sync below asks the server's binary for its version only: no step that
+  # has to unload AppArmor's profiles, and this early the run has not settled
+  # yet what becomes of them
+  local _aaKeptInThisRun=DONE
+  [ "${_DB_SERVER}" = "Percona" ] && [ -s "${_list}" ] || return 0
+  _sql_installed_series
+  case "${_SQL_INS_V}" in
+    5.7) _want="ps-57" ;;
+    8.0) _want="ps-80" ;;
+    8.4) _want="ps-84-lts" ;;
+    *) return 0 ;;
+  esac
+  _has=$(grep -E '^[[:space:]]*deb[[:space:]]' "${_list}" \
+    | grep -oE 'repo\.percona\.com/ps-[0-9a-z-]+' | sort -u)
+  if [ -z "${_has}" ] || [ "${_has}" = "repo.percona.com/${_want}" ]; then
+    return 0
+  fi
+  case "${_OS_CODE}" in
+    excalibur) _SQL_OS_CODE=trixie ;;
+    daedalus) _SQL_OS_CODE=bookworm ;;
+    chimaera) _SQL_OS_CODE=bullseye ;;
+    beowulf) _SQL_OS_CODE=buster ;;
+    "") return 0 ;;
+    *) _SQL_OS_CODE="${_OS_CODE}" ;;
+  esac
+  # Percona publishes no 5.7 for trixie: a source of it would only fail
+  [ "${_want}" = "ps-57" ] && [ "${_SQL_OS_CODE}" = "trixie" ] && return 0
+  _sql_directives_sync
+  # a file that names two series would pass for the right one and stay
+  rm -f "${_list}"
+  _sql_source_back_to_installed ""
 }
 
 _install_with_aptitude_sql() {
@@ -2544,11 +2635,14 @@ _install_with_aptitude_sql() {
     _mrun "service mysql restart"
     _check_sql_running
     rm -f /var/lib/mysql/mysql_upgrade_info &> /dev/null
+    _sql_standby_replica_start_early
     # A replication standby is read-only and refuses the repair of a damaged
     # table, yet the refused REPAIR went into its binary log as a transaction
-    # its source does not have: there the walk checks and logs nothing.
+    # its source does not have: there the walk checks and logs nothing. Its
+    # replica goes on meanwhile, and without --force the walk would end at the
+    # first database that the source drops before its turn.
     local _walkOpt=""
-    [ -e "/root/.standby.cnf" ] && _walkOpt=" --skip-write-binlog"
+    [ -e "/root/.standby.cnf" ] && _walkOpt=" --skip-write-binlog --force"
     _sql_table_walk "Checking every table after the upgrade (mysqlcheck)" \
       "mysqlcheck -u root -A --auto-repair --silent${_walkOpt}"
     if [ "${_DB_V}" = "5.7" ]; then
